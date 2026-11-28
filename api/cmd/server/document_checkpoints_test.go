@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -357,6 +358,47 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 			t.Fatalf("incomplete Yjs update was committed: %+v, %v", head, err)
 		}
 		f.patch(t, f.viewer, base, f.first, http.StatusAccepted)
+	})
+	run("FormerMemberReadReleasesWork", func(t *testing.T, f *checkpointHTTPFixture) {
+		base := f.create(t, "Checkpoint former members")
+		repo := f.db.repo
+		if err := repo.SuspendMember(t.Context(), f.db.workspaceID, f.db.users[1].ID); err != nil {
+			t.Fatal(err)
+		}
+		f.patch(t, f.owner, base, f.first, http.StatusUnprocessableEntity)
+
+		raw, err := json.Marshal(documentInput{
+			ExpectedVersion: &base.Version, ExpectedContentVersion: &base.ContentVersion, SnapshotDelta: &f.first,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		pageReached := false
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			// The page read follows admission for the former-member map.
+			if strings.Contains(query, " sw16_former ORDER BY ") {
+				pageReached = true
+				cancel()
+			}
+		})
+		ctx = context.WithValue(ctx, authUserContextKey{}, f.db.users[0])
+		ctx = context.WithValue(ctx, workspaceKeyContextKey{}, f.db.key)
+		request := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.path(base.ID)+"/checkpoint", bytes.NewReader(raw))
+		request.SetPathValue("id", base.ID)
+		response := httptest.NewRecorder()
+		before := repo.MetadataWorkUsedForTesting()
+		(&server{store: repo}).stageDocumentSnapshot(response, request)
+		if !pageReached || response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("checkpoint directory error: page reached=%t, status=%d", pageReached, response.Code)
+		}
+		if after := repo.MetadataWorkUsedForTesting(); after != before {
+			t.Fatalf("failed former-member read retained %d bytes of work", after-before)
+		}
+		if head, err := repo.DocumentCheckpoint(t.Context(), f.db.key, base.ID); err != nil || head.Receipt != "" {
+			t.Fatalf("checkpoint committed despite the former-member check: %+v, %v", head, err)
+		}
 	})
 	run("BroadcastsAcknowledgedCheckpointToJoinedSocket", func(t *testing.T, f *checkpointHTTPFixture) {
 		base := f.grant(t, f.create(t, "Checkpoint broadcast"), "editor")

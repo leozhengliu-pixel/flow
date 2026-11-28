@@ -59,6 +59,9 @@ var reviewed = map[string]string{
 		"each with its own metadata output owner; both are selected before the COLD fallback in dispatchMutation.",
 	"server/main -> server/server.runReviewImportScheduler: background context.Background()": "The ticker scans due leases in SQL. " +
 		"runReviewImport wraps the per-workspace context with store.WithColdWork before executing an import.",
+	"server/server.startBackgroundWorkers -> server/server.runDocumentCheckpoints: background context.Background()": "goWorker supplies the serving context, canceled at shutdown. " +
+		"Checkpoint recovery requires bounded metadata and a ready record journal. Each fold reads one document header and its capped receipt sequence. " +
+		"applyDocumentUpdate supplies WithDocumentUpdateWrite and an output owner, so dispatchMutation selects mutateBoundedDocumentUpdate before the COLD fallback.",
 	"server/server.mcpResolveDeletion -> server/server.invokeMCPRoute: unknown function literal value": "The deletion's run closure is invoked by deleteMCPResource " +
 		"with the MCP tool call's context: the /mcp routes run COLD and their tools COLD per operation.",
 	"server/server.mcpResolveSkillDeletion -> server/server.invokeMCPRoute: unknown function literal value": "The deletion's run closure is invoked by deleteMCPResource " +

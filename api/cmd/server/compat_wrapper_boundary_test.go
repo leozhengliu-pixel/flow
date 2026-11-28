@@ -715,7 +715,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 		wrapper: "server.workspaceData",
 		hot: compatWrapperBoundaryCounts(
 			"listDocuments", "applicationTaskContext", "applicationWebhookDataScoped", "startCommentActions",
-			"listCommentActions", "connectorForRequest", "filterSuggestions", "documentWorkspaceData*2",
+			"listCommentActions", "connectorForRequest", "filterSuggestions", "readDocumentWorkspaceData*2",
 			"getNotificationPreferences", "acknowledgeDesktopNotifications", "listProjectRelations",
 			"listInitiativeRelations", "listDocumentDrafts", "documentContentHistory", "updatePresence",
 			"listPresence", "listWorkspaceLabels", "listTeamLabels", "getTeamSettings",

@@ -208,12 +208,12 @@ func (s *SQLiteStore) nextDocumentUnpackRow(ctx context.Context, after documentU
 	return row, err
 }
 
-func (row documentUnpackRow) source() (table, column, predicate, update string, args []any) {
+func (row documentUnpackRow) source() (table, column, predicate string, args []any) {
 	if row.event {
-		return "domain_events", "previous_values", "id=?", `UPDATE domain_events SET previous_values=`, []any{row.id}
+		return "domain_events", "previous_values", "id=?", []any{row.id}
 	}
 	return "workspace_metadata_records", "data", "workspace_key=? AND field=? AND record_key=?",
-		`UPDATE workspace_metadata_records SET data=`, []any{row.workspace, row.field, row.id}
+		[]any{row.workspace, row.field, row.id}
 }
 
 func (s *SQLiteStore) unpackDocumentRow(ctx context.Context, row documentUnpackRow, check bool, limits documentUnpackLimits) (bool, error) {
@@ -241,7 +241,7 @@ func (s *SQLiteStore) unpackDocumentRow(ctx context.Context, row documentUnpackR
 			return false, err
 		}
 	}
-	table, column, predicate, update, args := row.source()
+	table, column, predicate, args := row.source()
 	data, lock := column, ""
 	switch {
 	case s.dialect == "sqlite":
@@ -315,13 +315,19 @@ func (s *SQLiteStore) unpackDocumentRow(ctx context.Context, row documentUnpackR
 			value = "convert_to(" + value + ",'UTF8')"
 		}
 	}
-	value = "(SELECT " + value + " FROM bounded_metadata_write_stage WHERE operation_id=?)"
 	restoreSearch, err := pauseDocumentUnpackPostgresSearch(ctx, tx, row)
 	if err != nil {
 		return false, err
 	}
-	result, err := tx.ExecContext(ctx, update+value+` WHERE `+predicate,
-		append([]any{stage.id}, args...)...)
+	var result sql.Result
+	if row.event {
+		result, err = tx.ExecContext(ctx, `UPDATE domain_events SET previous_values=(SELECT `+value+
+			` FROM bounded_metadata_write_stage WHERE operation_id=?) WHERE id=?`, stage.id, row.id)
+	} else {
+		result, err = tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=(SELECT `+value+
+			` FROM bounded_metadata_write_stage WHERE operation_id=?) WHERE workspace_key=? AND field=? AND record_key=?`,
+			stage.id, row.workspace, row.field, row.id)
+	}
 	if err != nil {
 		return false, err
 	}
