@@ -147,7 +147,7 @@ func TestScaleDocumentUnpackResumesAndPreservesHistory(t *testing.T) {
 	}
 	for _, row := range []documentUnpackRow{{workspace: workspace, field: "documents", id: documentID},
 		{workspace: workspace, field: "trash", id: trashID}, {field: "document.updated", id: eventID, event: true}} {
-		table, column, predicate, _, args := row.source()
+		table, column, predicate, args := row.source()
 		var got []byte
 		if err := repo.db.QueryRowContext(ctx, `SELECT `+column+` FROM `+table+` WHERE `+predicate, args...).Scan(&got); err != nil {
 			t.Fatal(err)

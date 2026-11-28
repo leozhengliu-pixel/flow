@@ -13,7 +13,7 @@
     "stageDocumentSnapshot": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The checkpoint route reads the document policy header and former-member set. It validates the compact body against the installed versions, then appends under the document row lock and authorization epoch. The HTTP and store checkpoint tests cover rejected writes and durable replay.",
+      "reason": "The checkpoint route authorizes the edit against the document policy header. It checks the leased former-member set and requires the full writer when that set is nonempty, then releases the handle before replay and on read errors. It validates the compact body against the installed versions and appends under the document row lock and authorization epoch. The HTTP and store checkpoint tests cover rejected writes, lease release and durable replay.",
       "accessors": ["BeginDocumentRead", "BeginFormerMembersRead"],
       "temperature": "hot",
       "temperatureReason": "The editor invokes this route on typing pauses.",

@@ -41,7 +41,7 @@ auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
 content_offload.go:migrateOffloadedRecord
-document_unpack.go:source
+document_unpack.go:unpackDocumentRow
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks

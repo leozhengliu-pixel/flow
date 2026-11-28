@@ -170,7 +170,12 @@ func TestFormerMemberProductionCallers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := 0
+	reviewedCallers := map[string]string{
+		"former_members.go:formerMemberOutsideWrite":                           "Checks an exact ID before a request write.",
+		"former_member_collaboration.go:refuseFormerMemberCollaborationUpdate": "Keeps the map leased through the source read and mention comparison.",
+		"personal_data.go:eraseMember":                                         "Confirms workspace history for an erasure target without a membership row.",
+		"document_checkpoints.go:stageDocumentSnapshot":                        "After edit authorization, requires a full snapshot when any former member exists and closes the handle before validation.",
+	}
 	for _, file := range files {
 		if file.IsDir() || filepath.Ext(file.Name()) != ".go" || strings.HasSuffix(file.Name(), "_test.go") {
 			continue
@@ -179,7 +184,7 @@ func TestFormerMemberProductionCallers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(parsed, func(node ast.Node) bool {
+		ast.PreorderStack(parsed, nil, func(node ast.Node, stack []ast.Node) bool {
 			selector, ok := node.(*ast.SelectorExpr)
 			if !ok || selector.Sel.Name != "FormerMembers" && selector.Sel.Name != "BeginFormerMembersRead" {
 				return true
@@ -190,13 +195,23 @@ func TestFormerMemberProductionCallers(t *testing.T) {
 			}
 			if selector.Sel.Name == "FormerMembers" {
 				t.Error("production server retained the unleased store map API", file.Name())
-			} else {
-				count++
+				return true
 			}
+			caller := "<package>"
+			if len(stack) > 1 {
+				if function, ok := stack[1].(*ast.FuncDecl); ok {
+					caller = function.Name.Name
+				}
+			}
+			site := file.Name() + ":" + caller
+			if reviewedCallers[site] == "" {
+				t.Errorf("unreviewed or duplicate retained former-member reader reference in %s", site)
+			}
+			delete(reviewedCallers, site)
 			return true
 		})
 	}
-	if count != 3 {
-		t.Fatalf("retained former-member reader has %d production callers, want 3", count)
+	for site := range reviewedCallers {
+		t.Errorf("stale retained former-member reader review for %s", site)
 	}
 }

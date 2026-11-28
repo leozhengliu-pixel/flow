@@ -20,7 +20,7 @@
     "readDocumentWorkspaceData": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "Bounded handlers reuse the owned authorization handoff when it includes the body, with API-key filtering and the owner held through response encoding. With checkpoint recovery active, point authorization reads only policy and the target header, so the detail handler selects the body after the checkpoint barrier. Both selections own their live authorization projection and named document closure. The legacy branch calls the original workspaceData accessor.",
+      "reason": "Bounded handlers reuse the owned authorization handoff when it includes the body, with API-key filtering and the owner held through response encoding. With checkpoint recovery active, point authorization reads only policy and the target header, so the detail handler selects the body after the checkpoint barrier. Both selections own their live authorization projection and named document closure. Both workspaceData fallbacks require bounded metadata to be off. With it on, an unhandled selection fails with ErrBoundedMetadataCoverage.",
       "accessors": [
         "Bootstrap",
         "workspaceData"

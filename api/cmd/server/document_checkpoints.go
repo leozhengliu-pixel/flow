@@ -196,6 +196,7 @@ func (s *server) stageDocumentSnapshot(w http.ResponseWriter, r *http.Request) {
 	// These workspaces need the full writer's former-member comparison.
 	former, err := s.store.BeginFormerMembersRead(ctx, workspace)
 	if err != nil {
+		former.Close()
 		writeSyncError(w, err)
 		return
 	}

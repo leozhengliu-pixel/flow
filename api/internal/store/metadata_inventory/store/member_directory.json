@@ -5,7 +5,7 @@
     "FormerMembers": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Legacy-only map API preserves the exact original WorkspaceMetadataFields accessor and context off mode. Bounded mode rejects before SQL because its returned map has no lease lifetime; all three production server callers now use BeginFormerMembersRead and defer Close through their complete map use. TestFormerMembersHandleLifetime compares off partial/error maps and proves the old bounded API makes no SQL calls; TestFormerMemberProductionCallers AST-audits the three production handle callers and no remaining store-map calls. Native membership behavior, output lifetime and pool-one detach are covered by the attachment, template and metadata migrations differential/matrix tests. The no-membership logical-source fallback remains an independent pending consumer.",
+      "reason": "Legacy-only map API preserves the exact original WorkspaceMetadataFields accessor and context off mode. Bounded mode rejects before SQL because its returned map has no lease lifetime. The four reviewed server callers use BeginFormerMembersRead and close the handle after their final map access or on read errors. TestFormerMembersHandleLifetime compares off partial/error maps and proves the old bounded API makes no SQL calls. TestFormerMemberProductionCallers verifies each reviewed handle reference and rejects direct calls to the unleased map API. Native membership behavior, output lifetime and pool-one detach are covered by the attachment, template and metadata migrations differential/matrix tests. The no-membership logical-source fallback remains an independent pending consumer.",
       "accessors": [
         "WorkspaceMetadataFields"
       ]
