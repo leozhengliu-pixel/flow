@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +21,8 @@ import (
 	"time"
 
 	appconfig "flow/api/internal/config"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -47,13 +50,13 @@ func rtConfig(path string) store.DatabaseConfig {
 	return store.DatabaseConfig{Driver: "sqlite", Path: path, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 8, MaxIdleConns: 8}
 }
 
-func rtOpenStore(path string, bounded bool) (*store.SQLiteStore, error) {
+func rtOpenStore(config store.DatabaseConfig, bounded bool) (*store.SQLiteStore, error) {
 	value := "off"
 	if bounded {
 		value = "on"
 	}
 	os.Setenv("FLOW_BOUNDED_METADATA", value)
-	return store.OpenDatabase(rtConfig(path))
+	return store.OpenDatabase(config)
 }
 
 func rtEnv(t *testing.T) {
@@ -67,7 +70,12 @@ func rtEnv(t *testing.T) {
 
 func rtOpen(t *testing.T, path string, bounded bool) *rtStack {
 	t.Helper()
-	repo, err := rtOpenStore(path, bounded)
+	return rtOpenDatabase(t, rtConfig(path), bounded)
+}
+
+func rtOpenDatabase(t *testing.T, config store.DatabaseConfig, bounded bool) *rtStack {
+	t.Helper()
+	repo, err := rtOpenStore(config, bounded)
 	if err != nil {
 		t.Fatalf("open bounded=%v: %v", bounded, err)
 	}
@@ -117,6 +125,56 @@ func rtCopy(t *testing.T, from, to string) {
 	}
 }
 
+// Each scenario starts with the exact same fixture, including its generated IDs.
+func rtDatabases(t *testing.T) (store.DatabaseConfig, func(*testing.T, string) store.DatabaseConfig) {
+	t.Helper()
+	switch os.Getenv("FLOW_TEST_DATABASE_DRIVER") {
+	case "postgres", "postgresql":
+		base := os.Getenv("FLOW_TEST_DATABASE_URL")
+		parsed, err := url.Parse(base)
+		if err != nil || parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
+			t.Fatal("rollback test requires a PostgreSQL FLOW_TEST_DATABASE_URL")
+		}
+		admin, err := sql.Open("pgx", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = admin.Close() })
+		create := func(t *testing.T, name, template string) store.DatabaseConfig {
+			t.Helper()
+			query := `CREATE DATABASE ` + name
+			if template != "" {
+				query += ` TEMPLATE ` + template
+			}
+			if _, err := admin.ExecContext(t.Context(), query); err != nil {
+				t.Fatalf("create rollback database: %v", err)
+			}
+			t.Cleanup(func() {
+				if _, err := admin.Exec(`DROP DATABASE ` + name); err != nil {
+					t.Errorf("drop rollback database: %v", err)
+				}
+			})
+			dsn := *parsed
+			dsn.Path, dsn.RawPath = "/"+name, ""
+			config := rtConfig("")
+			config.Driver, config.URL = "postgres", dsn.String()
+			return config
+		}
+		seed := idgen.New("flow_rollback_")
+		return create(t, seed, ""), func(t *testing.T, _ string) store.DatabaseConfig {
+			return create(t, idgen.New("flow_rollback_"), seed)
+		}
+	default:
+		path := filepath.Join(t.TempDir(), "seed.db")
+		return rtConfig(path), func(t *testing.T, name string) store.DatabaseConfig {
+			t.Helper()
+			copyPath := filepath.Join(t.TempDir(), name+".db")
+			rtCopy(t, path, copyPath)
+			return rtConfig(copyPath)
+		}
+	}
+}
+
 var (
 	rtTimes = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`)
 	rtIDs   = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9_-]+-[0-9a-f]{16,}|[a-z0-9]*_?\d{16,}_[a-z0-9]+|\b\d{13,}\b`)
@@ -141,12 +199,31 @@ func rtMask(line string) string {
 // rtDump renders every row of every table, masked and sorted, keyed by table.
 func rtDump(t *testing.T, path string) map[string][]string {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	return rtDumpDatabase(t, rtConfig(path))
+}
+
+func rtSQL(t *testing.T, config store.DatabaseConfig) *sql.DB {
+	t.Helper()
+	driver, dsn := "sqlite", config.Path
+	if config.Driver == "postgres" {
+		driver, dsn = "pgx", config.URL
+	}
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func rtDumpDatabase(t *testing.T, config store.DatabaseConfig) map[string][]string {
+	t.Helper()
+	db := rtSQL(t, config)
 	defer db.Close()
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	tablesQuery := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+	if config.Driver == "postgres" {
+		tablesQuery = `SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename`
+	}
+	rows, err := db.Query(tablesQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +236,9 @@ func rtDump(t *testing.T, path string) map[string][]string {
 		tables = append(tables, name)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	out := map[string][]string{}
 	for _, table := range tables {
 		query := `SELECT * FROM "` + table + `"`
@@ -167,7 +247,7 @@ func rtDump(t *testing.T, path string) map[string][]string {
 		}
 		rows, err := db.Query(query)
 		if err != nil {
-			continue
+			t.Fatalf("dump %s: %v", table, err)
 		}
 		columns, _ := rows.Columns()
 		lines := []string{}
@@ -190,6 +270,9 @@ func rtDump(t *testing.T, path string) map[string][]string {
 			lines = append(lines, rtMask(strings.Join(cells, " | ")))
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
 		slices.Sort(lines)
 		out[table] = lines
 	}
@@ -367,6 +450,31 @@ func rtString(m map[string]any, key string) string {
 	return v
 }
 
+func (r *rtRun) waitLoopContract(events <-chan domain.RealtimeEvent, loopID, step string) {
+	r.t.Helper()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				r.t.Fatalf("%s: realtime closed before the loop contract was published", step)
+			}
+			if event.Type != "loop.output_contract" || event.AggregateID != loopID {
+				continue
+			}
+			journal, err := r.st.repo.RecordJournalEventSeq(r.t.Context(), event.ID)
+			if event.Seq <= 0 || journal == "" || journal == "0" || err != nil {
+				r.t.Fatalf("%s: loop contract event needs both cursors; event=%d journal=%q: %v", step, event.Seq, journal, err)
+			}
+			r.t.Logf("%s: loop.output_contract <loop> event=%d journal=%s", step, event.Seq, journal)
+			return
+		case <-timer.C:
+			r.t.Fatalf("%s: loop contract was not published", step)
+		}
+	}
+}
+
 // rtWrites is the mixed write set. Every step logs the status; a step whose
 // status is not the expected one is recorded (not fatal) so that the same
 // script reports the same failures in every run.
@@ -449,10 +557,16 @@ func rtWrites(r *rtRun) {
 	r.name("workflowRun", rtID(run))
 
 	// Loop and loop run.
+	loopEvents, stopLoopEvents := r.st.svc.realtime.subscribe(rtWorkspace)
+	defer stopLoopEvents()
 	loop := r.write("loop-create", admin, "POST", "/api/loops", map[string]any{"name": "RT loop", "status": "published", "instructions": "Read the team list, then call finish_run with a one-line summary."}, 201)
-	r.name("loop", rtID(loop))
-	r.write("loop-update", admin, "PATCH", "/api/loops/"+rtID(loop), map[string]any{"name": "RT loop renamed"}, 200)
-	loopRun := r.write("loop-run", admin, "POST", "/api/loops/"+rtID(loop)+"/runs", nil, 202)
+	loopID := r.name("loop", rtID(loop))
+	// The rename supersedes the create's background extraction. Let each
+	// fallback commit before moving on so all modes exercise the same writes.
+	r.waitLoopContract(loopEvents, loopID, "loop-create")
+	r.write("loop-update", admin, "PATCH", "/api/loops/"+loopID, map[string]any{"name": "RT loop renamed"}, 200)
+	r.waitLoopContract(loopEvents, loopID, "loop-update")
+	loopRun := r.write("loop-run", admin, "POST", "/api/loops/"+loopID+"/runs", nil, 202)
 	r.name("loopRun", rtID(loopRun))
 
 	// API key create and use.
@@ -704,12 +818,10 @@ type rtOutcome struct {
 // rtComplete runs the metadata catalog backfill over every collection to
 // completion (what the shadow worker and the load rig do before a bounded
 // start), flag off.
-func rtComplete(t *testing.T, path string) {
+func rtComplete(t *testing.T, config store.DatabaseConfig) {
 	t.Helper()
-	raw, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := rtSQL(t, config)
+	defer raw.Close()
 	rows, err := raw.Query(`SELECT workspace_key,field FROM workspace_metadata_records UNION SELECT workspace_key,field FROM metadata_catalog_collections ORDER BY 1,2`)
 	if err != nil {
 		t.Fatal(err)
@@ -724,8 +836,11 @@ func rtComplete(t *testing.T, path string) {
 		collections = append(collections, c)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	raw.Close()
-	repo, err := rtOpenStore(path, false)
+	repo, err := rtOpenStore(config, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -755,40 +870,40 @@ func rtComplete(t *testing.T, path string) {
 	}
 }
 
-// rtScenario writes with writeBounded on a copy of seed, optionally completes
-// the catalog (flag off, as the shadow worker does), reopens with readBounded
-// and reads; the database is dumped after the last close.
-func rtScenario(t *testing.T, seed, name string, writeBounded, readBounded, complete bool) rtOutcome {
+// rtScenario writes with writeBounded on the cloned database, completes the
+// catalog with the flag off, then reopens with readBounded before dumping it.
+func rtScenario(t *testing.T, config store.DatabaseConfig, name string, writeBounded, readBounded bool) rtOutcome {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name+".db")
-	rtCopy(t, seed, path)
-	st := rtOpen(t, path, writeBounded)
+	st := rtOpenDatabase(t, config, writeBounded)
 	run := &rtRun{t: t, st: st, labels: map[string]string{}}
 	rtWrites(run)
 	st.close()
-	if complete {
-		rtComplete(t, path)
-	}
-	st = rtOpen(t, path, readBounded)
+	rtComplete(t, config)
+	st = rtOpenDatabase(t, config, readBounded)
 	run.st = st
 	reads := rtReads(run)
 	st.close()
-	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDump(t, path), labels: run.labels}
+	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDumpDatabase(t, config), labels: run.labels}
 }
 
 func rtSeed(t *testing.T) string {
 	t.Helper()
-	rtEnv(t)
 	seed := filepath.Join(t.TempDir(), "seed.db")
-	repo, err := rtOpenStore(seed, false)
+	rtSeedDatabase(t, rtConfig(seed))
+	return seed
+}
+
+func rtSeedDatabase(t *testing.T, config store.DatabaseConfig) {
+	t.Helper()
+	rtEnv(t)
+	repo, err := rtOpenStore(config, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rtComplete(t, seed)
-	return seed
+	rtComplete(t, config)
 }
 
 // rtFinding1 is the one divergence the round trip found: a workflow run
@@ -870,16 +985,17 @@ func rtLines(a, b, fa, fb []string) string {
 }
 
 func TestScaleRollbackRoundTrip(t *testing.T) {
-	seed := rtSeed(t)
-	reference := rtScenario(t, seed, "reference-off-off", false, false, true)
+	seed, clone := rtDatabases(t)
+	rtSeedDatabase(t, seed)
+	reference := rtScenario(t, clone(t, "reference-off-off"), "reference-off-off", false, false)
 	t.Logf("reference transcript: %d requests, %d unexpected: %v", len(reference.log), len(reference.failed), reference.failed)
 
 	t.Run("flag on writes then flag off", func(t *testing.T) {
-		got := rtScenario(t, seed, "on-then-off", true, false, true)
+		got := rtScenario(t, clone(t, "on-then-off"), "on-then-off", true, false)
 		rtCompare(t, reference, got)
 	})
 	t.Run("flag off writes then flag on", func(t *testing.T) {
-		got := rtScenario(t, seed, "off-then-on", false, true, true)
+		got := rtScenario(t, clone(t, "off-then-on"), "off-then-on", false, true)
 		rtCompare(t, reference, got)
 	})
 }
@@ -901,7 +1017,7 @@ func TestScaleRollbackReopenWithoutCatalogCompletion(t *testing.T) {
 	}
 	reopen := func(t *testing.T, path string) (refused error, served bool) {
 		t.Helper()
-		repo, err := rtOpenStore(path, true)
+		repo, err := rtOpenStore(rtConfig(path), true)
 		if err != nil {
 			t.Logf("REOPEN REFUSED: %v", err)
 			return err, false
@@ -929,7 +1045,7 @@ func TestScaleRollbackReopenWithoutCatalogCompletion(t *testing.T) {
 	}
 	t.Run("catalog never completed", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "never.db")
-		repo, err := rtOpenStore(path, false)
+		repo, err := rtOpenStore(rtConfig(path), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -957,7 +1073,7 @@ func TestScaleRollbackReopenWithoutCatalogCompletion(t *testing.T) {
 		st := rtOpen(t, path, false)
 		rtWrites(&rtRun{t: t, st: st, labels: map[string]string{}})
 		st.close()
-		repo, err := rtOpenStore(path, true)
+		repo, err := rtOpenStore(rtConfig(path), true)
 		if err != nil {
 			t.Logf("REOPEN REFUSED: %v", err)
 			return

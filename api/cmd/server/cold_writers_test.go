@@ -261,6 +261,7 @@ func scaleColdWritersLoopContractStore(t *testing.T, f scaleTeamCreateFixture, e
 	base := domain.Loop{ID: loopID, Name: "Contract loop", Instructions: "Summarize the open bugs", Status: "active", TriggerType: "manual", ConnectorIDs: []string{}}
 	hash := loopContractHashOf(base)
 	model := &domain.LoopOutputContract{Source: loopContractModel, InstructionsHash: hash, ReadOnly: true, Outputs: []domain.LoopContractOutput{}, ExtractedAt: &extracted}
+	fallback := &domain.LoopOutputContract{Source: loopContractFallback, InstructionsHash: hash, Error: "no model", Outputs: []domain.LoopContractOutput{}, ExtractedAt: &extracted}
 	person := &domain.LoopOutputContract{Source: loopContractPerson, InstructionsHash: "older", Outputs: []domain.LoopContractOutput{}, ExtractedAt: &extracted}
 	setup := func(loop domain.Loop, versions ...domain.LoopVersion) func(*testing.T) {
 		return func(t *testing.T) {
@@ -285,6 +286,8 @@ func scaleColdWritersLoopContractStore(t *testing.T, f scaleTeamCreateFixture, e
 	older := domain.LoopVersion{ID: loopID + "-v1", LoopID: loopID, Version: 1, Definition: domain.LoopDefinition{Name: base.Name, Instructions: "older text"}}
 	personal := base
 	personal.OutputContract = person
+	renamed := base
+	renamed.Name = "Renamed loop"
 	for _, test := range []struct {
 		name     string
 		setup    func(*testing.T)
@@ -293,8 +296,9 @@ func scaleColdWritersLoopContractStore(t *testing.T, f scaleTeamCreateFixture, e
 	}{
 		{"model-contract", setup(base, older, current), model, true},
 		{"person-outputs-kept", setup(personal, current), model, true},
-		{"stale-hash", setup(func() domain.Loop { loop := base; loop.Instructions = "edited since"; return loop }(), current), model, true},
-		{"fallback", setup(base, current), &domain.LoopOutputContract{Source: loopContractFallback, InstructionsHash: hash, Error: "no model", Outputs: []domain.LoopContractOutput{}, ExtractedAt: &extracted}, true},
+		{"stale-hash", setup(renamed, current), model, true},
+		{"fallback", setup(base, current), fallback, true},
+		{"stale-fallback", setup(renamed, current), fallback, false},
 		{"missing-loop", setup(domain.Loop{}), model, false},
 	} {
 		outcomes := f.coldWritersDifferential(t, test.name, []string{"loops", "loopVersions"}, test.setup, func(s *server) string {
