@@ -615,6 +615,8 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: boundedMetadataStagingSchemaVersion, name: "transactional bounded metadata write staging", apply: s.createBoundedMetadataStagingSchema},
 		{version: boundedMetadataStagingChunksSchemaVersion, name: "bounded metadata write staging chunks", apply: s.createBoundedMetadataStagingChunksSchema},
 		{version: 32, name: "versioned issue mutation receipts", apply: s.addIssueMutationReceiptVersion},
+		{version: documentCheckpointSchemaVersion, name: "durable document checkpoints", apply: s.createDocumentCheckpointSchema},
+		{version: 38, name: "document checkpoint retry deadlines", apply: s.addDocumentCheckpointRetryAt},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}

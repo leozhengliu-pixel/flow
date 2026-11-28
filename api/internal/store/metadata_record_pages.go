@@ -174,7 +174,7 @@ func (s *SQLiteStore) readCanonicalRecords(ctx context.Context, tx *sqlTx, works
 			item.Missing = true
 		} else if err != nil {
 			return result, err
-		} else if raw != nil && projection == "detail" {
+		} else if raw != nil && projection == "detail" && !isPackedDocumentRecord(key.Kind, raw) {
 			item.Data, item.Version = json.RawMessage(raw), metadataFingerprint(raw)
 		} else {
 			row, err := s.projectCanonicalMetadata(ctx, tx, workspace, key, size)

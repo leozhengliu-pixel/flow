@@ -132,6 +132,8 @@ type collaborationSyncMessage struct {
 	ContentState string                    `json:"contentState,omitempty"`
 	Updates      []collaborationSyncUpdate `json:"updates"`
 	More         bool                      `json:"more,omitempty"`
+	ReusedBase   bool                      `json:"reusedBase,omitempty"`
+	Checkpoints  bool                      `json:"checkpoints,omitempty"`
 	// ReadOnly tells viewers and commenters the server rejects their edits.
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
@@ -425,9 +427,10 @@ func collaborationTelemetryKind(transport websocket.MessageType, body []byte) st
 
 func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSocketClient, raw []byte) error {
 	var command struct {
-		Type       string `json:"type"`
-		IssueID    string `json:"issueId"`
-		DocumentID string `json:"documentId"`
+		Type                string `json:"type"`
+		IssueID             string `json:"issueId"`
+		DocumentID          string `json:"documentId"`
+		KnownContentVersion *int64 `json:"knownContentVersion"`
 	}
 	if err := json.Unmarshal(raw, &command); err != nil || command.Type != "document.join" {
 		return errors.New("unsupported collaboration command")
@@ -449,6 +452,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	var contentState string
 	readOnly := false
 	headerJoined := false
+	cursor := store.CollaborationRecoveryCursor{KnownContentVersion: command.KnownContentVersion}
 	if command.IssueID != "" {
 		issue, visible, canEdit, err := s.socketIssue(r, command.IssueID)
 		if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
@@ -503,6 +507,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			}
 			r = r.WithContext(ctx)
 			data = read.Data
+			cursor = read.RecoveryCursor(command.KnownContentVersion)
 		} else {
 			var err error
 			data, err = s.socketWorkspaceMetadata(r, client.workspace)
@@ -538,7 +543,11 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	if !headerJoined {
 		s.realtime.joinDocument(client, command.DocumentID)
 	}
-	message := collaborationSyncMessage{Type: "document.sync", DocumentID: command.DocumentID, ContentState: contentState, Updates: []collaborationSyncUpdate{}, ReadOnly: readOnly}
+	message := collaborationSyncMessage{
+		Type: "document.sync", DocumentID: command.DocumentID, ContentState: contentState,
+		Updates: []collaborationSyncUpdate{}, ReadOnly: readOnly,
+		Checkpoints: command.IssueID == "" && !readOnly && documentRecordCredential(r) == nil && s.store.DocumentCheckpointsAvailable(),
+	}
 	bytes := len(contentState)
 	flush := func(more bool) error {
 		message.More = more
@@ -573,7 +582,6 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		recordID = access.documentID
 	}
 	s.realtime.mu.Unlock()
-	cursor := store.CollaborationRecoveryCursor{}
 	for {
 		releasePage, err := acquireRealtimeWork(r.Context(), client.budget, 16<<20)
 		if err != nil {
@@ -589,8 +597,14 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": command.DocumentID})
 			return nil
 		}
+		if page.RefreshBase {
+			releasePage()
+			sendSocketJSON(client, map[string]any{"type": "document.refresh", "documentId": command.DocumentID, "recordId": recordID})
+			return nil
+		}
 		if !cursor.Started || page.Restart {
 			message.ContentState = page.ContentState
+			message.ReusedBase = page.ReusedBase
 			bytes = len(message.ContentState)
 		}
 		err = func() error {

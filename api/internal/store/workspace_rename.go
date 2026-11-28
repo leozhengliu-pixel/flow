@@ -72,6 +72,7 @@ var workspaceRenameContentTables = map[string]bool{
 	"metadata_search_documents":      true,
 	"metadata_blobs":                 true,
 	"document_collaboration_updates": true,
+	"document_checkpoints":           true,
 	"coding_snapshot_logs":           true,
 }
 

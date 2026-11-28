@@ -44,11 +44,14 @@ var (
 )
 
 type server struct {
-	store            *store.SQLiteStore
-	telemetry        *telemetry.Recorder
-	browserTelemetry *browserTelemetry
-	backgroundOnce   sync.Once
-	background       *serverBackground
+	documentFolds     sync.Map
+	documentSnapshots documentSnapshotCache
+	documentValidator documentCheckpointValidator
+	store             *store.SQLiteStore
+	telemetry         *telemetry.Recorder
+	browserTelemetry  *browserTelemetry
+	backgroundOnce    sync.Once
+	background        *serverBackground
 	// reloadWorkspaceFn is used by focused freshness tests to exercise the
 	// shared reload failure path without replacing the concrete store.
 	reloadWorkspaceFn func(context.Context, string) error
@@ -177,6 +180,9 @@ func main() {
 	// Optional foreground journal and catalog maintenance.
 	if len(os.Args) >= 2 && os.Args[1] == "metadata-prepare" {
 		os.Exit(runMetadataPrepareCommand(os.Args[2:]))
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "documents" {
+		os.Exit(runDocumentUnpackCommand(os.Args[2:]))
 	}
 	// MySQL record journal capture maintenance (status, resync, trigger
 	// removal after a switch to application capture).
@@ -622,6 +628,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("POST /api/documents", s.createPortfolioDocument)
 	mux.HandleFunc("GET /api/documents/{id}", s.getDocument)
 	mux.HandleFunc("PATCH /api/documents/{id}", s.updateDocument)
+	mux.HandleFunc("PATCH /api/documents/{id}/checkpoint", s.stageDocumentSnapshot)
 	mux.HandleFunc("POST /api/documents/{id}/restore", s.restoreDeletedDocument)
 	mux.HandleFunc("GET /api/documents/{id}/subscribers", s.listDocumentSubscribers)
 	mux.HandleFunc("POST /api/documents/{id}/subscribers", s.addDocumentSubscribers)

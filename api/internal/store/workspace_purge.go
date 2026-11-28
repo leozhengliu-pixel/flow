@@ -151,6 +151,7 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"review_import_items", "workspace_key", false},
 	{"review_import_state", "workspace_key", false},
 	{"document_collaboration_updates", "workspace_key", false},
+	{"document_checkpoints", "workspace_key", false},
 	// Uploads (their objects are deleted before the rows).
 	{"file_uploads", "workspace_key", false},
 	// Workspace content, metadata, search and caches.

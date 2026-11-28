@@ -197,6 +197,8 @@ func TestStartupLockNames(t *testing.T) {
 		":memory:":                     "",
 		"file:test?mode=memory":        "",
 		"file::memory:?cache=shared":   "",
+		"file:data/flow.db?mode=rw":    "data/flow.db.startup-lock",
+		"file:/srv/flow%20data.db":     "/srv/flow data.db.startup-lock",
 		"   ":                          "",
 		"/var/lib/flow/data/flow.db  ": "/var/lib/flow/data/flow.db.startup-lock",
 	} {

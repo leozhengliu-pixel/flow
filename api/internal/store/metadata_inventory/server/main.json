@@ -1060,7 +1060,7 @@
         "server/server.deleteMeeting",
         "server/server.listFeedItems",
         "server/server.filterSuggestions",
-        "server/server.documentWorkspaceData",
+        "server/server.readDocumentWorkspaceData",
         "server/server.listEmailIntakeAddresses",
         "server/server.verifyEmailIntakeAddress",
         "server/server.listIdentityProviders",

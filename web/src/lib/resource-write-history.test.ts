@@ -17,3 +17,22 @@ it('preserves the flag-off PATCH and opts into headers without filling an omitte
   expect(api.request.mock.calls[1][0]).toBe('/api/documents/doc?history=summary')
   expect(api.request.mock.calls[1][1]).toEqual(legacy[1])
 })
+
+it('keeps the workspace where a queued write was requested', async () => {
+  const original = window.location.href
+  let finish!: (value: object) => void
+  api.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue({})
+  try {
+    window.history.replaceState(null, '', '/first/document/doc')
+    const first = updateDocument('doc', { title: 'First' })
+    const second = updateDocument('doc', { title: 'Second' })
+    window.history.replaceState(null, '', '/other/document/doc')
+    await vi.waitFor(() => expect(api.request).toHaveBeenCalledTimes(1))
+    finish({})
+    await Promise.all([first, second])
+    expect(api.request.mock.calls.map(([, init]) => init.headers['X-Workspace-Key'])).toEqual(['first', 'first'])
+  } finally {
+    finish?.({})
+    window.history.replaceState(null, '', original)
+  }
+})

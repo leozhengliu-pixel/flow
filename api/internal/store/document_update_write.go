@@ -222,7 +222,13 @@ func (r *documentUpdateAttempt) callbackInputs(ctx context.Context, source *meta
 				if value.Interface().(domain.Document).ID != selected.ID {
 					return nil
 				}
-				full, err := r.value(ctx, node)
+				var full reflect.Value
+				var err error
+				if fold := checkpointDocumentWrite(ctx); ordinal == best && fold != nil && fold.hasBase() && !fold.fullPreimage {
+					full, err = fold.documentPreimage(ctx, r.owner, node)
+				} else {
+					full, err = r.value(ctx, node)
+				}
 				if err != nil {
 					return err
 				}

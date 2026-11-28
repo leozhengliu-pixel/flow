@@ -705,6 +705,11 @@ document must still fit the store's own limits (the metadata work budget and
 `FLOW_DATABASE_MAX_TRANSACTION_BYTES`), and a reverse proxy in front of Flow
 must accept bodies this large.
 
+Set `server.documents.checkpoints: true` in YAML or `documents.checkpoints:
+true` in Helm to enable incremental saves for large collaborative documents.
+The setting defaults to `false`. See [Document checkpoints](document-checkpoints.md)
+for database prerequisites and rollback.
+
 ### What stays out of the file
 
 | Setting | Where it stays | Why |

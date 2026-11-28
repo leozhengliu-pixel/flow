@@ -597,6 +597,25 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
 		return
 	}
+	_, _ = s.applyDocumentUpdate(w, r, input, nil)
+}
+
+type documentCheckpointInstall struct {
+	head             store.DocumentCheckpoint
+	rich             string
+	streams          *store.DocumentCheckpointStreams
+	packed           *domain.ContentRef
+	inline           *store.DocumentCheckpointStreams
+	aliases          []string
+	bodyChanged      bool
+	installed        domain.ContentRef
+	installedAliases []string
+}
+
+// applyDocumentUpdate also installs a checkpoint whose actor, base and
+// content were validated before its receipt was committed.
+func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, input documentInput, checkpoint *documentCheckpointInstall) (domain.Document, error) {
+	id := r.PathValue("id")
 	var updated, current domain.Document
 	var compactCollaborationID, replacedCollaborationID string
 	unchanged := false
@@ -620,20 +639,45 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		scope = store.WithDocumentUpdateWrite(scope, request)
 	}
-	err := s.store.MutateWorkspace(scope, workspaceKey(r), favoriteMutationEvent("document.updated", input), id, input, func(data *domain.Bootstrap) error {
+	payload := any(input)
+	eventType := "document.updated"
+	if input.Favorite != nil {
+		eventType = favoriteMutationEvent(eventType, input)
+	}
+	if checkpoint != nil {
+		scope = store.WithDocumentCheckpoint(scope, checkpoint.head)
+		scope = store.WithDocumentCheckpointWrite(scope, &updated, store.DocumentCheckpointWriteOptions{
+			Rich: checkpoint.rich, Streams: checkpoint.streams, PackedBefore: checkpoint.packed, AliasesBefore: checkpoint.aliases,
+			InlineBefore: checkpoint.inline,
+			PackedAfter:  &checkpoint.installed, AliasesAfter: &checkpoint.installedAliases,
+		})
+		// The event's entity is the installed snapshot. Its input only
+		// needs to identify the acknowledged checkpoint that installed it.
+		payload = publicapi.DocumentSnapshotReceipt{Receipt: checkpoint.head.Receipt}
+	}
+	err := s.store.MutateWorkspace(scope, workspaceKey(r), eventType, id, payload, func(data *domain.Bootstrap) error {
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if checkpoint == nil && !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		workspace = data.Workspace.URLKey
-		if input.ExpectedVersion != nil && *input.ExpectedVersion != document.Version {
+		staleCheckpointBase := document.ContentVersion >= firstCheckpointContentVersion &&
+			input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != document.ContentVersion &&
+			(input.Content != nil || input.ContentData != nil || input.ContentState != nil)
+		if input.ExpectedVersion != nil && *input.ExpectedVersion != document.Version || checkpoint == nil && staleCheckpointBase {
 			current = *document
 			return errConflict
 		}
+		if checkpoint != nil && *input.ExpectedContentVersion != document.ContentVersion {
+			return store.ErrDocumentCheckpointConflict
+		}
 		now := time.Now().UTC()
+		if checkpoint != nil {
+			now = time.UnixMilli(checkpoint.head.UpdatedAt).UTC()
+		}
 		before := *document
 		favoritesBefore := len(data.Favorites)
 		if input.Title != nil {
@@ -658,8 +702,10 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 			// first compaction happened.
 			accepted := input.ExpectedContentVersion == nil && document.ContentVersion == 0 || input.ExpectedContentVersion != nil && *input.ExpectedContentVersion == document.ContentVersion
 			if accepted && *input.ContentState != document.ContentState {
-				if err := refuseFormerMemberStateMentions(data, before.ContentData, before.ContentState, *input.ContentState, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
-					return err
+				if checkpoint == nil {
+					if err := refuseFormerMemberStateMentions(data, before.ContentData, before.ContentState, *input.ContentState, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
+						return err
+					}
 				}
 				document.ContentState = *input.ContentState
 				document.ContentVersion++
@@ -671,12 +717,22 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if checkpoint != nil {
+			// The fence also covers receipts that changed a projection
+			// while retaining the same encoded collaboration state.
+			document.ContentVersion = max(before.ContentVersion+1, firstCheckpointContentVersion)
+			if checkpoint.streams != nil && len(input.DocumentUpdateIDs) > 0 {
+				compactCollaborationID = firstNonEmpty(document.CollaborationID, document.ID)
+			}
+		}
 		if input.ContentData != nil {
-			if err := refuseFormerMemberRichMentions(data, before.ContentData, before.ContentState, input.ContentData, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
-				return err
+			if checkpoint == nil {
+				if err := refuseFormerMemberRichMentions(data, before.ContentData, before.ContentState, input.ContentData, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
+					return err
+				}
 			}
 			document.ContentData = input.ContentData
-		} else if input.Content != nil && input.ContentState == nil && *input.Content != before.Content {
+		} else if checkpoint == nil && input.Content != nil && input.ContentState == nil && *input.Content != before.Content {
 			// A Markdown-only replacement (API, MCP) cannot merge into the
 			// collaborative state: the editor re-reads the Markdown in a new
 			// realtime generation and open editors reload.
@@ -739,15 +795,29 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		unchanged = false
 		document.UpdatedAt = now
 		document.Version++
-		contentChanged := document.Title != before.Title || document.Content != before.Content || input.ContentData != nil && !jsonEqual(before.ContentData, document.ContentData)
-		if contentChanged {
-			keepDocumentBaseline(document, before)
+		var bodyRef *domain.ContentRef
+		var contentChanged bool
+		if checkpoint != nil && checkpoint.packed != nil {
+			bodyRef, contentChanged = checkpoint.packed, checkpoint.bodyChanged
+		} else if checkpoint != nil && checkpoint.inline != nil {
+			bodyRef, contentChanged = &domain.ContentRef{}, checkpoint.bodyChanged
+		} else {
+			contentChanged = document.Title != before.Title || document.Content != before.Content || input.ContentData != nil && !jsonEqual(before.ContentData, document.ContentData)
 		}
-		if contentChanged && recordDocumentRevision(document, data.Viewer, now, false) {
+		if contentChanged {
+			keepDocumentBaselineWithBody(document, before, bodyRef)
+		}
+		newCheckpointWindow := checkpoint != nil && len(document.Revisions) > 0 &&
+			time.UnixMilli(checkpoint.head.FirstAt).Sub(document.Revisions[0].CreatedAt) >= store.DocumentCheckpointHistoryWindow
+		if contentChanged && recordDocumentRevision(document, data.Viewer, now, newCheckpointWindow) {
+			if checkpoint != nil {
+				started := time.UnixMilli(checkpoint.head.FirstAt).UTC()
+				document.Revisions[0].StartedAt = &started
+			}
 			// One "edited" notice per editing burst (debounced per editor).
 			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentChanges, recipients: documentSubscribers(data, *document)}, now)
 		}
-		if contentChanged {
+		if contentChanged && bodyRef == nil {
 			if mentioned := newDocumentMentions(data, before.Content, before.ContentData, document.Content, document.ContentData); len(mentioned) > 0 {
 				appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentMention, recipients: mentioned}, now)
 			}
@@ -766,9 +836,8 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		updated = *document
 		return nil
 	})
-	if errors.Is(err, errConflict) {
-		writeVersionConflict(w, s.withDocumentVersions(r, current))
-		return
+	if err == nil && checkpoint != nil && unchanged {
+		return updated, s.store.ClearDocumentCheckpoint(r.Context(), checkpoint.head)
 	}
 	if err == nil {
 		if compactCollaborationID != "" {
@@ -789,7 +858,18 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		s.dispatchNotificationEmails(r.Context(), workspace)
 	}
-	respondMutation(w, err, http.StatusOK, s.scaleDocumentResult(r, updated))
+	if w != nil {
+		if errors.Is(err, errConflict) {
+			writeVersionConflict(w, s.withDocumentVersions(r, current))
+		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) {
+			writeVersionConflict(w, nil)
+		} else if err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+		} else {
+			respondMutation(w, nil, http.StatusOK, s.scaleDocumentResult(r, updated))
+		}
+	}
+	return updated, err
 }
 
 // jsonEqual compares two decoded JSON values.

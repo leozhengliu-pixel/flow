@@ -1,7 +1,7 @@
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
-import { applyUpdate, encodeStateAsUpdate, encodeStateVector, parseUpdateMeta, type Doc } from 'yjs'
-import { realtimeClientId } from '@/lib/api'
-import type { User } from '@/types/flow'
+import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector, encodeStateVectorFromUpdate, parseUpdateMeta, type Doc } from 'yjs'
+import { ApiError, realtimeClientId, request } from '@/lib/api-client'
+import type { FlowDocument, User } from '@/types/flow'
 import { activeBrowserTelemetry } from './browser-telemetry'
 
 /** How long a tab may stay hidden before its collaboration socket is released. */
@@ -26,6 +26,8 @@ interface SyncMessage {
   contentState?: string
   updates: Array<{ id: string; data: string }>
   more?: boolean
+  reusedBase?: boolean
+  checkpoints?: boolean
   /** Viewers and commenters join read-only. */
   readOnly?: boolean
 }
@@ -58,6 +60,8 @@ export class IssueCollaborationProvider {
   private destroyed = false
   private started = false
   private synced = false
+  private checkpoints = false
+  private knownContentVersion?: number
   private conflicted = false
   private revoked = false
   // A hidden tab drops its socket after a grace period and reconnects when it
@@ -65,19 +69,22 @@ export class IssueCollaborationProvider {
   private suspended = false
   private hiddenTimer?: number
 
-  constructor({ document, workspaceKey, issueId, documentId, viewer, seededWithoutServerState }: {
+  constructor({ document, workspaceKey, issueId, documentId, viewer, seededWithoutServerState, knownContentVersion }: {
     document: Doc
     workspaceKey: string
     issueId?: string
     documentId: string
     viewer: User
     seededWithoutServerState: boolean
+    knownContentVersion?: number
   }) {
     this.document = document
     this.workspaceKey = workspaceKey
     this.issueId = issueId
     this.documentId = documentId
     this.seededWithoutServerState = seededWithoutServerState
+    this.knownContentVersion = knownContentVersion
+    if (knownContentVersion !== undefined) this.recordBaseClocks(encodeStateVector(document))
     this.awareness = new Awareness(document)
     this.localUser = {
       id: viewer.id,
@@ -168,6 +175,23 @@ export class IssueCollaborationProvider {
     return this.synced && !this.conflicted && !this.oversized && !this.revoked
   }
 
+  canCheckpoint() {
+    return this.isSynced() && this.checkpoints
+  }
+
+  setKnownContentVersion(version: number | undefined, state: Uint8Array) {
+    if (!this.issueId && (version === undefined || this.knownContentVersion === undefined || version >= this.knownContentVersion)) {
+      this.knownContentVersion = version
+    }
+    this.recordBaseClocks(encodeStateVectorFromUpdate(state))
+  }
+
+  private recordBaseClocks(vector: Uint8Array) {
+    for (const [client, clock] of decodeStateVector(vector)) {
+      this.serverClocks.set(client, Math.max(clock, this.serverClocks.get(client) ?? 0))
+    }
+  }
+
   /** The server removed the viewer from the document (see the `revoked` status). */
   isRevoked() {
     return this.revoked
@@ -195,7 +219,7 @@ export class IssueCollaborationProvider {
     this.socket = socket
     socket.onopen = () => {
       this.retry = 0
-      socket.send(JSON.stringify({ type: 'document.join', ...(this.issueId ? { issueId: this.issueId } : {}), documentId: this.documentId }))
+      this.sendJoin(socket)
     }
     socket.onmessage = event => {
       if (typeof event.data === 'string') this.handleTextMessage(event.data)
@@ -265,6 +289,11 @@ export class IssueCollaborationProvider {
     let message: SyncMessage | { type?: string }
     try { message = JSON.parse(raw) as SyncMessage }
     catch { return }
+    if (message.type === 'document.refresh' && 'documentId' in message && message.documentId === this.documentId &&
+        'recordId' in message && typeof message.recordId === 'string' && !this.issueId) {
+      void this.refreshBase(message.recordId)
+      return
+    }
     if (message.type === 'document.conflict' && 'documentId' in message && message.documentId === this.documentId) {
       this.conflicted = true
       this.stop()
@@ -293,7 +322,8 @@ export class IssueCollaborationProvider {
     const sync = message as SyncMessage
     // Every join answers with the viewer's current access.
     this.setReadOnly(sync.readOnly === true)
-    this.receivedServerState ||= Boolean(sync.contentState) || sync.updates.length > 0
+    this.receivedServerState ||= sync.reusedBase === true || Boolean(sync.contentState) || sync.updates.length > 0
+    this.checkpoints = sync.checkpoints === true
     if (sync.contentState) this.applyServerUpdate(base64ToBytes(sync.contentState))
     sync.updates.forEach(update => {
       this.applyServerUpdate(base64ToBytes(update.data))
@@ -306,6 +336,44 @@ export class IssueCollaborationProvider {
     this.flushPendingUpdates()
     this.sendAwarenessUpdate([this.document.clientID])
     this.emit('connected')
+  }
+
+  private sendJoin(socket: WebSocket) {
+    socket.send(JSON.stringify({
+      type: 'document.join', issueId: this.issueId, documentId: this.documentId, knownContentVersion: this.knownContentVersion,
+    }))
+  }
+
+  private async refreshBase(recordId: string) {
+    const socket = this.socket
+    if (!socket) return
+    this.synced = false
+    try {
+      const doc = await request<FlowDocument>(`/api/documents/${encodeURIComponent(recordId)}?history=summary&checkpoint=latest`, {
+        headers: { 'X-Workspace-Key': this.workspaceKey }, quiet: true,
+      })
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return
+      if ((doc.collaborationId || doc.id) !== this.documentId || doc.deletedAt || !doc.contentState ||
+          doc.contentVersion === undefined) {
+        this.conflicted = true
+        this.stop()
+        this.emit('conflict')
+        return
+      }
+      const state = base64ToBytes(doc.contentState)
+      applyUpdate(this.document, state, this)
+      this.setKnownContentVersion(doc.contentVersion, state)
+      this.sendJoin(socket)
+    } catch (error) {
+      if (this.socket !== socket) return
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        this.revoked = true
+        this.stop()
+        this.emit('revoked')
+      } else {
+        socket.close()
+      }
+    }
   }
 
   private handleBinaryMessage(raw: Uint8Array) {
@@ -473,7 +541,9 @@ function decodeFrame(frame: Uint8Array) {
   return { kind, documentId, updateId, payload: frame.slice(offset) }
 }
 
-function base64ToBytes(value: string) {
+export function base64ToBytes(value: string) {
+  const native = (Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array }).fromBase64
+  if (native) return native(value)
   const binary = atob(value)
   const result = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index++) result[index] = binary.charCodeAt(index)

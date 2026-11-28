@@ -21,6 +21,7 @@ import (
 // times its bytes plus 128 KiB, fits that limit. A larger configured
 // process work budget raises it in proportion (recordLimits).
 const metadataLogicalRecoveryRecordBytes = 28 << 20
+const checkpointDocumentStreamBytes = 8 << 20
 
 // metadataRecoveryRecordBytes is the largest record JSON one operation reads
 // under the operation work limit (metadataWorkBytes).
@@ -393,7 +394,8 @@ func (r *metadataLogicalRecovery) readCanonical() error {
 			rows.Close()
 			return io.ErrUnexpectedEOF
 		}
-		if (field.String == "documents" || field.String == "trash") && bytes.Contains(data, documentMarkerBytes) {
+		if !isPackedDocumentRecord(field.String, data) &&
+			(field.String == "documents" || field.String == "trash") && bytes.Contains(data, documentMarkerBytes) {
 			// Resolve revision markers in the per-record path.
 			data = nil
 		}
@@ -431,6 +433,12 @@ func (r *metadataLogicalRecovery) readCanonical() error {
 		if err != nil {
 			return err
 		}
+		previousField, previousPosition, previousKey, previousSequence, started = field, position, key, sequence, true
+		if field == "documents" && r.streamCheckpointDocuments() && size >= checkpointDocumentStreamBytes {
+			// Leave the body in its original snapshot. The document collection
+			// will stream it into typed frames without staging a full SQL value.
+			continue
+		}
 		ctx, release, err := r.recordWork(size)
 		if err != nil {
 			return err
@@ -458,9 +466,9 @@ func (r *metadataLogicalRecovery) readCanonical() error {
 			copy(raw[int(offset):], chunk)
 			offset += length
 		}
-		if err == nil {
+		if err == nil && !isPackedDocumentRecord(field, raw) {
 			row := []metadataCacheRow{{Field: field, Key: string(key), Data: raw}}
-			err = r.store.inlineOffloadedRows(ctx, r.workspace, r.tx, row)
+			err = r.store.inlineOffloadedRows(ctx, r.workspace, r.tx, row, nil)
 			raw = row[0].Data
 		}
 		if recordBytes, work := r.recordLimits(); err == nil && int64(len(raw)) > recordBytes {
@@ -473,7 +481,6 @@ func (r *metadataLogicalRecovery) readCanonical() error {
 		if err != nil {
 			return err
 		}
-		previousField, previousPosition, previousKey, previousSequence, started = field, position, key, sequence, true
 	}
 }
 
@@ -576,15 +583,17 @@ func (r *metadataLogicalRecovery) put(key string, ordinal int64, value reflect.V
 	if err != nil {
 		return err
 	}
-	_, err = r.stage.exec(r.ctx, int64(len(key)+128), `INSERT INTO values_stage(key,ordinal,offset,size,cost,unavailable,blocked) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key,ordinal) DO UPDATE SET offset=excluded.offset,size=excluded.size,cost=excluded.cost,unavailable=excluded.unavailable,blocked=excluded.blocked`,
+	return r.putNode(key, ordinal, node)
+}
+
+func (r *metadataLogicalRecovery) putNode(key string, ordinal int64, node metadataLogicalNode) error {
+	_, err := r.stage.exec(r.ctx, int64(len(key)+128), `INSERT INTO values_stage(key,ordinal,offset,size,cost,unavailable,blocked) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key,ordinal) DO UPDATE SET offset=excluded.offset,size=excluded.size,cost=excluded.cost,unavailable=excluded.unavailable,blocked=excluded.blocked`,
 		[]byte(key), ordinal, node.offset, node.size, int64(node.cost), node.unavailable, node.blocked)
 	return err
 }
 
 func (r *metadataLogicalRecovery) get(key string, ordinal int64, target reflect.Value) (bool, error) {
-	node := metadataLogicalNode{source: r.typed.storage, typ: target.Type()}
-	var cost int64
-	err := r.stage.db.QueryRowContext(r.ctx, `SELECT offset,size,cost,unavailable,blocked FROM values_stage WHERE key=? AND ordinal=?`, []byte(key), ordinal).Scan(&node.offset, &node.size, &cost, &node.unavailable, &node.blocked)
+	node, err := r.stagedNode(key, ordinal, target.Type())
 	if errors.Is(err, sql.ErrNoRows) {
 		r.currentValueBytes = 0
 		r.currentValueWork = 0
@@ -593,18 +602,17 @@ func (r *metadataLogicalRecovery) get(key string, ordinal int64, target reflect.
 	if err != nil {
 		return false, err
 	}
-	if _, limit := r.recordLimits(); cost < 0 || cost > int64(limit/2) {
+	if _, limit := r.recordLimits(); node.cost > uint64(limit/2) {
 		return true, ErrMetadataWorkBudget
 	}
-	node.cost = uint64(cost)
-	ctx, release, err := r.holdWork(int(cost)*2 + 128<<10)
+	ctx, release, err := r.holdWork(int(node.cost)*2 + 128<<10)
 	if err != nil {
 		return true, err
 	}
 	defer release()
 	r.currentValueBytes = 0
-	r.currentValueWork = int(cost) * 2
-	value, err := node.Value(ctx, int(cost))
+	r.currentValueWork = int(node.cost) * 2
+	value, err := node.Value(ctx, int(node.cost))
 	if err != nil {
 		return true, err
 	}
@@ -612,19 +620,54 @@ func (r *metadataLogicalRecovery) get(key string, ordinal int64, target reflect.
 	return true, nil
 }
 
+func (r *metadataLogicalRecovery) stagedNode(key string, ordinal int64, kind reflect.Type) (metadataLogicalNode, error) {
+	node := metadataLogicalNode{source: r.typed.storage, typ: kind}
+	var cost int64
+	err := r.stage.db.QueryRowContext(r.ctx, `SELECT offset,size,cost,unavailable,blocked FROM values_stage WHERE key=? AND ordinal=?`, []byte(key), ordinal).Scan(&node.offset, &node.size, &cost, &node.unavailable, &node.blocked)
+	if err == nil && cost < 0 {
+		err = ErrMetadataRecordQuery
+	}
+	node.cost = uint64(cost)
+	return node, err
+}
+
 func (r *metadataLogicalRecovery) rows(name string, visit func(string, []byte) error) error {
+	return r.rowsWithFrames(name, visit, nil)
+}
+
+func (r *metadataLogicalRecovery) streamCheckpointDocuments() bool {
+	return r.store.db.searchMaxChars > 0 &&
+		(r.store.db.acceptDocumentCheckpoints || r.store.DocumentCheckpointRecoveryEnabled())
+}
+
+func (r *metadataLogicalRecovery) rowsWithFrames(name string, visit func(string, []byte) error, stream func(string, int64, bool) error) error {
 	previousPosition, previousSequence := int64(-1<<63), int64(-1)
 	previousKey := []byte{}
+	const next = ` FROM canonical WHERE field=? AND (position>? OR (position=? AND (key>CAST(? AS BLOB) OR (key=CAST(? AS BLOB) AND seq>?)))) ORDER BY position,key,seq LIMIT 1`
 	for {
 		var key []byte
 		var position, sequence, size int64
-		err := r.stage.db.QueryRowContext(r.ctx, `SELECT key,position,seq,LENGTH(data) FROM canonical WHERE field=? AND (position>? OR (position=? AND (key>CAST(? AS BLOB) OR (key=CAST(? AS BLOB) AND seq>?)))) ORDER BY position,key,seq LIMIT 1`,
-			name, previousPosition, previousPosition, string(previousKey), string(previousKey), previousSequence).Scan(&key, &position, &sequence, &size)
+		var streamed, physical bool
+		query := `SELECT key,position,seq,LENGTH(data)`
+		dest := []any{&key, &position, &sequence, &size}
+		if stream != nil {
+			query = `SELECT key,position,seq,COALESCE(LENGTH(data),size),data IS NULL,physical`
+			dest = append(dest, &streamed, &physical)
+		}
+		err := r.stage.db.QueryRowContext(r.ctx, query+next,
+			name, previousPosition, previousPosition, string(previousKey), string(previousKey), previousSequence).Scan(dest...)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		previousKey, previousPosition, previousSequence = key, position, sequence
+		if streamed {
+			if err := stream(string(key), size, physical); err != nil {
+				return err
+			}
+			continue
 		}
 		ctx, release, err := r.recordWork(size)
 		if err != nil {
@@ -641,8 +684,45 @@ func (r *metadataLogicalRecovery) rows(name string, visit func(string, []byte) e
 		if err != nil {
 			return err
 		}
-		previousKey, previousPosition, previousSequence = key, position, sequence
 	}
+}
+
+func (r *metadataLogicalRecovery) streamDocumentRow(id string, size int64, blob bool) (metadataLogicalNode, error) {
+	recordBytes, work := r.recordLimits()
+	if size > recordBytes {
+		return metadataLogicalNode{}, r.recordWorkError(size, recordBytes, work)
+	}
+	ctx, release, err := r.holdWork(8 << 20)
+	if err != nil {
+		return metadataLogicalNode{}, err
+	}
+	defer release()
+	part, err := newMetadataLogicalRecordSpool(ctx)
+	if err != nil {
+		return metadataLogicalNode{}, err
+	}
+	defer part.Close()
+	if err := part.checkAppend(size); err != nil {
+		return metadataLogicalNode{}, err
+	}
+	reader := &canonicalMetadataReader{ctx: ctx, tx: r.tx, workspace: r.workspace, key: RecordKey{"documents", id}, size: size}
+	var input io.Reader = reader
+	if blob {
+		input = &metadataRetryBlobReader{base: reader}
+	}
+	count, err := io.CopyBuffer(part, input, make([]byte, metadataRecordChunkBytes))
+	if err != nil {
+		return metadataLogicalNode{}, err
+	}
+	if count != size {
+		return metadataLogicalNode{}, io.ErrUnexpectedEOF
+	}
+	resolved, close, err := metadataRetryResolveDocument(ctx, r.store, legacySessionSpoolPart(part))
+	if err != nil {
+		return metadataLogicalNode{}, err
+	}
+	defer close()
+	return metadataRetryDocumentCanonicalRecord(ctx, r.store, r.typed, resolved)
 }
 
 func (r *metadataLogicalRecovery) array(name string, typ reflect.Type) error {
@@ -682,19 +762,51 @@ func (r *metadataLogicalRecovery) array(name string, typ reflect.Type) error {
 	if err != nil {
 		return err
 	}
+	var framed bool
 	if shape, manifested := r.manifest[name]; manifested {
-		if err := r.rows(name, func(_ string, raw []byte) error {
+		var stream func(string, int64, bool) error
+		if name == "documents" && r.streamCheckpointDocuments() {
+			stream = func(id string, size int64, blob bool) error {
+				if shape != "array" {
+					return fmt.Errorf("invalid array field %s shape %q", name, shape)
+				}
+				node, err := r.streamDocumentRow(id, size, blob)
+				if err != nil {
+					return err
+				}
+				if err := r.putNode("", length, node); err != nil {
+					return err
+				}
+				length++
+				nilValue, framed = false, true
+				return nil
+			}
+		}
+		if err := r.rowsWithFrames(name, func(_ string, raw []byte) error {
 			if shape != "array" {
 				return fmt.Errorf("invalid array field %s shape %q", name, shape)
 			}
 			value := reflect.New(typ.Elem()).Elem()
-			if err := r.decodeBytes(r.ctx, raw, value, func() error { return r.put("", length, value) }); err != nil {
+			if isPackedDocumentRecord(name, raw) {
+				framed = true
+				doc, err := decodePackedDocument(r.ctx, r.tx, r.workspace, raw, func(size int) error {
+					_, _, err := r.recordWork(int64(size))
+					return err
+				})
+				if err != nil {
+					return err
+				}
+				value.Set(reflect.ValueOf(doc))
+				if err := r.put("", length, value); err != nil {
+					return err
+				}
+			} else if err := r.decodeBytes(r.ctx, raw, value, func() error { return r.put("", length, value) }); err != nil {
 				return err
 			}
 			length++
 			nilValue = false
 			return nil
-		}); err != nil {
+		}, stream); err != nil {
 			return err
 		}
 	}
@@ -702,6 +814,18 @@ func (r *metadataLogicalRecovery) array(name string, typ reflect.Type) error {
 		return err
 	}
 	for ordinal := int64(0); ordinal < length; ordinal++ {
+		if framed {
+			// The staging frames already hold validated, typed values.
+			// Stream their string fields to the installed spool.
+			node, err := r.stagedNode("", ordinal, typ.Elem())
+			if err != nil {
+				return err
+			}
+			if err := r.builder.appendStagedValue(node); err != nil {
+				return err
+			}
+			continue
+		}
 		value := reflect.New(typ.Elem()).Elem()
 		if _, err := r.get("", ordinal, value); err != nil {
 			return err

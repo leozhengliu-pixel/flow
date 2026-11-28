@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -247,7 +249,12 @@ func (s *server) scaleMembers(w http.ResponseWriter, r *http.Request) {
 	s.scalePage(w, r, kind)
 }
 
-func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, ref string, trashOnly bool) (domain.Bootstrap, domain.Document, *domain.TrashEntry, func(), bool) {
+type documentWireRead struct {
+	summary  bool
+	revision string
+}
+
+func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, ref string, trashOnly bool, wire *documentWireRead) (domain.Bootstrap, domain.Document, *domain.TrashEntry, func(), bool) {
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
@@ -257,9 +264,18 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	var err error
 	if s.store.BoundedMetadataEnabled() {
 		var read *store.DocumentRead
-		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), store.DocumentReadRequest{Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true})
+		key := documentRecordCredential(r)
+		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, store.DocumentReadRequest{
+			Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true,
+			Summary:  wire != nil && key == nil,
+			WireBody: wire != nil && documentEditorSnapshot(r),
+		})
 		if err == nil {
 			data, closeRead = read.Data, read.Close
+			if wire != nil {
+				wire.summary = read.WireSummary
+				wire.revision = read.WorkspaceRevision()
+			}
 		}
 	} else {
 		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
@@ -331,31 +347,32 @@ func scaleDocumentByRef(data *domain.Bootstrap, ref string) (*domain.Document, e
 	return nil, errNotFound
 }
 
-func scaleRevisionHeaders(doc domain.Document) []map[string]any {
-	result := make([]map[string]any, len(doc.Revisions))
+type scaleRevisionHeader struct {
+	domain.DocumentRevision
+	Content     string `json:"content,omitempty"`
+	BodyOmitted bool   `json:"_bodyOmitted"`
+	Current     bool   `json:"_current"`
+}
+
+func scaleRevisionHeaders(doc domain.Document) []scaleRevisionHeader {
+	result := make([]scaleRevisionHeader, len(doc.Revisions))
 	for index, revision := range doc.Revisions {
 		current := index == 0 && revision.Title == doc.Title && revision.Content == doc.Content && len(revision.Offloaded) == 0
 		revision.Content, revision.ContentState, revision.ContentData, revision.Offloaded = "", "", nil, nil
-		raw, _ := json.Marshal(revision)
-		var header map[string]any
-		_ = json.Unmarshal(raw, &header)
-		delete(header, "content")
-		delete(header, "contentState")
-		delete(header, "contentData")
-		header["_bodyOmitted"], header["_current"] = true, current
-		result[index] = header
+		result[index] = scaleRevisionHeader{DocumentRevision: revision, BodyOmitted: true, Current: current}
 	}
 	return result
 }
 
-func scaleDocumentJSON(doc domain.Document) map[string]any {
+type scaleDocumentSummary struct {
+	domain.Document
+	Revisions []scaleRevisionHeader `json:"revisions"`
+}
+
+func scaleDocumentJSON(doc domain.Document) scaleDocumentSummary {
 	headers := scaleRevisionHeaders(doc)
 	doc.Revisions = nil
-	raw, _ := json.Marshal(doc)
-	var result map[string]any
-	_ = json.Unmarshal(raw, &result)
-	result["revisions"] = headers
-	return result
+	return scaleDocumentSummary{Document: doc, Revisions: headers}
 }
 
 func (s *server) scaleDocumentResult(r *http.Request, doc domain.Document) any {
@@ -373,16 +390,138 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	if !allowed {
 		return true
 	}
-	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
-	defer closeRead()
-	if ok {
+	var wire *documentWireRead
+	if _, signed := requestedFileURLLifetime(r); !signed && s.store.DocumentCheckpointRecoveryEnabled() {
+		wire = &documentWireRead{}
+	}
+	for attempt := range 3 {
+		data, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, wire)
+		if !ok {
+			closeRead()
+			return true
+		}
+		if wire != nil && wire.summary && entry == nil {
+			key := documentSnapshotKey{data.Workspace.URLKey, doc.ID, "", doc.Version, doc.ContentVersion}
+			var body documentSnapshot
+			var receipt string
+			var packed *store.RecordSpool
+			var err error
+			release := func() {}
+			if !documentEditorSnapshot(r) {
+				packed, body.currentRevision, err = s.store.SpoolPackedDocumentSummary(r.Context(), key.workspace, key.id, key.version, key.contentVersion)
+				if errors.Is(err, store.ErrRecordSpoolBudget) {
+					err = nil
+				}
+			}
+			if err == nil && packed == nil {
+				body, receipt, release, err = s.readDocumentWireBody(r, key)
+			}
+			if err != nil {
+				closeRead()
+				if errors.Is(err, store.ErrDocumentCheckpointConflict) {
+					if attempt < 2 {
+						continue
+					}
+					err = store.ErrDatabaseWriteBusy
+				}
+				writeSyncError(w, err)
+				return true
+			}
+			defer closeRead()
+			defer release()
+			if packed != nil {
+				defer packed.Close()
+			}
+			if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+				writeSyncError(w, err)
+				return true
+			}
+			revision, epoch := "", ""
+			if documentEditorSnapshot(r) {
+				revision, epoch = wire.revision, access.AuthzEpoch
+			}
+			writeDocumentWireSummary(w, r, doc, body, packed, revision, epoch, receipt)
+			return true
+		}
+		defer closeRead()
 		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
 			writeSyncError(w, err)
 			return true
 		}
 		writeJSON(w, http.StatusOK, scaleDocumentJSON(doc))
+		return true
 	}
 	return true
+}
+
+func (s *server) readDocumentWireBody(r *http.Request, key documentSnapshotKey) (documentSnapshot, string, func(), error) {
+	ctx := r.Context()
+	if documentEditorSnapshot(r) && s.store.DocumentCheckpointRecoveryEnabled() {
+		return s.documentCheckpointWireBody(ctx, key)
+	}
+	body, release, cached := s.documentSnapshots.get(key)
+	if cached {
+		return body, "", release, nil
+	}
+	body, release, err := s.loadDocumentSnapshot(ctx, key, false)
+	if err == nil {
+		s.cacheDocumentSnapshot(ctx, key, body)
+	}
+	return body, "", release, err
+}
+
+func writeDocumentWireSummary(w http.ResponseWriter, r *http.Request, doc domain.Document, body documentSnapshot, packed *store.RecordSpool, revision, epoch, receipt string) {
+	summary := scaleDocumentJSON(doc)
+	if len(summary.Revisions) > 0 {
+		summary.Revisions[0].Current = body.currentRevision
+	}
+	header, err := json.Marshal(struct {
+		scaleDocumentSummary
+		Content           string `json:"content,omitempty"`
+		RecordRevision    string `json:"recordRevision,omitempty"`
+		AuthzEpoch        string `json:"authzEpoch,omitempty"`
+		CheckpointReceipt string `json:"checkpointReceipt,omitempty"`
+	}{scaleDocumentSummary: summary, RecordRevision: revision, AuthzEpoch: epoch, CheckpointReceipt: receipt})
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	out := bufio.NewWriterSize(w, 64<<10)
+	out.Write(header[:len(header)-1])
+	if packed != nil {
+		out.WriteByte(',')
+		if _, err := io.CopyBuffer(out, packed, make([]byte, 64<<10)); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		out.WriteByte('\n')
+		if err := out.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
+	out.WriteString(`,"content":`)
+	if err := encodeHydratedString(r.Context(), out, body.content); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	if body.state != "" {
+		out.WriteString(`,"contentState":`)
+		if err := encodeHydratedString(r.Context(), out, body.state); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if body.data != "" && body.data != "null" && body.data != "{}" {
+		out.WriteString(`,"contentData":`)
+		if _, err := out.WriteString(body.data); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	out.WriteString("}\n")
+	if err := out.Flush(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (s *server) scaleTrash(w http.ResponseWriter, r *http.Request) {
@@ -395,7 +534,7 @@ func (s *server) scaleTrash(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	_, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, true)
+	_, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, true, nil)
 	defer closeRead()
 	if !ok {
 		return
@@ -417,7 +556,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if !allowed {
 		return true
 	}
-	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
+	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, nil)
 	defer closeRead()
 	if ok {
 		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
@@ -434,7 +573,7 @@ func (s *server) scaleRevision(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	data, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
+	data, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, nil)
 	defer closeRead()
 	if !ok {
 		return
@@ -484,7 +623,7 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		probe := *r
 		probe.SetPathValue("id", key.ID)
 		recorder := newScaleReadRecorder()
-		_, doc, _, closeRead, found := s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
+		_, doc, _, closeRead, found := s.scaleDocumentMetadata(recorder, &probe, key.ID, false, nil)
 		item := store.MetadataRecord{Key: key, Missing: !found}
 		if !found && recorder.code != http.StatusNotFound {
 			closeRead()

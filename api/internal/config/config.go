@@ -297,6 +297,7 @@ func Load() (Config, error) {
 		WorkspaceDefaultRegion:         strings.ToLower(value("FLOW_WORKSPACE_DEFAULT_REGION", "us")),
 		WorkspaceTutorial:              !switchedOff("FLOW_WORKSPACE_TUTORIAL"),
 		Database: store.DatabaseConfig{
+			DocumentCheckpoints:  fileSettings().DocumentCheckpoints,
 			Driver:               value("FLOW_DATABASE_DRIVER", "sqlite"),
 			URL:                  secret("FLOW_DATABASE_URL"),
 			Path:                 value("FLOW_DATABASE_PATH", value("FLOW_DB_PATH", "data/flow.db")),

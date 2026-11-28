@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs'
 import { viewer } from '@/test/fixtures'
 
-vi.mock('@/lib/api', () => ({ realtimeClientId: () => 'client-1' }))
+const { loadDocument } = vi.hoisted(() => ({ loadDocument: vi.fn() }))
+vi.mock('@/lib/api-client', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/api-client')>(),
+  realtimeClientId: () => 'client-1',
+  request: loadDocument,
+}))
 
 class MockWebSocket {
   static readonly CONNECTING = 0
@@ -92,6 +97,35 @@ describe('issue collaboration provider', () => {
     expect(provider.updateIds()).toEqual([])
     provider.destroy()
     provider.destroy()
+  })
+
+  it('rejoins when an editor refresh installed the same base while the socket refresh was pending', async () => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const remote = new Doc()
+    remote.getText('content').insert(0, 'new base')
+    const state = encodeStateAsUpdate(remote)
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, knownContentVersion: 1 })
+    const statuses: string[] = []
+    provider.on('status', event => statuses.push(event.status))
+    let complete!: (body: object) => void
+    loadDocument.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    provider.start()
+    const socket = MockWebSocket.instances[0]
+    socket.open()
+    socket.message(JSON.stringify({ type: 'document.refresh', documentId: 'document-1', recordId: 'document-1' }))
+    applyUpdate(document, state, provider)
+    provider.setKnownContentVersion(2, state)
+    try {
+      complete({ id: 'document-1', contentVersion: 2, contentState: btoa(String.fromCharCode(...state)) })
+      await Promise.resolve()
+      expect(statuses).not.toContain('conflict')
+      expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({ type: 'document.join', knownContentVersion: 2 })
+    } finally {
+      provider.destroy()
+      document.destroy()
+      remote.destroy()
+    }
   })
 
   it('retains local edits and stops reconnecting when the server replaces the document generation', async () => {

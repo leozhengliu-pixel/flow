@@ -1,7 +1,11 @@
 import { act, render, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
+import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Doc, XmlElement, XmlText, encodeStateAsUpdate } from 'yjs'
+import { MAX_COLLABORATION_FRAME_BYTES } from '@/lib/issue-collaboration'
 import { viewer } from '@/test/fixtures'
+import { bytesToBase64, type DescriptionSnapshot } from './editor/editor-content'
 import { IssueDescriptionEditor } from './issue-description-editor'
 
 vi.mock('@/i18n/i18n', () => ({ useI18n: () => ({ t: (value: string) => value }), useOptionalTranslate: () => (value: string) => value }))
@@ -31,11 +35,11 @@ class Socket {
 
 const collab = { workspaceKey: 'test', issueId: 'issue-1', documentId: 'document-1', documentVersion: 1, viewer, onPersist: async () => {} }
 
-async function mountPair(value: string, state?: string) {
+async function mountPair(value: string, state?: string, collaboration: ComponentProps<typeof IssueDescriptionEditor>['collaboration'] = collab) {
   const editors: Array<Editor | null> = [null, null]
   render(<>
-    <IssueDescriptionEditor value={value} state={state} editorRef={editor => { editors[0] = editor }} collaboration={collab}/>
-    <IssueDescriptionEditor value={value} state={state} editorRef={editor => { editors[1] = editor }} collaboration={collab}/>
+    <IssueDescriptionEditor value={value} state={state} editorRef={editor => { editors[0] = editor }} collaboration={collaboration}/>
+    <IssueDescriptionEditor value={value} state={state} editorRef={editor => { editors[1] = editor }} collaboration={collaboration}/>
   </>)
   await waitFor(() => expect(editors.every(Boolean)).toBe(true))
   await waitFor(() => expect(Socket.instances).toHaveLength(2))
@@ -110,6 +114,54 @@ describe('collaborative description: rewrites appended to a local text edit', ()
     const [first, second] = await mountPair('Markdown projection', state)
     expect(first.getJSON().content?.[0]).toMatchObject({ type: 'heading', attrs: { level: 3 }, content: [{ text: 'Saved document' }] })
     expect(second.getJSON()).toEqual(first.getJSON())
+  })
+
+  it('opens an installed standalone snapshot without broadcasting an edit and syncs the first edit and undo', async () => {
+    const ydoc = new Doc()
+    const paragraph = new XmlElement('paragraph')
+    const text = new XmlText()
+    ydoc.getXmlFragment('prosemirror').push([paragraph])
+    paragraph.push([text])
+    text.insert(0, 'Saved in Yjs')
+    const contentState = bytesToBase64(encodeStateAsUpdate(ydoc))
+    ydoc.destroy()
+
+    const [first, second] = await mountPair('Older Markdown projection', undefined, {
+      ...collab, issueId: undefined, allowDisconnectedSave: true, snapshotOnSave: true, contentState,
+    })
+    expect(first.getText()).toBe('Saved in Yjs')
+    expect(second.getText()).toBe(first.getText())
+    expect(Socket.queue).toHaveLength(0)
+    act(() => {
+      first.view.dispatch(first.state.tr.insertText('Edited ', 1))
+      Socket.deliver()
+    })
+    expect(second.getText()).toBe('Edited Saved in Yjs')
+    act(() => {
+      first.commands.undo()
+      Socket.deliver()
+    })
+    expect(second.getText()).toBe('Saved in Yjs')
+    expect(errors).toEqual([])
+  })
+
+  it('saves a standalone document over HTTP when its edit exceeds the socket frame limit', async () => {
+    let editor: Editor | null = null
+    const onPersist = vi.fn(async (_snapshot: DescriptionSnapshot) => {})
+    render(<IssueDescriptionEditor value="Body" editorRef={current => { editor = current }} collaboration={{
+      ...collab, issueId: undefined, allowDisconnectedSave: true, snapshotOnSave: true, saveDelay: 0, onPersist,
+    }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync(collab.documentId))
+    const current = await waitFor(() => {
+      expect(editor).not.toBeNull()
+      return editor!
+    })
+    const text = 'x'.repeat(MAX_COLLABORATION_FRAME_BYTES + 10)
+    act(() => { current.view.dispatch(current.state.tr.insertText(text)) })
+    await waitFor(() => expect(onPersist).toHaveBeenCalledOnce())
+    expect(onPersist.mock.calls[0][0].markdown.includes(text)).toBe(true)
+    expect(Socket.queue).toHaveLength(0)
   })
 
   it('pastes a URL into a new empty paragraph: the link paste rule runs, nothing is lost, and both editors converge', async () => {

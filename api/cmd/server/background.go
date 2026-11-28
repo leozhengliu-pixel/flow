@@ -38,6 +38,9 @@ func (s *server) startBackgroundWorkers() {
 	s.startLoopContractMigration()
 	s.startAgentRunReconciler()
 	s.startAgentLiveReplySweeper()
+	if s.store.DocumentCheckpointRecoveryEnabled() {
+		s.goWorker(s.runDocumentCheckpoints)
+	}
 }
 
 func (s *server) backgroundWork() *serverBackground {

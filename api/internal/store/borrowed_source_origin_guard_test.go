@@ -18,10 +18,23 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
-	// server/advanced_features.go times document and import work without borrowing metadata.
-	// server/main.go records route timing without changing the ownership of issue comparisons.
-	// database.go observes statements after the same-database snapshot check, without keeping the reader.
-	// metadata_decode.go times hydration without retaining its input or SQL reader.
+	// server/advanced_features.go folds a verified receipt in the owned
+	// document mutation scope. The export barrier runs before snapshot inputs.
+	// server/main.go binds the checkpoint route to the normal authorization
+	// middleware. Its validator and snapshot cache own their body reservations.
+	// The unpack subcommand exits before creating any serving or reader scope.
+	// database.go opens a durable checkpoint connection after the
+	// same-database snapshot check and releases it with the transaction.
+	// Sharing DSN parsing with offline maintenance adds no snapshot carrier.
+	// Post-commit event numbering shares the context but owns no document write.
+	// cycle_schedule_write.go retains the scoped writer's output owner
+	// through publication, including when a fold requires webhook diffs.
+	// collaboration_document_read.go copies only the installed stamp and IDs
+	// into the join cursor. The recovery transaction checks the stamp again.
+	// document_read.go keeps the projected headers and response work in
+	// DocumentRead's owner. Wire bodies have their own bounded reader.
+	// metadata_decode.go and metadata_record_scope.go retain packed-body work
+	// reservations through hydration without retaining the SQL reader.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "f157c0fc7ac57b4167be8349bb308712498b09524b87579218fa2f129fff4d9e",
@@ -36,9 +49,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "c3b1da9ffc6d934bb6e77c4fa4a9d350138da09ba6f9e96bcdf8da7cc3400cb1",
+		"../../cmd/server/advanced_features.go":  "837a2be5080e716c34e5e640aa8d97a0120cdd91b943f8fe6185da1e07c8f92b",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "8ee4c42153efb06fb17368563f5d026659b1b114615a7439c74bce5273357a51",
+		"../../cmd/server/main.go":               "84f57c08b019b0f7b9e24471c5dd0aed67955b0d9cf02eb8f385575e453a62e8",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -54,13 +67,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "0e938b5814112b572cba1c0caf54a89df3aed99f61677d45b69194b3a2eb49ae",
 		"authz_epoch.go":                                      "6de890ae6a645e416fbbfb479dfcb165c68b78ccd384851c433f03c5a285e583",
 		"content_records.go":                                  "4adaf9f4d4e104f1f79030dec97bb0643829ed56f66c739bff7fad2c236d04bc",
-		"database.go":                                         "f2e788a3e8b71c78eb39bfad04759b28df201205f447290e84e10275cda045eb",
+		"database.go":                                         "8251022165fe91b5ee39c110e1eee00f5318e49b3bb9018f9d98f7a386913f01",
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
-		"metadata_decode.go":                                  "c7cd232af8d6c4ae0a318e20f8380045c1ddb3d966485581d2163b962a31f620",
+		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
 		"metadata_copy_revision.go":                           "92d7334ac527c66c79c288b629f9c1d2c16fb4643be0ffb16319a0585d8610fb",
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
-		"metadata_record_scope.go":                            "25885e1106e0b8ee8dbc2b9f2f24d94c0d9764c99dfd644fe5a32165e21647b8",
+		"metadata_record_scope.go":                            "1cb7e6431d21fc60626f661f7f07fa08e2d2bc5fbf0032e87d8d07d8cb7ceda7",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
 		"resource_access.go":                                  "460e374d1cf4a0915d8887aa408d68a6bb79f6ae267c3ebfff2d1d298977de64",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
@@ -77,14 +90,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
 		"bootstrap_projection_read.go":                        "2f3a7f0955fa03c089526e1ad3a04b47c4557ddb762039e93a5fb9fe9fe07687",
-		"collaboration_document_read.go":                      "c88b6c53d52611b52141631e0a62c325c7d0154bf1c5165f6bfc4aaff857cd08",
+		"collaboration_document_read.go":                      "d9f4e0cff39d5780430859f450724be8c21798751bfc78be5c5651e6ae1016b6",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
-		"cycle_schedule_write.go":                             "90845503a01c9b78e68e350ce43282d9854181d8759224b12de1fd84e0b544a8",
+		"cycle_schedule_write.go":                             "3a86cce977dffc49ce75c97916f8e05eef5f307bfc0615ffb5f8d6316d9cd703",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "8e2485e4fd78d48db3e37412a32ea9d4f54289c790f530786b37be9adcc9573a",
-		"document_read.go":                                    "b49acf3d6ec91d63c4f4d4f0200f17fec708289fc55b246594e4d18c3ec53d4b",
+		"document_read.go":                                    "edae6e5d8b7db2c1a72f84ca727fd70896e685020177e110cd5f812dc17becdf",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
 		"installed_resource_point_read.go":                    "9ea5e51dc1e426ffe0a3fda73a001acfef726c1b07798498f79fee5ab3b16e9e",
 		"issue_authorization_policy.go":                       "54ee99fb352b668bf1449348dc05b8681a6f7b60da63c87eb84dacf103b98b1d",

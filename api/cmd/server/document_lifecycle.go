@@ -118,7 +118,11 @@ func documentHasBody(document domain.Document) bool {
 // editing burst. Call it before recordDocumentRevision with the state from
 // before the write.
 func keepDocumentBaseline(document *domain.Document, before domain.Document) {
-	if len(document.Revisions) > 0 || !documentHasBody(before) {
+	keepDocumentBaselineWithBody(document, before, nil)
+}
+
+func keepDocumentBaselineWithBody(document *domain.Document, before domain.Document, body *domain.ContentRef) {
+	if len(document.Revisions) > 0 || body == nil && !documentHasBody(before) {
 		return
 	}
 	at := before.UpdatedAt
@@ -138,6 +142,9 @@ func keepDocumentBaseline(document *domain.Document, before domain.Document) {
 	// import for one, used to share "revision_<their time>"); CreatedAt keeps
 	// the baseline's own time.
 	document.Revisions = []domain.DocumentRevision{{ID: idgen.New("revision_"), DocumentID: document.ID, Title: before.Title, Content: before.Content, ContentState: before.ContentState, ContentData: before.ContentData, Author: before.Creator, BotActor: botActor, AuthorIDs: authorIDs, CreatedAt: at}}
+	if body != nil {
+		document.Revisions[0].Offloaded = domain.OffloadedContent{"body": *body}
+	}
 }
 
 func recordDocumentRevision(document *domain.Document, author domain.User, now time.Time, force bool) bool {
@@ -154,6 +161,7 @@ func recordDocumentRevision(document *domain.Document, author domain.User, now t
 			coediting := latest.Author.ID != author.ID && now.Sub(latest.CreatedAt) < documentRevisionCoeditWindow
 			if sameAuthor || coediting {
 				latest.Title, latest.Content, latest.ContentState, latest.ContentData = document.Title, document.Content, document.ContentState, document.ContentData
+				latest.Offloaded = nil
 				latest.Author, latest.CreatedAt, latest.BotActor = author, now, revisionBotActor(author)
 				latest.AuthorIDs = appendUnique(latest.AuthorIDs, author.ID)
 				return false
@@ -204,17 +212,33 @@ func documentScope(ctx context.Context, id string, linkedIssue bool, issueIDs ..
 // document in "Recently deleted" is returned with deletedAt set (to the
 // people who could open it), so links show the deleted state instead of 404.
 func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
+	if err := s.documentCheckpointReadBarrier(r); err != nil {
+		writeSyncError(w, err)
+		return
+	}
 	if s.scaleDocumentRead(w, r) {
 		return
 	}
-	data := s.documentWorkspaceData(r)
+	data, readErr := s.readDocumentWorkspaceData(r)
+	if readErr != nil && s.store.DocumentCheckpointRecoveryEnabled() {
+		if errors.Is(readErr, store.ErrAuthForbidden) {
+			writeError(w, http.StatusNotFound, "document not found")
+		} else if !writeStoreReadUnavailable(w, readErr) {
+			writeSyncError(w, readErr)
+		}
+		return
+	}
 	id := r.PathValue("id")
 	if document, err := documentByID(&data, id); err == nil {
 		if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
 			writeError(w, http.StatusNotFound, "document not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, s.withDocumentVersions(r, *document))
+		if s.streamDocumentDetail(r) {
+			s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document)
+		} else {
+			writeJSON(w, http.StatusOK, s.withDocumentVersions(r, *document))
+		}
 		return
 	}
 	if document, entry, ok := trashedDocument(&data, id); ok && documentRole(s, data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document) {

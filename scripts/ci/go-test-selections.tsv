@@ -467,6 +467,8 @@ dialect	./cmd/server	TestScaleDevelopmentReadUsesTheDefaultWorkspace
 dialect	./cmd/server	TestScaleDifferentialPreservesEmptyAndNull
 dialect	./cmd/server	TestScaleDocRoutesDifferential
 dialect	./cmd/server	TestScaleDocumentBusinessDifferential
+dialect	./cmd/server	TestScaleDocumentCheckpointHTTP
+dialect	./cmd/server	TestScaleDocumentCheckpointFoldBudget
 dialect	./cmd/server	TestScaleDocumentDirectoryEncodingLifetime
 dialect	./cmd/server	TestScaleDocumentDirectoryHTTPTable
 dialect	./cmd/server	TestScaleDocumentDirectoryUnknownDevelopmentWorkspace
@@ -1698,6 +1700,7 @@ dialect	./internal/store	TestScaleDirectSQLVersionsAndTombstones
 dialect	./internal/store	TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations
 dialect	./internal/store	TestScaleDirectoryDifferential
 dialect	./internal/store	TestScaleDirectoryUnreadyFallback
+dialect	./internal/store	TestScaleDocumentCheckpointTransactions
 dialect	./internal/store	TestScaleDocumentDirectoryBodyGrowthAndFailure
 dialect	./internal/store	TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation
 dialect	./internal/store	TestScaleDocumentDirectoryRevisionBodies

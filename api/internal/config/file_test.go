@@ -315,7 +315,10 @@ func TestConfigFileUploadMaxBytes(t *testing.T) {
 
 func TestConfigFileDocumentRequestBodyMaxBytes(t *testing.T) {
 	// A file-only setting: it lands in Settings and sets no variable.
-	file := mustParse(t, "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n")
+	file := mustParse(t, "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n    checkpoints: true\n")
+	if !file.Settings.DocumentCheckpoints {
+		t.Fatal("documents.checkpoints was not parsed")
+	}
 	if file.Settings.DocumentRequestBodyMaxBytes != 128<<20 || len(file.Env) != 0 {
 		t.Fatalf("settings = %+v env = %v", file.Settings, file.Env)
 	}

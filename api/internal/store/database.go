@@ -55,6 +55,9 @@ type DatabaseConfig struct {
 	// RecordJournalCapture is server.database.recordJournalCapture: auto
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
+	// DocumentCheckpoints admits compact editor snapshots under the bounded
+	// record journal. It is configured only in server.documents.checkpoints.
+	DocumentCheckpoints bool
 	// Telemetry observes startup and store-owned background work when enabled.
 	Telemetry *telemetry.Recorder
 }
@@ -68,7 +71,10 @@ type sqlDatabase struct {
 	// realtime signal.
 	notified atomic.Pointer[func([]notificationSignal)]
 	// content offloads large metadata bodies (content_offload.go).
-	content *contentOffload
+	content                    *contentOffload
+	acceptDocumentCheckpoints  bool
+	recoverDocumentCheckpoints atomic.Bool
+	packedDocuments            atomic.Bool
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
@@ -128,7 +134,9 @@ type sqlTx struct {
 	rebasedMetadata map[metadataRecordKey]bool
 	// metadataWritten: a metadata record or the workspace document changed,
 	// so the shared metadata cache must be dropped after commit.
-	metadataWritten bool
+	metadataWritten       bool
+	checkpointPacked      bool
+	releaseCheckpointConn func()
 	// The COLD publisher may use this receipt only for a committed transaction.
 	initiativeProjectLinks initiativeProjectLinks
 	// sequencing: the change-log events this transaction inserted without a
@@ -190,6 +198,14 @@ func (tx *sqlTx) Commit() (err error) {
 	if tx.writeErr != nil {
 		_ = tx.Rollback()
 		return tx.writeErr
+	}
+	// Event numbering runs after commit and inherits the canonical
+	// writer's context. It does not write a document or consume a receipt.
+	if tx.database != nil && tx.database.recoverDocumentCheckpoints.Load() && !tx.numbering {
+		if err := tx.finishDocumentCheckpoint(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	lateJournal := tx.journalToken != "" && tx.dialect == "sqlite" && !tx.journalRepair && tx.database.journalCommitHook.Load() == nil && tx.hooks() == nil
 	if !lateJournal {
@@ -282,7 +298,11 @@ func (tx *sqlTx) Commit() (err error) {
 		}
 		return ErrMetadataSQLStageOpen
 	}
-	if err := tx.Tx.Commit(); err != nil {
+	err = tx.Tx.Commit()
+	if tx.releaseCheckpointConn != nil {
+		tx.releaseCheckpointConn()
+	}
+	if err != nil {
 		if write != nil {
 			// It may have committed all the same.
 			write.fail()
@@ -362,34 +382,14 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 		}
 	}
 	prepare := metadataCatalogAutoEnabled(bounded)
-	var sqlDriver, dsn, sqlitePath string
-	switch driver {
-	case "sqlite":
-		path := strings.TrimSpace(config.Path)
-		if path == "" {
-			path = "data/flow.db"
-		}
+	sqlDriver, dsn, sqlitePath, err := databaseConnection(config, driver)
+	if err != nil {
+		return nil, err
+	}
+	if path := sqliteFilePath(sqlitePath); path != "" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return nil, err
 		}
-		sqlDriver, dsn, sqlitePath = "sqlite", sqliteDSN(path), path
-	case "postgres":
-		if strings.TrimSpace(config.URL) == "" {
-			return nil, fmt.Errorf("database URL is required for postgres")
-		}
-		sqlDriver, dsn = "pgx", config.URL
-	case "mysql":
-		if strings.TrimSpace(config.URL) == "" {
-			return nil, fmt.Errorf("database URL is required for mysql")
-		}
-		var err error
-		dsn, err = mysqlDSN(config.URL)
-		if err != nil {
-			return nil, err
-		}
-		sqlDriver = "mysql"
-	default:
-		return nil, fmt.Errorf("unsupported database driver %q (expected sqlite, postgres, or mysql)", driver)
 	}
 	// Startup creates or rewrites schema and seed rows, so servers starting
 	// on the same database at once (several replicas of a fresh install, a
@@ -468,7 +468,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	if maxTransactionBytes <= 0 {
 		maxTransactionBytes = 32 << 20
 	}
-	s := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes, content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0)}, dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword, maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture)}
+	s := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes, content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0), acceptDocumentCheckpoints: config.DocumentCheckpoints}, dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword, maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture)}
 	if bounded || prepare {
 		s.db.boundedCatalog.Store(true)
 	}
@@ -516,10 +516,18 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 			slog.Warn("MySQL record journal trigger permission denied. Using legacy metadata and sync")
 			return nil
 		}},
+		{"checkDocumentCheckpointPrerequisites", func(ctx context.Context) error {
+			if bounded && s.RecordJournalReady() {
+				return nil
+			}
+			return s.requireNoDocumentCheckpoints(ctx)
+		}},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureAuditStreamSecrets", s.ensureAuditStreamSecrets},
 		{"ensureAuditEvents", s.ensureAuditEvents},
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
+		{"ensureOffloadedContent", s.ensureOffloadedContent},
+		{"detectPackedDocuments", s.detectPackedDocuments},
 		{"applySearchIndexCap", s.applySearchIndexCap},
 		{"ensureMetadataSearchIndex", s.ensureMetadataSearchIndex},
 		{"ensureAPIKeyLookup", s.ensureAPIKeyLookup},
@@ -531,7 +539,6 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 		{"ensureAgentRuns", s.ensureAgentRuns},
 		{"ensureCodingSessions", s.ensureCodingSessions},
 		{"ensureFileUploads", s.ensureFileUploads},
-		{"ensureOffloadedContent", s.ensureOffloadedContent},
 		{"ensureWorkspaceDeletionReceipts", s.ensureWorkspaceDeletionReceipts},
 		{"ensureWorkspaceKeyRenames", s.ensureWorkspaceKeyRenames},
 		{"migrateStoredTimes", s.migrateStoredTimes},
@@ -591,6 +598,9 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 			}
 			return nil
 		}},
+		{"checkDocumentCheckpointRecovery", func(ctx context.Context) error {
+			return s.configureDocumentCheckpointRecovery(ctx)
+		}},
 	}
 	s.startupLock, s.startupLockTimeout = openStartupLock, config.MigrationLockTimeout
 	opened := time.Now()
@@ -611,6 +621,30 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	s.startMetadataCatalog()
 	s.startRecordJournalMaintenance()
 	return s, nil
+}
+
+func databaseConnection(config DatabaseConfig, driver string) (sqlDriver, dsn, sqlitePath string, err error) {
+	switch driver {
+	case "sqlite":
+		path := strings.TrimSpace(config.Path)
+		if path == "" {
+			path = "data/flow.db"
+		}
+		return "sqlite", sqliteDSN(path), path, nil
+	case "postgres":
+		if strings.TrimSpace(config.URL) == "" {
+			return "", "", "", fmt.Errorf("database URL is required for postgres")
+		}
+		return "pgx", config.URL, "", nil
+	case "mysql":
+		if strings.TrimSpace(config.URL) == "" {
+			return "", "", "", fmt.Errorf("database URL is required for mysql")
+		}
+		dsn, err = mysqlDSN(config.URL)
+		return "mysql", dsn, "", err
+	default:
+		return "", "", "", fmt.Errorf("unsupported database driver %q (expected sqlite, postgres, or mysql)", driver)
+	}
 }
 
 // WithStartupLock runs action while no other server on this database runs
@@ -762,6 +796,15 @@ var claimTxOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot start a transaction inside a workspace read snapshot")
+	}
+	if d.recoverDocumentCheckpoints.Load() && d.dialect == "sqlite" && (options == nil || !options.ReadOnly) {
+		if _, folding := ctx.Value(documentCheckpointKey{}).(DocumentCheckpoint); folding {
+			tx, release, err := d.beginDurableCheckpointTx(ctx, options)
+			if err == nil {
+				tx.releaseCheckpointConn = sync.OnceFunc(release)
+			}
+			return tx, err
+		}
 	}
 	pool := d.DB
 	if d.snapshots != nil && options != nil && options.ReadOnly {

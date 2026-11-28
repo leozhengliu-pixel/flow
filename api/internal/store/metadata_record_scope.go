@@ -404,7 +404,7 @@ func scopedMetadataRoot(raw []byte, scope MetadataRecordScope) ([]byte, error) {
 	return json.Marshal(root)
 }
 
-func (s *SQLiteStore) loadScopedMetadataRecordRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string, scope MetadataRecordScope, budget *metadataHydrationBudget) ([]metadataCacheRow, error) {
+func (s *SQLiteStore) loadScopedMetadataRecordRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string, scope MetadataRecordScope, budget *metadataHydrationBudget, owner *ResourceRead) ([]metadataCacheRow, error) {
 	if err := validateMetadataRecordScope(scope); err != nil {
 		return nil, err
 	}
@@ -461,5 +461,5 @@ func (s *SQLiteStore) loadScopedMetadataRecordRows(ctx context.Context, workspac
 			return nil, err
 		}
 	}
-	return result, s.inlineOffloadedRows(ctx, workspace, reader, result)
+	return result, s.inlineOffloadedRows(ctx, workspace, reader, result, owner)
 }

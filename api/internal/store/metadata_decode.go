@@ -67,10 +67,15 @@ func (s *SQLiteStore) decodeWorkspaceMetadata(ctx context.Context, workspace str
 	}
 	var recordRows []metadataCacheRow
 	var err error
+	var packedOwner *ResourceRead
+	if s.db.packedDocuments.Load() || s.db.recoverDocumentCheckpoints.Load() {
+		packedOwner = &ResourceRead{store: s}
+		defer packedOwner.Close()
+	}
 	if scoped {
-		recordRows, err = s.loadScopedMetadataRecordRows(ctx, workspace, reader, header.Collections, scope, &budget)
+		recordRows, err = s.loadScopedMetadataRecordRows(ctx, workspace, reader, header.Collections, scope, &budget, packedOwner)
 	} else {
-		recordRows, err = s.loadMetadataRecordRows(ctx, workspace, reader, header.Collections)
+		recordRows, err = s.loadMetadataRecordRows(ctx, workspace, reader, header.Collections, packedOwner)
 	}
 	if err != nil {
 		return data, err
@@ -204,7 +209,7 @@ func (s *SQLiteStore) decodeWorkspaceMetadata(ctx context.Context, workspace str
 	return data, nil
 }
 
-func (s *SQLiteStore) loadMetadataRecordRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string) ([]metadataCacheRow, error) {
+func (s *SQLiteStore) loadMetadataRecordRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string, owner *ResourceRead) ([]metadataCacheRow, error) {
 	if s.metadataResidency != nil {
 		return nil, fmt.Errorf("%w: unscoped metadata records for %q", ErrBoundedMetadataCoverage, workspace)
 	}
@@ -214,7 +219,7 @@ func (s *SQLiteStore) loadMetadataRecordRows(ctx context.Context, workspace stri
 	if stamped {
 		if cached, ok := s.metadataRecordsFromCache(ctx, workspace, stamp, collections); ok {
 			sortMetadataRecordRows(cached)
-			return cached, s.inlineOffloadedRows(ctx, workspace, reader, cached)
+			return cached, s.inlineOffloadedRows(ctx, workspace, reader, cached, owner)
 		}
 	}
 	// Read in primary-key order and sort in memory: ordering by
@@ -241,7 +246,7 @@ func (s *SQLiteStore) loadMetadataRecordRows(ctx context.Context, workspace stri
 	if stamped {
 		s.fillMetadataRecordsCacheAt(ctx, workspace, result, stamp)
 	}
-	return result, s.inlineOffloadedRows(ctx, workspace, reader, result)
+	return result, s.inlineOffloadedRows(ctx, workspace, reader, result, owner)
 }
 
 // sortMetadataRecordRows orders rows by field, collection order and key.

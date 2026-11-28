@@ -11,6 +11,8 @@ test('files picked with the paperclip stay file cards whatever their names, thro
   expect(created.status()).toBe(201)
   const issue = await created.json()
   const names = ['测试报告.docx', '测试 report (1).docx']
+  const readIssue = async () => (await request.get(`/api/issue-records/${issue.id}`, { headers })).json()
+  const fileDirectives = (markdown: string) => [...markdown.matchAll(/::file\[([^\]]*)]\(([^)\s]+)\)/g)]
 
   await page.goto(`/${workspaceKey}/issue/${issue.identifier}`)
   const editor = page.locator('.description-editor')
@@ -24,6 +26,12 @@ test('files picked with the paperclip stay file cards whatever their names, thro
     await expect(editor).not.toContainText('::file')
   }
   await expectCards()
+  // Cards are rendered with temporary object URLs before the uploads and
+  // debounced description save finish. Reload after both URLs are durable.
+  await expect.poll(async () => {
+    const { description } = await readIssue()
+    return fileDirectives(description).filter(match => match[2].startsWith('/uploads/')).map(match => match[1])
+  }, { timeout: 20_000 }).toEqual(names)
 
   await page.reload()
   await expectCards()
@@ -32,13 +40,13 @@ test('files picked with the paperclip stay file cards whatever their names, thro
   await editor.getByText('Body copy').click()
   await page.keyboard.press('End')
   await page.keyboard.type(' edited')
-  await expect.poll(async () => (await (await request.get(`/api/issue-records/${issue.id}`, { headers })).json()).description, { timeout: 20_000 }).toContain('Body copy edited')
+  await expect.poll(async () => (await readIssue()).description, { timeout: 20_000 }).toContain('Body copy edited')
   await page.reload()
   await expect(editor).toContainText('Body copy edited', { timeout: 20_000 })
   await expectCards()
 
-  const stored = await (await request.get(`/api/issue-records/${issue.id}`, { headers })).json()
-  const directives = [...stored.description.matchAll(/::file\[([^\]]*)]\(([^)\s]+)\)/g)]
+  const stored = await readIssue()
+  const directives = fileDirectives(stored.description)
   expect(directives.map(match => match[1])).toEqual(names)
   for (const [index, match] of directives.entries()) {
     const attachment = stored.attachments.find((item: { title: string }) => item.title === names[index])

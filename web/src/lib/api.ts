@@ -2,6 +2,7 @@ import { trackUserSettingsWrite } from './user-settings-overrides';
 import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { clearLocalStores } from '@/lib/local-store-db'
+import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
   ThreadSubscriptionState,
@@ -119,7 +120,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -1904,7 +1905,11 @@ export function updateDocument(
   },
 ): Promise<FlowDocument> {
   const summaries = import.meta.env.VITE_SYNC_V2 === 'true' && (import.meta.env.VITE_DOCUMENT_WINDOWS === 'true' || import.meta.env.VITE_TRASH_WINDOWS === 'true');
-  return request(`/api/documents/${id}${summaries ? '?history=summary' : ''}`, jsonRequest("PATCH", input));
+  const workspace = currentWorkspaceKey();
+  return enqueueDocumentWrite(id, () => request(`/api/documents/${id}${summaries ? '?history=summary' : ''}`, {
+    ...jsonRequest("PATCH", input),
+    headers: { 'Content-Type': 'application/json', 'X-Workspace-Key': workspace },
+  }));
 }
 /** One document by id, slug or an earlier slug; a deleted document comes back with `deletedAt`. */
 export function getDocument(id: string, signal?: AbortSignal, workspaceKey?: string): Promise<FlowDocument> {

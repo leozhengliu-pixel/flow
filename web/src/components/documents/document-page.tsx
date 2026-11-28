@@ -135,9 +135,10 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const subscribed = data.subscriptions.some(item => item.resourceType === 'document' && item.resourceId === document.id && isActiveSubscription(item)) || document.subscriberIds.includes(data.viewer.id)
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]
 
-  // A refreshed document replaces the local copy of its title (unless it is being edited) and body.
-  useResetOnChange([document], () => {
+  useResetOnChange([document.title], () => {
     if (!titleFocused) setTitle(document.title)
+  })
+  useResetOnChange([document.content, document.contentData, document.contentState], () => {
     setBody({ value: document.content, state: document.contentData ? JSON.stringify(document.contentData) : document.contentState })
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
@@ -180,8 +181,6 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
         teamIds: document.teamIds,
       }))
       if (!removed) throw new Error(t('The selected content changed. The new document was created without removing the source.'))
-      window.clearTimeout(pending.current)
-      await updateDocument(document.id, { content: editor.getMarkdown(), contentData: editor.getJSON() as Record<string, unknown> })
       await persistEditorRef.current?.()
       await onReload()
       toast.success(t('Selection moved to new document'))
@@ -401,8 +400,14 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
               onPersistReady={persist => { persistEditorRef.current = persist }}
               onUploadFile={async file => (await uploadDocumentAttachment(document.id, file)).url}
               selectionActions={documentSelectionActions({ data, document, t, onAskAgent: askAgent, onComment: canComment ? startComment : undefined })}
-              onChange={snapshot => { setBody({ value: snapshot.markdown, state: snapshot.documentJSON }); schedule({ content: snapshot.markdown, contentData: snapshot.document as Record<string, unknown> }) }}
-              onPersist={async (snapshot, sync) => { const saved = await updateDocument(document.id, { content: snapshot.markdown, contentState: snapshot.contentState, contentData: snapshot.document as Record<string, unknown>, ...sync }); await onReload(saved); return saved }}/>}
+              onChange={snapshot => setBody({ value: snapshot.markdown, state: snapshot.documentJSON })}
+              onPersist={async (snapshot, sync) => {
+                const saved = await updateDocument(document.id, { content: snapshot.markdown, contentState: snapshot.contentState, contentData: snapshot.document as Record<string, unknown>, ...sync })
+                // The write has committed. A scope refresh can replace the
+                // editor and must not hold the save or its navigation open.
+                void onReload(saved)
+                return saved
+              }}/>}
         </DocumentContentProvider>}
         {!deleted && <DocumentInlineComments data={data} document={document} comments={comments} editor={liveEditor} shell={shell} draft={commentDraft} onDraftChange={setCommentDraft} canComment={canComment} canEdit={canEdit} visible onReload={onReload} onGutterChange={setCommentGutter} onPersist={() => persistEditorRef.current?.() ?? Promise.resolve()}/>}
       </div>

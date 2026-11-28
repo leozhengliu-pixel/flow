@@ -8420,6 +8420,41 @@
         "x-flow-source": "main.go"
       }
     },
+    "/api/documents/{id}/checkpoint": {
+      "patch": {
+        "operationId": "patch_documents_id_checkpoint",
+        "tags": [
+          "documents"
+        ],
+        "summary": "PATCH /api/documents/{id}/checkpoint",
+        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Success. The response is not described by this document.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-flow-internal": true,
+        "x-flow-source": "main.go"
+      }
+    },
     "/api/documents/{id}/comments": {
       "get": {
         "operationId": "get_documents_id_comments",

@@ -9,9 +9,18 @@
 // peer on the first non-BMP character.
 package utf16
 
-import "flow/api/internal/boundedcrdt/internal/meter"
+import (
+	"encoding/binary"
+	"unicode/utf8"
 
-import "unicode/utf8"
+	"flow/api/internal/boundedcrdt/internal/meter"
+)
+
+const scanBlockBytes = 16 << 10
+
+func asciiWord(s string) bool {
+	return binary.LittleEndian.Uint64([]byte(s))&0x8080808080808080 == 0
+}
 
 // Replacement is the Unicode REPLACEMENT CHARACTER (U+FFFD) used by
 // SplitAt when the requested split lands inside a surrogate pair.
@@ -27,12 +36,21 @@ func Length(mc *meter.Meter, s string) uint64 {
 	defer mc.Leave()
 
 	var n uint64
-	for _, r := range s {
-		mc.Step()
-
-		n++
-		if r > 0xFFFF {
+	for i := 0; i < len(s); {
+		end := i + min(scanBlockBytes, len(s)-i)
+		mc.Reserve(uint64(end-i+7) / 8)
+		for i < end {
+			if i+8 <= end && asciiWord(s[i:i+8]) {
+				i += 8
+				n += 8
+				continue
+			}
+			r, size := utf8.DecodeRuneInString(s[i:])
+			i += size
 			n++
+			if r > 0xFFFF {
+				n++
+			}
 		}
 	}
 	return n
@@ -60,24 +78,26 @@ func ByteOffset(mc *meter.Meter, s string, utf16Offset uint64) (byteIdx int, ok 
 	}
 	var u uint64
 	for byteIdx < len(s) {
-		mc.Step()
-
-		r, size := utf8.DecodeRuneInString(s[byteIdx:])
-		var charU16 uint64 = 1
-		if r > 0xFFFF {
-			charU16 = 2
-		}
-		// Will this char's high surrogate land at the requested
-		// offset boundary, or do we straddle it?
-		if u+charU16 > utf16Offset {
-			// The target offset is inside this char's surrogate
-			// pair. Round up past the char.
-			return byteIdx + size, false
-		}
-		u += charU16
-		byteIdx += size
-		if u == utf16Offset {
-			return byteIdx, true
+		end := byteIdx + min(scanBlockBytes, len(s)-byteIdx)
+		mc.Reserve(uint64(end-byteIdx+7) / 8)
+		for byteIdx < end {
+			if byteIdx+8 <= end && utf16Offset-u >= 8 && asciiWord(s[byteIdx:byteIdx+8]) {
+				byteIdx += 8
+				u += 8
+			} else {
+				r, size := utf8.DecodeRuneInString(s[byteIdx:])
+				if r > 0xFFFF {
+					u++
+					if u == utf16Offset {
+						return byteIdx + size, false
+					}
+				}
+				u++
+				byteIdx += size
+			}
+			if u == utf16Offset {
+				return byteIdx, true
+			}
 		}
 	}
 	// Past end of string.

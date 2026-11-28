@@ -228,7 +228,7 @@ func (s *SQLiteStore) preparePeerPage(ctx context.Context, workspaceID string, p
 		if err != nil {
 			return fail(err)
 		}
-		if raw == nil || deleted != 0 || strconv.FormatInt(version, 10) != delta.Version {
+		if raw == nil || isPackedDocumentRecord(key.Kind, raw) || deleted != 0 || strconv.FormatInt(version, 10) != delta.Version {
 			return fail(ErrPeerSnapshotRequired)
 		}
 		remaining -= size

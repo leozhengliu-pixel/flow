@@ -156,7 +156,17 @@ func (r *metadataLogicalLargeRetry) captureField(ctx context.Context, workspace,
 			if int64(len(header.raw)) != header.size {
 				return io.ErrUnexpectedEOF
 			}
-			if err := r.captureRaw(ctx, key, header.raw); err != nil {
+			if isPackedDocumentRecord(field, header.raw) {
+				if err := largeRowPhase(ctx, r.store, func(scratch *ResourceRead) error {
+					raw, err := r.store.resolveStoredDocument(ctx, tx, workspace, field, header.raw, scratch)
+					if err != nil {
+						return err
+					}
+					return r.captureRaw(ctx, key, raw)
+				}); err != nil {
+					return err
+				}
+			} else if err := r.captureRaw(ctx, key, header.raw); err != nil {
 				return err
 			}
 			header.raw = nil

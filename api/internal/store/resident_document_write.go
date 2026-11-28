@@ -824,6 +824,9 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	if row == nil || int64(len(row)) != size {
 		return residentFallback("stored stamp moved before the rebase")
 	}
+	if isPackedDocumentRecord(change.field, row) {
+		return residentFallback("document body stored in chunks")
+	}
 	base, releaseBase, err := e.store.encodeMetadataMutationPayload(ctx, change.before)
 	if err != nil {
 		return err

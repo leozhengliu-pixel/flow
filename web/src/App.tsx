@@ -1916,6 +1916,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
+          // The feed and unread counts already handled this event. A summary
+          // delivery does not change the open document or its permissions.
+          if (activeSync.surface === 'document-detail' && event.type === 'pulse.summary_scheduled') return;
           activeSync.requestReset();
           return;
         }

@@ -30,6 +30,7 @@ func TestCollaborationSyncEncoding(t *testing.T) {
 	for _, message := range []collaborationSyncMessage{
 		{Type: "document.sync", DocumentID: "d"},
 		{Type: "document.sync", DocumentID: "d", Updates: []collaborationSyncUpdate{}},
+		{Type: "document.sync", DocumentID: "d", Updates: []collaborationSyncUpdate{}, ReusedBase: true, Checkpoints: true},
 		{Type: "document.sync", DocumentID: "<>&\xff", ContentState: "\b\x00\u2028\u2029", ReadOnly: true, More: true,
 			Updates: []collaborationSyncUpdate{{ID: "a", Data: "\\\"\n"}, {ID: "b"}}},
 	} {

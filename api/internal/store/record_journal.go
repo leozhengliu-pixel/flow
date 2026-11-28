@@ -242,6 +242,9 @@ func (tx *sqlTx) Rollback() error {
 		cancel()
 	}
 	err := tx.Tx.Rollback()
+	if tx.releaseCheckpointConn != nil {
+		tx.releaseCheckpointConn()
+	}
 	if err == nil && tx.journalToken != "" {
 		tx.resetRecordJournalParticipant()
 	}

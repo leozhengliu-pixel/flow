@@ -4,6 +4,7 @@ import "flow/api/internal/boundedcrdt/internal/meter"
 
 import (
 	"fmt"
+	"io"
 
 	"flow/api/internal/boundedcrdt/internal/block"
 	"flow/api/internal/boundedcrdt/internal/doc"
@@ -40,6 +41,39 @@ type Update struct {
 	DeleteSet *IdSet
 }
 
+func (u *Update) CoveredBy(mc *meter.Meter, bs *store.BlockStore) bool {
+	for client, blocks := range u.Blocks {
+		clock := bs.GetClock(mc, client)
+		for _, b := range blocks {
+			mc.Step()
+			if b.Kind == WireBlockSkip {
+				continue
+			}
+			start, length := b.ID.Clock, b.Len
+			if b.Item != nil {
+				start, length = b.Item.ID.Clock, b.Item.Len
+			}
+			if start > clock || length > clock-start {
+				return false
+			}
+		}
+	}
+	covered := true
+	u.DeleteSet.Iterate(mc, func(client uint64, ranges []Range) {
+		for _, span := range ranges {
+			for clock := span.Start; covered && clock < span.End(mc); {
+				cell, found := bs.GetBlock(mc, block.ID{Client: client, Clock: clock})
+				if !found || !cell.IsDeleted(mc) {
+					covered = false
+					return
+				}
+				clock = cell.ClockEnd(mc) + 1
+			}
+		}
+	})
+	return covered
+}
+
 // NewUpdate returns an empty Update.
 func NewUpdate(mc *meter.Meter) *Update {
 	mc.Enter()
@@ -67,6 +101,71 @@ func EncodeStateAsUpdate(mc *meter.Meter, d *doc.Doc) []byte {
 	txn := d.ReadTxn(mc)
 	defer txn.Close(mc)
 	return EncodeDiff(mc, d, txn, nil)
+}
+
+// WriteStateAsUpdate emits a complete V1 update. Large string and binary
+// payloads can go straight to the writer after their length prefix.
+func WriteStateAsUpdate(mc *meter.Meter, d *doc.Doc, out io.Writer) error {
+	txn := d.ReadTxn(mc)
+	defer txn.Close(mc)
+	bs := txn.Store(mc)
+	runs := diffRuns(mc, bs, nil)
+	buf := meter.MakeSlice[[]byte, byte](mc, 0, 32<<10)
+	buf = lib0.WriteVarUint(mc, buf, uint64(len(runs)))
+	for _, run := range runs {
+		buf = lib0.WriteVarUint(mc, buf, uint64(run.list.Len(mc)-run.idx))
+		buf = lib0.WriteVarUint(mc, buf, run.client)
+		buf = lib0.WriteVarUint(mc, buf, run.clock)
+		for i := run.idx; i < run.list.Len(mc); i++ {
+			mc.Step()
+			cell, _ := run.list.Get(mc, i)
+			if cell.Kind == store.CellKindItem {
+				content := cell.Item.Content
+				if content.Kind == block.KindString || content.Kind == block.KindBinary {
+					buf = encodeItemHeader(mc, buf, cell.Item)
+					if content.Kind == block.KindString {
+						buf = lib0.WriteVarUint(mc, buf, uint64(len(content.Str)))
+					} else {
+						buf = lib0.WriteVarUint(mc, buf, uint64(len(content.Bytes)))
+					}
+					if _, err := out.Write(buf); err != nil {
+						return err
+					}
+					buf = buf[:0]
+					if content.Kind == block.KindString {
+						if err := writeStateString(mc, out, buf, content.Str); err != nil {
+							return err
+						}
+					} else if _, err := out.Write(content.Bytes); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			buf = encodeCell(mc, buf, cell)
+			if len(buf) >= 4096 {
+				if _, err := out.Write(buf); err != nil {
+					return err
+				}
+				buf = buf[:0]
+			}
+		}
+	}
+	ds := buildDeleteSetFromStore(mc, bs, bs.GetStateVector(mc))
+	_, err := out.Write(ds.Encode(mc, buf))
+	return err
+}
+
+func writeStateString(mc *meter.Meter, out io.Writer, buf []byte, text string) error {
+	for text != "" {
+		mc.Step()
+		chunk := text[:min(len(text), 32<<10)]
+		if _, err := out.Write(append(buf[:0], chunk...)); err != nil {
+			return err
+		}
+		text = text[len(chunk):]
+	}
+	return nil
 }
 
 // EncodeDiff returns the V1 wire bytes for the blocks the local doc
@@ -218,7 +317,10 @@ func encodeCell(mc *meter.Meter, buf []byte, cell store.BlockCell) []byte {
 func encodeItem(mc *meter.Meter, buf []byte, it *block.Item) []byte {
 	mc.Enter()
 	defer mc.Leave()
+	return EncodeContent(mc, encodeItemHeader(mc, buf, it), it.Content)
+}
 
+func encodeItemHeader(mc *meter.Meter, buf []byte, it *block.Item) []byte {
 	info := it.Info(mc)
 	cantCopyParentInfo := info&(block.InfoHasOrigin|block.InfoHasRightOrigin) == 0
 	buf = meter.Append(mc, buf, info)
@@ -259,7 +361,7 @@ func encodeItem(mc *meter.Meter, buf []byte, it *block.Item) []byte {
 			buf = lib0.WriteVarString(mc, buf, *it.ParentSub)
 		}
 	}
-	return EncodeContent(mc, buf, it.Content)
+	return buf
 }
 
 func encodeID(mc *meter.Meter, buf []byte, id block.ID) []byte {
@@ -669,12 +771,23 @@ func ApplyUpdate(mc *meter.Meter, d *doc.Doc, raw []byte) error {
 // Origin, which observers, update handlers and UndoManager origin
 // filters see (yjs applyUpdate's transactionOrigin).
 func ApplyUpdateWithOrigin(mc *meter.Meter, d *doc.Doc, raw []byte, origin any) error {
+	return applyUpdate(mc, d, raw, origin, false)
+}
+
+func ApplyCompleteUpdate(mc *meter.Meter, d *doc.Doc, raw []byte) error {
+	return applyUpdate(mc, d, raw, nil, true)
+}
+
+func applyUpdate(mc *meter.Meter, d *doc.Doc, raw []byte, origin any, complete bool) error {
 	mc.Enter()
 	defer mc.Leave()
 
-	upd, _, err := DecodeUpdate(mc, raw)
+	upd, rest, err := DecodeUpdate(mc, raw)
 	if err != nil {
 		return meter.Errorf(mc, "ApplyUpdate decode: %w", err)
+	}
+	if complete && len(rest) != 0 {
+		return meter.Errorf(mc, "unexpected bytes after collaboration update")
 	}
 	txn := d.WriteTxn(mc)
 	defer func() {

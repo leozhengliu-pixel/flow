@@ -10,6 +10,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 
 	"flow/api/internal/domain"
 )
@@ -27,6 +28,13 @@ type DocumentReadRequest struct {
 	ProjectionFallback bool
 	// AuthorizationOnly omits the body and history for a PATCH preflight.
 	AuthorizationOnly bool
+	// Summary allows a large live record's wire body to be read independently
+	// of its projected metadata. Small and trashed records use the usual read.
+	Summary bool
+	// WireBody selects the streaming body for the editor's log-aware read.
+	WireBody bool
+	// StreamJSON is for detail callers that encode one field at a time.
+	StreamJSON bool
 	// SkipProjects leaves out the reciprocal project closure (the projects
 	// that list the document as a resource): a caller that never reads
 	// Data.Projects does not pay a scan of every project of the workspace.
@@ -37,8 +45,11 @@ type DocumentReadRequest struct {
 // DocumentRead owns native callback inputs as well as their response lifetime.
 // In particular, ContentData retains its installed Go types.
 type DocumentRead struct {
-	Data  domain.Bootstrap
-	owner *ResourceRead
+	Data        domain.Bootstrap
+	WireSummary bool
+	owner       *ResourceRead
+	stamp       copyStamp
+	epoch       string
 }
 
 func (r *DocumentRead) Close() {
@@ -47,6 +58,10 @@ func (r *DocumentRead) Close() {
 	}
 	r.Data = domain.Bootstrap{}
 	r.owner.Close()
+}
+
+func (r *DocumentRead) WorkspaceRevision() string {
+	return strconv.FormatInt(r.stamp.revision, 10)
 }
 
 var documentReadPolicyFields = []string{"teams", "teamSettings", "teamParents", "workspaceSettings"}
@@ -136,6 +151,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	if err != nil {
 		return nil, err
 	}
+	read.stamp, read.epoch = stamp, epoch
 	source, err := s.retainMetadataLogicalSource(ctx, workspace)
 	if err != nil {
 		return nil, err
@@ -285,11 +301,19 @@ func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node
 	if request.AuthorizationOnly {
 		value, err := r.owner.projectNode(ctx, node,
 			"ID", "SlugID", "PreviousSlugIDs", "Creator", "TeamIDs",
-			"InheritedTeamIDs", "IssueTeamID", "ProjectIDs", "IssueID", "Permissions")
+			"InheritedTeamIDs", "IssueTeamID", "ProjectIDs", "IssueID", "Permissions",
+			"Version", "ContentVersion", "CollaborationID")
 		if err != nil {
 			return domain.Document{}, err
 		}
 		return value.Interface().(domain.Document), nil
+	}
+	if request.Summary && !request.ProjectionFallback && (request.WireBody || node.cost >= 1<<20) {
+		doc, err := r.loadDocumentSummary(ctx, node)
+		if err == nil {
+			r.WireSummary = true
+		}
+		return doc, err
 	}
 	if node.cost <= (uint64(metadataWorkBytes())-(128<<10))/8 {
 		value, err := r.owner.residentRecord(ctx, "documents", ordinal, node, request.ReadOnly)
@@ -319,6 +343,9 @@ func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node
 	if err != nil {
 		return domain.Document{}, err
 	}
+	if request.StreamJSON {
+		return value.Interface().(domain.Document), nil
+	}
 	encodeWork, err := metadataAggregatePayloadEncodingWork(ctx, value, 0)
 	if err != nil {
 		return domain.Document{}, err
@@ -330,6 +357,35 @@ func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node
 		return domain.Document{}, err
 	}
 	return value.Interface().(domain.Document), nil
+}
+
+func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLogicalNode) (domain.Document, error) {
+	fields := make([]string, 0, reflect.TypeFor[domain.Document]().NumField())
+	for field := range reflect.TypeFor[domain.Document]().Fields() {
+		switch field.Name {
+		case "Content", "ContentState", "ContentData", "Revisions":
+		default:
+			fields = append(fields, field.Name)
+		}
+	}
+	value, err := r.owner.projectNode(ctx, node, fields...)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	document := value.Interface().(domain.Document)
+	err = node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+		if key.String() != "Revisions" {
+			return nil
+		}
+		return child.Children(ctx, func(_ reflect.Value, revision metadataLogicalNode) error {
+			value, err := r.owner.projectNode(ctx, revision, "ID", "DocumentID", "Title", "Author", "BotActor", "AuthorIDs", "CreatedAt", "StartedAt")
+			if err == nil {
+				document.Revisions = append(document.Revisions, value.Interface().(domain.DocumentRevision))
+			}
+			return err
+		})
+	})
+	return document, err
 }
 
 // Preflight the columns actually transferred by the legacy live projector in

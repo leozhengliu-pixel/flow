@@ -406,6 +406,9 @@ documents:
   # admits, at least 16 MiB. An ingress in front of Flow must accept request
   # bodies this large.
   requestBodyMaxBytes: ""
+  # Enable compact saves in the document editor with bounded metadata on.
+  # Renders as server.documents.checkpoints in config.yaml.
+  checkpoints: false
 
 # Bundled single-instance databases for evaluation only. Use managed or
 # operator-run databases in production.

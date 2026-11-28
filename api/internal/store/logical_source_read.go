@@ -234,6 +234,21 @@ func (n metadataLogicalNode) materialize(ctx context.Context, depth int, wire bo
 		if length > uint64(n.size) {
 			return v, io.ErrUnexpectedEOF
 		}
+		if length >= packedDocumentMin {
+			var text strings.Builder
+			text.Grow(int(length))
+			var scratch [32 << 10]byte
+			for remaining := int(length); remaining > 0; {
+				part := scratch[:min(len(scratch), remaining)]
+				if err := c.read(part); err != nil {
+					return v, err
+				}
+				text.Write(part)
+				remaining -= len(part)
+			}
+			v.SetString(text.String())
+			return v, nil
+		}
 		data := make([]byte, int(length))
 		if err := c.read(data); err != nil {
 			return v, err

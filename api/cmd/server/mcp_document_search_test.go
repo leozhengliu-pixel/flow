@@ -39,6 +39,16 @@ func TestDocumentSnippetQuotesTheBestLineAndItsSection(t *testing.T) {
 	if snippet, _ := documentSnippet("Only the title matched here.", "only the title matched here.", []string{"absent"}); snippet != "Only the title matched here." {
 		t.Fatalf("title-only snippet %q", snippet)
 	}
+	content = "# Earlier\nfirst\n## Current\nfirst second\none\ntwo\nthree\nfour\nfive\nsix"
+	snippet, section = documentSnippet(content, strings.ToLower(content), []string{"first", "second"})
+	if section != "Current" || snippet != "first second one two three four five" {
+		t.Fatalf("snippet %q in section %q", snippet, section)
+	}
+	content = strings.Repeat("a", 239) + "\u2002  b" + strings.Repeat("c", 1<<20)
+	snippet, _ = documentSnippet(content, content, []string{"absent"})
+	if snippet != strings.Repeat("a", 239)+" …" {
+		t.Fatalf("unexpected preview at whitespace boundary: %q", snippet)
+	}
 }
 
 func TestMCPSearchDocumentsRanksAuthorizedFullTextMatches(t *testing.T) {

@@ -93,13 +93,21 @@ func documentBodyRoute(r *http.Request) bool {
 		return ok
 	case http.MethodPatch:
 		if r.URL.RawPath != "" {
-			_, ok := scaleEscapedRouteParts(r, "/api/documents/{id}")
-			return ok
+			_, point := scaleEscapedRouteParts(r, "/api/documents/{id}")
+			return point || documentCheckpointRoute(r)
 		}
 		id, ok := strings.CutPrefix(path, "/api/documents/")
-		return ok && id != "" && !strings.Contains(id, "/")
+		return ok && id != "" && !strings.Contains(id, "/") || documentCheckpointRoute(r)
 	}
 	return false
+}
+
+func documentCheckpointRoute(r *http.Request) bool {
+	if r.Method != http.MethodPatch {
+		return false
+	}
+	_, ok := scaleEscapedRouteParts(r, "/api/documents/{id}/checkpoint")
+	return ok
 }
 
 // documentRequestBody is the body of one document request, decoded at most
@@ -122,6 +130,9 @@ type documentRequestBodyKey struct{}
 
 func withDocumentRequestBody(s *server, w http.ResponseWriter, r *http.Request) *http.Request {
 	body := &documentRequestBody{server: s, w: w, body: r.Body, length: r.ContentLength}
+	if documentCheckpointRoute(r) {
+		body.body = http.MaxBytesReader(w, r.Body, store.MaxDocumentCheckpointBytes)
+	}
 	if unsupportedJSONEncoding(r) {
 		body.err = errDocumentBodySyntax
 	}
@@ -141,7 +152,7 @@ func (s *server) documentRequestBodies(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.ContentLength > s.documentBodyLimit() {
+		if r.ContentLength > s.documentBodyLimit() || documentCheckpointRoute(r) && r.ContentLength > store.MaxDocumentCheckpointBytes {
 			writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 			return
 		}

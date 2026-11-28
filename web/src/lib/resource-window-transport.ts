@@ -5,8 +5,8 @@ import type { BootstrapData, FlowDocument, SyncChanges, SyncManifest, SyncRecord
 
 export const resourceEndpointUnavailable = (error: unknown) => error instanceof ApiError && [404, 405, 501].includes(error.status)
 
-export function fetchResourceDocument(workspace: string, ref: string, signal: AbortSignal): Promise<FlowDocument> {
-  return request(`/api/documents/${encodeURIComponent(ref)}?history=summary`, { headers: { 'X-Workspace-Key': workspace }, signal })
+export function fetchResourceDocument(workspace: string, ref: string, signal: AbortSignal): Promise<FlowDocument & { recordRevision?: string; authzEpoch?: string }> {
+  return request(`/api/documents/${encodeURIComponent(ref)}?history=summary&checkpoint=latest`, { headers: { 'X-Workspace-Key': workspace }, signal })
 }
 
 export async function createResourceClient(workspace: string, surface: SyncSurface, signal?: AbortSignal, quiet?: boolean) {

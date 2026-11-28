@@ -45,6 +45,7 @@ type legacyMetadataWritePlan struct {
 	tx                *sqlTx
 	workspace         string
 	workspaceID       string
+	baseStamp         copyStamp
 	work              *ResourceRead
 	frames            *metadataLogicalBuilder
 	requested, actual *metadataLogicalSource
@@ -126,7 +127,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 	}
-	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
 	defer func() {
 		if plan.inlineRoot != nil {
 			plan.inlineRoot.Close()
@@ -451,6 +452,9 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if fold := checkpointDocumentWrite(ctx); tx.checkpointPacked && fold != nil && fold.options.Streams != nil {
+		return plan.postimage(ctx, actual)
 	}
 	if err := actual.Retain(); err != nil {
 		return nil, err
@@ -939,6 +943,9 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 }
 
 func (p *legacyMetadataWritePlan) rebaseRow(ctx context.Context, f *legacyMetadataWriteField, index int) error {
+	if handled, err := p.lockPackedCheckpointBase(ctx, f, &f.rows[index]); handled || err != nil {
+		return err
+	}
 	if handled, err := p.rebaseProjectProgressRow(ctx, f, index); handled || err != nil {
 		return err
 	}
@@ -1575,6 +1582,9 @@ func (p *legacyMetadataWritePlan) writeArray(ctx context.Context, f *legacyMetad
 			return err
 		}
 		if handled, err := p.writeWorkflowRunStreamRow(ctx, f, row, order); handled || err != nil {
+			return err
+		}
+		if handled, err := p.writePackedCheckpointRow(ctx, f.field.name, row, order); handled || err != nil {
 			return err
 		}
 		if handled, err := p.writeLargeRow(ctx, f, row, order); handled || err != nil {

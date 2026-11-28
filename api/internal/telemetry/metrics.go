@@ -42,6 +42,7 @@ const (
 	droppedBatches
 	droppedSeries
 	workRefusals
+	documentCheckpointDeferred
 )
 
 type aggregation uint8
@@ -60,35 +61,36 @@ type metricSpec struct {
 }
 
 var measurements = [...]metricSpec{
-	httpDuration:      {"flow.http.server.duration", "s", timeHistogram},
-	httpRequestSize:   {"flow.http.server.request.size", "By", sizeHistogram},
-	httpResponseSize:  {"flow.http.server.response.size", "By", sizeHistogram},
-	httpBusy:          {"flow.http.server.busy", "{response}", counter},
-	httpUnavailable:   {"flow.http.server.unavailable", "{response}", counter},
-	httpInFlight:      {"flow.http.server.in_flight", "{request}", gauge},
-	documentSize:      {"flow.document.save.size", "By", sizeHistogram},
-	sqlDuration:       {"flow.db.statement.duration", "s", timeHistogram},
-	dbRetries:         {"flow.db.transaction.retries", "{retry}", counter},
-	dbFailures:        {"flow.db.transaction.failures", "{failure}", counter},
-	mcpDuration:       {"flow.mcp.tool.duration", "s", timeHistogram},
-	jobDuration:       {"flow.background.job.duration", "s", timeHistogram},
-	externalDuration:  {"flow.external.call.duration", "s", timeHistogram},
-	realtimeFrames:    {"flow.realtime.frame.size", "By", sizeHistogram},
-	browserLCP:        {"flow.browser.lcp", "s", timeHistogram},
-	browserINP:        {"flow.browser.inp", "s", timeHistogram},
-	browserCLS:        {"flow.browser.cls", "1", scoreHistogram},
-	browserTTFB:       {"flow.browser.ttfb", "s", timeHistogram},
-	browserNavigation: {"flow.browser.navigation.duration", "s", timeHistogram},
-	browserTask:       {"flow.browser.long_task.duration", "s", timeHistogram},
-	browserMemory:     {"flow.browser.heap.size", "By", sizeHistogram},
-	browserAPI:        {"flow.browser.api.requests", "{request}", counter},
-	browserReconnect:  {"flow.browser.realtime.reconnects", "{reconnect}", counter},
-	browserStorage:    {"flow.browser.local_store.failures", "{failure}", counter},
-	browserDropped:    {"flow.browser.dropped", "{record}", counter},
-	droppedRecords:    {"flow.telemetry.dropped_records", "{record}", counter},
-	droppedBatches:    {"flow.telemetry.dropped_batches", "{batch}", counter},
-	droppedSeries:     {"flow.telemetry.dropped_series", "{measurement}", counter},
-	workRefusals:      {"flow.metadata.work.refusals", "{refusal}", counter},
+	httpDuration:               {"flow.http.server.duration", "s", timeHistogram},
+	httpRequestSize:            {"flow.http.server.request.size", "By", sizeHistogram},
+	httpResponseSize:           {"flow.http.server.response.size", "By", sizeHistogram},
+	httpBusy:                   {"flow.http.server.busy", "{response}", counter},
+	httpUnavailable:            {"flow.http.server.unavailable", "{response}", counter},
+	httpInFlight:               {"flow.http.server.in_flight", "{request}", gauge},
+	documentSize:               {"flow.document.save.size", "By", sizeHistogram},
+	sqlDuration:                {"flow.db.statement.duration", "s", timeHistogram},
+	dbRetries:                  {"flow.db.transaction.retries", "{retry}", counter},
+	dbFailures:                 {"flow.db.transaction.failures", "{failure}", counter},
+	mcpDuration:                {"flow.mcp.tool.duration", "s", timeHistogram},
+	jobDuration:                {"flow.background.job.duration", "s", timeHistogram},
+	externalDuration:           {"flow.external.call.duration", "s", timeHistogram},
+	realtimeFrames:             {"flow.realtime.frame.size", "By", sizeHistogram},
+	browserLCP:                 {"flow.browser.lcp", "s", timeHistogram},
+	browserINP:                 {"flow.browser.inp", "s", timeHistogram},
+	browserCLS:                 {"flow.browser.cls", "1", scoreHistogram},
+	browserTTFB:                {"flow.browser.ttfb", "s", timeHistogram},
+	browserNavigation:          {"flow.browser.navigation.duration", "s", timeHistogram},
+	browserTask:                {"flow.browser.long_task.duration", "s", timeHistogram},
+	browserMemory:              {"flow.browser.heap.size", "By", sizeHistogram},
+	browserAPI:                 {"flow.browser.api.requests", "{request}", counter},
+	browserReconnect:           {"flow.browser.realtime.reconnects", "{reconnect}", counter},
+	browserStorage:             {"flow.browser.local_store.failures", "{failure}", counter},
+	browserDropped:             {"flow.browser.dropped", "{record}", counter},
+	droppedRecords:             {"flow.telemetry.dropped_records", "{record}", counter},
+	droppedBatches:             {"flow.telemetry.dropped_batches", "{batch}", counter},
+	droppedSeries:              {"flow.telemetry.dropped_series", "{measurement}", counter},
+	workRefusals:               {"flow.metadata.work.refusals", "{refusal}", counter},
+	documentCheckpointDeferred: {"flow.document.checkpoint.stuck_documents", "{document}", gauge},
 }
 
 const bucketCount = 15
@@ -202,6 +204,14 @@ func (r *Recorder) WorkRefused(kind WorkKind, contended bool) {
 		reason = "contended"
 	}
 	r.add(workRefusals, labels{kind: kind.String(), status: reason}, 1)
+}
+
+func (r *Recorder) SetDocumentCheckpointDeferred(count int64) {
+	i := &r.instruments
+	i.mu.Lock()
+	key := seriesKey{measure: documentCheckpointDeferred}
+	i.add(key, count-i.count[key])
+	i.mu.Unlock()
 }
 
 type metricBatch struct {

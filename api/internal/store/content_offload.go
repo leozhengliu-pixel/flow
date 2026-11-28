@@ -63,7 +63,7 @@ var offloadFields = map[string]bool{"documents": true, "trash": true, "agentSess
 var (
 	offloadMarkerBytes  = []byte(`"` + offloadMarker + `"`)
 	documentMarkerBytes = []byte(`"body":"document"`)
-	offloadedKeyPrefix  = regexp.MustCompile(`"key":"((?:document-revisions|agent-transcripts)/[^"\\]+)"`)
+	offloadedKeyPrefix  = regexp.MustCompile(`"key":"((?:document-revisions|agent-transcripts|document-bodies)/[^"\\]+)"`)
 	// revisionBodyFields are the parts of a document version stored as its body.
 	revisionBodyFields = []string{"content", "contentState", "contentData"}
 )
@@ -125,6 +125,15 @@ func (s *SQLiteStore) ensureOffloadedContent(ctx context.Context) error {
 // references, plus the bodies to save. Records without offloadable bodies
 // come back unchanged.
 func (c *contentOffload) storedForm(field string, raw []byte) ([]byte, []contentBlob, error) {
+	return c.prepareStoredForm(field, raw, nil)
+}
+
+type documentBodyPacker struct {
+	current func(map[string]json.RawMessage) error
+	version func(map[string]json.RawMessage) (domain.ContentRef, error)
+}
+
+func (c *contentOffload) prepareStoredForm(field string, raw []byte, pack *documentBodyPacker) ([]byte, []contentBlob, error) {
 	if c == nil || !offloadFields[field] || len(raw) == 0 || raw[0] != '{' {
 		return raw, nil, nil
 	}
@@ -137,7 +146,11 @@ func (c *contentOffload) storedForm(field string, raw []byte) ([]byte, []content
 	var err error
 	switch field {
 	case "documents":
-		changed, err = offloadDocument(record, &blobs)
+		changed, err = offloadDocument(record, &blobs, pack)
+		if err == nil && pack != nil {
+			err = pack.current(record)
+			changed = true
+		}
 	case "trash":
 		if jsonString(record["resourceType"]) != "document" {
 			return raw, nil, nil
@@ -146,7 +159,7 @@ func (c *contentOffload) storedForm(field string, raw []byte) ([]byte, []content
 		if json.Unmarshal(record["payload"], &document) != nil || document == nil {
 			return raw, nil, nil
 		}
-		if changed, err = offloadDocument(document, &blobs); changed && err == nil {
+		if changed, err = offloadDocument(document, &blobs, nil); changed && err == nil {
 			record["payload"], err = marshalMetadataRawObject(document)
 		}
 	case "agentSessions":
@@ -164,7 +177,7 @@ func (c *contentOffload) storedForm(field string, raw []byte) ([]byte, []content
 // versions go to a body named by the document and version ids. The newest
 // version is the one edits update in place, so it is never offloaded. A
 // version that is not loaded keeps its reference.
-func offloadDocument(document map[string]json.RawMessage, blobs *[]contentBlob) (bool, error) {
+func offloadDocument(document map[string]json.RawMessage, blobs *[]contentBlob, pack *documentBodyPacker) (bool, error) {
 	var revisions []map[string]json.RawMessage
 	if json.Unmarshal(document["revisions"], &revisions) != nil || len(revisions) == 0 {
 		return false, nil
@@ -206,6 +219,12 @@ func offloadDocument(document map[string]json.RawMessage, blobs *[]contentBlob) 
 		switch {
 		case same:
 			marker = map[string]string{"body": "document"}
+		case index > 0 && size >= packedDocumentMin && pack != nil:
+			ref, err := pack.version(body)
+			if err != nil {
+				return false, err
+			}
+			marker = map[string]domain.ContentRef{"body": ref}
 		case index > 0 && size >= revisionOffloadMinBytes:
 			encoded, err := marshalMetadataRawObject(body)
 			if err != nil {
@@ -520,7 +539,7 @@ func resolveDocumentMarkersOwned(ctx context.Context, owner *ResourceRead, field
 
 // offloadedKeys lists the body keys a stored record refers to.
 func offloadedKeys(raw []byte, into map[string]bool) {
-	if !bytes.Contains(raw, offloadMarkerBytes) {
+	if !bytes.Contains(raw, offloadMarkerBytes) && !isPackedDocumentRecord("documents", raw) {
 		return
 	}
 	for _, match := range offloadedKeyPrefix.FindAllSubmatch(raw, -1) {
@@ -530,18 +549,43 @@ func offloadedKeys(raw []byte, into map[string]bool) {
 
 // inlineOffloadedRows prepares loaded metadata rows: versions that refer to
 // their document get its content. Offloaded bodies are not read.
-func (s *SQLiteStore) inlineOffloadedRows(_ context.Context, _ string, _ metadataReader, rows []metadataCacheRow) error {
+func (s *SQLiteStore) inlineOffloadedRows(ctx context.Context, workspace string, reader metadataReader, rows []metadataCacheRow, owner *ResourceRead) error {
 	for index, row := range rows {
 		if !offloadFields[row.Field] {
 			continue
 		}
-		resolved, err := resolveDocumentMarkers(row.Field, row.Data)
+		var resolved []byte
+		var err error
+		if isPackedDocumentRecord(row.Field, row.Data) {
+			resolved, err = s.resolveStoredDocument(ctx, reader, workspace, row.Field, row.Data, owner)
+		} else {
+			resolved, err = resolveDocumentMarkers(row.Field, row.Data)
+		}
 		if err != nil {
 			return fmt.Errorf("load %s record %s: %w", row.Field, row.Key, err)
 		}
 		rows[index].Data = resolved
 	}
 	return nil
+}
+
+func (s *SQLiteStore) resolveStoredDocument(ctx context.Context, reader metadataReader, workspace, field string, raw []byte, owner *ResourceRead) ([]byte, error) {
+	if isPackedDocumentRecord(field, raw) {
+		if owner == nil {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		var err error
+		raw, err = unpackDocumentRecord(ctx, reader, workspace, raw, func(size int) error {
+			return owner.reserve(ctx, uint64(size)*7+8<<20)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// The admission above includes the current-revision alias
+		// expanded by the ordinary legacy resolver.
+		return resolveDocumentMarkers(field, raw)
+	}
+	return resolveDocumentMarkersOwned(ctx, owner, field, raw)
 }
 
 // LoadDocumentRevisionBodies loads the offloaded bodies of revisions in
@@ -712,6 +756,14 @@ func (s *SQLiteStore) LoadOffloadedJSON(ctx context.Context, workspace string, r
 // A missing or corrupt object is an error, never an empty loaded body.
 func (s *SQLiteStore) StreamOffloadedBody(ctx context.Context, workspace string, ref domain.ContentRef, dst io.Writer) error {
 	workspace = s.offloadWorkspace(workspace)
+	if packedDocumentRef(ref.Key) {
+		release, err := s.AdmitRequestBodyWork(ctx, 8<<20)
+		if err != nil {
+			return err
+		}
+		defer release()
+		return streamPackedDocumentBody(ctx, s.db, workspace, ref.Key, dst)
+	}
 	if ref.Key == "" {
 		return ErrMetadataRecordQuery
 	}
@@ -745,6 +797,37 @@ func (s *SQLiteStore) StreamOffloadedBody(ctx context.Context, workspace string,
 	defer zipped.Close()
 	_, err = io.CopyBuffer(dst, offloadedContextReader{ctx, zipped}, make([]byte, 32<<10))
 	return err
+}
+
+// ReadDocumentRevisionWireBody loads an immutable JSON projection into the
+// caller's admitted buffer, which may be reused for the next revision.
+func (s *SQLiteStore) ReadDocumentRevisionWireBody(ctx context.Context, workspace string, ref domain.ContentRef, buffer []byte) ([]byte, error) {
+	if ref.Size < 3 || ref.Size > len(buffer) {
+		return nil, ErrMetadataRecordQuery
+	}
+	out := documentRevisionWireBuffer{raw: buffer[:ref.Size]}
+	if err := s.StreamOffloadedBody(ctx, workspace, ref, &out); err != nil {
+		return nil, err
+	}
+	body := out.raw
+	if out.used != len(body) || body[0] != '{' || body[len(body)-1] != '}' || !json.Valid(body) {
+		return nil, ErrMetadataRecordQuery
+	}
+	return body, nil
+}
+
+type documentRevisionWireBuffer struct {
+	raw  []byte
+	used int
+}
+
+func (b *documentRevisionWireBuffer) Write(raw []byte) (int, error) {
+	if len(raw) > len(b.raw)-b.used {
+		return 0, ErrMetadataRecordQuery
+	}
+	n := copy(b.raw[b.used:], raw)
+	b.used += n
+	return n, nil
 }
 
 type offloadedContextReader struct {
@@ -924,7 +1007,31 @@ func WithoutReplacedAgentBodyRefs(message domain.AgentMessage) domain.AgentMessa
 func (c *contentOffload) fetch(ctx context.Context, reader metadataReader, workspace string, keys map[string]bool) (map[string][]byte, error) {
 	bodies := make(map[string][]byte, len(keys))
 	wanted := make([]string, 0, len(keys))
+	remainingPacked := metadataWorkBytes() / 4
 	for key := range keys {
+		if packedDocumentRef(key) {
+			manifest, err := readPackedDocumentManifest(ctx, reader, workspace, key)
+			if err != nil {
+				return nil, err
+			}
+			size, err := manifest.wireSize()
+			if err != nil {
+				return nil, err
+			}
+			if size > remainingPacked {
+				return nil, ErrMetadataWorkBudget
+			}
+			remainingPacked -= size
+			out := documentRevisionWireBuffer{raw: make([]byte, size)}
+			if err := manifest.writeTo(ctx, reader, workspace, &out); err != nil {
+				return nil, err
+			}
+			if out.used != size {
+				return nil, ErrMetadataRecordQuery
+			}
+			bodies[key] = out.raw
+			continue
+		}
 		if body, ok := c.cache.get(workspace + "/" + key); ok {
 			bodies[key] = body
 		} else {
@@ -1084,7 +1191,21 @@ func offloadRecord(ctx context.Context, tx *sqlTx, workspace, field string, raw 
 	if tx.database == nil || tx.database.content == nil || !offloadFields[field] {
 		return raw, nil
 	}
-	stored, blobs, err := tx.database.content.storedForm(field, raw)
+	if isPackedDocumentRecord(field, raw) {
+		return raw, nil
+	}
+	var pack *documentBodyPacker
+	if field == "documents" && len(raw) >= packedDocumentMin && tx.database.searchMaxChars > 0 && tx.database.recoverDocumentCheckpoints.Load() {
+		pack = &documentBodyPacker{
+			current: func(fields map[string]json.RawMessage) error {
+				return packDocumentRecord(ctx, tx, workspace, fields)
+			},
+			version: func(fields map[string]json.RawMessage) (domain.ContentRef, error) {
+				return writePackedDocumentBody(ctx, tx, workspace, fields)
+			},
+		}
+	}
+	stored, blobs, err := tx.database.content.prepareStoredForm(field, raw, pack)
 	if err != nil || len(blobs) == 0 {
 		return stored, err
 	}
@@ -1533,6 +1654,22 @@ func (s *SQLiteStore) sweepWorkspaceContent(ctx context.Context, workspace strin
 			return 0, err
 		}
 	}
+	// Only manifests in this workspace can own its chunks. A missing
+	// manifest in retained event data can belong to another workspace.
+	for _, blob := range blobs {
+		if !referenced[blob.key] || !packedDocumentRef(blob.key) {
+			continue
+		}
+		manifest, err := readPackedDocumentManifest(ctx, s.db, workspace, blob.key)
+		if err != nil {
+			return 0, err
+		}
+		for _, field := range manifest {
+			for _, part := range field.Parts {
+				referenced[part.Key] = true
+			}
+		}
+	}
 	deleted := 0
 	for _, blob := range blobs {
 		if ctx.Err() != nil {
@@ -1589,7 +1726,7 @@ func (s *SQLiteStore) deleteOffloadedBody(ctx context.Context, workspace, key st
 	if current != orphaned {
 		return false, nil
 	}
-	if s.db.content.objects != nil {
+	if s.db.content.objects != nil && !packedDocumentRef(key) && !strings.HasPrefix(key, packedDocumentChunk) {
 		if err := s.db.content.objects.Delete(ctx, offloadedObjectKey(workspace, key)); err != nil {
 			return false, err
 		}

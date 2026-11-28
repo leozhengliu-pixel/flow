@@ -2,8 +2,37 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
+
+// DocumentCollaborationCheckpointUpdates returns a byte-bounded subset of
+// the update IDs nominated for pruning by a checkpoint.
+func (s *SQLiteStore) DocumentCollaborationCheckpointUpdates(ctx context.Context, workspace, document string, ids []string) ([]DocumentCollaborationUpdate, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := []any{workspace, document}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	query := `SELECT update_id,update_data FROM document_collaboration_updates WHERE workspace_key=? AND document_id=?
+		AND LENGTH(update_data)<=8192 AND update_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + `) ORDER BY created_at,update_id`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	updates := make([]DocumentCollaborationUpdate, 0, len(ids))
+	for rows.Next() {
+		var update DocumentCollaborationUpdate
+		if err := rows.Scan(&update.ID, &update.Data); err != nil {
+			return nil, err
+		}
+		updates = append(updates, update)
+	}
+	return updates, rows.Err()
+}
 
 type DocumentCollaborationUpdate struct {
 	ID         string    `json:"id"`

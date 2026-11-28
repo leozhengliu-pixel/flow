@@ -840,7 +840,14 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
-	return s.authorizeResourceRequest(w, r, key, user.ID)
+	if !s.authorizeResourceRequest(w, r, key, user.ID) {
+		return false
+	}
+	if err := s.documentCheckpointBarrier(r, key); err != nil {
+		writeSyncError(w, err)
+		return false
+	}
+	return true
 }
 
 func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string) bool {
@@ -1371,7 +1378,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if selected, readErr, handled := s.projectRecordAuthorizationMetadata(r, workspace, userID); handled {
 		data, err, ok = selected, readErr, readErr == nil
-	} else if selected, readErr, handled := s.documentAuthorizationMetadata(r, workspace, userID); handled {
+	} else if selected, readErr, handled := s.documentAuthorizationMetadata(r, workspace, userID, false); handled {
 		data, err, ok = selected, readErr, readErr == nil
 	} else if isIssueRecordsRequest(r) {
 		data, err = s.issueRecordAuthorizationData(r)
@@ -1411,7 +1418,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// takes the workspace write lock (updateDocument).
 		handOffMetadata(r, documentWriteMetadataKey{}, workspace, userID, data)
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isIssueRecordsRequest(r) && !resourcePreferenceRequest(r) && !documentCommentWrite {
+	headerOnly := s.store.DocumentCheckpointRecoveryEnabled() && documentPointRead(r)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isIssueRecordsRequest(r) && !resourcePreferenceRequest(r) && !documentCommentWrite && !headerOnly {
 		// Below, the projection is only read: a read handler may take it
 		// instead of building the same one again (request_metadata.go).
 		// Writes rebuild it, since they read the state around their change.

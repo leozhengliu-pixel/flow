@@ -3,14 +3,16 @@ package main
 import "flow/api/internal/jsonwire"
 
 const (
-	syncType    = `{"type":`
-	syncID      = `,"documentId":`
-	syncState   = `,"contentState":`
-	syncUpdates = `,"updates":`
-	syncMore    = `,"more":true`
-	syncRead    = `,"readOnly":true`
-	syncUpdate  = `{"id":`
-	syncData    = `,"data":`
+	syncType        = `{"type":`
+	syncID          = `,"documentId":`
+	syncState       = `,"contentState":`
+	syncUpdates     = `,"updates":`
+	syncMore        = `,"more":true`
+	syncReusedBase  = `,"reusedBase":true`
+	syncCheckpoints = `,"checkpoints":true`
+	syncRead        = `,"readOnly":true`
+	syncUpdate      = `{"id":`
+	syncData        = `,"data":`
 )
 
 func collaborationSyncBytes(message collaborationSyncMessage) int64 {
@@ -30,6 +32,12 @@ func collaborationSyncBytes(message collaborationSyncMessage) int64 {
 	}
 	if message.More {
 		size += int64(len(syncMore))
+	}
+	if message.ReusedBase {
+		size += int64(len(syncReusedBase))
+	}
+	if message.Checkpoints {
+		size += int64(len(syncCheckpoints))
 	}
 	if message.ReadOnly {
 		size += int64(len(syncRead))
@@ -66,6 +74,12 @@ func encodeCollaborationSync(message collaborationSyncMessage, size int64) []byt
 	}
 	if message.More {
 		out = append(out, syncMore...)
+	}
+	if message.ReusedBase {
+		out = append(out, syncReusedBase...)
+	}
+	if message.Checkpoints {
+		out = append(out, syncCheckpoints...)
 	}
 	if message.ReadOnly {
 		out = append(out, syncRead...)

@@ -84,9 +84,33 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	if result, handled, err := s.internalProjectTool(ctx, actor, name, args); handled {
 		return result, err
 	}
+	recoverDocuments := s.store.DocumentCheckpointRecoveryEnabled()
+	if recoverDocuments && (name == "list_documents" || name == "search_documents") {
+		if err := s.flushDocumentCheckpoints(ctx, actor.WorkspaceKey, true); err != nil {
+			return nil, err
+		}
+	}
 	data, err := s.mcpWorkspaceDataForTool(ctx, actor, name, args)
 	if err != nil {
 		return nil, err
+	}
+	if recoverDocuments && slices.Contains([]string{"get_document", "list_document_history", "save_document",
+		"delete_document", "restore_document_version", "save_document_permissions"}, name) {
+		if document, findErr := mcpFindDocument(data, stringArg(args, "id")); findErr == nil {
+			head, err := s.store.DocumentCheckpoint(ctx, data.Workspace.URLKey, document.ID)
+			if err != nil {
+				return nil, err
+			}
+			if head.Receipt != "" {
+				if err := s.flushDocumentCheckpointForRef(ctx, data.Workspace.URLKey, document.ID); err != nil {
+					return nil, err
+				}
+				data, err = s.mcpWorkspaceDataForTool(ctx, actor, name, args)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	// get_issue resolves and authorizes its target from the already scoped workspace data;
 	// hydrating the same id first adds a redundant point query to every detail read.

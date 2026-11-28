@@ -222,6 +222,9 @@
                 "documents": {
                   "type": "object",
                   "properties": {
+                    "checkpoints": {
+                      "type": "boolean"
+                    },
                     "requestBodyMaxBytes": {
                       "type": "integer",
                       "minimum": 1048576,
@@ -542,6 +545,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "checkpoints": {
+          "type": "boolean"
+        },
         "requestBodyMaxBytes": {
           "anyOf": [
             {

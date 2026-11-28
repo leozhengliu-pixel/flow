@@ -219,6 +219,7 @@ var InternalRoutes = []string{
 	"GET /api/resource-windows/trash",
 	"GET /api/documents/{id}/permissions",
 	"GET /api/documents/{id}/subscribers",
+	"PATCH /api/documents/{id}/checkpoint",
 	"PATCH /api/documents/{id}/comments/{commentId}",
 	"PATCH /api/documents/{id}/drafts/{draftId}",
 	"PATCH /api/documents/{id}/permissions/{permissionId}",

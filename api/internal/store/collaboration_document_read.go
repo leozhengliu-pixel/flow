@@ -20,9 +20,23 @@ type CollaborationDocumentRead struct {
 	Document  domain.Document
 	Found     bool
 	Conflict  bool
+	baseStamp copyStamp
 	owner     *ResourceRead
 	workspace string
 	once      sync.Once
+}
+
+func (r *CollaborationDocumentRead) RecoveryCursor(version *int64) CollaborationRecoveryCursor {
+	cursor := CollaborationRecoveryCursor{KnownContentVersion: version}
+	if !r.Found || r.Conflict || version == nil || *version != r.Document.ContentVersion || r.baseStamp.workspaceID == "" {
+		return cursor
+	}
+	id := r.Document.CollaborationID
+	if id == "" {
+		id = r.Document.ID
+	}
+	cursor.base = collaborationRecoveryBase{stamp: r.baseStamp, document: id, record: r.Document.ID}
+	return cursor
 }
 
 func (r *CollaborationDocumentRead) Close() {
@@ -142,6 +156,9 @@ func (s *SQLiteStore) beginCollaborationDocumentRead(ctx context.Context, worksp
 	}
 	read.workspace = workspace
 	source := read.owner.source
+	if caller == nil {
+		read.baseStamp = source.Stamp()
+	}
 
 	snapshot := ctx
 	var tx *sqlTx
@@ -522,7 +539,7 @@ func collaborationCredentialDocument(document domain.Document, key *domain.APIKe
 }
 
 func collaborationNativeDocument(ctx context.Context, owner *ResourceRead, node metadataLogicalNode) (domain.Document, error) {
-	value, err := owner.projectNode(ctx, node, "ID", "SlugID", "CollaborationID", "TeamIDs", "InheritedTeamIDs")
+	value, err := owner.projectNode(ctx, node, "ID", "SlugID", "CollaborationID", "ContentVersion", "TeamIDs", "InheritedTeamIDs")
 	if err != nil {
 		return domain.Document{}, err
 	}

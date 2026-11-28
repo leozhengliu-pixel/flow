@@ -41,6 +41,7 @@ auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
 content_offload.go:migrateOffloadedRecord
+document_unpack.go:source
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks
@@ -219,7 +220,7 @@ func TestCanonicalRecordWriterCoverage(t *testing.T) {
 		}
 	}
 	// These dynamic writers must continue through the transaction wrapper.
-	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go"} {
+	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go"} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

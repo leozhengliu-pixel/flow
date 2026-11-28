@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader } from '@/lib/record-loader'
-import { compareSyncVersions, fetchSurfaceBootstrap, migratedSyncSignal, syncBootstrapRequestKey, syncScopeMatches, SyncClient, SyncProtocolUnavailable, SyncResetRequired } from '@/lib/sync-client'
+import { compareSyncVersions, fetchSurfaceBootstrap, migratedSyncSignal, syncBootstrapRequestKey, syncScopeMatches, SyncClient, SYNC_DETAIL_MAX_BYTES, SyncProtocolUnavailable, SyncResetRequired } from '@/lib/sync-client'
 import { createWorkspaceStore } from '@/store/workspace-store'
 import { makeBootstrap } from '@/test/fixtures'
 import type { RecordKey, SyncChanges, SyncManifest, SyncRecord, SyncRecordBatch } from '@/types/flow'
@@ -74,6 +74,18 @@ describe('record state and adapters', () => {
     client.install([row('1', 'detail', { id: 'doc-1', content: 'Body', creator: { id: 'old-actor' }, projectIds: ['old-project'] })])
     client.install([row('2', 'detail', { id: 'doc-1', content: 'Body', projectIds: [] })])
     expect(client.adapt().documents).toEqual([{ id: 'doc-1', content: 'Body', projectIds: [] }])
+  })
+
+  it('evicts an oversized document once it is no longer pinned', () => {
+    const client = new SyncClient(manifest(), 'workspace', transport())
+    const record = row('1', 'detail', { id: 'doc-1', content: 'x'.repeat(SYNC_DETAIL_MAX_BYTES / 2 + 1) })
+    const release = client.retainDetail(record.key)
+    client.install([record])
+    expect(client.get(record.key)?.completeness).toBe('detail')
+    release()
+    client.install([])
+    expect(client.get(record.key)).toMatchObject({ completeness: 'omitted' })
+    expect(client.get(record.key)?.value).toBeUndefined()
   })
 
   it('keeps a mounted document model intact while a newer summary waits for its body', () => {

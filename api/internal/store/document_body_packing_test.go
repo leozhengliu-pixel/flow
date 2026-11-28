@@ -1,0 +1,155 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+func TestScalePackedDocumentCompatibility(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	config := DatabaseConfig{
+		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "packed.db"),
+		FixtureProfile: "test", FixturePassword: "test-password",
+		DocumentCheckpoints: true, SearchIndexMaxChars: 1000,
+	}
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
+		config.Driver, config.URL, config.MaxOpenConns = driver, os.Getenv("FLOW_TEST_DATABASE_URL"), 4
+	}
+	ctx := t.Context()
+	open := func(config DatabaseConfig) *SQLiteStore {
+		t.Helper()
+		repo, err := OpenDatabase(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = repo.Close() })
+		return repo
+	}
+	repo := open(config)
+	activePeer := open(config)
+	const state = "AAA="
+	id := idgen.New("packed-doc-")
+	workspace := strings.ReplaceAll(id, "_", "-")
+	if _, err := repo.CreateWorkspace(ctx, "Packed fixture", workspace, "us"); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Repeat("a", 1200) + "needle-after-old-cap " + strings.Repeat("body sample ", 100_000)
+	history := content + "Previous"
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "packed document fixture"), workspace, "document.created", id, nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, domain.Document{
+			ID: id, SlugID: id, Title: "Packed document", Content: content, ContentState: state,
+			Version: 1, ContentVersion: 1, Creator: data.Viewer,
+			Revisions: []domain.DocumentRevision{
+				{ID: id + "-current", Content: content, ContentState: state, Title: "Packed document"},
+				{ID: id + "-old", Content: history},
+			},
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if !isPackedDocumentRecord("documents", raw) {
+		t.Fatal("fixture did not store a packed document")
+	}
+	read := func(t *testing.T, repo *SQLiteStore) {
+		t.Helper()
+		doc, err := repo.BeginDocumentRead(t.Context(), workspace, "", nil, DocumentReadRequest{Ref: id, SkipProjects: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer doc.Close()
+		if len(doc.Data.Documents) != 1 {
+			t.Fatalf("read returned %d documents", len(doc.Data.Documents))
+		}
+		value := doc.Data.Documents[0]
+		if value.Content != content || value.ContentState != state || len(value.Revisions) != 2 {
+			t.Fatal("packed detail lost body or history")
+		}
+		revision := []domain.DocumentRevision{value.Revisions[1]}
+		if err := repo.LoadDocumentRevisionBodies(t.Context(), workspace, revision); err != nil || revision[0].Content != history {
+			t.Fatalf("packed revision did not load, error=%v", err)
+		}
+	}
+	t.Run("SocketWithoutKnownVersion", func(t *testing.T) {
+		page, err := activePeer.ReadCollaborationRecoveryPage(t.Context(), workspace, id, "", id, CollaborationRecoveryCursor{}, 1<<20)
+		if err != nil || page.ContentState != state || page.Conflict || page.RefreshBase || page.ReusedBase {
+			t.Fatalf("initial packed socket base is missing, error=%v", err)
+		}
+	})
+	t.Run("SummaryWireFieldsAndStamp", func(t *testing.T) {
+		for _, stamp := range [][2]int64{{2, 1}, {1, 2}} {
+			spool, _, err := repo.SpoolPackedDocumentSummary(t.Context(), workspace, id, stamp[0], stamp[1])
+			if spool != nil || !errors.Is(err, ErrDocumentCheckpointConflict) {
+				t.Fatalf("wrong versions returned a body or unexpected error: %v", err)
+			}
+		}
+		spool, current, err := repo.SpoolPackedDocumentSummary(t.Context(), workspace, id, 1, 1)
+		if err != nil || spool == nil {
+			t.Fatalf("packed summary did not return a spool: %v", err)
+		}
+		defer spool.Close()
+		if _, err := spool.Seek(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.NewDecoder(spool).Decode(&fields); err != nil {
+			t.Fatal(err)
+		}
+		if !current || len(fields) != 2 || jsonString(fields["content"]) != content || jsonString(fields["contentState"]) != state {
+			t.Fatal("packed summary changed the body fields or the revision marker")
+		}
+		t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "1024")
+		if spool, _, err := repo.SpoolPackedDocumentSummary(t.Context(), workspace, id, 1, 1); spool != nil || !errors.Is(err, ErrRecordSpoolBudget) {
+			t.Fatalf("oversized summary did not release the spool: %v", err)
+		}
+	})
+	t.Run("DetailAfterRestartWithLargerSearchCap", func(t *testing.T) {
+		newConfig := config
+		newConfig.DocumentCheckpoints = false
+		newConfig.SearchIndexMaxChars = 2000
+		peer := open(newConfig)
+		read(t, peer)
+		var indexed string
+		err := peer.db.QueryRowContext(t.Context(), `SELECT content FROM metadata_search_documents WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&indexed)
+		if err != nil || !strings.Contains(indexed, "needle-after-old-cap") {
+			t.Fatalf("larger search cap did not restore the indexed text, error=%v", err)
+		}
+	})
+	t.Run("LiveAndHistoricalChunksSurviveSweep", func(t *testing.T) {
+		now := time.Now().Add(time.Hour)
+		for _, when := range []time.Time{now, now.Add(time.Hour)} {
+			if _, err := repo.SweepOffloadedContent(t.Context(), when, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read(t, repo)
+	})
+	t.Run("WorkspaceRename", func(t *testing.T) {
+		before, err := repo.BeginDocumentRead(t.Context(), workspace, "", nil, DocumentReadRequest{Ref: id, SkipProjects: true, AuthorizationOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		renamed := before.Data.Workspace
+		before.Close()
+		renamed.URLKey = workspace + "-renamed"
+		if _, err := repo.UpdateWorkspace(t.Context(), workspace, renamed); err != nil {
+			t.Fatal(err)
+		}
+		workspace = renamed.URLKey
+		read(t, repo)
+	})
+}

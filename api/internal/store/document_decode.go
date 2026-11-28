@@ -10,7 +10,7 @@ import (
 // as the installed read model. Bound expansion before invoking that decoder.
 func DecodeRealtimeDocument(raw json.RawMessage) (domain.Document, error) {
 	var document domain.Document
-	if len(raw) > MetadataRecordPageMaxBytes {
+	if len(raw) > MetadataRecordPageMaxBytes || isPackedDocumentRecord("documents", raw) {
 		return document, ErrEventSourceBudget
 	}
 	var fields map[string]json.RawMessage

@@ -39,12 +39,25 @@ export class SyncResetRequired extends Error {}
 export class SyncProtocolUnavailable extends SyncResetRequired {}
 
 type Transport = {
-  document?: (ref: string, signal: AbortSignal) => Promise<FlowDocument>
+  document?: (ref: string, signal: AbortSignal) => Promise<FlowDocument & { recordRevision?: string; authzEpoch?: string }>
   batch: (keys: RecordKey[], signal: AbortSignal) => Promise<SyncRecordBatch>
   page: (query: SyncPageRequest, signal: AbortSignal) => Promise<SyncRecordPage>
   changes: (after: string, signal: AbortSignal) => Promise<SyncChanges>
 }
 type CachedRecord = SyncRecord & { appliedRevision?: number; loadedDetail?: { version: string; value: Record<string, unknown> } }
+
+function recordCacheBytes(record: CachedRecord): number {
+  if (record.key.kind === 'document' && record.completeness === 'detail') {
+    const { content, contentState } = record.value ?? {}
+    const bodyWidth = (typeof content === 'string' ? content.length : 0) + (typeof contentState === 'string' ? contentState.length : 0)
+    // Once the body exceeds the cache limit, any unpinned copy must be
+    // evicted. Measuring the rest would create a second full snapshot.
+    if (bodyWidth * 2 > SYNC_DETAIL_MAX_BYTES) return SYNC_DETAIL_MAX_BYTES + 1
+  }
+  // Current details share their value. Stale details can hold a different body.
+  const counted = record.loadedDetail?.value === record.value ? { ...record, loadedDetail: undefined } : record
+  return cacheStringBytes(JSON.stringify(counted))
+}
 
 export function migratedSyncSignal(type: string, surface?: SyncSurface) {
   if ((surface === 'projects-page' || surface === 'initiatives-page') && (/^(?:project|initiative|project_update|initiative_update|project_relation|initiative_relation|user_settings|workspace_preferences|project_status|project_template|team|label|label_group|favorite|subscription)\./.test(type) || type === 'pulse.summary_scheduled')) return true
@@ -169,16 +182,28 @@ export class SyncClient {
 
   async loadDocument(slug: string, signal?: AbortSignal): Promise<FlowDocument> {
     const known = [...this.records.values()].find(item => item.key.kind === 'document' && (item.key.id === slug || item.value?.slugId === slug))
-    // The existing endpoint resolves earlier slugs. Batch reads then supply the authoritative record version.
-    const activeSignal = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal
-    const resolved = known ? undefined : await (this.transport.document ? this.transport.document(slug, activeSignal) : getDocument(slug, activeSignal, this.manifest.core.workspace.urlKey))
+    const activeSignal = this.requestSignal(signal)
+    // A versioned point response resolves aliases and carries the body.
+    // Older servers still use the batch endpoint for the record version.
+    const point = known?.completeness !== 'detail' && this.transport.document
+      ? await this.transport.document(known?.key.id ?? slug, activeSignal)
+      : undefined
+    const resolved = point ?? (known ? undefined : await getDocument(slug, activeSignal, this.manifest.core.workspace.urlKey))
     this.assertActive()
+    activeSignal.throwIfAborted()
     if (resolved?.deletedAt) throw new SyncResetRequired('Deleted document requires the legacy trash adapter')
     const key = known?.key ?? { kind: 'document', id: resolved!.id }
     const release = this.retainDetail(key)
     activeSignal.addEventListener('abort', release, { once: true })
     let record: SyncRecord | undefined
-    try { record = await this.readDetail(key, activeSignal) }
+    try {
+      if (point?.authzEpoch && point.recordRevision) {
+        this.checkEpoch(point.authzEpoch)
+        const { recordRevision, authzEpoch: _epoch, ...value } = point
+        this.install([{ key, version: recordRevision, completeness: 'detail', value }])
+      }
+      record = await this.readDetail(key, activeSignal)
+    }
     catch (error) { activeSignal.removeEventListener('abort', release); release(); throw error }
     if (!record || record.completeness === 'deleted') throw new ApiError('Document not found', 404)
     if (record.completeness !== 'detail') throw new SyncResetRequired('Document detail requires the legacy adapter')
@@ -288,7 +313,7 @@ export class SyncClient {
       this.detailBytes -= this.details.get(token) ?? 0
       this.details.delete(token)
       this.records.set(token, next)
-      const size = cacheStringBytes(JSON.stringify(next))
+      const size = recordCacheBytes(next)
       this.sizes.set(token, size)
       this.summaryBytes += size
       if (next.completeness === 'detail' || next.completeness === 'stale') { this.details.set(token, size); this.detailBytes += size }

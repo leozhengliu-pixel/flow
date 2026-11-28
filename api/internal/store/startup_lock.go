@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -247,14 +248,32 @@ func mysqlStartupLockName(database string) string {
 // sqliteLockPath is the lock file beside a SQLite database, or "" for an
 // in-memory database.
 func sqliteLockPath(path string) string {
+	if path = sqliteFilePath(path); path != "" {
+		return path + ".startup-lock"
+	}
+	return ""
+}
+
+func sqliteFilePath(path string) string {
 	path = strings.TrimSpace(path)
-	if path == "" || strings.Contains(path, ":memory:") || strings.Contains(path, "mode=memory") || strings.HasPrefix(path, "file:") {
+	if path == "" || strings.Contains(path, ":memory:") || strings.Contains(path, "mode=memory") {
 		return ""
+	}
+	if strings.HasPrefix(path, "file:") {
+		uri, err := url.Parse(path)
+		if err != nil || uri.Host != "" && uri.Host != "localhost" || uri.Query().Get("mode") == "memory" {
+			return ""
+		}
+		if uri.Path != "" {
+			return uri.Path
+		}
+		path, _ = url.PathUnescape(uri.Opaque)
+		return path
 	}
 	if index := strings.IndexByte(path, '?'); index >= 0 {
 		path = path[:index]
 	}
-	return path + ".startup-lock"
+	return path
 }
 
 type postgresStartupLock struct {

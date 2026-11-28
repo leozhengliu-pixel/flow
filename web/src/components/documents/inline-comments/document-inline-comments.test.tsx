@@ -147,6 +147,15 @@ describe('DocumentInlineComments', () => {
     return editor
   }
 
+  it('opens a document without threads without dispatching empty decoration updates', () => {
+    const editor = makeEditor()
+    const transaction = vi.fn()
+    editor.on('transaction', transaction)
+    renderComments({ editor, comments: [] })
+    expect(inlineCommentsPluginKey.getState(editor.state)?.open).toEqual([])
+    expect(transaction).not.toHaveBeenCalled()
+  })
+
   it('lists every open thread in the gutter on a wide viewport and reports it so the document shifts left', async () => {
     const editor = markedEditor()
     const onGutterChange = vi.fn()

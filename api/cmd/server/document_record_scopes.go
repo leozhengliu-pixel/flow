@@ -122,7 +122,7 @@ func documentReadRequirements(data domain.Bootstrap, r *http.Request) (store.Met
 
 // Keep the established authorization checks and API-key redaction. Only their
 // input changes; an unready canonical snapshot uses the old projection.
-func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userID string) (domain.Bootstrap, error, bool) {
+func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userID string, includeBody bool) (domain.Bootstrap, error, bool) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	documentPoint := len(parts) >= 3 && parts[0] == "api" && parts[1] == "documents"
 	if s.store.BoundedMetadataEnabled() && (documentRecordRequest(r) || documentPoint) {
@@ -130,10 +130,14 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		if len(parts) > 2 {
 			request.Ref = parts[2]
 		}
-		if len(parts) == 3 && r.Method == http.MethodPatch {
+		if len(parts) == 3 && r.Method == http.MethodPatch || documentCheckpointRoute(r) {
 			request.AuthorizationOnly = true
 			request.Trash = false
 		}
+		if !includeBody && s.store.DocumentCheckpointRecoveryEnabled() && documentPointRead(r) {
+			request.AuthorizationOnly = true
+		}
+		request.StreamJSON = includeBody && s.streamDocumentDetail(r)
 		if r.Method == http.MethodPatch {
 			var input documentInput
 			if !peekRequestJSON(r, &input) {
@@ -148,7 +152,7 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		// (a scan of every project) are not read for them. An API key's
 		// projection filters the document's project links by the projects
 		// read, so keys keep the closure.
-		request.SkipProjects = len(parts) == 3 && documentRecordCredential(r) == nil && (request.ReadOnly || r.Method == http.MethodPatch && len(request.ProjectIDs) == 0)
+		request.SkipProjects = (len(parts) == 3 || documentCheckpointRoute(r)) && documentRecordCredential(r) == nil && (request.ReadOnly || r.Method == http.MethodPatch && len(request.ProjectIDs) == 0)
 		for attempt := 0; attempt < 3; attempt++ {
 			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, documentRecordCredential(r), request)
 			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
@@ -213,6 +217,14 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 	return data, err, true
 }
 
+func documentPointRead(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	_, ok := scaleEscapedRouteParts(r, "/api/documents/{id}")
+	return ok
+}
+
 func documentRecordCredential(r *http.Request) *domain.APIKey {
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		return &key
@@ -221,8 +233,13 @@ func documentRecordCredential(r *http.Request) *domain.APIKey {
 }
 
 func (s *server) documentWorkspaceData(r *http.Request) domain.Bootstrap {
+	data, _ := s.readDocumentWorkspaceData(r)
+	return data
+}
+
+func (s *server) readDocumentWorkspaceData(r *http.Request) (domain.Bootstrap, error) {
 	if !s.store.BoundedMetadataEnabled() && documentRecordMode(r.Context(), "FLOW_DOCUMENT_RECORDS") != "on" {
-		return s.workspaceData(r)
+		return s.workspaceData(r), nil
 	}
 	userID := authUser(r).ID
 	if s.authDisabled {
@@ -230,17 +247,17 @@ func (s *server) documentWorkspaceData(r *http.Request) domain.Bootstrap {
 	}
 	if data, ok := takePagedMetadata(r, workspaceKey(r), userID); ok {
 		filterBootstrapForAPIKey(&data, r)
-		return data
+		return data, nil
 	}
-	if data, err, handled := s.documentAuthorizationMetadata(r, workspaceKey(r), userID); handled {
+	if data, err, handled := s.documentAuthorizationMetadata(r, workspaceKey(r), userID, true); handled {
 		if err != nil {
-			return domain.Bootstrap{}
+			return domain.Bootstrap{}, err
 		}
 		filterBootstrapForAPIKey(&data, r)
-		return data
+		return data, nil
 	}
 	if s.store.BoundedMetadataEnabled() {
-		return domain.Bootstrap{}
+		return domain.Bootstrap{}, store.ErrBoundedMetadataCoverage
 	}
-	return s.workspaceData(r)
+	return s.workspaceData(r), nil
 }

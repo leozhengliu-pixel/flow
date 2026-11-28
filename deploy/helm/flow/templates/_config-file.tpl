@@ -52,7 +52,7 @@ wins over the chart's value. Empty when there is no file to render.
 
   storage.uploadMaxBytes -> server.storage.uploadMaxBytes
   database.recordJournalCapture -> server.database.recordJournalCapture
-  documents.requestBodyMaxBytes -> server.documents.requestBodyMaxBytes
+  documents.{requestBodyMaxBytes,checkpoints} -> server.documents
   telemetry -> server.telemetry, with Secret keys projected as header files
 */ -}}
 {{- define "flow.config.file" -}}
@@ -80,6 +80,15 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $documents := default dict $server.documents -}}
 {{- if not (hasKey $documents "requestBodyMaxBytes") -}}
 {{- $_ := set $documents "requestBodyMaxBytes" (int64 .) -}}
+{{- end -}}
+{{- $_ := set $server "documents" $documents -}}
+{{- $_ := set $file "server" $server -}}
+{{- end -}}
+{{- if (default dict .Values.documents).checkpoints -}}
+{{- $server := default dict $file.server -}}
+{{- $documents := default dict $server.documents -}}
+{{- if not (hasKey $documents "checkpoints") -}}
+{{- $_ := set $documents "checkpoints" true -}}
 {{- end -}}
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}

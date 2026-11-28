@@ -208,12 +208,7 @@ func (s *metadataSQLWriteStage) valueSQL(column string, asBytes bool) (string, e
 	if count < 0 || count > metadataSQLStageMaxChunks {
 		return "", ErrMetadataRecordQuery
 	}
-	pieces := make([]string, count)
-	for seq := range pieces {
-		pieces[seq] = "(SELECT chunk FROM bounded_metadata_write_chunks WHERE operation_id=bounded_metadata_write_stage.operation_id" +
-			" AND part=" + strconv.Itoa(part) + " AND seq=" + strconv.Itoa(seq) + ")"
-	}
-	assembled := metadataSQLStageConcat(pieces)
+	assembled := metadataSQLStageColumnValue(part, count)
 	value := assembled
 	if asBytes {
 		switch s.tx.dialect {
@@ -228,6 +223,15 @@ func (s *metadataSQLWriteStage) valueSQL(column string, asBytes bool) (string, e
 		}
 	}
 	return "(SELECT " + value + " FROM bounded_metadata_write_stage WHERE operation_id=?)", nil
+}
+
+func metadataSQLStageColumnValue(part, count int) string {
+	pieces := make([]string, count)
+	for seq := range pieces {
+		pieces[seq] = "(SELECT chunk FROM bounded_metadata_write_chunks WHERE operation_id=bounded_metadata_write_stage.operation_id" +
+			" AND part=" + strconv.Itoa(part) + " AND seq=" + strconv.Itoa(seq) + ")"
+	}
+	return metadataSQLStageConcat(pieces)
 }
 
 type metadataSQLStageWriter struct {
@@ -270,14 +274,9 @@ func (w *metadataSQLStageWriter) flush(final bool) error {
 	if w == nil || !w.stage.open() || !metadataSQLStageColumn(w.column) {
 		return ErrMetadataRecordQuery
 	}
-	end := len(w.buffer)
-	if !final {
-		for end > 0 && !utf8.Valid(w.buffer[:end]) && len(w.buffer)-end < utf8.UTFMax {
-			end--
-		}
-	}
-	if !utf8.Valid(w.buffer[:end]) || end == 0 && final && len(w.buffer) != 0 {
-		return ErrMetadataRecordQuery
+	end, err := metadataSQLStageUTF8Prefix(w.buffer, final)
+	if err != nil {
+		return err
 	}
 	if end == 0 {
 		return w.ctx.Err()
@@ -301,4 +300,17 @@ func (w *metadataSQLStageWriter) flush(final bool) error {
 	copy(w.buffer, w.buffer[end:])
 	w.buffer = w.buffer[:len(w.buffer)-end]
 	return nil
+}
+
+func metadataSQLStageUTF8Prefix(buffer []byte, final bool) (int, error) {
+	end := len(buffer)
+	if !final {
+		for end > 0 && !utf8.Valid(buffer[:end]) && len(buffer)-end < utf8.UTFMax {
+			end--
+		}
+	}
+	if !utf8.Valid(buffer[:end]) || end == 0 && final && len(buffer) != 0 {
+		return 0, ErrMetadataRecordQuery
+	}
+	return end, nil
 }

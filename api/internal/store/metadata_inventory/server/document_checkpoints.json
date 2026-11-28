@@ -1,0 +1,32 @@
+{
+  "source": "server/document_checkpoints.go",
+  "unmigrated": 0,
+  "consumers": {
+    "documentCheckpointReadBarrier": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The canonical read checks for pending edits and authorizes the document header before asking the bounded writer to fold the sequence.",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "hot",
+      "callers": ["getDocument (server/document_lifecycle.go)"]
+    },
+    "stageDocumentSnapshot": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The checkpoint route reads the document policy header and former-member set. It validates the compact body against the installed versions, then appends under the document row lock and authorization epoch. The HTTP and store checkpoint tests cover rejected writes and durable replay.",
+      "accessors": ["BeginDocumentRead", "BeginFormerMembersRead"],
+      "temperature": "hot",
+      "temperatureReason": "The editor invokes this route on typing pauses.",
+      "callers": ["PATCH /api/documents/{id}/checkpoint (server/main.go)"]
+    },
+    "writeDocumentCheckpoint": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The fold reads a single document header and replays its committed checkpoint sequence. It streams verified packed projections through the bounded document writer, which installs the body and consumes the receipt in one transaction. Webhook diffs use the owned full preimage. The HTTP and store tests cover recovery with acceptance disabled.",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "cold",
+      "temperatureReason": "Scheduled for idle documents and invoked by consumers that need an installed version.",
+      "callers": ["installDocumentCheckpoint (server/document_checkpoints.go)"]
+    }
+  }
+}

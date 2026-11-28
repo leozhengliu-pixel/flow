@@ -12,17 +12,19 @@ import { LinkBehavior } from '@/components/editor/link-behavior'
 import { MarkdownPaste } from '@/components/editor/markdown-paste'
 import { OutlineMinimap } from '@/components/editor/outline/outline-minimap'
 import { Markdown, MarkdownManager } from '@tiptap/markdown'
-import { createDocument, getSchema, type Extensions } from '@tiptap/core'
+import { createDocument, getSchema, type Content, type Extensions } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
 import { handleEmoticonInput } from '@/components/editor/emoticon-input'
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
-import { useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useStableCallback } from './editor/use-stable-callback'
-import { descriptionDocumentJSON, parseDescriptionContent, sameDocument, serializeDescription, type DescriptionSnapshot } from './editor/editor-content'
-import { prosemirrorJSONToYXmlFragment, ySyncPluginKey } from '@tiptap/y-tiptap'
-import { applyUpdate, Doc as YDoc } from 'yjs'
+import { bytesToBase64, descriptionDocumentJSON, parseDescriptionContent, sameDocument, serializeDescription, type DescriptionSnapshot } from './editor/editor-content'
+import { createSerialSave } from '@/lib/serial-save'
+import { initProseMirrorDoc, prosemirrorJSONToYXmlFragment, ySyncPluginKey, type SyncPluginOptions } from '@tiptap/y-tiptap'
+import { applyUpdate, encodeStateAsUpdate, encodeStateVector, Doc as YDoc } from 'yjs'
 import { getSlashCommandState, SlashCommandExtension, type SlashCommandState } from './editor/slash-command-extension'
 import { SlashCommandMenu, type EditorCommand } from './editor/slash-command-menu'
 import { filterEditorCommands } from './editor/editor-commands'
@@ -52,9 +54,10 @@ import { handleBlockShortcut, handleEditorSubmit } from './editor/editor-keyboar
 import { EmptyLineHint } from './editor/empty-line-hint'
 import { TrailingParagraph } from './editor/trailing-paragraph'
 import { CollabEditing, CollabSyncBeforeAppend } from '@/components/editor/collab-editing'
-import { IssueCollaborationProvider } from '@/lib/issue-collaboration'
+import { base64ToBytes, IssueCollaborationProvider } from '@/lib/issue-collaboration'
 import type { User } from '@/types/flow'
 import { clearDescriptionRecovery, descriptionRecoveryKey, downloadDescriptionRecovery, readDescriptionRecovery, writeDescriptionRecovery } from './editor/description-recovery'
+import { appendDocumentRecovery, clearDocumentRecovery, loadDocumentRecovery, maxDocumentRecoveryBytes } from './editor/document-recovery'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import './issue-description-editor.css'
 import '@/components/editor/rich-text-body.css'
@@ -90,11 +93,21 @@ interface DescriptionEditorProps {
     contentState?: string
     documentVersion?: number
     viewer: User
+    saveDelay?: number
+    /** Standalone documents also support an HTTP save while the socket is reconnecting. */
+    allowDisconnectedSave?: boolean
+    snapshotOnSave?: boolean
+    onCheckpoint?: (checkpoint: DescriptionCheckpoint, updateIds: string[]) => Promise<boolean>
     onPersist: (snapshot: DescriptionSnapshot, updateIds: string[], expectedVersion: number) => Promise<void>
     onPresence?: (users: User[]) => void
     /** The viewer lost access while the document was open: reload the issue or document to show its access state. */
     onRevoked?: () => void
   }
+}
+
+export interface DescriptionCheckpoint extends Pick<DescriptionSnapshot, 'markdown' | 'document'> {
+  stateVector: Uint8Array
+  updateSince: (stateVector: Uint8Array) => string
 }
 
 const closedSlash: SlashCommandState = { active: false, query: '', range: null }
@@ -104,6 +117,8 @@ const oversizedEditMessage = 'This change is too large to save. Download your lo
 const revokedIssueMessage = 'You no longer have access to this issue. Unsaved changes can still be downloaded.'
 const revokedDocumentMessage = 'You no longer have access to this document. Unsaved changes can still be downloaded.'
 const readOnlyEditsMessage = 'You can no longer edit this. Unsaved changes can still be downloaded.'
+const backupUnavailable = Symbol('backup unavailable')
+const recoveredDocumentOrigin = Symbol('recovered document edits')
 
 export function IssueDescriptionEditor(props: DescriptionEditorProps) {
   if (props.loading) return props.loadingFallback ?? <div className="issue-description-skeleton" aria-label="Loading issue description"/>
@@ -118,7 +133,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   const getHint = useStableCallback(() => t('Type / for commands…'))
   // The editor is contenteditable, which the page translator leaves alone: its label is translated here.
   const descriptionLabel = t(ariaLabel ?? 'Issue description')
-  const initial = useMemo(() => parseDescriptionContent(value, state), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const initial = useMemo(() => collaboration ? undefined : parseDescriptionContent(value, state), []) // eslint-disable-line react-hooks/exhaustive-deps
   const rootRef = useRef<HTMLDivElement>(null)
   const commandsRef = useRef<EditorCommand[]>([])
   const translateRef = useLatestRef(t)
@@ -131,7 +146,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   const startTimerRef = useRef<number | undefined>(undefined)
   const destroyTimerRef = useRef<number | undefined>(undefined)
   const persistRef = useRef<() => Promise<void>>(async () => undefined)
-  const persistChainRef = useRef<Promise<void>>(Promise.resolve())
+  const [serialSave] = useState(createSerialSave)
   const revisionRef = useRef(0)
   const savedRevisionRef = useRef(0)
   const versionRef = useRef(collaboration?.documentVersion ?? 0)
@@ -142,9 +157,15 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   /** What the save-error banner shows from `blockedRef` / the revision refs, which are not read while rendering. */
   const [blocked, setBlocked] = useState(false)
   const [unsaved] = useState(createFlagStore)
+  const hasRouter = useContext(UNSAFE_DataRouterContext) !== null
   const recoveryKey = collaboration ? descriptionRecoveryKey(collaboration.workspaceKey, collaboration.issueId ?? collaboration.documentId, collaboration.viewer.id) : ''
+  const durableRecoveryKey = collaboration?.snapshotOnSave && collaboration.allowDisconnectedSave ? JSON.stringify([recoveryKey, collaboration.documentId]) : undefined
+  const [backupFailed, setBackupFailed] = useState(false)
+  const backupIDs = useRef(new Set<string>())
+  const backupWrites = useRef(Promise.resolve())
+  const queuedBackupBytes = useRef(0)
   const [recovery] = useState(() => recoveryKey ? readDescriptionRecovery(recoveryKey) : undefined)
-  const [saveError, setSaveError] = useState<string | undefined>(recovery ? 'Unsaved local changes are available to download.' : undefined)
+  const [saveError, setSaveError] = useState<string | typeof backupUnavailable | undefined>(recovery ? 'Unsaved local changes are available to download.' : undefined)
   const presenceRef = useLatestRef(collaboration?.onPresence)
   const revokedRef = useLatestRef(collaboration?.onRevoked)
   const revokedMessageRef = useLatestRef(collaboration?.issueId ? revokedIssueMessage : revokedDocumentMessage)
@@ -188,14 +209,15 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       documentId: collaboration.documentId,
       viewer: collaboration.viewer,
       seededWithoutServerState,
+      knownContentVersion: seededWithoutServerState || collaboration.issueId ? undefined : collaboration.documentVersion,
     })
-    return { document, provider }
+    return { document, provider, appliedState: collaboration.contentState }
   }, [collaboration?.documentId, collaboration?.issueId, collaboration?.workspaceKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const scheduleCollaborativePersist = () => {
     if (!collaborationSession || !collaboration || blockedRef.current || serverReadOnlyRef.current) return
     window.clearTimeout(persistTimerRef.current)
-    persistTimerRef.current = window.setTimeout(() => void persistRef.current(), 1_500)
+    persistTimerRef.current = window.setTimeout(() => void persistRef.current(), collaboration.saveDelay ?? 1_500)
   }
 
   const entityData = useAgentEntityData()
@@ -203,9 +225,25 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   const getEntityData = useStableCallback(() => entityData)
   const mentionOptionList = useMentionOptions({ active: mention.active, query: mention.query, users, mentionableOnly: true })
   const mentionOptionsRef = useLatestRef(mentionOptionList)
+  const ySyncOptions: SyncPluginOptions = {}
   const editor = useEditor({
     immediatelyRender: false,
     editable: !readOnly,
+    onBeforeCreate: ({ editor: current }) => {
+      if (!collaboration?.snapshotOnSave || !collaborationSession) return
+      const fragment = collaborationSession.document.getXmlFragment('prosemirror')
+      if (!fragment.length) return
+      // Mount the bound document directly, avoiding a full replacement
+      // transaction through every editor plugin on open.
+      try {
+        const initial = initProseMirrorDoc(fragment, current.schema)
+        ySyncOptions.mapping = initial.mapping
+        // Tiptap's createDocument accepts a node, but EditorOptions only declares wire content.
+        current.setOptions({ content: initial.doc as unknown as Content })
+      } catch {
+        // Use the default binding to surface a projection error.
+      }
+    },
     extensions: [
       // TrailingNode appends a random-client paragraph even on selection-only
       // transactions. In a CRDT that would accumulate one paragraph per reader.
@@ -233,15 +271,15 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       SlashCommandExtension,
       ...extensions,
       ...(collaborationSession ? [
-        Collaboration.configure({ document: collaborationSession.document, field: 'prosemirror' }),
+        Collaboration.configure({ document: collaborationSession.document, field: 'prosemirror', ySyncOptions }),
         CollaborationCaret.configure({ provider: collaborationSession.provider, user: collaboration?.viewer ? { ...collaboration.viewer, name: collaboration.viewer.displayName, color: collaborationColor(collaboration.viewer.id) } : undefined }),
         CollabEditing,
         CollabSyncBeforeAppend,
         TrailingParagraph,
       ] : []),
     ],
-    content: collaborationSession ? undefined : initial.content,
-    contentType: initial.contentType,
+    content: initial?.content,
+    contentType: initial?.contentType,
     editorProps: {
       handleTextInput: handleEmoticonInput,
       attributes: {
@@ -318,20 +356,22 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       syncMentionState(current)
       const origin = transaction.getMeta(ySyncPluginKey)
       if (origin?.isChangeOrigin && !origin.isUndoRedoOperation) return
-      const snapshot = serializeDescription(current, collaborationSession?.document)
-      onChange?.(snapshot)
+      const snapshot = collaboration?.snapshotOnSave ? undefined : serializeDescription(current, collaborationSession?.document)
+      if (snapshot) onChange?.(snapshot)
       if (collaborationSession && collaboration) {
         revisionRef.current++
         unsaved.set(true)
-        backupStateRef.current = snapshot.contentState
-        if (!writeDescriptionRecovery(recoveryKey, { documentId: collaboration.documentId, version: versionRef.current, snapshot })) setSaveError('Local backup is unavailable. Keep this page open or download your changes.')
+        if (snapshot) {
+          backupStateRef.current = snapshot.contentState
+          if (!writeDescriptionRecovery(recoveryKey, { documentId: collaboration.documentId, version: versionRef.current, snapshot })) setSaveError(backupUnavailable)
+        }
         scheduleCollaborativePersist()
       }
     },
     onTransaction: ({ editor: current }) => { liveEditorRef.current = current; syncSlashState(current); syncMentionState(current) },
     onSelectionUpdate: ({ editor: current }) => { syncSlashState(current); syncMentionState(current) },
     onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession) void persistRef.current(); onBlur?.() },
-  })
+  }, collaboration?.allowDisconnectedSave ? [collaborationSession] : [])
 
   useEffect(() => {
     if (!editor || !collaboration?.issueId) return
@@ -358,27 +398,48 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
 
   const persist = async () => {
     // A read-only viewer's save would be refused too: its changes stay downloadable instead.
-    if (!editor || !collaborationSession || !collaboration || blockedRef.current || serverReadOnlyRef.current || revisionRef.current === savedRevisionRef.current) return
+    if (!editor || !collaborationSession || !collaboration || revisionRef.current === savedRevisionRef.current) return
     window.clearTimeout(persistTimerRef.current)
     const run = async () => {
-      if (blockedRef.current || serverReadOnlyRef.current || revisionRef.current === savedRevisionRef.current || editor.isDestroyed) return
-      if (!collaborationSession.provider.isSynced()) {
+      if (revisionRef.current === savedRevisionRef.current) return
+      if (blockedRef.current || serverReadOnlyRef.current || editor.isDestroyed) throw new Error(t('Could not save'))
+      const provider = collaborationSession.provider
+      if (!provider.isSynced() && !collaboration.allowDisconnectedSave) {
         setSaveError(collaborationSession.provider.isOversized() ? oversizedEditMessage : 'Description could not be saved. Your local changes are preserved. Retry when connected.')
-        return
+        throw new Error(t('Could not save'))
       }
-      const revision = revisionRef.current
-      const backupState = backupStateRef.current
-      const snapshot = serializeDescription(editor, collaborationSession.document)
-      const updateIds = collaborationSession.provider.updateIds()
+      let revision = revisionRef.current
+      let updateIds = provider.updateIds()
+      let backedUp = [...backupIDs.current]
       const expectedVersion = versionRef.current
       try {
-        await collaboration.onPersist(snapshot, updateIds, expectedVersion)
-        collaborationSession.provider.acknowledgeSnapshot(updateIds)
+        const accepted = collaboration.onCheckpoint && provider.canCheckpoint() && await collaboration.onCheckpoint({
+          markdown: editor.getMarkdown(),
+          document: editor.getJSON(),
+          stateVector: encodeStateVector(collaborationSession.document),
+          updateSince: vector => bytesToBase64(encodeStateAsUpdate(collaborationSession.document, vector)),
+        }, updateIds)
+        if (!accepted) {
+          if (blockedRef.current || serverReadOnlyRef.current || editor.isDestroyed) throw new Error(t('Could not save'))
+          revision = revisionRef.current
+          updateIds = provider.updateIds()
+          backedUp = [...backupIDs.current]
+          const snapshot = serializeDescription(editor, collaborationSession.document)
+          if (collaboration.snapshotOnSave) onChange?.(snapshot)
+          await collaboration.onPersist(snapshot, updateIds, expectedVersion)
+          versionRef.current = Math.max(versionRef.current, expectedVersion + 1)
+          clearDescriptionRecovery(recoveryKey, snapshot, revisionRef.current === revision ? backupStateRef.current : undefined)
+        }
+        if (durableRecoveryKey) {
+          for (const id of backedUp) backupIDs.current.delete(id)
+          backupWrites.current = backupWrites.current.then(() => clearDocumentRecovery(durableRecoveryKey, backedUp))
+            .catch(() => setBackupFailed(true))
+        }
+        provider.acknowledgeSnapshot(updateIds)
         savedRevisionRef.current = revision
         unsaved.set(revisionRef.current !== revision)
-        versionRef.current = Math.max(versionRef.current, expectedVersion + 1)
+        if (revisionRef.current === revision) setBackupFailed(false)
         conflictRetriesRef.current = 0
-        clearDescriptionRecovery(recoveryKey, snapshot, revisionRef.current === revision ? backupState : undefined)
         setSaveError(undefined)
       } catch (error) {
         const conflict = typeof error === 'object' && error !== null && 'status' in error && error.status === 409
@@ -389,7 +450,11 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
         if (current?.id === collaboration.documentId && typeof current.version === 'number' && conflictRetriesRef.current < 3) {
           conflictRetriesRef.current++
           try {
-            if (current.contentState) applyUpdate(collaborationSession.document, base64ToBytes(current.contentState), collaborationSession.provider)
+            if (current.contentState) {
+              const state = base64ToBytes(current.contentState)
+              applyUpdate(collaborationSession.document, state, provider)
+              provider.setKnownContentVersion(current.version, state)
+            }
             versionRef.current = current.version
             void persistRef.current()
             return
@@ -399,18 +464,69 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
         setBlocked(conflict)
         if (conflict) collaborationSession.provider.stop()
         setSaveError(conflict ? 'The description changed in another session. Your local changes are preserved. Download them before reloading the latest version.' : 'Description could not be saved. Your local changes are preserved. Retry when connected.')
+        throw new Error(t('Could not save'))
       }
     }
-    const task = persistChainRef.current.catch(() => undefined).then(run)
-    persistChainRef.current = task
-    return task
+    return serialSave(run)
   }
   // Timers and provider events reach the latest `persist` through the ref (it closes over the current editor and session).
   useInsertionEffect(() => {
-    persistRef.current = persist
+    persistRef.current = () => persist().catch(() => undefined)
     onPersistReady?.(persist)
     return () => onPersistReady?.(undefined)
   })
+
+  const markRecovered = useStableCallback(() => {
+    revisionRef.current++
+    unsaved.set(true)
+    scheduleCollaborativePersist()
+  })
+  useEffect(() => {
+    if (!durableRecoveryKey || !collaborationSession || !editor) return
+    const { document, provider } = collaborationSession
+    const track = (update: Uint8Array, origin: unknown) => {
+      if (origin === provider || origin === recoveredDocumentOrigin) return
+      if (queuedBackupBytes.current + update.byteLength > maxDocumentRecoveryBytes) {
+        setBackupFailed(true)
+        return
+      }
+      const id = crypto.randomUUID()
+      backupIDs.current.add(id)
+      queuedBackupBytes.current += update.byteLength
+      backupWrites.current = backupWrites.current.then(() => appendDocumentRecovery(durableRecoveryKey, id, update))
+        .catch(() => {
+          backupIDs.current.delete(id)
+          if (unsaved.get()) setBackupFailed(true)
+        }).finally(() => { queuedBackupBytes.current -= update.byteLength })
+    }
+    document.on('update', track)
+    let active = true
+    void loadDocumentRecovery(durableRecoveryKey).then(updates => {
+      if (!active || !updates.length || readOnly || serverReadOnlyRef.current || blockedRef.current) return
+      document.transact(() => {
+        for (const item of updates) {
+          applyUpdate(document, item.update, recoveredDocumentOrigin)
+          backupIDs.current.add(item.id)
+        }
+      }, recoveredDocumentOrigin)
+      markRecovered()
+    }).catch(() => { if (active && unsaved.get()) setBackupFailed(true) })
+    return () => {
+      active = false
+      document.off('update', track)
+    }
+  }, [durableRecoveryKey, collaborationSession, editor, markRecovered, readOnly, unsaved])
+
+  useEffect(() => {
+    if (!collaboration?.allowDisconnectedSave) return
+    const protect = (event: BeforeUnloadEvent) => {
+      if (!unsaved.get()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', protect)
+    return () => window.removeEventListener('beforeunload', protect)
+  }, [collaboration?.allowDisconnectedSave, unsaved])
 
   const commands = useMemo<EditorCommand[]>(() => {
     if (!editor) return []
@@ -474,9 +590,13 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   useEffect(() => {
     // Another editor's saved snapshot merges into this Yjs document even while this one has unsaved edits (merging
     // a CRDT state never drops them), and the next save then builds on its version instead of conflicting with it.
-    if (!collaborationSession || !collaboration?.contentState || blockedRef.current) return
+    if (!collaborationSession || !collaboration?.contentState || blockedRef.current ||
+        collaborationSession.appliedState === collaboration.contentState) return
     try {
-      applyUpdate(collaborationSession.document, base64ToBytes(collaboration.contentState), collaborationSession.provider)
+      const state = base64ToBytes(collaboration.contentState)
+      applyUpdate(collaborationSession.document, state, collaborationSession.provider)
+      collaborationSession.appliedState = collaboration.contentState
+      collaborationSession.provider.setKnownContentVersion(collaboration.documentVersion, state)
       versionRef.current = Math.max(versionRef.current, collaboration.documentVersion ?? 0)
     } catch {
       // Reported right after the effect, as an event of the failed merge rather than a render-time state change.
@@ -493,7 +613,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     }
     collaborationSession.provider.awareness.on('change', syncPresence)
     const onStatus = ({ status }: { status: string }) => {
-      if (status === 'oversized') {
+      if (status === 'oversized' && !collaboration?.allowDisconnectedSave) {
         window.clearTimeout(persistTimerRef.current)
         setSaveError(oversizedEditMessage)
         return
@@ -550,7 +670,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
         collaborationSession.document.destroy()
       }, 0)
     }
-  }, [collaborationSession, presenceRef, revokedRef, revokedMessageRef])
+  }, [collaborationSession, collaboration?.allowDisconnectedSave, presenceRef, revokedRef, revokedMessageRef])
   useEffect(() => {
     editorRef?.(editor)
     return () => editorRef?.(null)
@@ -558,10 +678,12 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   // Access can change while the document is open (e.g. a grant is removed or lowered to viewer).
   useEffect(() => {
     const editable = !readOnly && !revoked && !serverReadOnly
-    if (editor && !editor.isDestroyed && editor.isEditable !== editable) editor.setEditable(editable)
+    if (!editor || editor.isDestroyed) return
+    if (editor.isEditable !== editable) editor.setEditable(editable, false)
+    editor.view.dom.setAttribute('aria-readonly', String(!editable))
   }, [editor, readOnly, revoked, serverReadOnly])
   // Markdown / older JSON content: its references show as mentions (display only; collaborative documents keep their stored nodes).
-  useMentionConversion(editor, `${value}\n${state ?? ''}`, !collaborationSession, !state)
+  useMentionConversion(editor, collaborationSession ? '' : `${value}\n${state ?? ''}`, !collaborationSession, !state)
   useEffect(() => {
     if (!editor) return
     editor.view.dom.setAttribute('aria-label', descriptionLabel)
@@ -633,8 +755,11 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
 
   if (!editor) return loadingFallback ?? <div className="issue-description-skeleton" aria-label="Loading issue description"/>
   return <div className={['issue-description-root', className].filter(Boolean).join(' ')} ref={rootRef}>
-    {saveError && <div role="alert" className="issue-description-save-error">
-      <span>{t(saveError)}</span>
+    {collaboration?.allowDisconnectedSave && hasRouter && <DocumentNavigationSave unsaved={unsaved} persist={persist}/>}
+    {(backupFailed || saveError) && <div role="alert" className="issue-description-save-error">
+      <span>{backupFailed || saveError === backupUnavailable
+        ? t('Local backup is unavailable. Keep this page open or download your changes.')
+        : t(saveError!)}</span>
       <button type="button" onClick={() => downloadDescriptionRecovery(revisionRef.current > savedRevisionRef.current ? serializeDescription(editor, collaborationSession?.document) : recovery?.snapshot ?? serializeDescription(editor, collaborationSession?.document))}>{t('Download local changes')}</button>
       {!blocked && !serverReadOnly && <RetrySaveButton unsaved={unsaved} label={t('Retry save')} onRetry={() => void persistRef.current()}/>}
       {blocked && <button type="button" onClick={() => window.location.reload()}>{t('Reload latest version')}</button>}
@@ -653,6 +778,25 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     />}
     {mention.active && <MentionMenu options={mentionOptionList} selectedIndex={mentionIndex} anchor={mentionAnchor} query={mention.query} onSelect={option => insertMentionOption(editor.view, mention.range, option)}/>}
   </div>
+}
+
+function DocumentNavigationSave({ unsaved, persist }: { unsaved: ReturnType<typeof createFlagStore>; persist: () => Promise<void> }) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && unsaved.get())
+  const save = useStableCallback(persist)
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    let canceled = false
+    const flush = async () => {
+      // Another edit can arrive during the save, before its debounce fires.
+      while (!canceled && unsaved.get()) await save()
+    }
+    void flush().then(
+      () => { if (!canceled) blocker.proceed() },
+      () => { if (!canceled) blocker.reset() },
+    )
+    return () => { canceled = true }
+  }, [blocker, save, unsaved])
+  return null
 }
 
 /** A boolean the editor flips on every edit without re-rendering itself (each render reconfigures the editor); only its subscribers re-render. */
@@ -712,13 +856,6 @@ function pickDescriptionFiles(onFiles: (files: File[]) => void, accept?: string)
     input.remove()
   })
   input.click()
-}
-
-function base64ToBytes(value: string) {
-  const binary = atob(value)
-  const result = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) result[index] = binary.charCodeAt(index)
-  return result
 }
 
 function seededCollaborationDocument(documentId: string, value: string, state?: string) {

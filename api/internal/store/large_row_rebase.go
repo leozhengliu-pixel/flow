@@ -99,6 +99,50 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 		}
 		return true, err
 	}
+	if name == "documents" && size >= int64(len(packedDocumentPrefix)) {
+		var prefix [len(packedDocumentPrefix)]byte
+		if _, err := canonical.ReadAt(prefix[:], 0); err != nil {
+			return true, err
+		}
+		if isPackedDocumentRecord(name, prefix[:]) {
+			if _, scoped := documentUpdateWriteFromContext(ctx); scoped {
+				// The scoped writer reads committed rows. Check the stamp
+				// after locking the document to avoid expanding its packed
+				// body when the callback already saw the exact preimage.
+				stamp, err := readMetadataStamp(ctx, p.tx, p.workspace)
+				if err != nil {
+					return true, err
+				}
+				if stamp == p.baseStamp {
+					mark()
+					return true, nil
+				}
+			}
+			// Full writers still compare the canonical document and its
+			// revisions. Expand the packed body in an admitted scratch
+			// phase so the merge sees the same fields as the callback.
+			resolved, err := newMetadataLogicalRecordSpool(ctx)
+			if err != nil {
+				return true, err
+			}
+			defer resolved.Close()
+			if err := largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
+				raw, err := largeRowPartBytes(ctx, scratch, legacySessionSpoolPart(canonical), 1)
+				if err != nil {
+					return err
+				}
+				full, err := p.store.resolveStoredDocument(ctx, p.tx, p.workspace, name, raw, scratch)
+				if err != nil {
+					return err
+				}
+				_, err = resolved.Write(full)
+				return err
+			}); err != nil {
+				return true, err
+			}
+			canonical, size = resolved, resolved.bytes
+		}
+	}
 	base, err := legacySessionNodeSpool(ctx, owner, row.before)
 	if err != nil {
 		return true, err

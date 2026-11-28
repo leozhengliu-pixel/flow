@@ -308,7 +308,13 @@ func (c *Content) TrySquash(mc *meter.Meter, other *Content) bool {
 		c.JSONStrs = meter.Append(mc, c.JSONStrs, other.JSONStrs...)
 		return true
 	case KindString:
-		c.Str += other.Str
+		// Adjacent items can stay separate on the V1 wire. Copying a long
+		// run after each keystroke consumes the replay budget repeatedly.
+		const maxStringSquashBytes = 256 << 10
+		if len(c.Str) > maxStringSquashBytes-len(other.Str) {
+			return false
+		}
+		c.Str = meter.Concat(mc, c.Str, other.Str)
 		return true
 	default:
 		return false

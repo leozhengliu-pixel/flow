@@ -545,6 +545,7 @@ var scaleReviewedRoutes = []string{
 	"PATCH /api/dashboards/{id}\ts.updateDashboard",
 	"PATCH /api/document-templates/{id}\ts.updateDocumentTemplate",
 	"PATCH /api/documents/{id}\ts.updateDocument",
+	"PATCH /api/documents/{id}/checkpoint\ts.stageDocumentSnapshot",
 	"PATCH /api/documents/{id}/comments/{commentId}\ts.updateDocumentComment",
 	"PATCH /api/documents/{id}/drafts/{draftId}\ts.updateDocumentDraft",
 	"PATCH /api/documents/{id}/permissions/{permissionId}\ts.updateDocumentPermission",

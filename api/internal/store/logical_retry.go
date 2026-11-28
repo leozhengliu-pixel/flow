@@ -435,7 +435,7 @@ func (s *SQLiteStore) refreshConflictedLogicalMetadata(ctx context.Context, work
 					continue
 				}
 				if metadataLogicalLargeRetryField(field) &&
-					(raw == nil || size > MetadataRecordPageMaxBytes) {
+					(raw == nil || size > MetadataRecordPageMaxBytes || isPackedDocumentRecord(field, raw)) {
 					fallback = true
 					continue
 				}

@@ -326,6 +326,7 @@ func TestEveryPatchAndPutRouteIsClassified(t *testing.T) {
 		"PATCH /api/agent/sessions/{id}/messages/{messageId}":        "editing a message runs the agent reply again",
 		"PATCH /api/agent/sessions/{id}/messages/{messageId}/stream": "appends streamed agent output",
 		"PATCH /api/application-installations/{id}":                  "installing again issues a new webhook secret",
+		"PATCH /api/documents/{id}/checkpoint":                       "appends against a single-use parent receipt",
 		"PATCH /api/loops/{id}":                                      "loop edits record loop versions and output contracts; left to the loop contract work",
 		"PATCH /api/workspace/loop-settings":                         "left to the loop contract work",
 		"PATCH /scim/v2/{workspace}/Groups/{id}":                     "SCIM: identity tables only, no domain event; already audits only changed attributes",

@@ -648,6 +648,7 @@ func metadataFieldByName(name string) (metadataField, bool) {
 // it changed before or after at all.
 func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace string, before, after *domain.Bootstrap, changed []metadataField, extra map[string][]string) ([]metadataField, bool, error) {
 	owner := legacyMetadataDeltaOwner(ctx)
+	var packedWork *ResourceRead
 	if changed == nil {
 		changed = changedMetadataFields(*before, *after)
 	}
@@ -751,13 +752,47 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			tx.rebasedMetadata[recordKey] = true
 			old, _ := previous.record(key)
 			mine, _ := next.record(key)
-			base, err := encodeRebaseMetadataRecord(ctx, owner, old)
+			row, exists := stored[key]
+			recordOwner := owner
+			packed := isPackedDocumentRecord(name, row)
+			if packed {
+				// lockMetadataRecords has locked this row. If the writer
+				// started at this exact workspace revision, the packed row
+				// is already represented by its typed preimage.
+				if write, _ := ctx.Value(metadataWriteKey{}).(*metadataWrite); write != nil && write.workspace == workspace && write.exact {
+					stamp, err := readMetadataStamp(ctx, tx, workspace)
+					if err != nil {
+						return nil, false, err
+					}
+					if stamp == (copyStamp{workspaceID: write.base.workspaceID, revision: write.base.revision}) {
+						continue
+					}
+				}
+			}
+			if recordOwner == nil && packed {
+				if packedWork == nil {
+					repository := s
+					if s.coldParent != nil {
+						repository = s.coldParent
+					}
+					packedWork = &ResourceRead{store: repository}
+					defer packedWork.Close()
+				}
+				recordOwner = packedWork
+			}
+			base, err := encodeRebaseMetadataRecord(ctx, recordOwner, old)
 			if err != nil {
 				return nil, false, err
 			}
-			row, exists := stored[key]
 			if exists {
-				equal, err := compareLegacyDeltaRecord(ctx, owner, tx, *refs, name, row, base)
+				if packed {
+					var err error
+					row, err = s.resolveStoredDocument(ctx, tx, workspace, name, row, recordOwner)
+					if err != nil {
+						return nil, false, err
+					}
+				}
+				equal, err := compareLegacyDeltaRecord(ctx, recordOwner, tx, *refs, name, row, base)
 				if err != nil {
 					return nil, false, err
 				}
@@ -785,11 +820,11 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 				replacedAfter = true
 				continue
 			}
-			ours, err := encodeRebaseMetadataRecord(ctx, owner, mine)
+			ours, err := encodeRebaseMetadataRecord(ctx, recordOwner, mine)
 			if err != nil {
 				return nil, false, err
 			}
-			result, err := mergeWithStoredRecordOwned(ctx, owner, *refs, field, kind, key, base, ours, row)
+			result, err := mergeWithStoredRecordOwned(ctx, recordOwner, *refs, field, kind, key, base, ours, row)
 			if err != nil {
 				return nil, false, err
 			}

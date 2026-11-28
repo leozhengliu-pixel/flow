@@ -323,6 +323,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 	}
+	if fold := checkpointDocumentWrite(ctx); fold != nil && webhookEnabled {
+		if fold.options.Streams != nil {
+			return ErrDocumentCheckpointNeedsBody
+		}
+		fold.fullPreimage = true
+	}
 	var committed domain.DomainEvent
 	var realtime json.RawMessage
 	var changedIssues []string
@@ -607,12 +613,18 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			attempt.owner.release = append(attempt.owner.release, publication.Close)
 			previous = publication.PreviousValues
 		}
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, aggregate, false, payloadRaw, eventType)
-		if err != nil {
-			return err
+		nextRealtime := payloadRaw
+		fold := checkpointDocumentWrite(ctx)
+		// Large checkpoint events are projected from the authorized document
+		// by the realtime reader. The raw Yjs update has already been sent.
+		if fold == nil || webhookEnabled || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin {
+			eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, aggregate, false, payloadRaw, eventType)
+			if err != nil {
+				return err
+			}
+			attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
+			nextRealtime = eventPublication.RealtimePayload
 		}
-		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
-		nextRealtime := eventPublication.RealtimePayload
 		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
 		persistData, err := attempt.persistenceInputs(ctx, requested)
@@ -749,7 +761,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		// (resident_document_write.go); otherwise, and when it
 		// falls back, by the scoped writer below.
 		resident := false
-		if document, ok := profile.(*documentUpdateImageProfile); ok {
+		if document, ok := profile.(*documentUpdateImageProfile); ok && checkpointDocumentWrite(attemptCtx) == nil {
 			outcome := residentWriteOutcome{}
 			resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
 			if outcome.written {

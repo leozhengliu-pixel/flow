@@ -56,8 +56,13 @@ export function sameDocument(editor: Editor, state?: string) {
   }
 }
 
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
+export function bytesToBase64(bytes: Uint8Array) {
+  // Each chunk ends on a base64 quantum, so joining the output preserves
+  // the bytes and only the final chunk can contain padding.
+  const chunkSize = 24_576
+  const chunks: string[] = []
+  for (let start = 0; start < bytes.length; start += chunkSize) {
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(start, start + chunkSize))))
+  }
+  return chunks.join('')
 }

@@ -833,7 +833,7 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 		return nil, coldPublishInexact("manifest presence changed")
 	}
 	changes := diffColdPublishStates(before, after)
-	plan, err := s.planColdPublish(ctx, tx, workspace, installed, before, after, changes, base.projectLinks)
+	plan, err := s.planColdPublish(ctx, tx, workspace, installed, before, after, changes, base.projectLinks, prepared.owner)
 	if err != nil {
 		return nil, err
 	}
@@ -931,7 +931,7 @@ func (p *coldPublishPlan) close() {}
 
 // planColdPublish decides each field's production. Fields whose inputs and
 // dependencies are unchanged keep their installed node.
-func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, before, after *coldPublishState, changes map[string]*coldPublishChange, links initiativeProjectLinks) (*coldPublishPlan, error) {
+func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, before, after *coldPublishState, changes map[string]*coldPublishChange, links initiativeProjectLinks, owner *ResourceRead) (*coldPublishPlan, error) {
 	plan := &coldPublishPlan{changes: changes, rebuild: map[string]bool{}, patch: map[string]bool{}, part: map[string]bool{},
 		supplied: map[string]reflect.Value{}, rows: map[string]map[string]reflect.Value{}, order: map[string][]string{}, before: map[string][]string{},
 		timings: map[string]time.Duration{}, keys: map[string][]string{}}
@@ -1096,7 +1096,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			plan.order[name] = plan.before[name]
 			continue
 		}
-		if err := s.readColdPublishRows(ctx, tx, workspace, name, before, after, plan.keys[name], plan); err != nil {
+		if err := s.readColdPublishRows(ctx, tx, workspace, name, before, after, plan.keys[name], plan, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -1214,7 +1214,7 @@ func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, work
 		if !inAfter {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, record)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, record, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1359,7 +1359,7 @@ func coldPublishRootEmpty(occurrences []byte, empty string) bool {
 
 // readColdPublishRows decodes the changed rows of patched field name as
 // recovery decodes them, and records the rows' recovery order.
-func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, workspace, name string, before, after *coldPublishState, keys []string, plan *coldPublishPlan) error {
+func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, workspace, name string, before, after *coldPublishState, keys []string, plan *coldPublishPlan, owner *ResourceRead) error {
 	_, field, _ := metadataLogicalField(name)
 	plan.order[name] = coldPublishRecoveryOrder(after.records[name], field.Type.Kind() == reflect.Map)
 	plan.before[name] = coldPublishRecoveryOrder(before.records[name], field.Type.Kind() == reflect.Map)
@@ -1370,7 +1370,7 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 		if !present {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, record)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, record, owner)
 		if err != nil {
 			return err
 		}
@@ -1405,7 +1405,7 @@ func coldPublishRecoveryOrder(records map[string]coldPublishRecord, isMap bool) 
 
 // readColdPublishRow reads one canonical row's body as recovery does
 // (readCanonical): its stored bytes with offloaded markers resolved.
-func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, record coldPublishRecord) ([]byte, error) {
+func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, record coldPublishRecord, owner *ResourceRead) ([]byte, error) {
 	data, length := "data", "LENGTH(data)"
 	if s.dialect == "sqlite" {
 		data, length = "CAST(data AS BLOB)", "LENGTH(CAST(data AS BLOB))"
@@ -1424,7 +1424,7 @@ func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspa
 		return nil, ErrMetadataWorkBudget
 	}
 	row := []metadataCacheRow{{Field: name, Key: key, Data: raw}}
-	if err := s.inlineOffloadedRows(ctx, workspace, tx, row); err != nil {
+	if err := s.inlineOffloadedRows(ctx, workspace, tx, row, owner); err != nil {
 		return nil, err
 	}
 	if int64(len(row[0].Data)) > metadataRecoveryRecordBytes() {
@@ -1827,7 +1827,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	if ok && cached.version == record.version {
 		return cached.project, nil
 	}
-	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, record)
+	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, record, nil)
 	if err != nil {
 		return domain.Project{}, err
 	}

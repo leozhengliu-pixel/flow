@@ -448,6 +448,7 @@ var scaleRouteTemperature = map[string]string{
 	"PATCH /api/dashboards/{id}":                                                 "cold: server/server.updateDashboard",
 	"PATCH /api/document-templates/{id}":                                         "cold: server/server.updateDocumentTemplate",
 	"PATCH /api/documents/{id}":                                                  "hot",
+	"PATCH /api/documents/{id}/checkpoint":                                       "hot",
 	"PATCH /api/documents/{id}/comments/{commentId}":                             "cold: server/server.updateDocumentComment",
 	"PATCH /api/documents/{id}/drafts/{draftId}":                                 "cold: server/server.updateDocumentDraft",
 	"PATCH /api/documents/{id}/permissions/{permissionId}":                       "cold: server/server.updateDocumentPermission",

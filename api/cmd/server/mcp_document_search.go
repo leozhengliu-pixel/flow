@@ -131,7 +131,7 @@ func scoreDocumentMatch(document domain.Document, terms []string) documentMatch 
 	folded := make([]string, 0, len(terms))
 	for _, term := range terms {
 		key := strings.ToLower(term)
-		inTitle, count := strings.Contains(title, key), strings.Count(content, key)
+		inTitle, count := strings.Contains(title, key), countDocumentTerm(content, key)
 		if !inTitle && count == 0 {
 			continue
 		}
@@ -139,7 +139,7 @@ func scoreDocumentMatch(document domain.Document, terms []string) documentMatch 
 		if inTitle {
 			titleHits++
 		}
-		occurrences += min(count, 20)
+		occurrences += count
 	}
 	match.all = len(match.terms) == len(terms)
 	match.score = len(match.terms)*1000 + titleHits*200 + occurrences
@@ -152,11 +152,33 @@ func scoreDocumentMatch(document domain.Document, terms []string) documentMatch 
 	return match
 }
 
+func countDocumentTerm(content, term string) int {
+	if term == "" {
+		return min(20, strings.Count(content, term))
+	}
+	for count := 0; count < 20; count++ {
+		at := strings.Index(content, term)
+		if at < 0 {
+			return count
+		}
+		content = content[at+len(term):]
+	}
+	return 20
+}
+
 // documentSnippet returns about 240 characters from the first match on the
 // first body line with the most keywords, and the heading of its section.
 func documentSnippet(content, lowerContent string, folded []string) (string, string) {
-	best, bestCount, bestLine, index := -1, 0, "", 0
+	bestCount := 0
+	var bestLine, bestLower, bestTail, section, bestSection string
+	original := content
 	for lower := range strings.SplitSeq(lowerContent, "\n") {
+		line, tail, _ := strings.Cut(original, "\n")
+		original = tail
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			section = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+		}
 		count := 0
 		for _, term := range folded {
 			if strings.Contains(lower, term) {
@@ -164,45 +186,69 @@ func documentSnippet(content, lowerContent string, folded []string) (string, str
 			}
 		}
 		if count > bestCount {
-			best, bestCount, bestLine = index, count, lower
-		}
-		index++
-	}
-	section := ""
-	lines := strings.Split(content, "\n")
-	for index, line := range lines[:best+1] {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "#") {
-			section = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-		}
-		if index < best {
-			continue
-		}
-		at := -1
-		for _, term := range folded {
-			if position := strings.Index(bestLine, term); position >= 0 && (at < 0 || position < at) {
-				at = position
+			bestCount, bestLine, bestLower, bestTail, bestSection = count, line, lower, tail, section
+			if count == len(folded) {
+				break
 			}
 		}
-		// Folding maps rune to rune, so the match's rune offset holds in the original line.
-		original := []rune(line)
-		start := max(0, utf8.RuneCountInString(bestLine[:at])-60)
-		runes := []rune(strings.Join(strings.Fields(string(original[start:])+" "+strings.Join(lines[index+1:min(len(lines), index+6)], " ")), " "))
-		end := min(len(runes), 240)
-		snippet := string(runes[:end])
-		if start > 0 {
-			snippet = "…" + snippet
-		}
-		if end < len(runes) {
-			snippet += "…"
-		}
-		return snippet, section
 	}
-	runes := []rune(strings.Join(strings.Fields(content), " "))
+	if bestCount == 0 {
+		return documentSnippetPreview(false, content, ""), ""
+	}
+	at := len(bestLower)
+	for _, term := range folded {
+		if position := strings.Index(bestLower, term); position >= 0 {
+			at = min(at, position)
+		}
+	}
+	// Case folding can change byte widths, but preserves rune offsets.
+	skip := max(0, utf8.RuneCountInString(bestLower[:at])-60)
+	for range skip {
+		_, width := utf8.DecodeRuneInString(bestLine)
+		bestLine = bestLine[width:]
+	}
+	tail := bestTail
+	for range 5 {
+		_, next, more := strings.Cut(tail, "\n")
+		if !more {
+			tail = ""
+			break
+		}
+		tail = next
+	}
+	return documentSnippetPreview(skip > 0, bestLine, bestTail[:len(bestTail)-len(tail)]), bestSection
+}
+
+func documentSnippetPreview(leading bool, line, tail string) string {
+	runes := make([]rune, 0, 242)
+	space := false
+	for _, text := range []string{line, " ", tail} {
+		for _, char := range text {
+			if unicode.IsSpace(char) {
+				space = len(runes) > 0
+				continue
+			}
+			if space {
+				runes = append(runes, ' ')
+				space = false
+			}
+			runes = append(runes, char)
+			if len(runes) > 240 {
+				break
+			}
+		}
+		if len(runes) > 240 {
+			break
+		}
+	}
+	snippet := string(runes[:min(len(runes), 240)])
+	if leading {
+		snippet = "…" + snippet
+	}
 	if len(runes) > 240 {
-		return string(runes[:240]) + "…", ""
+		snippet += "…"
 	}
-	return string(runes), ""
+	return snippet
 }
 
 func mcpDocumentURL(workspace, slug string, args map[string]any) string {

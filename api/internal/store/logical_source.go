@@ -350,6 +350,21 @@ func (b *metadataLogicalBuilder) Append(key, value reflect.Value) error {
 	return nil
 }
 
+func (b *metadataLogicalBuilder) appendStagedValue(value metadataLogicalNode) error {
+	if b.finished || b.closed || b.active < 0 || b.collection.Kind() != reflect.Slice || value.typ != b.collection.Elem() {
+		return ErrMetadataRecordQuery
+	}
+	node, err := b.importNode(value, 0)
+	if err != nil {
+		return err
+	}
+	b.collectionIndex.add(node)
+	b.cost += node.cost + uint64(value.typ.Size())*2
+	b.unavailable = b.unavailable || node.unavailable
+	b.count++
+	return nil
+}
+
 func (b *metadataLogicalBuilder) EndCollection() error {
 	if b.finished || b.closed || b.active < 0 {
 		return ErrMetadataRecordQuery

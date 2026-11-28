@@ -9,7 +9,7 @@ import (
 // call site: the event name alone does not select a writer.
 var hotMutationDispatches = map[string]string{
 	`store/SQLiteStore.MutateWorkspace eventType`:                                            "Forwards the caller's context and event with the aggregate ID set.",
-	`server/server.updateDocument favoriteMutationEvent("document.updated", input)`:          "WithDocumentUpdateWrite admits document.updated and both favorite events.",
+	`server/server.applyDocumentUpdate favoriteMutationEvent("document.updated", input)`:     "WithDocumentUpdateWrite admits document.updated and both favorite events.",
 	`server/server.maintainAdvancedSchedulesAt "schedules.maintained"`:                       "ContextWithAdvancedScheduleMaintenance selects the schedules writer.",
 	`server/server.notifyAgentReply "agent_task.replied"`:                                    "ContextWithAgentReplyNotification selects the issue or other resource writer.",
 	`server/server.createAttachmentFromURL "attachment.created"`:                             "Issue attachment context and record scope select the attachment writer.",

@@ -13,3 +13,11 @@
 
 /* The document body sits flush with the title column (issue descriptions keep their 14px inset for the focus background). */
 .collaborative-editor .issue-description-root.document-editor{width:100%;margin-left:0}
+
+/* Defer desktop paragraph wrapping without changing the phone scroll range. */
+@media screen and (min-width: 768px) {
+  .collaborative-editor[data-large-document] .flow-prosemirror > p {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 1lh;
+  }
+}

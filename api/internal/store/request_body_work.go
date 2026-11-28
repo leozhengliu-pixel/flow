@@ -44,3 +44,13 @@ func (s *SQLiteStore) AdmitRequestBodyWork(ctx context.Context, bytes int64) (fu
 	}
 	return release, nil
 }
+
+// RetainDocumentSnapshot is opportunistic. A cached editor body must not
+// queue for work or reserve the capacity needed to rebuild it.
+func (s *SQLiteStore) RetainDocumentSnapshot(ctx context.Context, bytes int) (func(), error) {
+	if s.metadataResidency == nil || bytes <= 0 || bytes > s.metadataResidency.work.limit/8 {
+		return nil, ErrMetadataWorkBudget
+	}
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, bytes)
+	return release, err
+}

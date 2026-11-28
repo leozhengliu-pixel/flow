@@ -100,6 +100,9 @@ func (s *SQLiteStore) applySearchIndexCap(ctx context.Context) error {
 	} else if _, err := s.db.ExecContext(ctx, `UPDATE issue_search_migrations SET last_id='',complete=0`); err != nil {
 		return err
 	}
+	if err := s.refreshPackedDocumentSearch(ctx); err != nil {
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO search_index_settings(name,value) VALUES('max_chars',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`, strconv.Itoa(current))
 	return err
 }

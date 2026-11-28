@@ -575,8 +575,30 @@ type DocumentInput struct {
 	// editor sends it with the Yjs update ids its snapshot includes, and the
 	// server prunes those ids from the update log after a successful write.
 	// A stale value keeps the content fields but skips contentState.
-	ExpectedContentVersion *int64   `json:"expectedContentVersion,omitempty"`
-	DocumentUpdateIDs      []string `json:"documentUpdateIds,omitempty"`
+	ExpectedContentVersion *int64                 `json:"expectedContentVersion,omitempty"`
+	DocumentUpdateIDs      []string               `json:"documentUpdateIds,omitempty"`
+	SnapshotDelta          *DocumentSnapshotDelta `json:"snapshotDelta,omitempty"`
+}
+
+// DocumentSplice replaces a range of bytes in one snapshot field.
+type DocumentSplice struct {
+	Offset int    `json:"offset"`
+	Delete int    `json:"delete"`
+	Insert string `json:"insert"`
+}
+
+// DocumentSnapshotDelta edits a particular document version. Data addresses
+// the compact, key-sorted JSON of contentData and Content addresses UTF-8
+// Markdown. Each patch applies to the snapshot named by ParentReceipt.
+type DocumentSnapshotDelta struct {
+	// ParentReceipt is empty for the installed snapshot.
+	ParentReceipt string          `json:"parentReceipt,omitempty"`
+	Content       *DocumentSplice `json:"content,omitempty"`
+	Data          *DocumentSplice `json:"data,omitempty"`
+	// DataBase is the SHA-256 hex digest of the unmodified JSON.
+	DataBase string `json:"dataBase,omitempty"`
+	// StateUpdate is an additive, base64-encoded V1 Yjs update.
+	StateUpdate string `json:"stateUpdate,omitempty"`
 }
 
 type Document struct {

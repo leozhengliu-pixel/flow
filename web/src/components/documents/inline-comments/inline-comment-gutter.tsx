@@ -163,6 +163,9 @@ export function InlineCommentGutter({ comments, viewer, users, editor, shell, dr
 
   const dispatchMeta = useCallback((meta: InlineCommentsMeta) => {
     if (!editor || editor.isDestroyed) return
+    const previous = inlineCommentsPluginKey.getState(editor.state)
+    if (previous && (!meta.open?.length && !previous.open.length) &&
+        (!meta.active && !previous.active) && (!meta.pending && !previous.pending)) return
     editor.view.dispatch(editor.state.tr.setMeta(inlineCommentsPluginKey, meta).setMeta('addToHistory', false))
   }, [editor])
 

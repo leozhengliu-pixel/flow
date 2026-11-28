@@ -316,6 +316,8 @@ export interface FlowDocument {
   version?: number;
   /** Version of the collaborative base state (`contentState`), guarding update-log compaction. */
   contentVersion?: number;
+  /** Parent receipt of the editor's pending snapshot, when there is one. */
+  checkpointReceipt?: string;
   /** Earlier slugs of a renamed document; links using them still resolve. */
   previousSlugIds?: string[];
   /** Realtime (Yjs) document the editor joins; defaults to `id`. Changes when a version is restored. */
