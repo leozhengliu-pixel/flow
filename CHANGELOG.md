@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fix duplicate releases in the response when linking an issue to a release retries after a concurrent database write.
 - Account for bounded JSON response capture bookkeeping in all builds and temporary buffer allocations in race builds.
 - Guard bounded JSON writes and publication against unsupported payload types. Cover milestone and update mutations on all three databases and check webhook and realtime wire bytes. [JSON payload audit](docs/audits/metadata-json-payloads.md)
 - Fix 503 responses when writing milestones, project updates, or initiative updates with bounded metadata enabled.

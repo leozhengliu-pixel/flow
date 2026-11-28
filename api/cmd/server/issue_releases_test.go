@@ -2,17 +2,101 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
+
+func TestIssueReleasesRetry(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	path := filepath.Join(t.TempDir(), "releases.db")
+	repo, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	key := scaleKey(t, f, []string{"read", "write"}, []string{team})
+	writer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	if _, err := writer.ExecContext(t.Context(), `CREATE TABLE release_retry_probe (id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	const releaseID = "retry-release"
+	for _, test := range []struct {
+		name     string
+		complete bool
+		attempts int
+	}{{"complete", true, 1}, {"scoped-with-retry", false, 2}} {
+		t.Run(test.name, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+				map[string]string{"title": "Release retry", "teamId": team}, workspace, http.StatusCreated)
+			if err := repo.MutateWorkspace(t.Context(), workspace, "test.seed_release_retry", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{"releases": true}
+				data.Releases = []domain.Release{{ID: releaseID, Name: "Release"}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			previous := completeIssueWriteReads.Swap(test.complete)
+			t.Cleanup(func() { completeIssueWriteReads.Store(previous) })
+			attempts, injected := 0, false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, "SELECT id,collection_order,data FROM issue_records WHERE workspace_key=? AND ") {
+					attempts++
+				}
+				if test.complete || injected || !strings.HasPrefix(query, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND ") {
+					return
+				}
+				// Commit on another connection after the issue read. SQLite
+				// cannot upgrade that snapshot when the callback starts persisting.
+				if _, err := writer.ExecContext(t.Context(), `INSERT INTO release_retry_probe VALUES (1)`); err != nil {
+					t.Fatal(err)
+				}
+				injected = true
+			})
+			body := fmt.Sprintf(`{"releaseIds":[%q]}`, releaseID)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/issues/"+issue.ID+"/releases", strings.NewReader(body))
+			r.Header.Set("X-Workspace-Key", workspace)
+			r.Header.Set("Authorization", "Bearer "+key)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if attempts != test.attempts {
+				t.Errorf("attempts=%d, want %d", attempts, test.attempts)
+			}
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
+			}
+			var releases []domain.Release
+			if err := json.Unmarshal(w.Body.Bytes(), &releases); err != nil || len(releases) != 1 ||
+				releases[0].ID != releaseID || !slices.Equal(releases[0].IssueIDs, []string{issue.ID}) {
+				t.Fatalf("expected one release linked to %s, decode error=%v, got %s", issue.ID, err, w.Body.String())
+			}
+			stored := authRequest[domain.Release](t, f.admin, http.MethodGet, f.host.URL+"/api/releases/"+releaseID, nil, workspace, http.StatusOK)
+			if !stored.UpdatedAt.Equal(releases[0].UpdatedAt) {
+				t.Fatalf("response uses update time %s, stored release uses %s", releases[0].UpdatedAt, stored.UpdatedAt)
+			}
+		})
+	}
+}
 
 // issueReleasesOutcome is the triage writer outcome plus every release and
 // release pipeline metadata row in canonical collection order.

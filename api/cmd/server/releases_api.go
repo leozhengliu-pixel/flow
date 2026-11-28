@@ -74,6 +74,8 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			}
 			data.Releases[index].UpdatedAt = now
 		}
+		// A transaction retry must replace the failed attempt's response.
+		updated = updated[:0]
 		for _, id := range ids {
 			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 			updated = append(updated, data.Releases[index])
