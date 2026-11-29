@@ -178,26 +178,60 @@ func (image *coldDecodedImage) matchingField(name string, node metadataLogicalNo
 	return field
 }
 
-type residentViewSize struct {
-	mu       sync.Mutex
-	measured bool
-	bytes    uint64
+type residentBootstrapWork struct {
+	mu          sync.Mutex
+	measured    bool
+	copyBytes   uint64
+	sharedBytes uint64
+	readers     int
+	release     func()
 }
 
-// viewBytes is the decoded size of view (residentBootstrapView of image),
-// measured on first use: what a copy of it allocates.
-func (image *coldDecodedImage) viewBytes(ctx context.Context, view domain.Bootstrap) (uint64, error) {
-	image.view.mu.Lock()
-	defer image.view.mu.Unlock()
-	if image.view.measured {
-		return image.view.bytes, nil
+// Each projection pays for its own copy of the view's containers. The copies
+// share immutable strings, so charge them once per active generation. Keep
+// the charge while a reader can still reference strings from an evicted image.
+func (image *coldDecodedImage) admitBootstrapView(ctx context.Context, owner *ResourceRead, view domain.Bootstrap) error {
+	work := image.bootstrapWork
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	if !work.measured {
+		var sharedStrings uint64
+		bytes, err := bootstrapNativeSize(ctx, reflect.ValueOf(view), 0, &sharedStrings)
+		if err != nil {
+			return err
+		}
+		work.copyBytes = bytes - sharedStrings
+		work.sharedBytes = sharedStrings
+		work.measured = true
 	}
-	bytes, err := bootstrapNativeBytes(ctx, reflect.ValueOf(view), 0)
-	if err != nil {
-		return 0, err
+	if work.copyBytes > 0 {
+		if err := owner.reserve(ctx, work.copyBytes); err != nil {
+			return err
+		}
 	}
-	image.view.bytes, image.view.measured = bytes, true
-	return bytes, nil
+	if work.sharedBytes == 0 {
+		return nil
+	}
+	if work.readers == 0 {
+		_, release, err := owner.store.tryAdmitAdditionalMetadataWork(ctx, int(work.sharedBytes))
+		if err != nil {
+			return err
+		}
+		work.release = release
+	}
+	work.readers++
+	owner.release = append(owner.release, work.releaseReader)
+	return nil
+}
+
+func (work *residentBootstrapWork) releaseReader() {
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	work.readers--
+	if work.readers == 0 {
+		work.release()
+		work.release = nil
+	}
 }
 
 // residentBootstrapView is the paged bootstrap's input from a shared image:

@@ -311,6 +311,12 @@ func (p *bootstrapBodyProjection) admitCommitted(ctx context.Context, need uint6
 // of. Shared targets are charged at every reference. A time.Time charges
 // nothing: decoded and projected times use the process's shared locations.
 func bootstrapNativeBytes(ctx context.Context, value reflect.Value, depth int) (uint64, error) {
+	return bootstrapNativeSize(ctx, value, depth, nil)
+}
+
+// sharedStrings, when supplied, counts the string storage included in the
+// returned size. Resident bootstrap copies share this storage with the image.
+func bootstrapNativeSize(ctx context.Context, value reflect.Value, depth int, sharedStrings *uint64) (uint64, error) {
 	if depth >= metadataLogicalDepth {
 		return 0, ErrMetadataWorkBudget
 	}
@@ -326,7 +332,7 @@ func bootstrapNativeBytes(ctx context.Context, value reflect.Value, depth int) (
 		return nil
 	}
 	child := func(item reflect.Value) error {
-		part, err := bootstrapNativeBytes(ctx, item, depth+1)
+		part, err := bootstrapNativeSize(ctx, item, depth+1, sharedStrings)
 		if err == nil {
 			err = add(part)
 		}
@@ -334,7 +340,11 @@ func bootstrapNativeBytes(ctx context.Context, value reflect.Value, depth int) (
 	}
 	switch value.Kind() {
 	case reflect.String:
-		return bootstrapNativeAllocation(uint64(value.Len())), nil
+		bytes := bootstrapNativeAllocation(uint64(value.Len()))
+		if sharedStrings != nil {
+			*sharedStrings += bytes
+		}
+		return bytes, nil
 	case reflect.Pointer, reflect.Interface:
 		if value.IsNil() {
 			return 0, nil
@@ -345,7 +355,10 @@ func bootstrapNativeBytes(ctx context.Context, value reflect.Value, depth int) (
 				return 0, err
 			}
 		}
-		return total, child(target)
+		if err := child(target); err != nil {
+			return 0, err
+		}
+		return total, nil
 	case reflect.Slice:
 		if value.IsNil() {
 			return 0, nil

@@ -115,9 +115,9 @@ type coldDecodedImage struct {
 	data   domain.Bootstrap
 	bytes  int64
 	used   time.Time
-	// view: the decoded size of the paged bootstrap's view of a shared
-	// image (resident_generation.go), measured once.
-	view residentViewSize
+	// Bootstrap readers can outlive eviction. Keep their shared work lease
+	// separate so a reader's release callback does not retain the entire image.
+	bootstrapWork *residentBootstrapWork
 	// display: whether the writers' display refresh changes nothing in
 	// the image (resident_document_write.go), checked once.
 	display residentDisplayChecks
@@ -239,7 +239,7 @@ func coldImageCurrent(ctx context.Context, image *coldDecodedImage, source *meta
 // of large slice fields for the next generation.
 func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, previous *coldDecodedImage, fields []string, memo bool) (*coldDecodedImage, error) {
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{"": source})
-	image := &coldDecodedImage{source: source, used: time.Now()}
+	image := &coldDecodedImage{source: source, used: time.Now(), bootstrapWork: &residentBootstrapWork{}}
 	value := reflect.ValueOf(&image.data).Elem()
 	index := 0
 	err := source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {

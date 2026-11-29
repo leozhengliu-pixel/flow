@@ -10,6 +10,7 @@ import (
 	"io"
 	"reflect"
 	"sync"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -66,13 +67,7 @@ func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string
 		return err
 	}
 	view := residentBootstrapView(image)
-	bytes, err := image.viewBytes(ctx, view)
-	if err != nil {
-		return err
-	}
-	// The paged projection copies the view once (as flag-off copies the
-	// resident workspace); the encoder streams that copy.
-	if err := r.owner.reserve(ctx, bytes); err != nil {
+	if err := image.admitBootstrapView(ctx, r.owner, view); err != nil {
 		return err
 	}
 	r.Data, r.resident = view, true
@@ -175,7 +170,24 @@ func (r *IssueBootstrapRead) StreamString(ctx context.Context, value string, vis
 // BeginIssueBootstrapRead preserves the paged accessor's source distinction:
 // authenticated explicit snapshots retain all handed collections; ordinary
 // and development reads clear the five heavy collections before projection.
-func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *IssueBootstrapRead, err error) {
+func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (*IssueBootstrapRead, error) {
+	_, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !residentBootstrapRequested(ctx) || borrowed {
+		return s.beginIssueBootstrapRead(ctx, workspace, userID, key)
+	}
+	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
+	for {
+		attempt, demand := withMetadataWorkDemand(ctx)
+		read, err := s.beginIssueBootstrapRead(attempt, workspace, userID, key)
+		// A failed attempt has closed its projection and rolled back its SQL
+		// snapshot. The next attempt resolves source and authority afresh.
+		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
+			return read, err
+		}
+	}
+}
+
+func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *IssueBootstrapRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}

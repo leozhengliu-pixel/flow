@@ -369,8 +369,7 @@ func encodeHydratedStringContent(ctx context.Context, buffer *bufio.Writer, valu
 		end := min(len(value), 16<<10)
 		plain := true
 		for i := 0; i < end; i++ {
-			c := value[i]
-			if c >= utf8.RuneSelf || hydratedASCIIQuotes[c] != "" {
+			if !hydratedLiteralASCII[value[i]] {
 				plain = false
 				break
 			}
@@ -439,4 +438,12 @@ var hydratedASCIIQuotes = func() [128]string {
 	escaped['\n'], escaped['\r'], escaped['\t'], escaped['\b'], escaped['\f'] = `\n`, `\r`, `\t`, `\b`, `\f`
 	escaped['<'], escaped['>'], escaped['&'] = `\u003c`, `\u003e`, `\u0026`
 	return escaped
+}()
+
+var hydratedLiteralASCII = func() [256]bool {
+	var literal [256]bool
+	for b, escape := range hydratedASCIIQuotes {
+		literal[b] = escape == ""
+	}
+	return literal
 }()

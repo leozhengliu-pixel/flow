@@ -620,3 +620,53 @@ func TestBootstrapCancellationQuotaAndLifetime(t *testing.T) {
 		t.Fatal("containing operation retained transferred output")
 	}
 }
+
+func TestResidentBootstrapRetriesAfterWorkRelease(t *testing.T) {
+	bootstrapProjectionReadSetup(t)
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+
+	// Allow the initial 2 MiB reserve but refuse the installed-source lease.
+	held := view.MetadataWorkLimitForTesting() - (2 << 20)
+	release, err := view.HoldMetadataWorkForTesting(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	work := view.metadataResidency.work
+	work.mu.Lock()
+	attemptReleased := work.changed
+	work.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(WithResidentBootstrap(t.Context()), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		read, err := view.BeginIssueBootstrapRead(ctx, workspace, f.data.Viewer.ID, nil)
+		if err == nil {
+			err = read.Prepare(ctx)
+		}
+		read.Close()
+		result <- err
+	}()
+	select {
+	case <-attemptReleased:
+		if used := view.MetadataWorkUsedForTesting(); used != held {
+			t.Errorf("waiting bootstrap held %d bytes of partial work", used-held)
+		}
+	case <-ctx.Done():
+		t.Error("bootstrap did not release its first attempt")
+	}
+	release()
+	if err := <-result; err != nil {
+		t.Fatalf("bootstrap was refused despite released work: %v", err)
+	}
+	if used := view.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("bootstrap retained %d bytes after close", used)
+	}
+}

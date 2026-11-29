@@ -5,13 +5,102 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+type bootstrapBudgetWriter struct {
+	scaleCountingWriter
+	status int
+}
+
+func (w *bootstrapBudgetWriter) WriteHeader(status int) { w.status = status }
+
+func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "bootstrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := issueBootstrapRoutesSeed(t, repo)
+	workspace := f.data.Workspace.URLKey
+	const bodyBytes = 8 << 20
+	if err := repo.MutateWorkspace(t.Context(), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 8 {
+			data.Projects = append(data.Projects, domain.Project{
+				ID: fmt.Sprintf("budget-project-%d", i), TeamIDs: []string{f.public},
+				Name: "Budget project", Description: strings.Repeat("x", bodyBytes/8),
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if used := view.MetadataWorkUsedForTesting(); used != 0 {
+			t.Errorf("completed bootstraps left %d bytes of work", used)
+		}
+	})
+	service := &server{store: view, bootstrapEncodings: newBootstrapEncodingRenderer(store.BoundedBootstrapEncodingBytes())}
+	serve := func(w http.ResponseWriter) {
+		r := f.literalRequest(f.principals[0].user, nil, nil)
+		r.Method, r.URL.Path = http.MethodGet, "/api/issue-records/bootstrap"
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		r, closeOutput := beginRequestResourceReads(r.WithContext(ctx))
+		defer closeOutput()
+		service.issueRecordsBootstrap(w, r)
+	}
+	entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first := &bootstrapBudgetWriter{scaleCountingWriter: scaleCountingWriter{header: make(http.Header)}}
+	first.onWrite = func() error {
+		first.onWrite = nil
+		close(entered)
+		<-resume
+		return nil
+	}
+	view.MetadataWorkPeakForTesting()
+	go func() {
+		defer close(done)
+		serve(first)
+	}()
+	defer func() { close(resume); <-done }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first bootstrap did not start writing")
+	}
+	held := view.MetadataWorkUsedForTesting()
+	peak := view.MetadataWorkPeakForTesting()
+	if first.status != http.StatusOK || held < bodyBytes {
+		t.Fatalf("first bootstrap status=%d, held work=%d", first.status, held)
+	}
+	// The second reader has room for its projection and SQL scratch but
+	// cannot reserve another copy of the same immutable bodies.
+	restoreLimit := view.SetMetadataWorkLimitForTesting(held + peak - bodyBytes/2)
+	defer restoreLimit()
+	second := &bootstrapBudgetWriter{scaleCountingWriter: scaleCountingWriter{header: make(http.Header)}}
+	serve(second)
+	if second.status != http.StatusOK || second.bytes < bodyBytes {
+		t.Fatalf("concurrent bootstrap status=%d, bytes=%d, first read held=%d peak=%d", second.status, second.bytes, held, peak)
+	}
+	if used := view.MetadataWorkUsedForTesting(); used != held {
+		t.Fatalf("concurrent bootstrap left %d bytes of work, want %d", used, held)
+	}
+}
 
 // TestScaleResidentBootstrapImage serves the paged bootstrap with the flag
 // on from the resident decoded image of the installed generation and checks:
