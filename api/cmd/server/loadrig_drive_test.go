@@ -656,6 +656,14 @@ func TestLoadRigDrive(t *testing.T) {
 		readers = []loadRigIdentity{fixture.Admin}
 		members = readers
 	}
+	// Check the restored fixture before measuring requests with its saved sessions.
+	probeClient := loadRigClient(readers[0], bases, transport, timeout)
+	for index, base := range bases {
+		code, err := loadRigCall(t.Context(), probeClient, http.MethodGet, base+"/api/auth/session", "", nil, nil)
+		if err != nil {
+			t.Fatalf("fixture session probe on replica %d failed (HTTP status %d)", index, code)
+		}
+	}
 	mixedSearch := os.Getenv("FLOW_LOADRIG_SEARCH_PRINCIPALS") == "mixed"
 	var searchKeys []loadRigAPIKey
 	if mixedSearch {

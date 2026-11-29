@@ -123,13 +123,28 @@ func TestLoadRigSeed(t *testing.T) {
 	fixture.WorkspaceID = repo.Bootstrap().Workspace.ID
 	adminID := scaleIdentityFromClient(t, host.URL, admin, "admin", nil)
 	fixture.Admin = loadRigIdentity{ID: adminID.ID, Token: adminID.Token, Role: "admin"}
-	suffix := fmt.Sprintf("%04d", time.Now().Unix()%10000)
+	suffix := loadRigEnv("FLOW_LOADRIG_SUFFIX", fmt.Sprintf("%08d", time.Now().UnixNano()%100000000))
+	if len(suffix) < 2 {
+		suffix = fmt.Sprintf("%02s", suffix)
+	}
+	var teamSuffix strings.Builder
+	for _, r := range strings.ToUpper(suffix) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			teamSuffix.WriteRune(r)
+		}
+	}
+	suffix = teamSuffix.String()
+	if len(suffix) < 4 {
+		suffix += strings.Repeat("X", 4-len(suffix))
+	} else if len(suffix) > 4 {
+		suffix = suffix[len(suffix)-4:]
+	}
 
 	teamCount := loadRigEnvInt(t, "FLOW_LOADRIG_TEAMS", min(24, max(6, scaled(6))))
 	timed("teams", func() {
 		names := []string{"Platform", "Web", "Mobile", "Data", "Infrastructure", "Growth", "Security", "Design", "Billing", "Search", "Support", "Docs"}
 		for index := range teamCount {
-			key := fmt.Sprintf("L%c%s", 'A'+rune(index%26), suffix[len(suffix)-2:])
+			key := fmt.Sprintf("L%03d%s", index, suffix)
 			var team domain.Team
 			if !call(http.MethodPost, "/api/workspaces/"+ws+"/teams", map[string]any{"name": fmt.Sprintf("%s %d", names[index%len(names)], index), "key": key, "private": index >= 2}, &team) {
 				t.Fatal("team creation failed")

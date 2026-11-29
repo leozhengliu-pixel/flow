@@ -4,9 +4,12 @@
 #
 #   scripts/loadrig/loadrig.sh build                      build bin/flow-server and bin/loadrig.test (-tags loadtest)
 #   scripts/loadrig/loadrig.sh seed  <sqlite|pg2|mysql2>   seed one workspace (SCALE=1, 10, ...) and keep it as the seed copy
+#   scripts/loadrig/loadrig.sh snapshot <sqlite|pg2|mysql2> <name> save the current seed as a reusable size snapshot
+#   scripts/loadrig/loadrig.sh restore <sqlite|pg2|mysql2> <name> restore a host snapshot into the active database container
 #   scripts/loadrig/loadrig.sh start <sqlite|pg2|mysql2> <default|on|off> start the replicas on a fresh copy of the seed
 #   scripts/loadrig/loadrig.sh drive <label>               drive the started replicas (VUS, DURATION, ...)
 #   scripts/loadrig/loadrig.sh stop                        stop the replicas (by PID)
+#   scripts/loadrig/loadrig.sh archive <label>             copy and gzip replica logs for a finished run
 #   scripts/loadrig/loadrig.sh pair  <sqlite|pg2|mysql2>   start off, drive, stop, start on, drive, stop, compare
 #   scripts/loadrig/loadrig.sh smoke                       build, seed 1x and run a tiny pair on both topologies, then clean up
 #   scripts/loadrig/loadrig.sh down                        stop everything the rig started and remove its containers and data
@@ -14,7 +17,7 @@
 # Topologies: sqlite = one replica on SQLite; pg2 = two replicas on PostgreSQL (container loadrig-pg) with Redis
 # coordination (container loadrig-redis when the redis:7-alpine image is present, else an in-memory Redis process);
 # mysql2 = two replicas on MySQL 8.4 (container loadrig-mysql from the local mysql:8.4 image, 1.5 GiB) with the same
-# Redis coordination. Each start copies the seed database into a fresh run database inside the container.
+# Redis coordination. Each start copies the selected seed snapshot into a fresh run database inside the container.
 # The historical on/off profiles pin hydration, journaling and sync v2.
 # The default profile leaves feature flags unset in the replica environment.
 #
@@ -28,14 +31,17 @@
 # LOADRIG_MYSQL_MEMORY (1536m, Docker's memory limit for MySQL), LOADRIG_CONTAINER_PREFIX (loadrig),
 # KEEP (1 keeps data after smoke), LOADRIG_ALLOW_PULL (1 allows pulling a missing image), EXTRA_ENV ("NAME=value ..."
 # added to every replica, e.g. EXTRA_ENV="FLOW_METADATA_CATALOG=shadow" for the flag-off replicas of a real rollout).
-# Reports: $LOADRIG_HOME/reports/<label>.{md,json}, compare-<topology>.md, seed-<topology>.json.
+# LOADRIG_DATA_ROOT selects a per-size seed and fixture directory while retaining one shared runtime home.
+# LOADRIG_SEED_DB selects a database snapshot created by the snapshot command.
+# Reports: $LOADRIG_HOME/reports/<label>.{md,json}, <label>.replica-*.log.gz,
+# compare-<topology>.md, seed-<topology>.json.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HOME_DIR="${LOADRIG_HOME:-$HOME/.flow-local/live/loadrig}"
 BIN="$HOME_DIR/bin"
 RUN="$HOME_DIR/run"
-DATA="$HOME_DIR/data"
+DATA="${LOADRIG_DATA_ROOT:-$HOME_DIR/data}"
 REPORTS="$HOME_DIR/reports"
 HEAVY="$HOME/.flow-local/heavy.sh"
 # LOADRIG_PORT_BASE moves every port (API base+0/1, metrics base+10/11, model base+81, Redis base+82,
@@ -67,12 +73,29 @@ set -a; . "$HOME_DIR/secrets.env"; set +a
 log() { printf '[loadrig %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+host_load() { uptime | sed -E 's/.*load averages?: *//' | awk '{print $1}' | tr -d ,; }
+
 check_load() {
   local load
-  load=$(uptime | sed -E 's/.*load averages?: *//' | awk '{print $1}' | tr -d ,)
+  load=$(host_load)
   log "load average $load (limit $MAX_LOAD)"
   awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN{exit !(l>m)}' && die "load average $load is above $MAX_LOAD; not starting"
   return 0
+}
+
+# Recheck after the heavy.sh queue, where the runner's first sample can be stale.
+wait_for_capacity_load() {
+  [ -n "${LOADRIG_CAPACITY_WAIT_SECONDS:-}" ] || return 0
+  local load started=$SECONDS
+  while true; do
+    load=$(host_load)
+    if awk -v l="$load" 'BEGIN{exit !(l ~ /^[0-9]+([.][0-9]+)?$/ && l<8)}'; then return 0; fi
+    if [ $((SECONDS - started)) -ge "$LOADRIG_CAPACITY_WAIT_SECONDS" ]; then
+      log "capacity admission timeout observed=${load:-unknown} waited=$((SECONDS - started))"
+      exit 75
+    fi
+    sleep 1
+  done
 }
 
 port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
@@ -116,6 +139,15 @@ pg_url() { # database name -> URL (never printed)
 pg_up() {
   pg_secret
   if docker container inspect --format '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true; then return 0; fi
+  if docker container inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    log "starting existing container $PG_CONTAINER"
+    docker start "$PG_CONTAINER" >/dev/null
+    for _ in $(seq 1 60); do
+      docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U flow -d flow_seed >/dev/null 2>&1 && return 0
+      sleep 1
+    done
+    die "$PG_CONTAINER did not become ready after restart"
+  fi
   docker image inspect postgres:17-alpine >/dev/null 2>&1 || [ "${LOADRIG_ALLOW_PULL:-0}" = 1 ] || die "postgres:17-alpine is not present locally (LOADRIG_ALLOW_PULL=1 to pull it)"
   port_free "$PG_PORT" || die "port $PG_PORT is in use"
   log "starting container $PG_CONTAINER (postgres:17-alpine, 1 GiB)"
@@ -152,6 +184,15 @@ mysql_sql() { mysql_root mysql -uroot -e "$1" >/dev/null; }
 mysql_up() {
   mysql_secret
   if docker container inspect --format '{{.State.Running}}' "$MYSQL_CONTAINER" 2>/dev/null | grep -qx true; then return 0; fi
+  if docker container inspect "$MYSQL_CONTAINER" >/dev/null 2>&1; then
+    log "starting existing container $MYSQL_CONTAINER"
+    docker start "$MYSQL_CONTAINER" >/dev/null
+    for _ in $(seq 1 90); do
+      mysql_root mysql -h127.0.0.1 -uroot -Nse 'SELECT 1' >/dev/null 2>&1 && return 0
+      sleep 1
+    done
+    die "$MYSQL_CONTAINER did not become ready after restart"
+  fi
   docker image inspect mysql:8.4 >/dev/null 2>&1 || [ "${LOADRIG_ALLOW_PULL:-0}" = 1 ] || die "mysql:8.4 is not present locally (LOADRIG_ALLOW_PULL=1 to pull it)"
   port_free "$MYSQL_PORT" || die "port $MYSQL_PORT is in use"
   local memory="${LOADRIG_MYSQL_MEMORY:-1536m}"
@@ -175,14 +216,21 @@ mysql_database() {
 
 # mysql_copy copies the seed database into a fresh run database inside the container (no TEMPLATE in MySQL).
 mysql_copy() {
+  local seed_db="${LOADRIG_SEED_DB:-flow_seed}"
   mysql_database flow_run
-  mysql_root sh -c 'mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables flow_seed | mysql -uroot flow_run' ||
+  mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables '$seed_db' | mysql -uroot flow_run" ||
     die "copying the MySQL seed failed"
 }
 
 redis_up() {
   if [ -f "$RUN/redis.pid" ] && kill -0 "$(cat "$RUN/redis.pid")" 2>/dev/null; then return 0; fi
   if docker container inspect --format '{{.State.Running}}' "$REDIS_CONTAINER" 2>/dev/null | grep -qx true; then return 0; fi
+  if docker container inspect "$REDIS_CONTAINER" >/dev/null 2>&1; then
+    log "starting existing container $REDIS_CONTAINER"
+    docker start "$REDIS_CONTAINER" >/dev/null
+    for _ in $(seq 1 30); do port_free "$REDIS_PORT" || return 0; sleep 0.5; done
+    die "$REDIS_CONTAINER did not become ready after restart"
+  fi
   port_free "$REDIS_PORT" || die "port $REDIS_PORT is in use"
   if docker image inspect redis:7-alpine >/dev/null 2>&1 || [ "${LOADRIG_ALLOW_PULL:-0}" = 1 ]; then
     log "starting container $REDIS_CONTAINER (redis:7-alpine, 256 MiB)"
@@ -256,9 +304,96 @@ cmd_seed() {
   log "seed report: $REPORTS/seed-$topology.json"
 }
 
+cmd_snapshot() {
+  local topology="$1" name="$2"
+  case "$name" in
+    ''|*[!A-Za-z0-9_]*)
+      die "snapshot name must contain only letters, numbers and underscores" ;;
+  esac
+  [ -f "$DATA/$topology-out/fixture.json" ] || die "seed $topology first"
+  if [ "$topology" = pg2 ]; then
+    pg_up
+    pg_sql "DROP DATABASE IF EXISTS $name"
+    pg_sql "CREATE DATABASE $name TEMPLATE flow_seed"
+    mkdir -p "$DATA/snapshots"
+    local dump="$DATA/snapshots/$name.sql.gz"
+    local temp="$dump.tmp.$$"
+    docker exec "$PG_CONTAINER" pg_dump -U flow -d "$name" | gzip -c > "$temp"
+    mv "$temp" "$dump"
+  elif [ "$topology" = mysql2 ]; then
+    mysql_up
+    mysql_database "$name"
+    mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables flow_seed | mysql -uroot '$name'" ||
+      die "creating the MySQL snapshot failed"
+    mkdir -p "$DATA/snapshots"
+    local dump="$DATA/snapshots/$name.sql.gz"
+    local temp="$dump.tmp.$$"
+    mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables '$name' | gzip -c" > "$temp" ||
+      die "writing the MySQL snapshot failed"
+    mv "$temp" "$dump"
+  else
+    rm -rf "$DATA/sqlite-$name"
+    cp -R "$DATA/sqlite-seed" "$DATA/sqlite-$name"
+  fi
+  printf '%s\n' "$name" > "$DATA/$topology-out/snapshot-name"
+  log "snapshot $name ready for $topology"
+}
+
+cmd_restore() {
+  local topology="$1" name="$2"
+  [ -f "$DATA/$topology-out/fixture.json" ] || die "seed fixture for $topology is missing"
+  if [ "$topology" = pg2 ]; then
+    local dump="$DATA/snapshots/$name.sql.gz"
+    [ -f "$dump" ] || dump="$DATA/snapshots/$name.sql"
+    [ -f "$dump" ] || die "PostgreSQL snapshot for $name is missing"
+    pg_up
+    pg_sql "DROP DATABASE IF EXISTS $name"
+    pg_sql "CREATE DATABASE $name"
+    if [[ "$dump" == *.gz ]]; then
+      local pipe_status gzip_status psql_status
+      set +e
+      gzip -dc "$dump" | docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d "$name" >/dev/null
+      pipe_status=( "${PIPESTATUS[@]}" )
+      gzip_status="${pipe_status[0]}"
+      psql_status="${pipe_status[1]}"
+      set -e
+      [ "$psql_status" -eq 0 ] || die "restoring the PostgreSQL snapshot failed"
+      [ "$gzip_status" -eq 0 ] || [ "$gzip_status" -eq 141 ] ||
+        die "reading the PostgreSQL snapshot failed"
+    else
+      docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d "$name" < "$dump" >/dev/null
+    fi
+  elif [ "$topology" = mysql2 ]; then
+    local dump="$DATA/snapshots/$name.sql.gz"
+    [ -f "$dump" ] || dump="$DATA/snapshots/$name.sql"
+    [ -f "$dump" ] || die "MySQL snapshot for $name is missing"
+    mysql_up
+    mysql_database "$name"
+    if [[ "$dump" == *.gz ]]; then
+      local pipe_status gzip_status mysql_status
+      set +e
+      gzip -dc "$dump" | mysql_root mysql -uroot "$name" >/dev/null
+      pipe_status=( "${PIPESTATUS[@]}" )
+      gzip_status="${pipe_status[0]}"
+      mysql_status="${pipe_status[1]}"
+      set -e
+      [ "$mysql_status" -eq 0 ] || die "restoring the MySQL snapshot failed"
+      [ "$gzip_status" -eq 0 ] || [ "$gzip_status" -eq 141 ] ||
+        die "reading the MySQL snapshot failed"
+    else
+      mysql_root mysql -uroot "$name" < "$dump" >/dev/null
+    fi
+  else
+    [ -d "$DATA/sqlite-$name" ] || die "SQLite snapshot $DATA/sqlite-$name is missing"
+  fi
+  printf '%s\n' "$name" > "$DATA/$topology-out/snapshot-name"
+  log "restored snapshot $name for $topology"
+}
+
 # ---- Replicas -------------------------------------------------------------------------------------------------------
 cmd_start() {
   local topology="$1" flag="$2" replicas=1
+  local seed_db="${LOADRIG_SEED_DB:-flow_seed}"
   local feature_env=()
   case "$flag" in
     on|off)
@@ -269,6 +404,7 @@ cmd_start() {
     *) die "flag must be default, on or off" ;;
   esac
   ensure_built
+  wait_for_capacity_load
   check_load
   [ -f "$DATA/$topology-out/fixture.json" ] || die "seed $topology first"
   cmd_stop
@@ -276,14 +412,16 @@ cmd_start() {
   if [ "$topology" = pg2 ]; then
     replicas=2
     pg_up; redis_up
-    pg_sql "DROP DATABASE IF EXISTS flow_run"; pg_sql "CREATE DATABASE flow_run TEMPLATE flow_seed"
+    pg_sql "DROP DATABASE IF EXISTS flow_run"; pg_sql "CREATE DATABASE flow_run TEMPLATE $seed_db"
   elif [ "$topology" = mysql2 ]; then
     replicas=2
     mysql_up; redis_up
     mysql_copy
   else
     rm -rf "$RUN/sqlite"; mkdir -p "$RUN/sqlite"
-    for file in "$DATA/sqlite-seed"/flow.db*; do cp -c "$file" "$RUN/sqlite/" 2>/dev/null || cp "$file" "$RUN/sqlite/"; done
+    local sqlite_seed_dir="$DATA/sqlite-seed"
+    [ -n "${LOADRIG_SEED_DB:-}" ] && sqlite_seed_dir="$DATA/sqlite-$seed_db"
+    for file in "$sqlite_seed_dir"/flow.db*; do cp -c "$file" "$RUN/sqlite/" 2>/dev/null || cp "$file" "$RUN/sqlite/"; done
   fi
   local redis_env="FLOW_REDIS_MODE=disabled"
   [ "$replicas" = 2 ] && redis_env="FLOW_REDIS_MODE=standalone FLOW_REDIS_ADDRS=127.0.0.1:$REDIS_PORT FLOW_REDIS_PREFIX=loadrig"
@@ -317,11 +455,31 @@ cmd_stop() {
   rm -f "$RUN/current.env"
 }
 
+archive_replica_logs() {
+  local label="$1"
+  [ -n "$label" ] || die "archive label is required"
+  mkdir -p "$REPORTS"
+  for index in 0 1; do
+    local source="$RUN/replica-$index.log"
+    local destination="$REPORTS/$label.replica-$index.log"
+    if [ -f "$source" ]; then
+      cp "$source" "$destination"
+      gzip -f "$destination"
+    fi
+  done
+}
+
+cmd_archive() {
+  archive_replica_logs "$1"
+  log "archived replica logs for $1"
+}
+
 cmd_drive() {
   local label="$1"
   [ -f "$RUN/current.env" ] || die "start a topology first"
   # shellcheck disable=SC1091
   . "$RUN/current.env"
+  wait_for_capacity_load
   check_load
   local agent_max="${AGENT_MAX:-0}"
   [ "${MODEL:-fake}" = proxy ] && agent_max="${AGENT_MAX:-6}"
@@ -333,10 +491,8 @@ cmd_drive() {
     FLOW_LOADRIG_STREAMS="${STREAMS:-}" FLOW_LOADRIG_MIX="${MIX:-}" FLOW_LOADRIG_MODEL="${MODEL:-fake}" FLOW_LOADRIG_AGENT_EVERY="${AGENT_EVERY:-20s}" \
     FLOW_LOADRIG_AGENT_MAX="$agent_max" GOMAXPROCS="${GOMAXPROCS_DRIVER:-2}" \
     "$BIN/loadrig.test" -test.run '^TestLoadRigDrive$' -test.v -test.timeout 6h) 2>&1 | tee "$REPORTS/$label.log" | grep -E '^(--- |\s+loadrig_drive_test.go|PASS|FAIL|panic)' | cut -c1-300 >&2 || true
+  archive_replica_logs "$label"
   [ -f "$REPORTS/$label.md" ] || die "drive $label produced no report"
-  for index in 0 1; do
-    [ -f "$RUN/replica-$index.log" ] && cp "$RUN/replica-$index.log" "$REPORTS/$label.replica-$index.log"
-  done
   log "report: $REPORTS/$label.md"
 }
 
@@ -391,9 +547,13 @@ case "${1:-help}" in
   build) cmd_build ;;
   seed) cmd_seed "${2:?topology}" ;;
   start) cmd_start "${2:?topology}" "${3:?flag default|on|off}" ;;
+  archive) cmd_archive "${2:?label}" ;;
+  admitted) shift; wait_for_capacity_load; check_load; exec "$@" ;;
   drive) cmd_drive "${2:?label}" ;;
   stop) cmd_stop; stop_pid "$RUN/model.pid" ;;
   pair) cmd_pair "${2:?topology}" ;;
+  snapshot) cmd_snapshot "${2:?topology}" "${3:?name}" ;;
+  restore) cmd_restore "${2:?topology}" "${3:?name}" ;;
   compare) cmd_compare "${2:?a.json}" "${3:?b.json}" "${4:?out.md}" ;;
   smoke) cmd_smoke ;;
   down) cmd_down ;;

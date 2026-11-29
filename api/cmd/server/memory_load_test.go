@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
@@ -109,7 +111,12 @@ func percentile(values []time.Duration, p float64) time.Duration {
 	return values[index]
 }
 
+var perfMemoryThink = flag.Duration("perf-memory-think", 0, "loadtest pause between requests in each memory-stress worker")
+
 func TestLoadLargeWorkspace(t *testing.T) {
+	previousLevel := slog.SetLogLoggerLevel(slog.LevelWarn)
+	t.Cleanup(func() { slog.SetLogLoggerLevel(previousLevel) })
+
 	concurrency := loadEnvInt("FLOW_LOAD_CONCURRENCY", 40)
 	duration := loadEnvDuration("FLOW_LOAD_DURATION", time.Minute)
 	writeEvery := loadEnvDuration("FLOW_LOAD_WRITE_EVERY", 2*time.Second)
@@ -122,7 +129,7 @@ func TestLoadLargeWorkspace(t *testing.T) {
 	peers := newPeerServers(t)
 	base, other := peers.first.URL, peers.second.URL
 	admin := peerAdmin(t, base)
-	suffix := fmt.Sprint(time.Now().UnixNano() % 100000)
+	suffix := fmt.Sprintf("%05d", time.Now().UnixNano()%100000)
 	teamsURL := base + "/api/workspaces/test-workspace/teams"
 	teams := []domain.Team{}
 	for index, spec := range []struct {
@@ -270,6 +277,15 @@ func TestLoadLargeWorkspace(t *testing.T) {
 				result.duration = time.Since(began)
 				inFlight.Add(-1)
 				results <- result
+				if *perfMemoryThink > 0 {
+					timer := time.NewTimer(*perfMemoryThink)
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					}
+				}
 			}
 		}()
 	}
@@ -349,7 +365,7 @@ func TestLoadLargeWorkspace(t *testing.T) {
 	runtime.ReadMemStats(&settled)
 
 	report := map[string]any{
-		"concurrency": concurrency, "durationSeconds": duration.Seconds(), "writeEvery": writeEvery.String(), "slowReaders": slowReaders,
+		"concurrency": concurrency, "durationSeconds": duration.Seconds(), "think": perfMemoryThink.String(), "writeEvery": writeEvery.String(), "slowReaders": slowReaders,
 		"sizes": sizes, "maxInFlight": maxInFlight.Load(),
 		"peakHeapInuseMiB": peak.heapInuse >> 20, "peakHeapAllocMiB": peak.heapAlloc >> 20, "peakSysMiB": peak.sys >> 20,
 		"maxRSSMiB": maxRSSBytes() >> 20, "baselineHeapInuseMiB": before.HeapInuse >> 20,

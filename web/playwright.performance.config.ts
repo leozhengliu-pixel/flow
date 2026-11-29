@@ -8,7 +8,9 @@ const ports = { web: 4575, api: 4582, provider: 4591 }
 export default defineConfig({
   ...base,
   testIgnore: [],
-  testMatch: desktopPerformanceSpecs,
+  testMatch: process.env.FLOW_PERF_BENCHMARK_ONLY === '1'
+    ? ['**/performance-benchmark.spec.ts']
+    : desktopPerformanceSpecs,
   outputDir: 'test-results-performance',
   retries: 0,
   reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never', outputFolder: 'playwright-report-performance' }]] : 'list',

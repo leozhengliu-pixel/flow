@@ -7,6 +7,7 @@ import { createRequire, registerHooks } from 'node:module'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 
 const webRequire = createRequire(new URL('../web/package.json', import.meta.url))
@@ -28,6 +29,7 @@ const checkCrash = process.env.DOCUMENT_PERF_CHECK_CRASH === 'true'
 const parallelDocuments = process.env.DOCUMENT_PERF_TWO_DOCUMENTS === 'true'
 const existingDocument = process.env.DOCUMENT_PERF_EXISTING_DOCUMENT === 'true'
 const checkpoints = mode === 'after' && process.env.DOCUMENT_PERF_CHECKPOINTS !== 'false'
+const logLevel = process.env.FLOW_LOG_LEVEL ?? (process.env.DOCUMENT_PERF_PHASES === 'true' ? 'debug' : 'info')
 if (!binary || !['before', 'after'].includes(mode) || !scratch || !Number.isInteger(+count) || +count < 1 ||
     !Number.isInteger(+port) || +port < 1 || +port > 65535) {
   throw new Error('usage: node --experimental-transform-types scripts/bench-document-perf.mjs SERVER before|after SCRATCH [PORT] [SAMPLES] [SIZES]')
@@ -174,7 +176,7 @@ async function run(size) {
           FLOW_DATABASE_DRIVER: 'sqlite', FLOW_DATABASE_PATH: db, FLOW_HTTP_ADDR: `127.0.0.1:${port}`,
           FLOW_CONFIG_FILE: file, FLOW_RECORD_HYDRATION: 'on', FLOW_RECORD_JOURNAL: 'on',
           FLOW_METADATA_CATALOG: 'on', FLOW_BOUNDED_METADATA: 'on', FLOW_SYNC_V2: 'on',
-          FLOW_LOG_LEVEL: process.env.DOCUMENT_PERF_PHASES === 'true' ? 'debug' : 'info',
+          FLOW_LOG_LEVEL: logLevel,
           FLOW_METADATA_WORK_BYTES: `${workMiB * 2 ** 20}`, FLOW_WORKSPACE_STATE_MAX_BYTES: `${512 << 20}`,
           FLOW_DATABASE_MAX_TRANSACTION_BYTES: `${1024 << 20}`,
         },
@@ -297,7 +299,8 @@ async function run(size) {
       .filter(line => line.includes('route="PATCH /api/documents/{id}'))
       .slice(0, saves.length)
       .map(line => Number(line.match(/\bduration_ms=([0-9.]+)/)?.[1]))
-    if (saves.length !== Number(count) || serverSaves.length !== saves.length || serverSaves.some(value => !Number.isFinite(value))) {
+    const checkRequestLogs = ['debug', 'info'].includes(logLevel.toLowerCase())
+    if (saves.length !== Number(count) || checkRequestLogs && (serverSaves.length !== saves.length || serverSaves.some(value => !Number.isFinite(value)))) {
       process.exitCode = 1
     }
     const stagePeer = async () => {
@@ -449,6 +452,9 @@ async function run(size) {
       const stopped = once(child, 'exit')
       child.kill('SIGTERM')
       await stopped
+    }
+    if (process.env.DOCUMENT_PERF_ARCHIVE_LOGS === 'true' && existsSync(join(dir, 'server.log'))) {
+      writeFileSync(`${dir}.server.log.gz`, gzipSync(readFileSync(join(dir, 'server.log'))))
     }
     rmSync(dir, { recursive: true, force: true })
   }
