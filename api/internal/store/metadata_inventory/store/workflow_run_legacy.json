@@ -1,0 +1,13 @@
+{
+  "source": "store/workflow_run_legacy.go",
+  "unmigrated": 0,
+  "consumers": {
+    "MutateLegacyWorkflowRun": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Flag-off workflow callback adapter. Under the existing write lock, resource-free manual runs without createIssue use a metadata-field snapshot and append notifications in the normal event transaction. Issue-writing runs and imported aggregate ID collisions keep the legacy full writer. TestIntegrationHotspotSQL and the workflow differentials exercise both paths.",
+      "accessors": ["MutateWorkspace"],
+      "callers": ["server/automation_intake.go:runWorkflow"]
+    }
+  }
+}

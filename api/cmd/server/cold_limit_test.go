@@ -22,7 +22,7 @@ import (
 // operations, and a COLD request never blocks a HOT one.
 func TestColdLimitAndHotIsolation(t *testing.T) {
 	f, workspace := routeTemperatureGuardFixture(t)
-	const coldPattern, hotPattern = "GET /api/workflow-runs", "GET /api/issue-records"
+	const coldPattern, hotPattern = "GET /api/workflows", "GET /api/issue-records"
 	if scaleRouteHot(coldPattern) || !scaleRouteHot(hotPattern) {
 		t.Fatalf("SW551 fixture routes changed temperature: %s=%q %s=%q", coldPattern, scaleRouteTemperature[coldPattern], hotPattern, scaleRouteTemperature[hotPattern])
 	}
@@ -100,7 +100,7 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
-				if w, _ := send(handler, "/api/workflow-runs", t.Context()); w.Code != http.StatusNoContent {
+				if w, _ := send(handler, "/api/workflows", t.Context()); w.Code != http.StatusNoContent {
 					t.Errorf("SW551 COLD request answered %d", w.Code)
 				}
 			}()
@@ -147,9 +147,9 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 		handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, mux))
-		go send(handler, "/api/workflow-runs?hold=1", t.Context())
+		go send(handler, "/api/workflows?hold=1", t.Context())
 		<-holding
-		w, _ := send(handler, "/api/workflow-runs", t.Context())
+		w, _ := send(handler, "/api/workflows", t.Context())
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 			t.Fatalf("SW551 a COLD read over the queue answered %d (Retry-After %q)", w.Code, w.Header().Get("Retry-After"))
 		}
@@ -341,7 +341,7 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 		handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, mux))
-		go send(handler, "/api/workflow-runs", t.Context())
+		go send(handler, "/api/workflows", t.Context())
 		<-streaming
 		if held := store.ColdSlotsHeldForTesting(); held != 0 {
 			t.Fatalf("SW551 a streaming COLD request holds %d COLD slots between operations", held)

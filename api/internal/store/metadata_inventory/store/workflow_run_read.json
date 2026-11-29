@@ -1,0 +1,14 @@
+{
+  "source": "store/workflow_run_read.go",
+  "unmigrated": 0,
+  "consumers": {
+    "BeginWorkflowRunPage": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Off mode retains the immutable workflowRuns slice long enough to select the page. Bounded mode visits the installed collection's filter and sort fields and owns only the selected run bodies through encoding. TestIntegrationHotspotSQL covers ordering, filtering and cursor headers without workspace or issue hydration.",
+      "accessors": ["workspaces", "BeginInstalledMetadataRead"],
+      "temperature": "hot",
+      "callers": ["server/automation_intake.go:listWorkflowRuns"]
+    }
+  }
+}

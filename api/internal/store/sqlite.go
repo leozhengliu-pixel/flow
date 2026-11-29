@@ -1855,7 +1855,16 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
-		metadataOnly := metadataOnlyMutation(eventType, payload)
+		workflowMetadataOnly, err := s.legacyWorkflowRunMetadataOnly(ctx, workspaceKey, current)
+		if err != nil {
+			return err
+		}
+		if workflowMetadataOnly {
+			ctx = context.WithValue(ctx, workflowRunMetadataOnlyKey{}, true)
+			// Include viewer in the merge so it persists the acting user.
+			ctx = WithMetadataFields(ctx, "viewer", "users", "workflowDefinitions", "workflowRuns")
+		}
+		metadataOnly := workflowMetadataOnly || metadataOnlyMutation(eventType, payload)
 		if metadataOnly {
 			traceStart(ctx, "metadata")
 		} else {
@@ -1933,7 +1942,11 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		}
-		next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
+		if workflowMetadataOnly {
+			next.FormerMembers = s.formerMemberLookup(ctx, s.db, &stored)
+		} else {
+			next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
+		}
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var labelTx *sqlTx
 		var labelAutomations labelAutomationProjection
@@ -2321,8 +2334,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 	}
-	if err := writeImportInputs(ctx, tx, workspaceKey, inputData); err != nil {
-		return err
+	workflowMetadataOnly := workflowRunMetadataOnly(ctx)
+	if !workflowMetadataOnly {
+		if err := writeImportInputs(ctx, tx, workspaceKey, inputData); err != nil {
+			return err
+		}
 	}
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
@@ -2338,6 +2354,15 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 		notifications, deliveries = nil, nil
+	}
+	if workflowMetadataOnly {
+		if issues != nil || deliveries != nil || activities != nil || comments != nil {
+			return ErrBoundedMetadataCoverage
+		}
+		if err := writeWorkflowRunNotifications(ctx, tx, workspaceKey, notifications); err != nil {
+			return err
+		}
+		notifications = nil
 	}
 	if deliveries != nil {
 		if err := syncContentRecordsFrom(ctx, tx, workspaceKey, "delivery", map[string][]domain.NotificationDelivery{"": deliveries}, data, base.contentKind("delivery")); err != nil {

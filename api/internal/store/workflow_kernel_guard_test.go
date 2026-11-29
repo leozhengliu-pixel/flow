@@ -53,7 +53,7 @@ func TestWorkflowWriterKernelBoundary(t *testing.T) {
 					callers[name] = append(callers[name], path+":"+function.Name.Name)
 				}
 				if path == "workflow_run_write.go" || path == "workflow_run_point.go" ||
-					path == "workflow_run_inputs.go" || path == "workflow_schedule_read.go" {
+					path == "workflow_run_inputs.go" || path == "workflow_schedule_read.go" || path == "workflow_run_read.go" {
 					workflowCalls = append(workflowCalls, name)
 				}
 				return true
@@ -84,7 +84,7 @@ func TestWorkflowWriterKernelBoundary(t *testing.T) {
 	for _, forbidden := range []string{
 		"mutateMetadataOrdinalProfile", "mutateWorkspaceScopedWithAggregate", "MutateWorkspace", "MutateWorkspaceWithAggregate",
 		"MutateWorkspaceScoped", "MutateWorkspaceScopedWithAggregate", "Bootstrap", "BootstrapFor", "WorkspaceMetadata",
-		"WorkspaceMetadataFields", "PagedWorkspaceMetadata", "decodeWorkspaceMetadata", "loadWorkspaceState", "mutateFull",
+		"WorkspaceMetadataFields", "PagedWorkspaceMetadata", "decodeWorkspaceMetadata", "loadWorkspaceState", "mutateFull", "MutateLegacyWorkflowRun",
 	} {
 		if slices.Contains(workflowCalls, forbidden) {
 			t.Fatal("bounded workflow writer/reader reached a full-workspace or shared-kernel accessor", forbidden)

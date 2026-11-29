@@ -76,7 +76,7 @@ var loadRigRequests = map[string][2]string{
 	"admin.oauth-apps":      {"cold-read", "GET /api/oauth-applications"},
 	"loop.settings":         {"cold-read", "GET /api/workspace/loop-settings"},
 	"loop.list":             {"cold-read", "GET /api/loops"},
-	"workflow.runs":         {"cold-read", "GET /api/workflow-runs"},
+	"workflow.runs":         {"hot-read", "GET /api/workflow-runs"},
 	"workflow.run":          {"workflow-run", "POST /api/workflows/{id}/run"},
 	"project.update":        {"cold-write", "PATCH /api/projects/{id}"},
 	"view.create":           {"cold-write", "POST /api/views"},

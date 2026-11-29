@@ -120,18 +120,20 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	customersEnabled, flagged := metadata.WorkspaceSettings.FeatureFlags["customer-requests"]
 	key, credential := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	customerScope := !credential || key.Actor != "app" || apiKeyHasScope(key, "customer:read") || apiKeyHasScope(key, "customer:write")
-	if (customersEnabled || !flagged) && metadata.ViewerRole != "guest" && customerScope {
-		var summaries map[string]*store.ProjectCustomerSummary
+	includeCustomers := (customersEnabled || !flagged) && metadata.ViewerRole != "guest" && customerScope
+	summaryQuery := store.IssueRecordQuery{Workspace: query.Workspace}
+	if includeCustomers {
 		if credential && apiKeyTeamRestrictionSelected(key) {
-			summaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), store.IssueRecordQuery{Workspace: metadata.Workspace.URLKey, Access: &access, AllowedTeamIDs: append([]string{}, key.TeamIDs...)})
-		} else {
-			summaries, err = s.store.ProjectCustomerSummaries(r.Context(), metadata.Workspace.URLKey)
+			summaryQuery.Access = &access
+			summaryQuery.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
 		}
-		if err != nil {
-			issueRecordsError(w, err)
-			return
+		if customerFilters {
+			query.CustomerSummaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), summaryQuery)
+			if err != nil {
+				issueRecordsError(w, err)
+				return
+			}
 		}
-		query.CustomerSummaries = summaries
 	} else if customerFilters {
 		writeError(w, http.StatusBadRequest, "invalid project filter")
 		return
@@ -177,8 +179,20 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	if query.CustomerSummaries != nil {
-		writeJSON(w, http.StatusOK, s.projectPageWithCustomers(r, metadata.Workspace.URLKey, page, query.CustomerSummaries))
+	if includeCustomers {
+		summaries := query.CustomerSummaries
+		if !customerFilters {
+			summaryQuery.ProjectIDs = make([]string, 0, len(page.Items))
+			for _, project := range page.Items {
+				summaryQuery.ProjectIDs = append(summaryQuery.ProjectIDs, project.ID)
+			}
+			summaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), summaryQuery)
+			if err != nil {
+				issueRecordsError(w, err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, s.projectPageWithCustomers(r, query.Workspace, page, summaries))
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
@@ -195,6 +209,7 @@ type projectCustomerPage struct {
 func (s *server) projectPageWithCustomers(r *http.Request, workspace string, page store.ProjectRecordPage, summaries map[string]*store.ProjectCustomerSummary) projectCustomerPage {
 	result := projectCustomerPage{ProjectRecordPage: page, CustomerSummaries: map[string]*store.ProjectCustomerSummary{}, Customers: []domain.Customer{}}
 	ids := []string{}
+	seen := map[string]bool{}
 	for _, project := range page.Items {
 		summary := summaries[project.ID]
 		if summary == nil {
@@ -202,7 +217,8 @@ func (s *server) projectPageWithCustomers(r *http.Request, workspace string, pag
 		}
 		result.CustomerSummaries[project.ID] = summary
 		for _, customer := range summary.Customers {
-			if !slices.Contains(ids, customer.ID) {
+			if !seen[customer.ID] {
+				seen[customer.ID] = true
 				ids = append(ids, customer.ID)
 			}
 		}

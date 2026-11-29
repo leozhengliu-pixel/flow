@@ -29,12 +29,16 @@ func (s *SQLiteStore) ensureCustomerFilterIndex(ctx context.Context) error {
 			return err
 		}
 	}
-	for name, columns := range map[string]string{"customer_request_issue_idx": "workspace_key,issue_id,customer_id", "customer_request_customer_idx": "workspace_key,customer_id,issue_id"} {
-		statement := "CREATE INDEX IF NOT EXISTS " + name + " ON customer_request_filter_records(" + columns + ")"
-		if s.dialect == "mysql" {
-			statement = strings.Replace(statement, "IF NOT EXISTS ", "", 1)
-		}
-		if _, err := s.db.ExecContext(ctx, statement); err != nil && !(s.dialect == "mysql" && isDuplicateIndex(err)) {
+	prefix := "CREATE INDEX IF NOT EXISTS "
+	if s.dialect == "mysql" {
+		prefix = "CREATE INDEX "
+	}
+	for _, index := range []string{
+		"customer_request_issue_idx ON customer_request_filter_records(workspace_key,issue_id,customer_id)",
+		"customer_request_customer_idx ON customer_request_filter_records(workspace_key,customer_id,issue_id)",
+		"customer_request_project_idx ON customer_request_filter_records(workspace_key,project_id,issue_id)",
+	} {
+		if _, err := s.db.ExecContext(ctx, prefix+index); err != nil && !(s.dialect == "mysql" && isDuplicateIndex(err)) {
 			return err
 		}
 	}

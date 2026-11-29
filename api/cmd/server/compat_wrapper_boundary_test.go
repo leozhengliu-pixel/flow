@@ -786,7 +786,7 @@ func workspaceDataCold() map[string]int {
 		"applyAgentMessageChangesLocked", "resolveAgentElicitation", "resolveAgentApproval", "runAgentSession",
 		"stopAgentSession", "runAgentSessionOnWorker", "listAgentFeedback", "listImports", "getImport",
 		"listExports", "getExport", "workspaceAnalytics", "rotateApplicationWebhookSecret",
-		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions", "listWorkflowRuns",
+		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions",
 		"retryWorkflowRun", "listPushSubscriptions", "createPushSubscription", "deletePushSubscription",
 		"codingTriggerRequestContext", "startReviewCodingSession", "listCustomerTaxonomy", "getCycleGraph",
 		"getCycleCapacity", "listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",

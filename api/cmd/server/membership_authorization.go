@@ -10,7 +10,7 @@ import (
 func membershipAuthorizationRequest(r *http.Request) bool {
 	parts := strings.Split(r.URL.Path, "/")
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		if r.URL.Path == "/api/issues" || r.URL.Path == "/api/files/sign" {
+		if r.URL.Path == "/api/issues" || r.URL.Path == "/api/files/sign" || workflowRunListRequest(r) {
 			return true
 		}
 		if len(parts) != 3 || parts[0] != "" || parts[1] != "uploads" || parts[2] == "" {
@@ -32,12 +32,8 @@ func membershipAuthorizationRequest(r *http.Request) bool {
 	if r.URL.Path == "/api/desktop-notifications/ack" || r.URL.Path == "/api/agent/sessions/stream" {
 		return true
 	}
-	workflow := strings.Split(r.URL.EscapedPath(), "/")
-	if len(workflow) == 5 && len(parts) >= 5 && parts[0] == "" && parts[1] == "api" && parts[2] == "workflows" && workflow[3] != "" {
-		tail, err := url.PathUnescape(workflow[4])
-		if err == nil && tail == "run" {
-			return true
-		}
+	if workflowRunExecutionRequest(r) {
+		return true
 	}
 	if _, matched := scaleEscapedRouteParts(r, "/api/workspaces/{workspaceKey}/teams"); matched {
 		return true
@@ -53,10 +49,28 @@ func membershipAuthorizationRequest(r *http.Request) bool {
 	return false
 }
 
-// These exact roots have no target predicate after successful projection.
+func workflowRunListRequest(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/api/workflow-runs"
+}
+
+func workflowRunExecutionRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/api/workflows/") {
+		return false
+	}
+	parts := strings.Split(r.URL.EscapedPath(), "/")
+	if len(parts) != 5 || parts[3] == "" {
+		return false
+	}
+	tail, err := url.PathUnescape(parts[4])
+	return err == nil && tail == "run"
+}
+
+// These routes need active membership. The workflow run and history routes
+// use the narrow check in both modes, after workspace admin and key policy.
 // Three upload names retain the literal switch's independent guest refusal.
 func (s *server) boundedMembershipAuthorization(r *http.Request, workspace, userID string) (allowed, handled bool) {
-	if !s.store.BoundedMetadataEnabled() || !membershipAuthorizationRequest(r) {
+	if !membershipAuthorizationRequest(r) ||
+		(!s.store.BoundedMetadataEnabled() && !workflowRunListRequest(r) && !workflowRunExecutionRequest(r)) {
 		return false, false
 	}
 	request := r

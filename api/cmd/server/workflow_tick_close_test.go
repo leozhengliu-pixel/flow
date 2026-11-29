@@ -284,8 +284,8 @@ func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 	}
 	runText := print(runner.Body)
 	for _, required := range []string{
-		`err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, map[string]string{"trigger": trigger}, mutate)`,
-		`err = s.store.MutateWorkspace(ctx, key, "workflow_run.executed", id, map[string]string{"trigger": trigger}, mutate)`,
+		`err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
+		`err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
 	} {
 		if strings.Count(runText, required) != 1 {
 			t.Fatal("runWorkflow no longer shares one literal callback between its writers", required)

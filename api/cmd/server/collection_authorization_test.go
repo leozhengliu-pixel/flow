@@ -223,9 +223,10 @@ func TestHotCollectionAuthorization(t *testing.T) {
 										request, release := beginRequestResourceReads(request)
 										service := &server{store: source}
 										if !source.BoundedMetadataEnabled() {
-											if _, handled := service.boundedHotCollectionAuthorization(request, item.workspace, user.ID); handled {
+											probe := request.Clone(request.Context())
+											if _, handled := service.boundedHotCollectionAuthorization(probe, item.workspace, user.ID); handled != (target == "/api/projects") {
 												release()
-												t.Fatal("collection helper changed the literal OFF path")
+												t.Fatal("only the project collection uses the adapter with the flag off")
 											}
 										}
 										statements := 0

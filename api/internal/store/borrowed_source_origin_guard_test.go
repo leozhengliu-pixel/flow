@@ -31,6 +31,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Post-commit event numbering shares the context but owns no document write.
 	// cycle_schedule_write.go retains the scoped writer's output owner
 	// through publication, including when a fold requires webhook diffs.
+	// Large document saves choose the realtime payload and packing mode
+	// within that same attempt.
+	// server/settings_features.go passes the authorized workspace and actor
+	// to owned settings readers and closes the API key reader after encoding.
 	// collaboration_document_read.go copies only the installed stamp and IDs
 	// into the join cursor. The recovery transaction checks the stamp again.
 	// document_read.go keeps the projected headers and response work in
@@ -39,7 +43,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// reservations through hydration without retaining the SQL reader.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
-		"workflow_run_write.go": "f157c0fc7ac57b4167be8349bb308712498b09524b87579218fa2f129fff4d9e",
+		"workflow_run_write.go": "3391b4f96ad925d1a92957572ca2f7b6acd00f2ed4da2b9326d2c84ce436c927",
 		"issue_records.go":      "be9f8c98917855684875a475b99d906e5607243072adecd59ee6c91f598f0546",
 		"issue_query.go":        "1e7cfc29bebf6e58999abc0cb7bf5924e563558b48d346f03865ee1be5c3a621",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -66,7 +70,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "26389243d1ca95c867f3653a204d841ecc83bfa48a0d477f18895e262b5fe19b",
 		"../../cmd/server/issue_update_targets.go":            "0aba87367470607dfcbc0ae7e48ec7c0e8402c7c5020991d85acc2c6af9594ee",
 		"../../cmd/server/triage_suggestions.go":              "ce4dc87da131244726aadae31d61b8a7fe9cd5760d05b895013aa8ac88fc2002",
-		"../../cmd/server/settings_features.go":               "0e938b5814112b572cba1c0caf54a89df3aed99f61677d45b69194b3a2eb49ae",
+		"../../cmd/server/settings_features.go":               "7b4a9cc9b3c23b30c847de1f54994280824d491314d090ead94624bf3b49079a",
 		"authz_epoch.go":                                      "6de890ae6a645e416fbbfb479dfcb165c68b78ccd384851c433f03c5a285e583",
 		"content_records.go":                                  "4adaf9f4d4e104f1f79030dec97bb0643829ed56f66c739bff7fad2c236d04bc",
 		"database.go":                                         "ca6defc7cd9d11478ad3c97a095a9510527226e311ab953ac39a066f842942e4",
@@ -94,7 +98,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":                        "2f3a7f0955fa03c089526e1ad3a04b47c4557ddb762039e93a5fb9fe9fe07687",
 		"collaboration_document_read.go":                      "d9f4e0cff39d5780430859f450724be8c21798751bfc78be5c5651e6ae1016b6",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
-		"cycle_schedule_write.go":                             "3a86cce977dffc49ce75c97916f8e05eef5f307bfc0615ffb5f8d6316d9cd703",
+		"cycle_schedule_write.go":                             "6896286f9d005e6c131b00838614830ab20648c15f6266644ed828b93b024751",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",

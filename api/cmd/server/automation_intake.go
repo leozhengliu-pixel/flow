@@ -410,16 +410,24 @@ func (s *server) listWorkflowDefinitions(w http.ResponseWriter, r *http.Request)
 	writeArrayPage(w, r, data.WorkflowDefinitions)
 }
 func (s *server) listWorkflowRuns(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	id := r.URL.Query().Get("workflowId")
-	result := make([]domain.WorkflowRun, 0)
-	for _, run := range data.WorkflowRuns {
-		if id == "" || run.WorkflowID == id {
-			result = append(result, run)
+	var workspaceID string
+	if !s.authDisabled {
+		_, access, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
 		}
+		workspaceID = access.WorkspaceID
 	}
-	slices.SortFunc(result, func(a, b domain.WorkflowRun) int { return b.StartedAt.Compare(a.StartedAt) })
-	writeArrayPage(w, r, result)
+	offset, limit := arrayPageArgs(r)
+	read, err := s.store.BeginWorkflowRunPage(r.Context(), workspaceKey(r), workspaceID, r.URL.Query().Get("workflowId"), offset, limit)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
+	defer read.Close()
+	writeArrayPageHeaders(w, read.End, read.Total)
+	writeJSON(w, http.StatusOK, read.Items)
 }
 
 func (s *server) createWorkflowDefinition(w http.ResponseWriter, r *http.Request) {
@@ -609,13 +617,14 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		}
 		return nil
 	}
+	payload := map[string]string{"trigger": trigger}
 	var err error
 	if s.store.BoundedMetadataEnabled() {
 		ctx, finish := beginMetadataOutputReads(ctx)
 		defer finish()
-		err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, map[string]string{"trigger": trigger}, mutate)
+		err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
 	} else {
-		err = s.store.MutateWorkspace(ctx, key, "workflow_run.executed", id, map[string]string{"trigger": trigger}, mutate)
+		err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
 	}
 	return run, err
 }

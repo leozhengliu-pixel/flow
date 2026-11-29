@@ -16,25 +16,33 @@ import (
 // payloads. Clients can continue with X-Next-Cursor without downloading the
 // complete workspace job history on every poll.
 func writeArrayPage[T any](w http.ResponseWriter, r *http.Request, values []T) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, limit := arrayPageArgs(r)
+	if offset > len(values) {
+		offset = 0
+	}
+	end := min(len(values), offset+limit)
+	writeArrayPageHeaders(w, end, len(values))
+	writeJSON(w, http.StatusOK, values[offset:end])
+}
+
+func arrayPageArgs(r *http.Request) (offset, limit int) {
+	limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
-	offset := 0
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		if decoded, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
 			offset, _ = strconv.Atoi(string(decoded))
 		}
 	}
-	if offset < 0 || offset > len(values) {
-		offset = 0
-	}
-	end := min(len(values), offset+limit)
-	w.Header().Set("X-Total-Count", strconv.Itoa(len(values)))
-	if end < len(values) {
+	return max(0, offset), limit
+}
+
+func writeArrayPageHeaders(w http.ResponseWriter, end, total int) {
+	w.Header().Set("X-Total-Count", strconv.Itoa(total))
+	if end < total {
 		w.Header().Set("X-Next-Cursor", base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end))))
 	}
-	writeJSON(w, http.StatusOK, values[offset:end])
 }
 
 // listImports and listExports provide a lightweight job monitor instead of

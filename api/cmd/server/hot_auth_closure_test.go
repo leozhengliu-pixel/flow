@@ -27,6 +27,9 @@ func TestHotAuthorizationClosure(t *testing.T) {
 			if !membershipAuthorizationRequest(httptest.NewRequest(method, "/api/files/sign?url=/uploads/image.png", nil)) {
 				t.Fatal("file-signing membership shape absent", method)
 			}
+			if !membershipAuthorizationRequest(httptest.NewRequest(method, "/api/workflow-runs", nil)) {
+				t.Fatal("workflow history membership shape absent", method)
+			}
 			for _, kind := range []string{"projects", "initiatives"} {
 				got, ref, handled := resourceAuthorizationRequestShape(httptest.NewRequest(method, "/api/"+kind+"/target/updates/diff-preview", nil))
 				if !handled || got != kind || ref != "target" {
@@ -52,6 +55,7 @@ func TestHotAuthorizationClosure(t *testing.T) {
 			{http.MethodGet, "/api/workflows/workflow/run"}, {http.MethodPost, "/api/workflows//run"},
 			{http.MethodPost, "/api/workflows/workflow/run/"}, {http.MethodPost, "/api/workflows/workflow/run/child"},
 			{http.MethodPost, "/api/workflows"}, {http.MethodPost, "/api/workflows/workflow/retry"},
+			{http.MethodPost, "/api/workflow-runs/id/retry"}, {http.MethodGet, "/api/workflow-runs/id"},
 		} {
 			request := httptest.NewRequest(row.method, row.path, nil)
 			if membershipAuthorizationRequest(request) {
@@ -269,15 +273,16 @@ func TestHotAuthorizationClosure(t *testing.T) {
 									request, release := beginRequestResourceReads(request)
 									service := &server{store: source}
 									if !source.BoundedMetadataEnabled() {
+										probe := request.Clone(request.Context())
 										var handled bool
 										if row.kind == "" || row.kind == "workflows" {
-											_, handled = service.boundedMembershipAuthorization(request, workspace, user.ID)
+											_, handled = service.boundedMembershipAuthorization(probe, workspace, user.ID)
 										} else {
-											_, handled = service.boundedPointResourceAuthorization(request, workspace, user.ID)
+											_, handled = service.boundedPointResourceAuthorization(probe, workspace, user.ID)
 										}
-										if handled {
+										if handled != (row.kind == "workflows") {
 											release()
-											t.Fatal("adapter changed flag-off source")
+											t.Fatal("only manual workflow runs in this matrix use the adapter with the flag off")
 										}
 									}
 									statements := 0

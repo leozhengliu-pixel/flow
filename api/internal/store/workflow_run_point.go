@@ -32,10 +32,9 @@ func WorkflowRunFullImageAttemptsForTesting() int64 {
 // creates, its notifications, the IssueCount of the labels it adds, the
 // definition, the run history, the account row and the event. Its Go work
 // and lock hold follow the definition, the run history and the touched
-// records, not the workspace's issues and content. Two SQL aggregates over
-// the issue rows remain (the largest Number and the row count, for the full
-// writer's sequence and total repair; no issue reaches Go), and an added label
-// also projects the projects' and initiatives' label IDs for its count.
+// records. Runs with issue inputs or createIssue retain the SQL aggregates
+// for issue numbering and derived counts. Resource-free manual runs that
+// cannot create issues bypass that bookkeeping.
 //
 // It refuses (errWorkflowRunFullImage), before any write:
 //   - an installed image that still carries inline issue or content records;
@@ -236,13 +235,20 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if patched {
 		after = &data.Issues[created]
 	}
-	labels, err := s.workflowRunLabelCounts(ctx, tx, workspace, inputs, resource, after)
-	if err != nil {
-		return err
-	}
-	projects, err := s.workflowRunProjectCounts(ctx, tx, workspace, inputs, createdIssues)
-	if err != nil {
-		return err
+	maintainIssues := !resourceFreeManualWorkflow(w.payload, w.resourceType, w.resourceID) ||
+		slices.ContainsFunc(inputs.before.WorkflowDefinitions, workflowMayCreateIssue)
+	var labels, projects map[int]int
+	if maintainIssues {
+		labels, err = s.workflowRunLabelCounts(ctx, tx, workspace, inputs, resource, after)
+		if err != nil {
+			return err
+		}
+		projects, err = s.workflowRunProjectCounts(ctx, tx, workspace, inputs, createdIssues)
+		if err != nil {
+			return err
+		}
+	} else if created > 0 || patched {
+		return ErrBoundedMetadataCoverage
 	}
 	counted, err := inputs.image(ctx, labels, projects)
 	if err != nil {
@@ -257,14 +263,12 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	// Records, in the full writer's family order: notifications, then the
 	// issues (created ones first, as they lead the collection).
 	writeCtx := context.WithValue(ctx, legacyContentWriteBudgetKey{}, s)
-	for _, notification := range data.Notifications {
-		resource := notification.IssueID
-		if resource == "" {
-			resource = notification.SourceID
-		}
-		if err := writeContentRecord(writeCtx, tx, workspace, "notification", resource, notification); err != nil {
-			return err
-		}
+	if err := writeWorkflowRunNotifications(writeCtx, tx, workspace, data.Notifications); err != nil {
+		return err
+	}
+	if !maintainIssues {
+		traceMark(ctx, "records")
+		return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
 	}
 	largest, found, err := largestStored(ctx)
 	if err != nil {
@@ -303,14 +307,27 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
 }
 
+func writeWorkflowRunNotifications(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification) error {
+	for _, notification := range notifications {
+		resource := notification.IssueID
+		if resource == "" {
+			resource = notification.SourceID
+		}
+		if err := writeContentRecord(ctx, tx, workspace, "notification", resource, notification); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // workflowRunRecordIDExists reports whether id is the ID of a stored issue or
 // of a comment, activity, notification or delivery record.
-func workflowRunRecordIDExists(ctx context.Context, tx *sqlTx, workspace, id string) (bool, error) {
+func workflowRunRecordIDExists(ctx context.Context, reader metadataRowReader, workspace, id string) (bool, error) {
 	var issue, content int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&issue); err != nil {
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&issue); err != nil {
 		return false, err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind IN ('activity','comment','delivery','notification') AND id=?`, workspace, id).Scan(&content); err != nil {
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind IN ('activity','comment','delivery','notification') AND id=?`, workspace, id).Scan(&content); err != nil {
 		return false, err
 	}
 	return issue+content != 0, nil

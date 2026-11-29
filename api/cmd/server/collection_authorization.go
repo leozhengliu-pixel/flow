@@ -20,9 +20,9 @@ func collectionAuthorizationRequest(r *http.Request) bool {
 }
 
 // These exact collection roots have no per-resource authorization predicate.
-// Initiatives retain the literal root's independent guest refusal.
+// Projects use this check in both modes. Initiatives keep the guest refusal.
 func (s *server) boundedHotCollectionAuthorization(r *http.Request, workspace, userID string) (allowed, handled bool) {
-	if !s.store.BoundedMetadataEnabled() || !collectionAuthorizationRequest(r) {
+	if !collectionAuthorizationRequest(r) || (!s.store.BoundedMetadataEnabled() && r.URL.Path != "/api/projects") {
 		return false, false
 	}
 	request := r

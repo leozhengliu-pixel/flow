@@ -302,6 +302,19 @@ func TestProjectCustomerSummariesAndFilters(t *testing.T) {
 	}) {
 		t.Fatalf("project request missing from summary: %+v", direct)
 	}
+	// Restrict the credential to no issue teams. The direct project request
+	// remains visible; linked demand (including unknown customers) does not.
+	scoped, err := repo.ScopedProjectCustomerSummaries(t.Context(), IssueRecordQuery{
+		Workspace: q.Workspace, ProjectIDs: []string{"project_aut"}, AllowedTeamIDs: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := scoped["project_aut"]
+	if len(scoped) != 1 || selected == nil || selected.UnknownCustomer || len(selected.Customers) != 1 ||
+		selected.Customers[0].ID != "c1" || selected.Customers[0].Important {
+		t.Fatalf("scoped summary should only contain direct demand: %+v", selected)
+	}
 	summary := &ProjectCustomerSummary{Customers: []ProjectCustomer{{ID: "c1", Important: true, OwnerID: "owner", Status: "active", Revenue: 1000, Size: 12}, {ID: "c2", Tier: "silver"}}, UnknownCustomer: true}
 	for _, test := range []struct {
 		operator string

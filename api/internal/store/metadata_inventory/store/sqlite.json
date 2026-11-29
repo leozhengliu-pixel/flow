@@ -234,7 +234,7 @@
         "server/server.deleteTriageRule",
         "server/server.updateWorkflowDefinition",
         "server/server.deleteWorkflowDefinition",
-        "server/server.runWorkflow",
+        "store/SQLiteStore.MutateLegacyWorkflowRun",
         "server/server.chatDMMarkSessionRead",
         "server/server.chatDMInterruptSavedReply",
         "server/server.syncChatConnection",

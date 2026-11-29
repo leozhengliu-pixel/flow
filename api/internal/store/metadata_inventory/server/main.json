@@ -1025,7 +1025,6 @@
         "server/server.listTriageResponsibilities",
         "server/server.listTriageRules",
         "server/server.listWorkflowDefinitions",
-        "server/server.listWorkflowRuns",
         "server/server.retryWorkflowRun",
         "server/server.listPushSubscriptions",
         "server/server.createPushSubscription",

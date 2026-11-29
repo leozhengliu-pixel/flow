@@ -386,7 +386,7 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/webhooks/{id}/deliveries":                                          "hot",
 	"GET /api/webhooks/{id}/deliveries/{deliveryId}":                             "cold: server/server.projectAPIKeyWebhookDelivery",
 	"GET /api/webhooks/{id}/failures":                                            "hot",
-	"GET /api/workflow-runs":                                                     "cold: server/server.listWorkflowRuns",
+	"GET /api/workflow-runs":                                                     "hot",
 	"GET /api/workflow-states":                                                   "cold: server/server.listWorkflowStatesConnection",
 	"GET /api/workflow-states/{id}":                                              "cold: server/server.getWorkflowStateRecord",
 	"GET /api/workflows":                                                         "cold: server/server.listWorkflowDefinitions",

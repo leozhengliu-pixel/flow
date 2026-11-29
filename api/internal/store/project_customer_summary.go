@@ -40,20 +40,48 @@ func (s *SQLiteStore) ProjectCustomerSummaries(ctx context.Context, workspace st
 
 // ScopedProjectCustomerSummaries excludes demand originating in issues the
 // credential cannot read. Direct project demand follows the directory rows.
+// A non-nil ProjectIDs restricts both sources to the requested directory page.
 func (s *SQLiteStore) ScopedProjectCustomerSummaries(ctx context.Context, query IssueRecordQuery) (map[string]*ProjectCustomerSummary, error) {
-	prefix, args := issueAccessCTE(query)
-	args = append(args, query.Workspace)
-	where := "r.workspace_key=?"
-	if visibility, values := issueRecordVisibilityClause(query, "i"); visibility != "" {
-		where += " AND (r.issue_id='' OR (" + visibility + "))"
-		args = append(args, values...)
+	summaries := map[string]*ProjectCustomerSummary{}
+	if query.ProjectIDs != nil && len(query.ProjectIDs) == 0 {
+		return summaries, ctx.Err()
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+`SELECT CASE WHEN r.issue_id='' THEN r.project_id ELSE COALESCE(i.project_id,'') END,r.customer_id,r.important,c.customer_id IS NOT NULL,COALESCE(c.owner_id,''),COALESCE(c.status_value,''),COALESCE(c.tier_value,''),COALESCE(c.revenue,0),COALESCE(c.customer_size,0) FROM customer_request_filter_records r LEFT JOIN issue_records i ON r.issue_id<>'' AND i.workspace_key=r.workspace_key AND i.id=r.issue_id LEFT JOIN customer_filter_records c ON c.workspace_key=r.workspace_key AND c.customer_id=r.customer_id WHERE `+where, args...)
+	prefix, args := issueAccessCTE(query)
+	visibility, values := issueRecordVisibilityClause(query, "i")
+	var requests string
+	if query.ProjectIDs == nil {
+		requests = `SELECT r.workspace_key,r.request_id,CASE WHEN r.issue_id='' THEN r.project_id ELSE COALESCE(i.project_id,'') END AS project_id,r.customer_id,r.important
+			FROM customer_request_filter_records r LEFT JOIN issue_records i ON r.issue_id<>'' AND i.workspace_key=r.workspace_key AND i.id=r.issue_id WHERE r.workspace_key=?`
+		args = append(args, query.Workspace)
+		if visibility != "" {
+			requests += " AND (r.issue_id='' OR (" + visibility + "))"
+			args = append(args, values...)
+		}
+	} else {
+		direct, directArgs := bindList("r.project_id", query.ProjectIDs)
+		linked, linkedArgs := bindList("i.project_id", query.ProjectIDs)
+		// Seek the page's projects first. SQLite's CROSS JOIN keeps the
+		// issue-side lookup on the project index before probing requests by issue.
+		requests = `SELECT r.workspace_key,r.request_id,r.project_id,r.customer_id,r.important FROM customer_request_filter_records r
+			WHERE r.workspace_key=? AND r.issue_id='' AND ` + direct + `
+			UNION ALL SELECT r.workspace_key,r.request_id,i.project_id,r.customer_id,r.important FROM issue_records i CROSS JOIN customer_request_filter_records r
+			WHERE i.workspace_key=? AND ` + linked + ` AND r.workspace_key=i.workspace_key AND r.issue_id=i.id AND r.issue_id<>''`
+		args = append(args, query.Workspace)
+		args = append(args, directArgs...)
+		args = append(args, query.Workspace)
+		args = append(args, linkedArgs...)
+		if visibility != "" {
+			requests += " AND (" + visibility + ")"
+			args = append(args, values...)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, prefix+`SELECT r.project_id,r.customer_id,r.important,c.customer_id IS NOT NULL,COALESCE(c.owner_id,''),COALESCE(c.status_value,''),COALESCE(c.tier_value,''),COALESCE(c.revenue,0),COALESCE(c.customer_size,0)
+		FROM (`+requests+`) r LEFT JOIN customer_filter_records c ON c.workspace_key=r.workspace_key AND c.customer_id=r.customer_id ORDER BY r.request_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	summaries := map[string]*ProjectCustomerSummary{}
+	positions := map[[2]string]int{}
 	for rows.Next() {
 		var projectID, customerID string
 		var important int
@@ -74,11 +102,13 @@ func (s *SQLiteStore) ScopedProjectCustomerSummaries(ctx context.Context, query 
 			summary.UnknownCustomer = true
 			continue
 		}
-		index := slices.IndexFunc(summary.Customers, func(item ProjectCustomer) bool { return item.ID == customerID })
-		if index < 0 {
+		key := [2]string{projectID, customerID}
+		index, found := positions[key]
+		if !found {
+			index = len(summary.Customers)
+			positions[key] = index
 			customer.ID = customerID
 			summary.Customers = append(summary.Customers, customer)
-			index = len(summary.Customers) - 1
 		}
 		if important != 0 {
 			summary.Customers[index].Important = true

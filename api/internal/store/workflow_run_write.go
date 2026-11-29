@@ -6,12 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
+
+func resourceFreeManualWorkflow(payload map[string]string, resourceType, resourceID string) bool {
+	return payload["trigger"] == "manual" && resourceType == "" && resourceID == ""
+}
+
+func workflowMayCreateIssue(definition domain.WorkflowDefinition) bool {
+	return slices.ContainsFunc(definition.Actions, func(action domain.WorkflowAction) bool { return action.Type == "createIssue" })
+}
 
 type workflowRunAttempt struct {
 	owner   *ResourceRead
