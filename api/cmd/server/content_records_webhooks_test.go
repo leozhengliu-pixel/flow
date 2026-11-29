@@ -43,12 +43,13 @@ func TestContentRecordWebhookListDifferential(t *testing.T) {
 		}
 		return strings.TrimSpace(w.Body.String())
 	}
-	if off, on := read(db.repo), read(bounded); off != on || !strings.Contains(off, hookID) {
+	want := read(db.repo)
+	if off, on := want, read(bounded); off != on || !strings.Contains(off, hookID) {
 		t.Fatalf("webhooks before malformed row: off=%s on=%s", off, on)
 	}
 	chatMutationsExec(t, db, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data) VALUES(?,'comment','unrelated','malformed','2026-01-01',?)`, db.key, []byte(`{`))
 	defer chatMutationsExec(t, db, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id='unrelated' AND id='malformed'`, db.key)
-	if off, on := read(db.repo), read(bounded); off != "[]" || on != off {
+	if off, on := read(db.repo), read(bounded); off != want || on != want {
 		t.Fatalf("webhooks after malformed row: off=%s on=%s", off, on)
 	}
 }

@@ -233,19 +233,26 @@
         "GET /api/oauth-applications/{id} (api/cmd/server/oauth_platform.go:31)"
       ]
     },
+    "getUserSettings": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads the authenticated user's settings and holds the bounded result through response encoding.",
+      "accessors": ["requestAccountSettings"],
+      "temperature": "hot",
+      "temperatureReason": "Serves GET /api/account/settings."
+    },
     "listAPIKeys": {
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
-        "WorkspaceMetadataScoped",
-        "WorkspaceRole"
+        "BeginAPIKeySettingsRead"
       ],
       "temperature": "hot",
       "temperatureReason": "Bounded API-key settings read used by active workspace administration.",
       "callers": [
         "GET /api/api-keys (api/cmd/server/main.go:634)"
       ],
-      "reason": "Bounded mode calls listAPIKeysWithStore directly, reading only apiKeys and the live member role through scoped metadata. Flag off keeps the existing cold wrapper. API-key ownership compares the real route through cookie and Bearer authentication and the route mux across legacy, warm and SQL-reloaded stores."
+      "reason": "Reuses the role checked by workspace authorization and reads only live keys visible to the actor. Both representations preserve installed order and redact credential hashes."
     },
     "listIntegrations": {
       "owner": "P21",
@@ -345,9 +352,9 @@
     "requestActor": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Explicit authenticated user short-circuit is unchanged. Auth-disabled fallback uses identity-only WorkspaceMetadataScoped with exact off-mode WorkspaceMetadata dispatch and default-workspace semantics. TestRequestActorDifferential covers principal/key matrix, missing/empty workspace, stored viewer, explicit actor under cancellation, cancelled bounded fallback, ownership and unrelated large metadata with zero full decodes. Request authorization remains an independent boundary.",
+      "reason": "Returns the authenticated actor when present. Its handler fallback selects the installed viewer and preserves default-workspace selection in both representations. TestRequestActorDifferential covers missing and default workspaces, stored viewer, cancellation and ownership.",
       "accessors": [
-        "WorkspaceMetadata"
+        "WorkspaceMetadataFieldsScoped"
       ]
     },
     "revokeAPIKey": {

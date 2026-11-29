@@ -170,12 +170,13 @@ func TestApplicationWebhookDifferential(t *testing.T) {
 			r, w := f.request(f.data.Viewer, nil, nil), httptest.NewRecorder()
 			r.SetPathValue("id", app.ID)
 			service := &server{store: f.probe}
-			data, ok := service.applicationWebhookDataScoped(w, r)
-			if !ok || len(data.OAuthApplications) != 1 || len(data.OAuthApplications[0].Scopes) == 0 {
+			read := service.readApplicationWebhookSettings(w, r)
+			if read == nil || len(read.Data.OAuthApplications) != 1 || len(read.Data.OAuthApplications[0].Scopes) == 0 {
 				t.Fatal("application point data missing")
 			}
-			data.OAuthApplications[0].Name = "Caller-owned"
-			data.OAuthApplications[0].Scopes[0] = "Caller-owned"
+			read.Data.OAuthApplications[0].Name = "Caller-owned"
+			read.Data.OAuthApplications[0].Scopes[0] = "Caller-owned"
+			read.Close()
 			ctx, cancel := context.WithCancel(r.Context())
 			cancel()
 			service.getApplicationWebhook(httptest.NewRecorder(), r.WithContext(ctx))

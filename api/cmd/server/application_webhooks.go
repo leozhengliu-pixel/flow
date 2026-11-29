@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -43,83 +44,48 @@ func (s *server) applicationWebhookSettings(ctx context.Context, app domain.OAut
 	if settings.ResourceTypes == nil {
 		settings.ResourceTypes = []string{}
 	}
-	if s.store.BoundedMetadataEnabled() {
-		count, err := s.store.ApplicationWebhookWorkspaceCount(ctx, app.ClientID)
-		settings.Installations = count
-		return settings, err
-	}
-	for _, key := range s.store.WorkspaceKeys() {
-		hooks, _ := s.store.WorkspaceMetadataFields(key, "webhooks")
-		if slices.ContainsFunc(hooks.Webhooks, func(item domain.Webhook) bool {
-			return item.ManagedBy == "application" && item.ApplicationClientID == app.ClientID
-		}) {
-			settings.Installations++
-		}
-	}
-	return settings, nil
+	count, err := s.store.ApplicationWebhookWorkspaceCount(ctx, app.ClientID)
+	settings.Installations = count
+	return settings, err
 }
 
-func (s *server) applicationWebhookDataScoped(w http.ResponseWriter, r *http.Request) (domain.Bootstrap, bool) {
-	if !s.store.BoundedMetadataEnabled() {
-		return s.workspaceData(r), true
-	}
-	scope := store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "oauthApplications", ID: r.PathValue("id")}}}
-	if id := r.PathValue("id"); id == "" || len(id) > 191 || strings.ContainsRune(id, '\x00') {
-		scope.Read = nil
-	}
-	var access store.AccessContext
-	var core store.RecordReadCore
-	if !s.authDisabled {
-		var key *domain.APIKey
-		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-			key = &credential
-			if !apiKeyHasScope(credential, "admin") {
-				scope.Read = nil
-			}
-		}
-		var err error
-		access, err = s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, key)
-		if err == nil {
-			core, err = s.store.ReadRecordCore(r.Context(), access)
-		}
-		if err != nil {
-			issueRecordsError(w, err)
-			return domain.Bootstrap{}, false
-		}
-	}
-	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), scope)
+func (s *server) readApplicationWebhookSettings(w http.ResponseWriter, r *http.Request) *store.ResourceRead {
+	access, release, err := s.settingsReadAccess(r, requestActor(s, r).ID)
 	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return domain.Bootstrap{}, false
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read application webhook")
+		return nil
 	}
-	if !ok {
+	defer release()
+	id := r.PathValue("id")
+	key, bearer := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	if id == "" || len(id) > 191 || strings.ContainsRune(id, '\x00') || !s.authDisabled && bearer && !apiKeyHasScope(key, "admin") {
 		writeError(w, http.StatusNotFound, "application not found")
-		return domain.Bootstrap{}, false
+		return nil
 	}
-	if s.authDisabled {
-		data.ViewerRole = "admin"
-	} else {
-		data.Viewer, data.ViewerRole = core.Viewer, core.ViewerRole
-		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-			issueRecordsError(w, err)
-			return domain.Bootstrap{}, false
+	read, err := s.store.BeginApplicationWebhookSettingsRead(r.Context(), access.workspace, access.workspaceID, id)
+	if err != nil {
+		fallback := "Could not read application webhook"
+		if errors.Is(err, store.ErrMetadataPageBudget) {
+			fallback = store.ErrMetadataPageBudget.Error()
 		}
-		filterBootstrapForAPIKey(&data, r)
+		respondMutationWithFallback(w, err, http.StatusOK, nil, fallback)
+		return nil
 	}
-	return data, true
+	if len(read.Data.OAuthApplications) == 0 {
+		read.Close()
+		writeError(w, http.StatusNotFound, "application not found")
+		return nil
+	}
+	return read
 }
 
 func (s *server) getApplicationWebhook(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.applicationWebhookDataScoped(w, r)
-	if !ok {
+	read := s.readApplicationWebhookSettings(w, r)
+	if read == nil {
 		return
 	}
-	index := slices.IndexFunc(data.OAuthApplications, func(app domain.OAuthApplication) bool { return app.ID == r.PathValue("id") })
-	if index < 0 {
-		writeError(w, http.StatusNotFound, "application not found")
-		return
-	}
-	settings, err := s.applicationWebhookSettings(r.Context(), data.OAuthApplications[index])
+	defer read.Close()
+	settings, err := s.applicationWebhookSettings(r.Context(), read.Data.OAuthApplications[0])
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return

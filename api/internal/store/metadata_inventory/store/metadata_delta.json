@@ -21,7 +21,6 @@
         "server/server.agentSessionTarget",
         "server/server.workerChatStoredReply",
         "server/server.sweepWorkerChatReplies",
-        "server/server.applicationWebhookSettings",
         "server/server.oauthApplicationsByClient",
         "server/server.reconcileApplicationWebhooksWith",
         "server/server.workspaceAuthenticationFailure",

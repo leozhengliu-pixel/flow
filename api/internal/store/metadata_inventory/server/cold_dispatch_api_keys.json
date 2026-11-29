@@ -20,20 +20,6 @@
         "server/cold_dispatch_api_keys.go:getOAuthApplicationWithStore"
       ]
     },
-    "listAPIKeysWithStore": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Literal API-key list body with the repository explicit. Bounded mode reads only the apiKeys field through WorkspaceMetadataScoped and checks the live member role through WorkspaceRole, preserving the flag-off role and visibility rules without hydrating the whole workspace. TestAPIKeyAndMCPSettingsRoutes compares the real route through cookie and Bearer authentication.",
-      "accessors": [
-        "WorkspaceMetadataScoped",
-        "WorkspaceRole"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Scoped body of the bounded API-key settings GET route.",
-      "callers": [
-        "server/settings_features.go:listAPIKeys"
-      ]
-    },
     "createAPIKeyWithStore": {
       "owner": "P21",
       "status": "reviewed",

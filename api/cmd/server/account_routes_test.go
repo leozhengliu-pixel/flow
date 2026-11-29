@@ -454,7 +454,6 @@ func accountCalls(file *ast.File) []accountCall {
 
 func TestAccountProductionCallset(t *testing.T) {
 	expected := map[string]int{
-		"cmd/server/auth.go:authenticate":                 1,
 		"cmd/server/auth.go:authSession":                  1,
 		"cmd/server/main.go:accountBootstrap":             1,
 		"cmd/server/oauth_mcp_auth.go:oauthRequestUser":   1,
@@ -498,7 +497,7 @@ func TestAccountProductionCallset(t *testing.T) {
 	if !reflect.DeepEqual(actual, expected) {
 		t.Fatalf("production Account callset changed: actual=%v expected=%v", actual, expected)
 	}
-	t.Log("all four server Account calls and the literal adapter fallback are flag-off only; this certifies their bypass, not Account's unrestricted count helper")
+	t.Log("all three server Account calls and the literal adapter fallback are flag-off only")
 }
 
 func TestAccountCallsetRejectsFalseProofs(t *testing.T) {

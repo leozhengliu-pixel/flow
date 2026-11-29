@@ -2,12 +2,10 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -1181,55 +1179,14 @@ func (s *server) listReleasesConnection(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, page)
 }
 
-// legacyListJSON runs a legacy array endpoint in-process so its connection
-// form reuses exactly the same visibility rules.
-func legacyListJSON[T any](handler http.HandlerFunc, r *http.Request, query url.Values) (int, []T, []byte) {
-	clone := r.Clone(r.Context())
-	clone.URL.RawQuery = query.Encode()
-	recorder := &memoryResponse{header: http.Header{}}
-	handler(recorder, clone)
-	var items []T
-	if recorder.status == 0 {
-		recorder.status = http.StatusOK
-	}
-	if recorder.status == http.StatusOK {
-		if err := json.Unmarshal(recorder.body.Bytes(), &items); err != nil {
-			return http.StatusInternalServerError, nil, nil
-		}
-	}
-	return recorder.status, items, recorder.body.Bytes()
-}
-
-type memoryResponse struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
-}
-
-func (m *memoryResponse) Header() http.Header { return m.header }
-func (m *memoryResponse) WriteHeader(status int) {
-	if m.status == 0 {
-		m.status = status
-	}
-}
-func (m *memoryResponse) Write(p []byte) (int, error) {
-	if m.status == 0 {
-		m.status = http.StatusOK
-	}
-	return m.body.Write(p)
-}
-
 // GET /api/webhooks?first=… (admin only, like the array form)
-
 func (s *server) listWebhooksConnection(w http.ResponseWriter, r *http.Request) {
-	status, items, raw := legacyListJSON[publicapi.Webhook](s.listWebhooks, r, url.Values{})
-	if status != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(status)
-		_, _ = w.Write(raw)
+	read := s.readWebhookSettings(w, r, "", false)
+	if read == nil {
 		return
 	}
-	writeConnection(w, r, items, map[string]func(publicapi.Webhook) any{
+	defer read.Close()
+	writeConnection(w, r, webhookResponses(read.Data.Webhooks), map[string]func(publicapi.Webhook) any{
 		"id":            func(x publicapi.Webhook) any { return x.ID },
 		"name":          func(x publicapi.Webhook) any { return x.Name },
 		"url":           func(x publicapi.Webhook) any { return x.URL },

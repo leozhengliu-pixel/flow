@@ -1001,9 +1001,7 @@
       "temperature": "hot",
       "temperatureReason": "Reachable from GET /api/realtime/presence",
       "callers": [
-        "server/server.listWebhooks",
         "server/server.manageableWebhook",
-        "server/server.listWebhookFailures",
         "server/server.testWebhook",
         "server/server.listDocuments",
         "server/server.checkAgentMentions",
@@ -1023,7 +1021,6 @@
         "server/server.getExport",
         "server/server.workspaceAnalytics",
         "server/server.applicationTaskContext",
-        "server/server.applicationWebhookDataScoped",
         "server/server.rotateApplicationWebhookSecret",
         "server/server.listTriageResponsibilities",
         "server/server.listTriageRules",

@@ -2,13 +2,31 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
+
+	"flow/api/internal/domain"
 )
 
 // ApplicationWebhookWorkspaceCount counts installed webhook workspaces in the
 // store's current catalog. Only scalar predicates enter the application working
 // set, even when a matching webhook has a large description or payload.
 func (s *SQLiteStore) ApplicationWebhookWorkspaceCount(ctx context.Context, clientID string) (int, error) {
+	if !s.BoundedMetadataEnabled() {
+		count := 0
+		for _, key := range s.WorkspaceKeys() {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			data, _ := s.storedWorkspace(key)
+			if slices.ContainsFunc(data.Webhooks, func(item domain.Webhook) bool {
+				return item.ManagedBy == "application" && item.ApplicationClientID == clientID
+			}) {
+				count++
+			}
+		}
+		return count, nil
+	}
 	// Resident roots cost at least 512 bytes each. Their key slice is therefore
 	// at most 6 MiB under the 192 MiB resident cap, plus a bounded SQL group.
 	ctx, release, err := s.admitMetadataWork(ctx, 8<<20)

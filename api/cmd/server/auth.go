@@ -92,12 +92,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			defer release()
 		}
 		if s.authDisabled {
-			var viewer domain.User
-			if s.store.BoundedMetadataEnabled() {
-				viewer = s.store.DefaultViewer()
-			} else {
-				viewer = s.store.Account().Viewer
-			}
+			viewer := s.store.DefaultViewer()
 			ctx := context.WithValue(s.withAuditRequest(r, viewer, nil), authUserContextKey{}, viewer)
 			ctx = store.ContextWithActor(ctx, viewer)
 			ctx = store.ContextWithRealtimeClient(ctx, r.Header.Get("X-Client-ID"))
@@ -840,6 +835,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
+	if settingsReadRequest(r) {
+		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
+		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
+	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
@@ -861,7 +860,9 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	}
 	// AUTH_DISABLED previously skipped authorizeWorkspaceRequest entirely, so
 	// team-scoped resourceAllowed checks must not block local/dev fixtures.
-	allowed := s.authDisabled || s.resourceAllowed(r, workspace, userID)
+	// Settings readers apply their own row policy after the membership check.
+	_, settingsRead := checkedSettingsReadMembership(r, workspace, userID)
+	allowed := s.authDisabled || settingsRead || s.resourceAllowed(r, workspace, userID)
 	if writeAuthorizationBodyError(w, r) {
 		return false
 	}

@@ -27,12 +27,16 @@ func requestActor(s *server, r *http.Request) domain.User {
 	if user := authUser(r); user.ID != "" {
 		return user
 	}
-	data, _, _ := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{})
+	data, _, _ := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{}, "viewer")
 	return data.Viewer
 }
 
 func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
-	_, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), requestActor(s, r).ID, false)
+	settings, ok, err := s.requestAccountSettings(r.Context(), workspaceKey(r), requestActor(s, r).ID)
+	if err != nil {
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read account settings")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -1422,16 +1426,27 @@ func apiKeyUpdateString(raw json.RawMessage) (value string, present bool, isNull
 	return strings.TrimSpace(value), true, false, nil
 }
 
-// GET /api/api-keys uses the scoped store in bounded mode. Flag off keeps the
-// legacy withColdMetadataRequest path.
 func (s *server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
-	if s.store.BoundedMetadataEnabled() {
-		s.listAPIKeysWithStore(w, r, s.store)
+	actor := requestActor(s, r)
+	access, release, err := s.settingsReadAccess(r, actor.ID)
+	if err != nil {
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read API keys")
 		return
 	}
-	s.withColdMetadataRequest(w, r, "server/settings_features.go:listAPIKeys", "", func(repo *store.SQLiteStore, request *http.Request) {
-		s.listAPIKeysWithStore(w, request, repo)
-	})
+	defer release()
+	// A bearer request can only see its own credential if it reaches this handler.
+	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	read, err := s.store.BeginAPIKeySettingsRead(r.Context(), access.workspace, access.workspaceID, actor.ID, key.ID, workspaceAdminRole(access.role))
+	if err != nil {
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read API keys")
+		return
+	}
+	defer read.Close()
+	result := make([]domain.APIKey, 0, len(read.Data.APIKeys))
+	for _, item := range read.Data.APIKeys {
+		result = append(result, publicAPIKey(item))
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 type apiKeyCreateInput struct {

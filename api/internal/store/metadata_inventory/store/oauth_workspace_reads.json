@@ -5,7 +5,7 @@
     "AccountCollections": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Literal wrapper retained. HOT comment-action handlers return through their owned bounded helpers before this accessor; requestAccountSettings reaches it only off mode. former member logical pins the complete server callset, rejects indirect/package-level method references and new callers, and requires the dominating bounded return or off-only branch. Account security, coding/signing and settings callers retain independent COLD facade/publication obligations. The guard passes normal, persistent SQLite twice and race; this HOT closure does not certify cold routing or activation.",
+      "reason": "Legacy passkey reads use the installed passkeys and settings. TestLegacyCollectionHotBoundaries pins the flag-off callsite. Settings-only callers use AccountSettings.",
       "accessors": [
         "resident-state"
       ],
@@ -18,10 +18,17 @@
         "server/server.listCommentActions",
         "server/server.accountPasskeys",
         "server/server.listPasskeys",
-        "server/server.getUserSettings",
         "server/server.getCommitSigningKey",
         "server/server.removeCommitSigningKey"
       ]
+    },
+    "AccountSettings": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Looks up the installed user-settings map entry under a short read lock and skips passkeys.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Flag-off settings-only account read."
     },
     "DocumentByID": {
       "owner": "P21",

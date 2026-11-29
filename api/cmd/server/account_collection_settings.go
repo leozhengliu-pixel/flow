@@ -9,7 +9,7 @@ import (
 
 func (s *server) requestAccountSettings(ctx context.Context, workspace, userID string) (domain.UserSettings, bool, error) {
 	if !s.store.BoundedMetadataEnabled() {
-		_, settings, found := s.store.AccountCollections(workspace, userID)
+		settings, found := s.store.AccountSettings(workspace, userID)
 		return settings, found, nil
 	}
 	read, found, err := s.store.BeginAccountCollectionRead(ctx, workspace, userID, false)
@@ -23,16 +23,15 @@ func (s *server) requestAccountSettings(ctx context.Context, workspace, userID s
 	return read.Settings, true, nil
 }
 
-// accountCollections is store.AccountCollections that is exact with bounded
-// metadata on: AccountCollections reads the installed in-memory image, which
-// a bounded store holds without user settings and passkeys, so it answered
-// empty settings (GET /api/account/settings, flag-on route sweep). Bounded, the reviewed
-// installed-source reader answers the same values (the workspace's existence,
-// the user's settings and, when asked, their passkeys in source order); its
-// values are copied out before the read closes. A bounded read that fails
-// reports the workspace as missing.
+// accountCollections reads the user's settings and, when requested, their
+// passkeys in source order. A bounded read that fails reports the workspace
+// as missing.
 func (s *server) accountCollections(ctx context.Context, workspace, userID string, passkeys bool) ([]domain.Passkey, domain.UserSettings, bool) {
 	if !s.store.BoundedMetadataEnabled() {
+		if !passkeys {
+			settings, found := s.store.AccountSettings(workspace, userID)
+			return nil, settings, found
+		}
 		return s.store.AccountCollections(workspace, userID)
 	}
 	read, found, err := s.store.BeginAccountCollectionRead(ctx, workspace, userID, passkeys)

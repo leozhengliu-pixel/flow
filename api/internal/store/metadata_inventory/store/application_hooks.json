@@ -1,0 +1,14 @@
+{
+  "source": "store/application_hooks.go",
+  "unmigrated": 0,
+  "consumers": {
+    "ApplicationWebhookWorkspaceCount": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Off mode counts matching installed subscriptions without copying rows. Bounded mode aggregates scalar predicates in fixed-size catalog batches under the existing work budget.",
+      "accessors": ["storedWorkspace"],
+      "temperature": "hot",
+      "temperatureReason": "Used to return the installation count in application webhook settings."
+    }
+  }
+}

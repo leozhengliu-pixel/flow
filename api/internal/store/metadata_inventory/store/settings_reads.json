@@ -1,0 +1,46 @@
+{
+  "source": "store/settings_reads.go",
+  "unmigrated": 0,
+  "consumers": {
+    "BeginAPIKeySettingsRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Selects only live credential records that match the caller's list policy. The bounded reader checks scalar predicates before decoding each selected record.",
+      "accessors": ["storedWorkspace", "beginSettingsReadSource"],
+      "temperature": "hot",
+      "temperatureReason": "Serves GET /api/api-keys."
+    },
+    "BeginApplicationWebhookSettingsRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Selects a single application by exact ID from the installed workspace in both modes.",
+      "accessors": ["storedWorkspace", "beginSettingsReadSource"],
+      "temperature": "hot",
+      "temperatureReason": "Serves GET /api/oauth-applications/{id}/webhook."
+    },
+    "BeginWebhookSettingsRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads the webhook collection or one exact subscription and its optional failure events from the installed generation. It skips all unrelated collections.",
+      "accessors": ["storedWorkspace", "beginSettingsReadSource"],
+      "temperature": "hot",
+      "temperatureReason": "Serves workspace and application subscriptions in the webhook settings routes."
+    },
+    "WebhookVisibleTeams": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Checks the installed team visibility policy for teams named by candidate subscriptions. Directory exclusions or non-admin checks can use one principal membership query.",
+      "accessors": ["resident-state", "readIssueMemberships"],
+      "temperature": "hot",
+      "temperatureReason": "Applies subscription visibility without a workspace projection."
+    },
+    "beginSettingsReadSource": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Retains the installed logical source and validates the request's workspace identity before any record selection.",
+      "accessors": ["BeginInstalledMetadataRead"],
+      "temperature": "hot",
+      "temperatureReason": "Shared owned source for settings reads."
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "source": "server/settings_read_access.go",
+  "unmigrated": 0,
+  "consumers": {
+    "settingsReadAccess": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reuses middleware-checked workspace identity and role. Direct callers resolve installed identity and active membership without a resource projection.",
+      "accessors": ["BeginInstalledWorkspaceIdentityRead", "WorkspaceRole"],
+      "temperature": "hot",
+      "temperatureReason": "Shared authorization input to webhook and key settings reads."
+    }
+  }
+}

@@ -714,7 +714,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceData",
 		hot: compatWrapperBoundaryCounts(
-			"listDocuments", "applicationTaskContext", "applicationWebhookDataScoped", "startCommentActions",
+			"listDocuments", "applicationTaskContext", "startCommentActions",
 			"listCommentActions", "connectorForRequest", "filterSuggestions", "readDocumentWorkspaceData*2",
 			"getNotificationPreferences", "acknowledgeDesktopNotifications", "listProjectRelations",
 			"listInitiativeRelations", "listDocumentDrafts", "documentContentHistory", "updatePresence",
@@ -781,7 +781,7 @@ func TestSnapshotReservationHotBoundaries(t *testing.T) {
 
 func workspaceDataCold() map[string]int {
 	return compatWrapperBoundaryCounts(
-		"listWebhooks", "manageableWebhook", "listWebhookFailures", "testWebhook",
+		"manageableWebhook", "testWebhook",
 		"checkAgentMentions", "listAgentSessions", "getAgentSession", "listAgentSkillsHTTP",
 		"applyAgentMessageChangesLocked", "resolveAgentElicitation", "resolveAgentApproval", "runAgentSession",
 		"stopAgentSession", "runAgentSessionOnWorker", "listAgentFeedback", "listImports", "getImport",

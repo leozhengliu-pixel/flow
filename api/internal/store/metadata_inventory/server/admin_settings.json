@@ -1,6 +1,6 @@
 {
   "source": "server/admin_settings.go",
-  "unmigrated": 9,
+  "unmigrated": 7,
   "consumers": {
     "createWebhook": {
       "owner": "P21",
@@ -29,28 +29,20 @@
         "DELETE /api/webhooks/{id} (api/cmd/server/main.go:651)"
       ]
     },
-    "listWebhookFailures": {
+    "readWebhookSettings": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "Reads subscriptions from the installed workspace and checks admin, creator, audit-stream and API-key policy. Team visibility runs only for selected subscriptions. Point reads select a single subscription and the failures route can additionally read its legacy history.",
       "accessors": [
-        "workspaceData"
+        "BeginWebhookSettingsRead",
+        "WebhookVisibleTeams"
       ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperature": "hot",
+      "temperatureReason": "Shared workspace webhook settings reader for array, connection and point routes.",
       "callers": [
-        "GET /api/webhooks/{id}/failures (api/cmd/server/main.go:652)"
-      ]
-    },
-    "listWebhooks": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/webhooks (api/cmd/server/main.go:648)"
+        "server/admin_settings.go:listWebhooks",
+        "server/public_api_resources.go:listWebhooksConnection",
+        "server/admin_settings.go:readWebhookSettingsPoint"
       ]
     },
     "manageableWebhook": {
@@ -62,12 +54,8 @@
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
       "callers": [
-        "getWebhook (api/cmd/server/admin_settings.go:97)",
-        "listWebhookFailures (api/cmd/server/admin_settings.go:108)",
-        "listWebhookDeliveries (api/cmd/server/admin_settings.go:544)",
-        "getWebhookDelivery (api/cmd/server/admin_settings.go:564)",
-        "redeliverWebhookDelivery (api/cmd/server/admin_settings.go:585)",
-        "testWebhook (api/cmd/server/admin_settings.go:613)"
+        "server/admin_settings.go:redeliverWebhookDelivery",
+        "server/admin_settings.go:testWebhook"
       ]
     },
     "revokeWebhookSecret": {

@@ -200,6 +200,17 @@ func (s *SQLiteStore) AccountCollections(workspace, userID string) (passkeys []d
 	return passkeys, settings, true
 }
 
+// AccountSettings reads the installed user's entry without walking passkeys.
+func (s *SQLiteStore) AccountSettings(workspace, userID string) (domain.UserSettings, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if workspace == "" {
+		workspace = s.lastWorkspaceKey
+	}
+	data, found := s.workspaces[workspace]
+	return data.UserSettings[userID], found
+}
+
 func (s *SQLiteStore) OAuthAccountForUser(ctx context.Context, userID string) (domain.AccountBootstrap, error) {
 	result := domain.AccountBootstrap{Workspaces: []domain.WorkspaceMembership{}}
 	user, err := s.authUserByID(ctx, userID)

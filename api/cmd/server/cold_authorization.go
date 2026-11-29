@@ -24,11 +24,11 @@ type coldAuthorizationMuxKey struct{}
 // for; a proven-bounded route never opens a scope.
 func (s *server) withColdMetadataRouteMux(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), coldAuthorizationMuxKey{}, mux)
 		if s.store == nil || !s.store.BoundedMetadataEnabled() {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		ctx := context.WithValue(r.Context(), coldAuthorizationMuxKey{}, mux)
 		// A refused legacy-view wait answers 503 + Retry-After
 		// (legacy_view_busy.go).
 		var endRequest func()

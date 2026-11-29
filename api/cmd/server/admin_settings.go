@@ -71,16 +71,79 @@ func webhookWithSecret(item domain.Webhook, secret string) publicapi.WebhookWith
 }
 
 func (s *server) listWebhooks(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	read := s.readWebhookSettings(w, r, "", false)
+	if read == nil {
+		return
+	}
+	defer read.Close()
+	writeJSON(w, http.StatusOK, webhookResponses(read.Data.Webhooks))
+}
+
+func webhookResponses(hooks []domain.Webhook) []publicapi.Webhook {
+	result := make([]publicapi.Webhook, 0, len(hooks))
+	for _, hook := range hooks {
+		result = append(result, webhookResponse(hook))
+	}
+	return result
+}
+
+func (s *server) readWebhookSettings(w http.ResponseWriter, r *http.Request, id string, failures bool) *store.ResourceRead {
 	actor := requestActor(s, r)
-	admin := strings.EqualFold(data.ViewerRole, "admin") || strings.EqualFold(data.ViewerRole, "owner")
-	result := make([]publicapi.Webhook, 0, len(data.Webhooks))
-	for _, item := range data.Webhooks {
-		if (admin || item.CreatorID == actor.ID) && webhookVisibleToBootstrap(&data, item) {
-			result = append(result, webhookResponse(item))
+	access, release, err := s.settingsReadAccess(r, actor.ID)
+	if err != nil {
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read webhooks")
+		return nil
+	}
+	defer release()
+	key, bearer := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	bearer = bearer && !s.authDisabled
+	read, err := s.store.BeginWebhookSettingsRead(r.Context(), access.workspace, access.workspaceID, id, failures && !bearer)
+	if err != nil {
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read webhooks")
+		return nil
+	}
+	admin := workspaceAdminRole(access.role)
+	restricted := bearer && apiKeyTeamRestrictionSelected(key)
+	read.Data.Webhooks = slices.DeleteFunc(read.Data.Webhooks, func(hook domain.Webhook) bool {
+		return hook.AuditLog || (!admin && hook.CreatorID != actor.ID) ||
+			(bearer && !apiKeyHasScope(key, "admin")) || (restricted && !webhookWithinKeyTeams(hook, key))
+	})
+	var wanted map[string]bool
+	for _, hook := range read.Data.Webhooks {
+		if webhookNeedsVisibleTeam(hook) {
+			if wanted == nil {
+				wanted = map[string]bool{}
+			}
+			for _, teamID := range hook.TeamIDs {
+				wanted[teamID] = true
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, result)
+	visible, err := s.store.WebhookVisibleTeams(r.Context(), access.workspace, access.workspaceID, actor, access.role, s.authDisabled, wanted)
+	if err != nil {
+		read.Close()
+		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read webhooks")
+		return nil
+	}
+	read.Data.Webhooks = slices.DeleteFunc(read.Data.Webhooks, func(hook domain.Webhook) bool {
+		return webhookNeedsVisibleTeam(hook) && !slices.ContainsFunc(hook.TeamIDs, func(teamID string) bool { return visible[teamID] })
+	})
+	return read
+}
+
+func (s *server) readWebhookSettingsPoint(w http.ResponseWriter, r *http.Request, failures bool) *store.ResourceRead {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusNotFound, "webhook not found")
+		return nil
+	}
+	read := s.readWebhookSettings(w, r, id, failures)
+	if read != nil && len(read.Data.Webhooks) == 0 {
+		read.Close()
+		writeError(w, http.StatusNotFound, "webhook not found")
+		return nil
+	}
+	return read
 }
 
 func (s *server) manageableWebhook(r *http.Request) (domain.Webhook, bool) {
@@ -95,23 +158,23 @@ func (s *server) manageableWebhook(r *http.Request) (domain.Webhook, bool) {
 }
 
 func (s *server) getWebhook(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
 		return
 	}
-	writeJSON(w, http.StatusOK, webhookResponse(webhook))
+	defer read.Close()
+	writeJSON(w, http.StatusOK, webhookResponse(read.Data.Webhooks[0]))
 }
 
 // listWebhookFailures lists failed attempts, newest first: those recorded
 // before the delivery log existed and failed attempts from the log.
 func (s *server) listWebhookFailures(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, true)
+	if read == nil {
 		return
 	}
+	defer read.Close()
+	webhook := read.Data.Webhooks[0]
 	result := make([]domain.WebhookFailureEvent, 0)
 	page, err := s.store.WebhookDeliveries(r.Context(), store.WebhookDeliveryQuery{Workspace: workspaceKey(r), WebhookID: webhook.ID, Status: "failed", Limit: 50})
 	if err != nil {
@@ -135,12 +198,7 @@ func (s *server) listWebhookFailures(w http.ResponseWriter, r *http.Request) {
 			result = append(result, failure)
 		}
 	}
-	legacy := []domain.WebhookFailureEvent{}
-	for _, item := range data.WebhookFailureEvents {
-		if item.WebhookID == webhook.ID {
-			legacy = append(legacy, item)
-		}
-	}
+	legacy := read.Data.WebhookFailureEvents
 	slices.Reverse(legacy)
 	result = append(result, legacy...)
 	slices.SortStableFunc(result, func(a, b domain.WebhookFailureEvent) int { return b.CreatedAt.Compare(a.CreatedAt) })
@@ -334,7 +392,7 @@ func webhookVisibleToBootstrap(data *domain.Bootstrap, item domain.Webhook) bool
 	if item.AuditLog {
 		return false
 	}
-	if item.TeamRestriction == "" || item.TeamRestriction == "all" {
+	if !webhookNeedsVisibleTeam(item) {
 		return true
 	}
 	for _, teamID := range item.TeamIDs {
@@ -343,6 +401,10 @@ func webhookVisibleToBootstrap(data *domain.Bootstrap, item domain.Webhook) bool
 		}
 	}
 	return false
+}
+
+func webhookNeedsVisibleTeam(item domain.Webhook) bool {
+	return item.TeamRestriction != "" && item.TeamRestriction != "all"
 }
 
 func webhookTeamsManageable(data *domain.Bootstrap, actorID string, teamIDs []string) bool {
@@ -542,11 +604,12 @@ func (s *server) revokeWebhookSecret(w http.ResponseWriter, r *http.Request) {
 // listWebhookDeliveries pages through the delivery log, newest first.
 // Query: status (pending, retrying, succeeded, failed, canceled), cursor, limit.
 func (s *server) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
 		return
 	}
+	defer read.Close()
+	webhook := read.Data.Webhooks[0]
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	status := r.URL.Query().Get("status")
 	if status != "" && !slices.Contains([]string{"pending", "delivering", "retrying", "succeeded", "failed", "canceled"}, status) {
@@ -562,11 +625,12 @@ func (s *server) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
 		return
 	}
+	defer read.Close()
+	webhook := read.Data.Webhooks[0]
 	delivery, err := s.store.WebhookDelivery(r.Context(), workspaceKey(r), r.PathValue("deliveryId"))
 	if err != nil || delivery.WebhookID != webhook.ID {
 		writeError(w, http.StatusNotFound, "delivery not found")

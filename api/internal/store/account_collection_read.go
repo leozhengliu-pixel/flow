@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync"
 
@@ -83,17 +84,21 @@ func (s *SQLiteStore) BeginAccountCollectionRead(ctx context.Context, workspace,
 				return err
 			})
 		case "userSettings":
-			return field.MapEntries(ctx, func(key, item metadataLogicalNode) error {
+			err := field.MapEntries(ctx, func(key, item metadataLogicalNode) error {
 				equal, err := key.StringEqual(ctx, userID)
 				if err != nil || !equal {
 					return err
 				}
 				value, err := read.owner.node(ctx, item, false)
-				if err == nil {
-					read.Settings = value.Interface().(domain.UserSettings)
+				if err != nil {
+					return err
 				}
-				return err
+				read.Settings = value.Interface().(domain.UserSettings)
+				return ErrMetadataIterationDone
 			})
+			if !errors.Is(err, ErrMetadataIterationDone) {
+				return err
+			}
 		}
 		return nil
 	})
