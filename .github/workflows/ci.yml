@@ -617,9 +617,9 @@ jobs:
           path: ${{ runner.temp }}/flow-race-${{ matrix.name }}-nocover.test
           retention-days: 3
 
-  # The PostgreSQL and MySQL differential shards use one plain test binary per
-  # package. The database driver is selected at runtime, so the same artifact
-  # serves both matrices.
+  # The PostgreSQL and MySQL differential shards share one precompiled test
+  # binary per package. Atomic coverage matches the SQLite profile format for
+  # the API coverage merge.
   scale-test-build:
     name: Build Scale test binary (${{ matrix.name }})
     needs: [change-scope]
@@ -653,7 +653,7 @@ jobs:
       - name: Compile test binary
         run: |
           set -euo pipefail
-          go test -c -o "$RUNNER_TEMP/$BINARY_NAME" "$PACKAGE"
+          go test -c -covermode=atomic -o "$RUNNER_TEMP/$BINARY_NAME" "$PACKAGE"
           chmod +x "$RUNNER_TEMP/$BINARY_NAME"
 
       - name: Upload test binary
@@ -892,7 +892,7 @@ jobs:
 
   api-coverage:
     name: API coverage
-    needs: [change-scope, api-test]
+    needs: [change-scope, api-test, scale-dialects]
     if: ${{ needs.change-scope.outputs.api == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1145,8 +1145,8 @@ jobs:
 
   # Run the scale differential suite on every main push and on pull requests
   # that can change Go behavior. Web-only, docs-only, Helm-only and SDK-only
-  # pull requests skip this matrix through scripts/ci/ci-scope.sh. The suite
-  # remains plain because its value is the PostgreSQL/MySQL behavior comparison.
+  # pull requests skip this matrix through scripts/ci/ci-scope.sh. These jobs
+  # supply differential coverage from the PostgreSQL/MySQL runs.
   # It keeps the restricted-MySQL trigger and journal-capture probes. The
   # metadata-upgrade checks run once per backend in infrastructure, where those
   # same backend checks already have service databases. Each shard reuses one
@@ -1193,6 +1193,7 @@ jobs:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ matrix.shards }}
       BINARY_NAME: flow-scale-${{ matrix.package == './cmd/server' && 'server' || 'store' }}.test
+      PROFILE: scale-${{ matrix.dialect }}-${{ matrix.package == './cmd/server' && 'server' || 'store' }}-${{ matrix.shard }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -1261,9 +1262,19 @@ jobs:
         # the rest of the selected suite.
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/coverage"
           ../scripts/ci/go-test-shard.sh list "$PACKAGE" "$SHARD" "$SHARDS" > "$RUNNER_TEMP/names"
           echo "Shard $SHARD/$SHARDS of the scale tests of $PACKAGE: $(wc -l < "$RUNNER_TEMP/names") tests"
-          ../scripts/ci/go-test-resume.sh "$PACKAGE" "$RUNNER_TEMP/names" 60m
+          ../scripts/ci/go-test-resume.sh "$PACKAGE" "$RUNNER_TEMP/names" 60m \
+            "-test.coverprofile=$GITHUB_WORKSPACE/coverage/$PROFILE.out"
+
+      - name: Upload coverage profile
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage-${{ env.PROFILE }}
+          path: coverage/${{ env.PROFILE }}.out
+          if-no-files-found: error
+          retention-days: 3
 
   # The tests of scripts/ci/known-failing-tests.txt, each in every scope it is listed
   # for: race and plain on SQLite (with and without the race detector), postgres and

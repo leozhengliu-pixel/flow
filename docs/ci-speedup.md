@@ -52,21 +52,16 @@ maximum.
 Every SQLite API shard keeps the complete active test list, including all Scale
 differentials. On main, each shard runs its differential subset from a
 race-enabled binary without atomic coverage instrumentation. The same shard's
-ordinary tests run from a race-enabled, atomic-coverage binary. The coverage
-profiles therefore come from the ordinary API tests and the other API packages,
-while the differential paths retain their SQLite race signal. Pull requests
-run the complete SQLite shard in plain coverage mode. The ordinary API tests
-cover the package statements used by the differential paths, so removing atomic
-instrumentation from the SQLite differential invocation does not remove a
-coverage source. PostgreSQL and MySQL run the complete dialect selection on
-every covered change. The external matrices use one plain precompiled test
-binary per package for both databases.
+ordinary tests run from a race-enabled, atomic-coverage binary. Pull requests
+run the complete SQLite shard in plain mode with atomic coverage.
+PostgreSQL and MySQL run the complete dialect selection on every covered change
+and contribute their profiles to the API coverage gate.
 
 The API test binaries are compiled once per package and mode with `go test -c`.
 Every shard downloads the matching binary and selects its assigned tests with
-`-test.run`. The PostgreSQL and MySQL matrices reuse one plain binary per
-package. `go-test-binary.sh` preserves verbose output and emits timing events
-for the existing timing refresh and coverage merge steps.
+`-test.run`. The PostgreSQL and MySQL matrices reuse one plain binary with
+atomic coverage per package. `go-test-binary.sh` preserves verbose
+output and emits timing events for the existing timing refresh.
 
 Each push selects one SQLite API mode. Main and nightly runs use race plus
 atomic coverage for ordinary API tests, while pull requests use plain atomic
@@ -74,9 +69,7 @@ coverage. This avoids running a plain matrix and a race matrix for the same
 push. PostgreSQL and MySQL remain separate because their differential behavior
 is database-specific. The metadata upgrade assertions moved from one shard per
 backend to one infrastructure invocation per backend, since they do not depend
-on shard partitioning. SQLite differentials remain in the SQLite test list and
-run under race without atomic instrumentation on main. Ordinary tests in the
-same packages and the remaining API packages supply the merged coverage.
+on shard partitioning.
 
 `scripts/ci/ci-scope.sh` applies these pull-request rules to `ci.yml`.
 
