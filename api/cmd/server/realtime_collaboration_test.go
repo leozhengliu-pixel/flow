@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -121,6 +123,47 @@ func TestCollaborationFrameRoundTrip(t *testing.T) {
 	kind, documentID, updateID, payload, err := decodeCollaborationFrame(encoded)
 	if err != nil || kind != collaborationUpdateFrame || documentID != "document_1" || updateID != "collab_1" || string(payload) != string(want) {
 		t.Fatalf("decoded kind=%d document=%q update=%q payload=%v err=%v", kind, documentID, updateID, payload, err)
+	}
+}
+
+func TestCollaborationFrameBounds(t *testing.T) {
+	longID := strings.Repeat("d", math.MaxUint16)
+	for _, fixture := range []struct {
+		name     string
+		kind     byte
+		updateID string
+		header   int
+	}{
+		{"awareness", collaborationAwarenessFrame, "", 3 + len(longID)},
+		{"update", collaborationUpdateFrame, longID, 5 + 2*len(longID)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			data := make([]byte, maxCollaborationFrameSize-fixture.header+1)
+			payload := data[:len(data)-1]
+			payload[len(payload)-1] = 7
+			frame := encodeCollaborationFrame(fixture.kind, longID, fixture.updateID, payload)
+			if len(frame) != maxCollaborationFrameSize {
+				t.Fatalf("maximum frame length = %d", len(frame))
+			}
+			kind, documentID, updateID, decoded, err := decodeCollaborationFrame(frame)
+			if err != nil || kind != fixture.kind || documentID != longID || updateID != fixture.updateID || !bytes.Equal(decoded, payload) {
+				t.Fatal("maximum frame did not round-trip", err)
+			}
+			if encodeCollaborationFrame(fixture.kind, longID, fixture.updateID, data) != nil {
+				t.Fatal("encoder accepted a frame one byte over the limit")
+			}
+			if _, _, _, _, err := decodeCollaborationFrame(append(frame, 0)); err == nil {
+				t.Fatal("decoder accepted a frame one byte over the limit")
+			}
+		})
+	}
+	for _, ids := range [][2]string{{"", "update"}, {longID + "d", "update"}, {"doc", longID + "u"}} {
+		if encodeCollaborationFrame(collaborationUpdateFrame, ids[0], ids[1], []byte{1}) != nil {
+			t.Fatal("encoder accepted an invalid ID length")
+		}
+	}
+	if encodeCollaborationFrame(collaborationUpdateFrame, "doc", "update", nil) != nil {
+		t.Fatal("encoder accepted an empty payload")
 	}
 }
 

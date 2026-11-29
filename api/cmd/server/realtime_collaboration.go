@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +30,8 @@ const (
 	collaborationAwarenessFrame byte = 2
 	maxCollaborationFrameSize        = 2 << 20
 )
+
+var errInvalidCollaborationFrame = errors.New("invalid collaboration frame")
 
 type realtimeSocketMessage struct {
 	binary     bool
@@ -686,6 +689,9 @@ func (s *server) handleCollaborationFrame(r *http.Request, client *realtimeSocke
 	}
 	if kind == collaborationAwarenessFrame {
 		frame := encodeCollaborationFrame(kind, documentID, "", payload)
+		if frame == nil {
+			return errInvalidCollaborationFrame
+		}
 		s.realtime.broadcastDocument(client.workspace, documentID, client.id, realtimeSocketMessage{binary: true, data: frame})
 		s.publishCollaborationEvent(client.workspace, "document.awareness", collaborationEventPayload{DocumentID: documentID, ClientID: client.clientID, Data: base64.StdEncoding.EncodeToString(payload)})
 		return nil
@@ -703,6 +709,10 @@ func (s *server) handleCollaborationFrame(r *http.Request, client *realtimeSocke
 	if err := s.refuseFormerMemberCollaborationUpdate(r, client, documentID, payload); err != nil {
 		return err
 	}
+	frame := encodeCollaborationFrame(kind, documentID, updateID, payload)
+	if frame == nil {
+		return errInvalidCollaborationFrame
+	}
 	created, err := s.store.AppendDocumentCollaborationUpdate(ctx, client.workspace, store.DocumentCollaborationUpdate{ID: updateID, DocumentID: documentID, ClientID: client.clientID, Data: slices.Clone(payload), CreatedAt: time.Now().UTC()})
 	if err != nil {
 		return fmt.Errorf("persist collaboration update: %w", err)
@@ -710,7 +720,6 @@ func (s *server) handleCollaborationFrame(r *http.Request, client *realtimeSocke
 	if !created {
 		return nil
 	}
-	frame := encodeCollaborationFrame(kind, documentID, updateID, payload)
 	// The sender receives the committed update ID so it can safely compact it later.
 	s.realtime.broadcastDocument(client.workspace, documentID, 0, realtimeSocketMessage{binary: true, data: frame})
 	s.publishCollaborationEvent(client.workspace, "document.update", collaborationEventPayload{DocumentID: documentID, ClientID: client.clientID, UpdateID: updateID, Data: base64.StdEncoding.EncodeToString(payload)})
@@ -910,7 +919,8 @@ func (s *server) receiveCollaborationEvent(workspace string, event domain.Realti
 		return false
 	}
 	var payload collaborationEventPayload
-	if json.Unmarshal(event.Payload, &payload) != nil || payload.DocumentID == "" {
+	if json.Unmarshal(event.Payload, &payload) != nil || payload.DocumentID == "" ||
+		len(payload.Data) > base64.StdEncoding.EncodedLen(maxCollaborationFrameSize) {
 		return true
 	}
 	data, err := base64.StdEncoding.DecodeString(payload.Data)
@@ -922,6 +932,9 @@ func (s *server) receiveCollaborationEvent(workspace string, event domain.Realti
 		kind = collaborationAwarenessFrame
 	}
 	frame := encodeCollaborationFrame(kind, payload.DocumentID, payload.UpdateID, data)
+	if frame == nil {
+		return true
+	}
 	s.realtime.broadcastDocument(workspace, payload.DocumentID, 0, realtimeSocketMessage{binary: true, data: frame})
 	return true
 }
@@ -935,30 +948,41 @@ func sendSocketJSON(client *realtimeSocketClient, value any) {
 }
 
 func encodeCollaborationFrame(kind byte, documentID, updateID string, payload []byte) []byte {
-	document := []byte(documentID)
-	update := []byte(updateID)
-	size := 3 + len(document) + len(payload)
-	if kind == collaborationUpdateFrame {
-		size += 2 + len(update)
+	if len(documentID) == 0 || len(documentID) > math.MaxUint16 || len(payload) == 0 || len(payload) > maxCollaborationFrameSize {
+		return nil
+	}
+	headerSize := 3 + len(documentID)
+	switch kind {
+	case collaborationUpdateFrame:
+		if len(updateID) > math.MaxUint16 {
+			return nil
+		}
+		headerSize += 2 + len(updateID)
+	case collaborationAwarenessFrame:
+	default:
+		return nil
+	}
+	size := headerSize + len(payload)
+	if size > maxCollaborationFrameSize {
+		return nil
 	}
 	frame := make([]byte, size)
 	frame[0] = kind
-	binary.BigEndian.PutUint16(frame[1:3], uint16(len(document)))
-	copy(frame[3:], document)
-	offset := 3 + len(document)
+	binary.BigEndian.PutUint16(frame[1:3], uint16(len(documentID)))
+	copy(frame[3:], documentID)
+	offset := 3 + len(documentID)
 	if kind == collaborationUpdateFrame {
-		binary.BigEndian.PutUint16(frame[offset:offset+2], uint16(len(update)))
+		binary.BigEndian.PutUint16(frame[offset:offset+2], uint16(len(updateID)))
 		offset += 2
-		copy(frame[offset:], update)
-		offset += len(update)
+		copy(frame[offset:], updateID)
 	}
-	copy(frame[offset:], payload)
+	copy(frame[headerSize:], payload)
 	return frame
 }
 
 func decodeCollaborationFrame(frame []byte) (kind byte, documentID, updateID string, payload []byte, err error) {
-	if len(frame) < 4 {
-		return 0, "", "", nil, errors.New("invalid collaboration frame")
+	if len(frame) < 4 || len(frame) > maxCollaborationFrameSize {
+		return 0, "", "", nil, errInvalidCollaborationFrame
 	}
 	kind = frame[0]
 	documentLength := int(binary.BigEndian.Uint16(frame[1:3]))

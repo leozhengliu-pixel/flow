@@ -799,6 +799,12 @@ func (s *SQLiteStore) StreamOffloadedBody(ctx context.Context, workspace string,
 	return err
 }
 
+// DocumentRevisionWireBytesLimit caps the caller's revision response buffer
+// at the store's per-record work limit, including without a resident budget.
+func (s *SQLiteStore) DocumentRevisionWireBytesLimit() int {
+	return s.metadataRecordWorkLimit()
+}
+
 // ReadDocumentRevisionWireBody loads an immutable JSON projection into the
 // caller's admitted buffer, which may be reused for the next revision.
 func (s *SQLiteStore) ReadDocumentRevisionWireBody(ctx context.Context, workspace string, ref domain.ContentRef, buffer []byte) ([]byte, error) {

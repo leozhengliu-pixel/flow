@@ -112,6 +112,44 @@ func (r encodingFlushRecorder) Flush() {
 	r.ResponseRecorder.Flush()
 }
 
+func TestRealtimeSSEUsesNonHTMLContentType(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		noCursor bool
+	}{{"with cursor", false}, {"without cursor", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			const body = "<em>plain text</em>"
+			event := domain.RealtimeEvent{ID: "evt_1", Payload: json.RawMessage(`{"body":"` + body + `"}`)}
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", "text/html")
+			if !writeRealtimeSSE(w, event, "", mode.noCursor) {
+				t.Fatal("SSE write failed")
+			}
+			response := w.Result()
+			defer response.Body.Close()
+			if response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatal("SSE headers were not set before the response was committed")
+			}
+			_, raw, ok := strings.Cut(w.Body.String(), "data: ")
+			var got struct {
+				Payload struct{ Body string }
+			}
+			if !ok || json.Unmarshal([]byte(raw), &got) != nil || got.Payload.Body != body {
+				t.Fatal("SSE changed the event payload")
+			}
+		})
+	}
+}
+
+func TestRealtimeSSERejectsInvalidCursor(t *testing.T) {
+	for _, id := range []string{"evt_1\rnext", "evt_1\nnext", "evt_1\x00next"} {
+		w := httptest.NewRecorder()
+		if writeSSE(w, domain.RealtimeEvent{ID: id}, "") || w.Body.Len() != 0 {
+			t.Fatal("SSE wrote an invalid cursor")
+		}
+	}
+}
+
 func TestRealtimeSSEEncodingWork(t *testing.T) {
 	body := strings.Repeat("<>&", 700<<10)
 	for _, fixture := range []struct {

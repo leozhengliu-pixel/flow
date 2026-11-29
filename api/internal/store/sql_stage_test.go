@@ -46,6 +46,18 @@ func TestSQLStageMigration(t *testing.T) {
 	}
 }
 
+func TestSQLStageColumnValueRejectsInvalidChunkCounts(t *testing.T) {
+	for _, count := range []int{-1, metadataSQLStageMaxChunks + 1} {
+		if value, err := metadataSQLStageColumnValue(0, count); value != "" || !errors.Is(err, ErrMetadataRecordQuery) {
+			t.Fatalf("chunk count %d returned a SQL value or the wrong error: %v", count, err)
+		}
+		stage := &documentUnpackStage{tx: &sqlTx{dialect: "sqlite"}, chunks: count}
+		if value, err := stage.value(); value != "" || !errors.Is(err, ErrMetadataRecordQuery) {
+			t.Fatalf("unpack chunk count %d returned a SQL value or the wrong error: %v", count, err)
+		}
+	}
+}
+
 func TestSQLStageDialectSQL(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		tx := &sqlTx{dialect: dialect}

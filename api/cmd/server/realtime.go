@@ -726,7 +726,6 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -1026,8 +1025,13 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, kind string, data ...[]byte) bool {
 	prefix := "data: "
 	if !noCursor {
+		if strings.ContainsAny(id, "\r\n\x00") {
+			return false
+		}
 		prefix = "id: " + id + "\ndata: "
 	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if _, err := w.Write([]byte(prefix)); err != nil {
 		return false
 	}

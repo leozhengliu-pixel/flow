@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -828,6 +829,23 @@ func TestDocumentDetailAdmitsRevisionBeforeHeaders(t *testing.T) {
 	})
 	if w.Code != http.StatusServiceUnavailable || !json.Valid(w.Body.Bytes()) {
 		t.Fatalf("revision budget refusal returned %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDocumentDetailRejectsInvalidRevisionSizes(t *testing.T) {
+	// A store without bounded residency cannot reject the size at admission.
+	s := &server{store: &store.SQLiteStore{}}
+	for _, size := range []int{-1, math.MaxInt} {
+		w := httptest.NewRecorder()
+		s.writeDocumentDetail(w, httptest.NewRequest(http.MethodGet, "/api/documents/doc_1", nil), "workspace", domain.Document{
+			ID: "doc_1",
+			Revisions: []domain.DocumentRevision{{
+				ID: "revision_1", Offloaded: domain.OffloadedContent{"body": {Key: "blob", Size: size}},
+			}},
+		})
+		if w.Code != http.StatusServiceUnavailable || !json.Valid(w.Body.Bytes()) {
+			t.Fatalf("invalid revision size %d returned status %d or a non-JSON body", size, w.Code)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,27 @@ func captureArgs(n int) []any {
 		args[i] = "v" + strconv.Itoa(i)
 	}
 	return args
+}
+
+func TestReadCaptureRowsRejectsInvalidKeyWidths(t *testing.T) {
+	tx := &sqlTx{}
+	for _, fixture := range []struct {
+		name string
+		pk   []string
+		key  []any
+	}{
+		{"empty primary key", nil, nil},
+		{"too many key columns", make([]string, captureMaxKeyColumns+1), nil},
+		{"missing key argument", []string{"id"}, nil},
+		{"extra key argument", []string{"id"}, []any{"id", "extra"}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			table := &captureTable{pk: fixture.pk}
+			if _, err := tx.readCaptureRows(t.Context(), table, [][]any{fixture.key}, false); !errors.Is(err, errCaptureKeyWidth) {
+				t.Fatalf("invalid capture key width returned %v", err)
+			}
+		})
+	}
 }
 
 // Every complete journal-table write literal in the package must be one

@@ -437,7 +437,7 @@ func marshalMetadataRawObject(fields map[string]json.RawMessage) ([]byte, error)
 func metadataJSONLargeRawObject(fields map[string]json.RawMessage) bool {
 	total := 0
 	for key, value := range fields {
-		total += len(key) + len(value)
+		total += min(len(key), metadataJSONLargeBody) + min(len(value), metadataJSONLargeBody)
 		if total >= metadataJSONLargeBody {
 			return true
 		}
@@ -479,26 +479,41 @@ func metadataRawObjectBytes(fields map[string]json.RawMessage, keys []string) (i
 	}
 	ctx := context.Background()
 	limit := uint64(math.MaxInt)
-	size := uint64(max(0, len(keys)-1) + 2)
+	size := uint64(max(0, len(keys)-1)) + 2
+	if size > limit {
+		return 0, ErrMetadataWorkBudget
+	}
 	for _, key := range keys {
-		raw := fields[key]
-		if err := validateMetadataRawJSON(raw); err != nil {
+		valueWidth, err := metadataRawValueWidth(fields[key])
+		if err != nil {
 			return 0, err
 		}
 		width, err := metadataJSONStringWidth(ctx, key, limit)
 		if err != nil {
 			return 0, err
 		}
-		valueWidth := 4 // null
-		if raw != nil {
-			valueWidth, _ = jsonwire.Compact(nil, raw)
-		}
-		size += width + 1 + uint64(valueWidth)
-		if size > limit {
+		fieldWidth := width + 1 + uint64(valueWidth)
+		if fieldWidth > limit-size {
 			return 0, ErrMetadataWorkBudget
 		}
+		size += fieldWidth
 	}
 	return int(size), nil
+}
+
+func metadataRawValueWidth(raw json.RawMessage) (int, error) {
+	if raw == nil {
+		return len("null"), nil
+	}
+	// Each input byte expands to at most six bytes in Compact's int count.
+	if len(raw) > math.MaxInt/6 {
+		return 0, ErrMetadataWorkBudget
+	}
+	if err := validateMetadataRawJSON(raw); err != nil {
+		return 0, err
+	}
+	width, _ := jsonwire.Compact(nil, raw)
+	return width, nil
 }
 
 func appendMetadataRawObject(out []byte, fields map[string]json.RawMessage, keys []string) []byte {
@@ -524,7 +539,7 @@ func appendMetadataRawObject(out []byte, fields map[string]json.RawMessage, keys
 func marshalMetadataRawList(items []json.RawMessage) ([]byte, error) {
 	total := 0
 	for _, item := range items {
-		total += len(item) + 1
+		total += min(len(item), metadataJSONLargeBody) + 1
 		if total >= metadataJSONLargeBody {
 			break
 		}
@@ -532,14 +547,14 @@ func marshalMetadataRawList(items []json.RawMessage) ([]byte, error) {
 	if total < metadataJSONLargeBody {
 		return json.Marshal(items)
 	}
-	size := len(items) + 1 // commas and brackets
+	size, err := boundedMetadataSize(math.MaxInt, len(items), 1) // commas and brackets
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range items {
-		if err := validateMetadataRawJSON(item); err != nil {
+		width, err := metadataRawValueWidth(item)
+		if err != nil {
 			return nil, err
-		}
-		width := 4
-		if item != nil {
-			width, _ = jsonwire.Compact(nil, item)
 		}
 		if width > math.MaxInt-size {
 			return nil, ErrMetadataWorkBudget
@@ -564,11 +579,14 @@ func marshalMetadataRawList(items []json.RawMessage) ([]byte, error) {
 func marshalMetadataRawObjects(items []map[string]json.RawMessage) ([]byte, error) {
 	total := len(items)
 	for _, item := range items {
-		for key, value := range item {
-			total += len(key) + len(value)
-		}
 		if total >= metadataJSONLargeBody {
 			break
+		}
+		for key, value := range item {
+			total += min(len(key), metadataJSONLargeBody) + min(len(value), metadataJSONLargeBody)
+			if total >= metadataJSONLargeBody {
+				break
+			}
 		}
 	}
 	if total < metadataJSONLargeBody {
@@ -576,8 +594,11 @@ func marshalMetadataRawObjects(items []map[string]json.RawMessage) ([]byte, erro
 	}
 	// Assemble directly into the list buffer. Many small maps would
 	// otherwise allocate a Marshal result each and keep them all live.
+	size, err := boundedMetadataSize(math.MaxInt, len(items), 1) // commas and brackets
+	if err != nil {
+		return nil, err
+	}
 	keys := make([][]string, len(items))
-	size := len(items) + 1
 	for i, item := range items {
 		keys[i] = metadataRawObjectKeys(item)
 		width, err := metadataRawObjectBytes(item, keys[i])

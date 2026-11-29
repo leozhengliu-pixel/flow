@@ -304,7 +304,10 @@ func (s *SQLiteStore) unpackDocumentRow(ctx context.Context, row documentUnpackR
 	if err := stage.flush(true); err != nil {
 		return false, err
 	}
-	value := stage.value()
+	value, err := stage.value()
+	if err != nil {
+		return false, err
+	}
 	if !row.event {
 		switch s.dialect {
 		case "sqlite":
@@ -404,11 +407,11 @@ func (p documentUnpackPlan) beginStage() (*documentUnpackStage, error) {
 	return &documentUnpackStage{ctx: p.ctx, tx: p.tx, id: id, buffer: make([]byte, 0, p.limits.chunk), packet: p.limits.packet}, nil
 }
 
-func (s *documentUnpackStage) value() string {
+func (s *documentUnpackStage) value() (string, error) {
 	if s.tx.dialect == "postgres" {
 		// The aggregate reads each chunk into one growing buffer.
 		return `(SELECT COALESCE(string_agg(chunk,'' ORDER BY seq),'') FROM bounded_metadata_write_chunks
-			WHERE operation_id=bounded_metadata_write_stage.operation_id AND part=0)`
+			WHERE operation_id=bounded_metadata_write_stage.operation_id AND part=0)`, nil
 	}
 	return metadataSQLStageColumnValue(0, s.chunks)
 }
@@ -633,9 +636,13 @@ func (p documentUnpackPlan) writeLegacyRevision(packed domain.ContentRef) (domai
 	if err := stage.flush(true); err != nil {
 		return domain.ContentRef{}, err
 	}
-	data := "unhex(" + stage.value() + ")"
+	value, err := stage.value()
+	if err != nil {
+		return domain.ContentRef{}, err
+	}
+	data := "unhex(" + value + ")"
 	if p.tx.dialect == "postgres" {
-		data = "decode(" + stage.value() + ",'hex')"
+		data = "decode(" + value + ",'hex')"
 	}
 	_, err = p.tx.ExecContext(p.ctx, `INSERT INTO metadata_blobs(workspace_key,blob_key,size,data,created_at,orphaned_at)
 		SELECT ?,?,?,`+data+`,?,0 FROM bounded_metadata_write_stage WHERE operation_id=?

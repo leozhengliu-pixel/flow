@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -240,16 +241,30 @@ func scanCaptureRow(rows *sql.Rows, width int) (captureRow, error) {
 	return row, nil
 }
 
+const (
+	captureKeyBatchSize  = 200
+	captureMaxKeyColumns = 4 // workspace_content_records has the widest key.
+)
+
+var errCaptureKeyWidth = errors.New("invalid capture primary key width")
+
 // readCaptureRows reads rows of the table by primary key, in chunks.
 func (tx *sqlTx) readCaptureRows(ctx context.Context, table *captureTable, keys [][]any, lock bool) ([]captureRow, error) {
+	width := len(table.pk)
+	if width < 1 || width > captureMaxKeyColumns {
+		return nil, errCaptureKeyWidth
+	}
 	var result []captureRow
 	columns := strings.Join(table.columns("t"), ",")
-	tuple := "(" + strings.TrimSuffix(strings.Repeat("?,", len(table.pk)), ",") + ")"
+	tuple := "(" + strings.TrimSuffix(strings.Repeat("?,", width), ",") + ")"
 	target := "(t." + strings.Join(table.pk, ",t.") + ")"
-	for start := 0; start < len(keys); start += 200 {
-		part := keys[start:min(start+200, len(keys))]
-		args := make([]any, 0, len(part)*len(table.pk))
+	for part := range slices.Chunk(keys, captureKeyBatchSize) {
+		// Each batch has at most 200 keys of at most four columns.
+		args := make([]any, 0, int64(len(part))*int64(width))
 		for _, key := range part {
+			if len(key) != width {
+				return nil, errCaptureKeyWidth
+			}
 			args = append(args, key...)
 		}
 		query := "SELECT " + columns + " FROM " + table.name + " t WHERE " + target + " IN (" + strings.TrimSuffix(strings.Repeat(tuple+",", len(part)), ",") + ")"
@@ -257,7 +272,7 @@ func (tx *sqlTx) readCaptureRows(ctx context.Context, table *captureTable, keys 
 			query += " FOR UPDATE"
 		}
 		err := tx.captureQuery(ctx, query, args, func(rows *sql.Rows) error {
-			row, err := scanCaptureRow(rows, len(table.pk))
+			row, err := scanCaptureRow(rows, width)
 			result = append(result, row)
 			return err
 		})

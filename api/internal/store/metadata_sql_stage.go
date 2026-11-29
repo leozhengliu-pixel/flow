@@ -204,11 +204,10 @@ func (s *metadataSQLWriteStage) valueSQL(column string, asBytes bool) (string, e
 	if column == "content" {
 		part = 1
 	}
-	count := s.chunks[part]
-	if count < 0 || count > metadataSQLStageMaxChunks {
-		return "", ErrMetadataRecordQuery
+	assembled, err := metadataSQLStageColumnValue(part, s.chunks[part])
+	if err != nil {
+		return "", err
 	}
-	assembled := metadataSQLStageColumnValue(part, count)
 	value := assembled
 	if asBytes {
 		switch s.tx.dialect {
@@ -225,13 +224,16 @@ func (s *metadataSQLWriteStage) valueSQL(column string, asBytes bool) (string, e
 	return "(SELECT " + value + " FROM bounded_metadata_write_stage WHERE operation_id=?)", nil
 }
 
-func metadataSQLStageColumnValue(part, count int) string {
+func metadataSQLStageColumnValue(part, count int) (string, error) {
+	if count < 0 || count > metadataSQLStageMaxChunks {
+		return "", ErrMetadataRecordQuery
+	}
 	pieces := make([]string, count)
 	for seq := range pieces {
 		pieces[seq] = "(SELECT chunk FROM bounded_metadata_write_chunks WHERE operation_id=bounded_metadata_write_stage.operation_id" +
 			" AND part=" + strconv.Itoa(part) + " AND seq=" + strconv.Itoa(seq) + ")"
 	}
-	return metadataSQLStageConcat(pieces)
+	return metadataSQLStageConcat(pieces), nil
 }
 
 type metadataSQLStageWriter struct {

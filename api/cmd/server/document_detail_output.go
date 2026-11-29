@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func (s *server) streamDocumentDetail(r *http.Request) bool {
@@ -30,10 +31,19 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 	// Admit one reusable revision buffer before committing the status.
 	var versionSize int
 	for _, revision := range doc.Revisions {
-		versionSize = max(versionSize, revision.Offloaded["body"].Size)
+		size := revision.Offloaded["body"].Size
+		if size < 0 {
+			writeSyncError(w, store.ErrMetadataWorkBudget)
+			return
+		}
+		versionSize = max(versionSize, size)
 	}
 	var versionBody []byte
 	if versionSize > 0 {
+		if versionSize > s.store.DocumentRevisionWireBytesLimit() {
+			writeSyncError(w, store.ErrMetadataWorkBudget)
+			return
+		}
 		release, err := s.store.AdmitRequestBodyWork(ctx, int64(versionSize))
 		if err != nil {
 			writeSyncError(w, err)

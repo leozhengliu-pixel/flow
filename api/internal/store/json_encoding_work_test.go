@@ -186,6 +186,36 @@ func TestMetadataJSONEncodingInvalidRawAllocation(t *testing.T) {
 	}
 }
 
+func TestMetadataJSONEncodingRawArrayBoundaries(t *testing.T) {
+	for _, count := range []int{metadataJSONLargeBody - 1, metadataJSONLargeBody, metadataJSONLargeBody + 1} {
+		list := make([]json.RawMessage, count)
+		objects := make([]map[string]json.RawMessage, count)
+		check := func(input any, got []byte, err error) {
+			t.Helper()
+			want, marshalErr := json.Marshal(input)
+			if err != nil || marshalErr != nil || !bytes.Equal(got, want) {
+				t.Fatalf("%T with %d items changed its JSON: %v, %v", input, count, err, marshalErr)
+			}
+		}
+		got, err := marshalMetadataRawList(list)
+		check(list, got, err)
+		got, err = marshalMetadataRawObjects(objects)
+		check(objects, got, err)
+	}
+	broken := json.RawMessage(`"` + strings.Repeat("x", metadataJSONLargeBody))
+	checkSyntax := func(err error) {
+		t.Helper()
+		var syntax *json.SyntaxError
+		if !errors.As(err, &syntax) {
+			t.Fatalf("invalid raw array member returned %v, want a syntax error", err)
+		}
+	}
+	_, err := marshalMetadataRawList([]json.RawMessage{broken})
+	checkSyntax(err)
+	_, err = marshalMetadataRawObjects([]map[string]json.RawMessage{{"body": broken}})
+	checkSyntax(err)
+}
+
 func TestMetadataJSONEncodingLegacyArrayShape(t *testing.T) {
 	for _, ids := range [][]string{
 		nil, {}, {"", "ok"}, {"ok", "ok"}, {"<&\x00", "ok"},
