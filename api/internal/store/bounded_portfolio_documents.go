@@ -12,7 +12,12 @@ import (
 // UpdatePortfolioProject owns project edits that need content, dependent
 // document headers, or native references outside the record-key format.
 func (s *SQLiteStore) UpdatePortfolioProject(ctx context.Context, workspace, id string, input domain.ProjectMutationInput, mutate func(*domain.Bootstrap) error) error {
-	return s.writePortfolioImage(ctx, workspace, "project.updated", id, input, &portfolioProjectImage{ref: id, input: input}, func(data *domain.Bootstrap) (string, error) {
+	profile := &portfolioProjectImage{ref: id, input: input}
+	if !s.BoundedMetadataEnabled() {
+		ctx = WithMutationScope(context.WithValue(ctx, portfolioProjectWriteKey{}, profile), profile.mutationScope())
+		return s.MutateWorkspace(ctx, workspace, "project.updated", id, input, mutate)
+	}
+	return s.writePortfolioImage(ctx, workspace, "project.updated", id, input, profile, func(data *domain.Bootstrap) (string, error) {
 		return id, mutate(data)
 	})
 }
@@ -37,10 +42,14 @@ func (*portfolioProjectImage) extraFields() []string {
 }
 
 func (p *portfolioProjectImage) resolve(context.Context, *ResourceRead, *metadataLogicalSource) (MutationScope, error) {
+	return p.mutationScope(), nil
+}
+
+func (p *portfolioProjectImage) mutationScope() MutationScope {
 	if p.input.StartDate != nil || p.input.UpdateSchedule != nil {
-		return MutationScope{Resources: []string{p.ref}}, nil
+		return MutationScope{Resources: []string{p.ref}}
 	}
-	return MutationScope{}, nil
+	return MutationScope{}
 }
 
 func portfolioReadFields(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, data *domain.Bootstrap, names ...string) error {
@@ -56,12 +65,7 @@ func portfolioReadFields(ctx context.Context, owner *ResourceRead, source *metad
 	return nil
 }
 
-func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
-	data := domain.Bootstrap{}
-	p.projectIndex, p.projectOrdinal, p.documentOrdinals = -1, -1, nil
-	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "users"); err != nil {
-		return data, err
-	}
+func (p *portfolioProjectImage) inputFields() []string {
 	fields := []string{}
 	if p.input.LabelIDs != nil || p.input.TeamIDs != nil {
 		fields = append(fields, "teams", "teamSettings", "teamParents")
@@ -79,7 +83,16 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 		// The callback canonically moves replaced relations to the tail.
 		fields = append(fields, "projectRelations")
 	}
-	if err := portfolioReadFields(ctx, owner, source, &data, fields...); err != nil {
+	return fields
+}
+
+func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{}
+	p.projectIndex, p.projectOrdinal, p.documentOrdinals = -1, -1, nil
+	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "users"); err != nil {
+		return data, err
+	}
+	if err := portfolioReadFields(ctx, owner, source, &data, p.inputFields()...); err != nil {
 		return data, err
 	}
 	wanted := map[string]bool{}
@@ -302,6 +315,10 @@ type PortfolioDocumentCreate struct {
 }
 
 func (s *SQLiteStore) CreatePortfolioDocument(ctx context.Context, workspace string, selection PortfolioDocumentCreate, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
+	if !s.BoundedMetadataEnabled() {
+		ctx = WithMutationScope(context.WithValue(ctx, portfolioDocumentCreateKey{}, selection), MutationScope{IssueIDs: selection.IssueIDs})
+		return s.MutateWorkspaceWithAggregate(ctx, workspace, "document.created", payload, mutate)
+	}
 	profile := &portfolioDocumentImage{create: &selection}
 	return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
 }

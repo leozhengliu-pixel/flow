@@ -333,6 +333,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	var realtime json.RawMessage
 	var changedIssues []string
 	written := false
+	checkCopy := s.metadataResidency.requireCoverage && (profile.kind() == scopedImageDocumentUpdate ||
+		profile.kind() == scopedImagePortfolioProject || eventType == "document.created")
 	apply := func(ctx context.Context) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
@@ -340,7 +342,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "scoped")
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
+			if checkCopy {
+				if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+					return err
+				}
+			} else if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}

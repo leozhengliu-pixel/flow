@@ -3651,32 +3651,28 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
+	if s.store.BoundedMetadataEnabled() {
+		s.updatePortfolioProject(w, r)
+		return
+	}
 	var input domain.ProjectMutationInput
 	if !decodeJSON(w, r, &input) {
 		return
 	}
 	id := r.PathValue("id")
 	var updated domain.Project
-	if s.store.BoundedMetadataEnabled() {
-		if scope, hot := boundedProjectEditScope(id, input); hot {
-			// A metadata-only edit of the project record: the scoped
-			// metadata writer selects the callback's declared inputs
-			// (project_edit_scope.go) and never takes the COLD slot.
-			err := s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "project.updated", id, input, scope, projectEditCallback(id, input, &updated))
-			respondMutation(w, err, http.StatusOK, updated)
-			return
-		}
-	}
+	mutate := projectEditCallback(id, input, &updated)
 	ctx := r.Context()
-	if input.UpdateSchedule != nil || input.StartDate != nil {
-		// Turning update reminders off archives the project's pending
-		// reminder notifications, and a new start date rebuilds the progress
-		// history from the project's issues; every other project edit is
-		// metadata-only.
-		ctx = store.WithMutationScope(ctx, store.MutationScope{Resources: []string{id}})
+	var err error
+	if projectRecordMutationsEnabled(ctx, "project") {
+		if input.UpdateSchedule != nil || input.StartDate != nil {
+			ctx = store.WithMutationScope(ctx, store.MutationScope{Resources: []string{id}})
+		}
+		ctx = projectRecordScope(ctx, "project", "edit", id, input, &updated, &input)
+		err = s.store.MutateWorkspace(ctx, workspaceKey(r), "project.updated", id, input, mutate)
+	} else {
+		err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	}
-	ctx = projectRecordScope(ctx, "project", "edit", id, input, &updated, &input)
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.updated", id, input, projectEditCallback(id, input, &updated))
 	if err == nil && input.Archived != nil && *input.Archived {
 		s.pruneProjectRecordSuggestions(r.Context(), workspaceKey(r), id)
 	}

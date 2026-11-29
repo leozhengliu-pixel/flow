@@ -448,26 +448,6 @@ func refreshProjectDocuments(data *domain.Bootstrap, projectID string) {
 	}
 }
 
-func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
-	defer telemetry.Begin(r.Context(), telemetry.DocumentSave).End()
-	var input documentInput
-	if !s.decodeDocumentBody(w, r, &input) {
-		return
-	}
-	telemetry.RecordDocumentBody(r.Context())
-	var created domain.Document
-	var viewer templateAccess
-	if input.TemplateID != nil && *input.TemplateID != "" {
-		var err error
-		if viewer, err = s.requestTemplateAccess(r); err != nil {
-			respondMutation(w, err, http.StatusCreated, nil)
-			return
-		}
-	}
-	err := s.store.MutateWorkspaceWithAggregate(withIssueScope(r.Context(), input.IssueID), workspaceKey(r), "document.created", input, documentCreateCallback(input, viewer, &created))
-	respondMutation(w, err, http.StatusCreated, created)
-}
-
 func documentCreateCallback(input documentInput, viewer templateAccess, result *domain.Document) func(*domain.Bootstrap) (string, error) {
 	return func(data *domain.Bootstrap) (string, error) {
 		now := time.Now().UTC()
@@ -627,18 +607,15 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		scope = documentLinkMutationScope(r.Context(), id)
 	}
 	if s.store.BoundedMetadataEnabled() {
-		// The closed writer selects the document, its old and new linked
-		// projects (Resources only) and the issues the scope names; the
-		// callback below is unchanged.
 		var closeOutputs func()
 		scope, closeOutputs = beginMetadataOutputReads(scope)
 		defer closeOutputs()
-		request := store.DocumentUpdateWriteRequest{Ref: id, ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
-		if input.ProjectIDs != nil {
-			request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
-		}
-		scope = store.WithDocumentUpdateWrite(scope, request)
 	}
+	request := store.DocumentUpdateWriteRequest{Ref: id, ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
+	if input.ProjectIDs != nil {
+		request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
+	}
+	scope = store.WithDocumentUpdateWrite(scope, request)
 	payload := any(input)
 	eventType := "document.updated"
 	if input.Favorite != nil {

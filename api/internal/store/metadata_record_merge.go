@@ -1591,6 +1591,9 @@ func (s *SQLiteStore) refreshConflictedMetadata(ctx context.Context, workspace s
 		return s.refreshConflictedLogicalRecords(ctx, workspace)
 	}
 	return func(err error) error {
+		if errors.Is(err, errMutationCopyStale) {
+			return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace, false))
+		}
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			return s.refreshMetadataRecords(ctx, workspace, keys)
 		}

@@ -17,6 +17,8 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/telemetry"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type SQLiteStore struct {
@@ -41,6 +43,7 @@ type SQLiteStore struct {
 	// at, when known (metadata_copy_revision.go). Guarded by mu.
 	copyRevisions     map[string]copyRevision
 	copyRevisionEpoch uint64
+	copyReloads       singleflight.Group
 	peerApplied       map[string]peerAppliedWorkspace // installed journal cursors; guarded by writeMu (record_peer_apply.go)
 	// metadataDecodes keeps the legacy decode-call diagnostic. Scoped bounded
 	// hydration does not count as a full workspace decode.
@@ -310,13 +313,9 @@ func (s *SQLiteStore) SetWorkspaceCoordinator(coordinator WorkspaceCoordinator) 
 	}
 }
 
-// ReloadWorkspace replaces this instance's copy of the workspace with the
-// stored one. A bounded incremental reload prepares from its retained base
-// and validates it under writeMu. Other reloads hold writeMu through their
-// read and install, so a local write's result cannot be replaced by an older
-// copy.
-// A copy still at the stored metadata revision is kept without decoding the
-// workspace again (metadata_copy_revision.go).
+// ReloadWorkspace replaces this instance's copy with the stored one. It
+// normally prepares the replacement before taking writeMu and validates its
+// revision before installing it. An unchanged revision needs no decode.
 func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) error {
 	if s.metadataResidency != nil {
 		if err := s.repairJournalBeforeReload(ctx, workspaceKey); err != nil {
@@ -329,9 +328,8 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// A discarded delta still had a usable base. After repeated install
-		// races, rebuild that delta under the lock. Speculative full copies
-		// cost more and face the same race.
+		// After repeated install races, keep the incremental base and
+		// rebuild its delta under the lock.
 		if s.metadataResidency.requireCoverage && !raced {
 			for range 2 {
 				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
@@ -356,38 +354,12 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 		trace.LockedReload += time.Since(started)
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	known, ok := s.copyRevisionOf(workspaceKey)
-	if s.copyIsCurrent(ctx, workspaceKey, known, ok) {
-		return nil
-	}
-	data, stamp, err := s.loadWorkspaceStamped(ctx, workspaceKey)
-	if err != nil {
-		return err
-	}
-	// Record-backed snapshots carry no issues; their progress histories are
-	// maintained by the issue write paths and must not be recomputed empty.
-	historyChanged := data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC())
-	if historyChanged {
-		if err := s.persistWorkspace(ctx, workspaceKey, data, nil); err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	if historyChanged {
-		s.setWorkspaceLocked(workspaceKey, data)
-	} else {
-		s.workspaces[workspaceKey] = data
-		s.setCopyRevisionLocked(workspaceKey, stamp)
-	}
-	s.mu.Unlock()
-	return nil
+	return s.reloadWorkspaceCopy(ctx, workspaceKey, true)
 }
 
-// ReloadAllWorkspaces replaces every copy with the stored one, reading under
-// writeMu for the reason ReloadWorkspace does. Copies still at the stored
-// metadata revision are kept without decoding them again.
+// ReloadAllWorkspaces reads and replaces all copies under writeMu so a local
+// write cannot be overwritten by the earlier catalog snapshot. Copies at
+// the stored metadata revision are kept without decoding them again.
 func (s *SQLiteStore) ReloadAllWorkspaces(ctx context.Context) error {
 	if s.metadataResidency != nil {
 		reload := func() error {
@@ -1732,7 +1704,7 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 		if _, selected := cycleScheduleMaintenance(ctx); selected && eventType == "cycles.automatically_maintained" {
 			return s.mutateBoundedCycleSchedule(ctx, workspaceKey, eventType, payload, mutate)
 		}
-		if boundedDocumentUpdateEvent(ctx, eventType) {
+		if documentUpdateWriteEvent(ctx, eventType) {
 			return s.mutateBoundedDocumentUpdate(ctx, workspaceKey, eventType, payload, mutate)
 		}
 		if boundedRecurringOccurrenceEvent(ctx, eventType) {
@@ -1844,10 +1816,13 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		if s.coordinator != nil {
-			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+			if s.coldWrite != nil {
+				if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
+					return fmt.Errorf("reload workspace before mutation: %w", err)
+				}
+			} else if err := s.checkMutationCopy(ctx, workspaceKey); err != nil {
+				return err
 			}
-			traceMark(ctx, "reload")
 		}
 		current, ok := s.storedWorkspace(workspaceKey)
 		if !ok {
@@ -2130,7 +2105,10 @@ func aggregatePreviousValues(previous, next domain.Bootstrap, aggregateID string
 }
 
 func aggregateJSONValue(data domain.Bootstrap, aggregateID string) any {
-	entity := nativeAggregateEntity(data, aggregateID)
+	return realtimeJSONValue(nativeAggregateEntity(data, aggregateID))
+}
+
+func realtimeJSONValue(entity any) any {
 	if entity == nil {
 		return nil
 	}
@@ -2209,6 +2187,12 @@ func aggregateEntityByID(data domain.Bootstrap, id string) (any, bool) {
 		for index := range data.Projects {
 			if data.Projects[index].ID == id {
 				return data.Projects[index], true
+			}
+		}
+	case strings.HasPrefix(id, "document_"):
+		for index := range data.Documents {
+			if data.Documents[index].ID == id {
+				return data.Documents[index], true
 			}
 		}
 	case strings.HasPrefix(id, "cycle_"):

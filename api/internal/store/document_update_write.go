@@ -29,7 +29,7 @@ func documentUpdateWriteFromContext(ctx context.Context) (DocumentUpdateWriteReq
 	return request, ok
 }
 
-func boundedDocumentUpdateEvent(ctx context.Context, event string) bool {
+func documentUpdateWriteEvent(ctx context.Context, event string) bool {
 	_, selected := documentUpdateWriteFromContext(ctx)
 	return selected && (event == "document.updated" || event == "favorite.added" || event == "favorite.removed")
 }
@@ -452,7 +452,7 @@ func (s *SQLiteStore) mutateBoundedDocumentUpdate(ctx context.Context, workspace
 	checked := scope
 	checked.IssueIDs, checked.Resources, checked.Resolve = nil, nil, nil
 	if s == nil || !s.BoundedMetadataEnabled() || !declared || !scoped ||
-		!boundedDocumentUpdateEvent(ctx, eventType) || mutate == nil ||
+		!documentUpdateWriteEvent(ctx, eventType) || mutate == nil ||
 		!metadataOutputOwnerPresent(ctx) || UsesIssueRecordMutations(ctx) || issueRenumbering(ctx) ||
 		!reflect.DeepEqual(checked, MutationScope{}) || len(scope.IssueIDs) > 2 ||
 		request.Ref != mutationAggregateID(ctx) {

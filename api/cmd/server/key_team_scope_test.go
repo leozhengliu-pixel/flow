@@ -26,7 +26,7 @@ func keyTeamScopeServe(f policyDifferentialFixture, source *store.SQLiteStore, t
 	mux.HandleFunc("PATCH /api/documents/{id}", service.updateDocument)
 	mux.HandleFunc("DELETE /api/documents/{id}", service.deletePortfolioDocument)
 	mux.HandleFunc("GET /api/search", service.searchWorkspace)
-	mux.HandleFunc("POST /api/documents", service.createDocument)
+	mux.HandleFunc("POST /api/documents", service.createPortfolioDocument)
 	mux.HandleFunc("PATCH /api/views/{id}", service.updateSavedView)
 	mux.HandleFunc("DELETE /api/views/{id}", service.deleteSavedView)
 	mux.HandleFunc("POST /api/views/{id}/share", service.shareSavedView)

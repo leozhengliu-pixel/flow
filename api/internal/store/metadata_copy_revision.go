@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"sync"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -141,6 +144,122 @@ func (s *SQLiteStore) copyIsCurrent(ctx context.Context, workspace string, known
 	}
 	stamp, err := readMetadataStamp(ctx, s.db, workspace)
 	return err == nil && stamp.workspaceID == known.workspaceID && stamp.revision == known.revision
+}
+
+var errMutationCopyStale = fmt.Errorf("%w: workspace metadata copy is stale", ErrConcurrentWrite)
+
+// checkMutationCopy runs under the coordinator and writeMu. A stale copy
+// aborts the attempt before the callback so it can be refreshed without
+// holding either lock.
+func (s *SQLiteStore) checkMutationCopy(ctx context.Context, workspace string) error {
+	known, ok := s.copyRevisionOf(workspace)
+	if !ok {
+		return errMutationCopyStale
+	}
+	stamp, err := readMetadataStamp(ctx, s.db, workspace)
+	if err != nil {
+		return PreWriteDatabaseError(err)
+	}
+	if stamp != (copyStamp{known.workspaceID, known.revision}) {
+		return errMutationCopyStale
+	}
+	return nil
+}
+
+func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string, repairHistory bool) error {
+	key := workspace
+	if repairHistory {
+		key = "\x00" + workspace
+	}
+	// Coalesce concurrent refreshes without making a cancelled caller wait
+	// for another request's decode.
+	for range fullMutationAttempts {
+		known, ok := s.copyRevisionOf(workspace)
+		wanted, err := readMetadataStamp(ctx, s.db, workspace)
+		if err != nil {
+			return err
+		}
+		if ok && wanted == (copyStamp{known.workspaceID, known.revision}) {
+			return nil
+		}
+		result := s.copyReloads.DoChan(key, func() (_ any, err error) {
+			// DoChan runs the loader in its own goroutine, outside the
+			// caller's panic recovery.
+			defer func() {
+				if recover() != nil {
+					err = errors.New("workspace reload failed")
+				}
+			}()
+			return nil, s.reloadWorkspaceCopyUnshared(ctx, workspace, repairHistory)
+		})
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case loaded := <-result:
+			if loaded.Shared && ctx.Err() == nil && (errors.Is(loaded.Err, context.Canceled) || errors.Is(loaded.Err, context.DeadlineExceeded)) {
+				continue
+			}
+			if loaded.Err != nil || !loaded.Shared {
+				return loaded.Err
+			}
+			// A joined reload may have validated an earlier revision before
+			// this caller saw the peer's commit.
+			known, ok = s.copyRevisionOf(workspace)
+			if ok && known.workspaceID == wanted.workspaceID && known.revision >= wanted.revision {
+				return nil
+			}
+		}
+	}
+	return errMutationCopyStale
+}
+
+func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace string, repairHistory bool) error {
+	for range fullMutationAttempts {
+		known, ok := s.copyRevisionOf(workspace)
+		if s.copyIsCurrent(ctx, workspace, known, ok) {
+			return nil
+		}
+		data, stamp, err := s.loadWorkspaceStamped(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		// Record-backed snapshots carry no issues. Their history is maintained
+		// by the issue writers.
+		historyChanged := repairHistory && data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC())
+		if err := s.installReloadedWorkspace(ctx, workspace, data, stamp, historyChanged); !errors.Is(err, errMutationCopyStale) {
+			return err
+		}
+	}
+	return errMutationCopyStale
+}
+
+func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace string, data domain.Bootstrap, stamp copyStamp, historyChanged bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	current, err := readMetadataStamp(ctx, s.db, workspace)
+	if err != nil {
+		return err
+	}
+	if current != stamp {
+		return errMutationCopyStale
+	}
+	if known, ok := s.copyRevisionOf(workspace); ok && stamp == (copyStamp{known.workspaceID, known.revision}) {
+		return nil
+	}
+	if historyChanged {
+		if err := s.persistWorkspace(ctx, workspace, data, nil); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if historyChanged {
+		s.setWorkspaceLocked(workspace, data)
+	} else {
+		s.workspaces[workspace] = data
+		s.setCopyRevisionLocked(workspace, stamp)
+	}
+	return nil
 }
 
 // refreshWorkspaceCopy brings the copy to the stored metadata before a write

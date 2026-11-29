@@ -6,6 +6,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +42,12 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request) {
-	if !s.store.BoundedMetadataEnabled() {
-		s.createDocument(w, r)
-		return
-	}
+	defer telemetry.Begin(r.Context(), telemetry.DocumentSave).End()
 	var input documentInput
 	if !s.decodeDocumentBody(w, r, &input) {
 		return
 	}
+	telemetry.RecordDocumentBody(r.Context())
 	var created domain.Document
 	var viewer templateAccess
 	var selection store.PortfolioDocumentCreate
@@ -68,8 +67,12 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 	if input.SubscriberIDs != nil {
 		selection.SubscriberIDs = *input.SubscriberIDs
 	}
-	ctx, closeOutputs := beginMetadataOutputReads(r.Context())
-	defer closeOutputs()
+	ctx := r.Context()
+	if s.store.BoundedMetadataEnabled() {
+		var closeOutputs func()
+		ctx, closeOutputs = beginMetadataOutputReads(ctx)
+		defer closeOutputs()
+	}
 	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, documentCreateCallback(input, viewer, &created))
 	respondMutation(w, err, http.StatusCreated, created)
 }

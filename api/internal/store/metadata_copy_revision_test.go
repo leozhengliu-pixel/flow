@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -91,6 +93,51 @@ func reloadFromRows(t *testing.T, repo *SQLiteStore, workspace string) {
 func hasCopyRevision(repo *SQLiteStore, workspace string) bool {
 	_, ok := repo.copyRevisionOf(workspace)
 	return ok
+}
+
+func TestWorkspaceReloadBuildsBeforeWriteLock(t *testing.T) {
+	repo, peer, workspace := copyRevisionPair(t)
+	data, _ := repo.WorkspaceMetadataFields(workspace, "projects")
+	id := data.Projects[0].ID
+	renameStoredProject(t, peer, workspace, id, "Peer change")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	before := repo.WorkspaceMetadataDecodes()
+	done := make(chan error, 4)
+	repo.writeMu.Lock()
+	for range cap(done) {
+		go func() { done <- repo.ReloadWorkspace(ctx, workspace) }()
+	}
+	for repo.WorkspaceMetadataDecodes() == before && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	repo.writeMu.Unlock()
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Fatal("reload did not prepare while the writer lock was held", err)
+		}
+	}
+	if repo.WorkspaceMetadataDecodes() != before+1 || copyProjectName(t, repo, workspace, id) != "Peer change" {
+		t.Fatal("concurrent reloads did not share the prepared copy")
+	}
+
+	candidate, stamp, err := repo.loadWorkspaceStamped(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "Local write after preparation"
+	if err := repo.UpdatePortfolioProject(t.Context(), workspace, id, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
+		data.Projects[0].Name = name
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.installReloadedWorkspace(t.Context(), workspace, candidate, stamp, false); !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("installing a stale reload returned %v", err)
+	}
+	if copyProjectName(t, repo, workspace, id) != name {
+		t.Fatal("stale reload replaced a newer local write")
+	}
 }
 
 // Reloads and the coordinator's reload before a write decode the workspace

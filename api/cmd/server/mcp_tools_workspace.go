@@ -1429,7 +1429,7 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 	}
 	var result any
 	if id == "" {
-		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/documents", nil, input, s.createDocument)
+		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/documents", nil, input, s.createPortfolioDocument)
 	} else {
 		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(current.ID), map[string]string{"id": current.ID}, input, s.updateDocument)
 	}

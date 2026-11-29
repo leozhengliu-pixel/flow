@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -168,11 +169,18 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 	}
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
+	var realtimeEntity any
+	var preparedPayload json.RawMessage
+	var payloadErr error
+	portfolioWrite := usesLegacyPortfolioRecords(ctx, eventType)
+	if portfolioWrite {
+		preparedPayload, payloadErr = json.Marshal(payload)
+	}
 	var changedIssues []string
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
-	traceStart(ctx, "scoped")
 	apply := func(ctx context.Context) error {
 		scope := scope
+		traceStart(ctx, "scoped")
 		// The callback works on a clone; readers keep the committed snapshot
 		// while the transaction runs (see SQLiteStore.writeMu).
 		s.writeMu.Lock()
@@ -180,8 +188,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		if s.coordinator != nil {
-			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+			if s.coldWrite != nil {
+				if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
+					return fmt.Errorf("reload workspace before mutation: %w", err)
+				}
+			} else if err := s.checkMutationCopy(ctx, workspaceKey); err != nil {
+				return err
 			}
 		}
 		stored, ok := s.storedWorkspace(workspaceKey)
@@ -191,10 +203,18 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
 		ctx, callback, documentRecords := prepareDocumentRecordMutation(ctx, stored, eventType, payload, mutate)
+		var portfolioRecords MetadataRecordScope
+		narrowPortfolio := false
+		if portfolioWrite && !documentRecords && RecordHydrationEnabled(ctx) && !metadataRecordVerificationEnabled(ctx) {
+			portfolioRecords, narrowPortfolio = legacyPortfolioRecords(ctx, stored, eventType)
+		}
 		discussionOnly := IsIssueDiscussionMutation(ctx)
 		var fields []string
 		var current domain.Bootstrap
-		if documentRecords {
+		if narrowPortfolio {
+			traceStart(ctx, "scoped portfolio records")
+			current = metadataRecordSnapshot(stored, portfolioRecords, metadataRecordFields(portfolioRecords))
+		} else if documentRecords {
 			selectedFields, _ := metadataFieldsFromContext(ctx)
 			current = metadataRecordFieldSnapshot(ctx, stored, selectedFields)
 		} else if narrowMutationInputs() && discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
@@ -392,6 +412,13 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err != nil {
 			return err
 		}
+		if narrowPortfolio {
+			createdID := ""
+			if eventType == "document.created" {
+				createdID = aggregateID
+			}
+			mergeLegacyPortfolioRecords(ctx, &next, stored, portfolioRecords, createdID)
+		}
 		var automationChanges map[string]map[string]json.RawMessage
 		if labelAutomationScope(ctx) != nil {
 			automationChanges, err = writeLabelAutomations(ctx, tx, workspaceKey, labelAutomations, &next, stored)
@@ -403,12 +430,25 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if webhookEnabled {
 			previousValues = aggregatePreviousValues(current, next, aggregateID)
 		}
-		payloadRaw, err := json.Marshal(payload)
+		payloadRaw, err := preparedPayload, payloadErr
+		if !portfolioWrite {
+			payloadRaw, err = json.Marshal(payload)
+		}
 		if err != nil {
 			return err
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: payloadRaw, PreviousValues: previousValues, CreatedAt: time.Now().UTC()}
-		realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
+		realtimePayload = nil
+		realtimeEntity = nil
+		if narrowPortfolio {
+			// Own the entity across installation so the JSON encoding can run
+			// after the transaction and both workspace locks.
+			if entity := nativeAggregateEntity(next, aggregateID); entity != nil {
+				realtimeEntity = cloneSnapshotValue(reflect.ValueOf(entity)).Interface()
+			}
+		} else {
+			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
+		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, loadedDeliveries)
 		if err != nil {
 			return err
@@ -436,10 +476,13 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if _, err := refreshIssueProjectProgress(ctx, tx, workspaceKey, &next, before, next.Issues, now); err != nil {
 			return err
 		}
-		states := progressStates(next)
+		var states map[string]domain.WorkflowState
 		for index := range next.Projects {
 			project := &next.Projects[index]
 			if previous, ok := startDates[project.ID]; ok && previous != optionalValue(project.StartDate) {
+				if states == nil {
+					states = progressStates(next)
+				}
 				if _, err := rebuildProjectProgress(ctx, tx, workspaceKey, &next, project, states, now); err != nil {
 					return err
 				}
@@ -458,7 +501,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		traceMark(ctx, "commit")
-		s.dropMetadataCache(ctx, workspaceKey)
 		domain.RebuildTeamDirectory(&metadata)
 		s.installWrittenWorkspace(workspaceKey, metadata, true, copyWrite)
 		return nil
@@ -479,6 +521,10 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return nil
 		}
 		return err
+	}
+	s.dropMetadataCache(ctx, workspaceKey)
+	if realtimePayload == nil {
+		realtimePayload = enrichRealtimePayload(event.Payload, realtimeJSONValue(realtimeEntity), eventType)
 	}
 	if len(changedIssues) > 0 {
 		s.invalidateIssueRecords(ctx, workspaceKey, changedIssues)

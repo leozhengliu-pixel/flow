@@ -293,7 +293,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		scope := scope
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if s.coordinator != nil {
+		if s.coordinator != nil && selection && event == "project.updated" && s.metadataResidency.requireCoverage {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
+			}
+		} else if s.coordinator != nil {
 			reloadCtx := ctx
 			if selection {
 				// A selection write does not pre-admit a whole policy image:

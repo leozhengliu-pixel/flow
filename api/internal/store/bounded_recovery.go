@@ -914,15 +914,29 @@ func (s *SQLiteStore) reloadResidentWorkspace(ctx context.Context, workspace str
 	return s.reloadResidentWorkspaceLogical(ctx, workspace, false)
 }
 
+// checkResidentMutationCopy is the bounded counterpart to checkMutationCopy.
+// The writer checks the logical source itself because an uncertified source
+// can outlive the policy snapshot's stamp.
+func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string) error {
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return errMutationCopyStale
+	}
+	stamp := source.Stamp()
+	source.Release()
+	current, err := readMetadataStamp(ctx, s.db, workspace)
+	if err != nil {
+		return PreWriteDatabaseError(err)
+	}
+	if current != stamp {
+		return errMutationCopyStale
+	}
+	return nil
+}
+
 func (s *SQLiteStore) reloadResidentWorkspaceOptimistic(ctx context.Context, workspace string) (bool, error) {
 	r := s.metadataResidency
 	if r == nil || !r.requireCoverage {
-		return false, nil
-	}
-	r.mu.Lock()
-	hasLogical := r.logical[workspace] != nil
-	r.mu.Unlock()
-	if !hasLogical {
 		return false, nil
 	}
 	ctx = context.WithValue(ctx, optimisticResidentReloadKey{}, true)

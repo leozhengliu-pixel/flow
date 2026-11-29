@@ -190,9 +190,10 @@ func metadataRecordMutationAdapter(ctx context.Context, mutate func(*domain.Boot
 
 func validateMetadataRecordSelection(data domain.Bootstrap, scope MetadataRecordScope) error {
 	value := reflect.ValueOf(data)
+	selected := metadataRecordFields(scope)
 	for _, field := range persistedMetadataFields() {
 		items := value.Field(field.index)
-		if slices.Contains(scope.Fields, field.name) || items.Kind() != reflect.Slice || items.Type().Elem().Kind() != reflect.Struct {
+		if !slices.Contains(selected, field.name) || slices.Contains(scope.Fields, field.name) || items.Kind() != reflect.Slice || items.Type().Elem().Kind() != reflect.Struct {
 			continue
 		}
 		seen := map[string]bool{}

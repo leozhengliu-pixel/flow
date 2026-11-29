@@ -350,6 +350,10 @@ func metadataLogicalPatchRecordsWith(ctx context.Context, source *metadataLogica
 
 func (s *SQLiteStore) refreshConflictedLogicalMetadata(ctx context.Context, workspace string) func(error) error {
 	return func(conflict error) error {
+		if errors.Is(conflict, errMutationCopyStale) {
+			ctx := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+			return PreWriteDatabaseError(s.ReloadWorkspace(ctx, workspace))
+		}
 		keys, ok := conflictedMetadataKeys(conflict)
 		if !ok {
 			return nil
