@@ -166,6 +166,28 @@ func (s *SQLiteStore) checkMutationCopy(ctx context.Context, workspace string) e
 	return nil
 }
 
+// refreshConflictedMutationCopy prepares the exact copy required by a
+// coordinated full or scoped mutation before it reacquires the coordinator.
+func (s *SQLiteStore) refreshConflictedMutationCopy(ctx context.Context, workspace string) func(error) error {
+	refresh := s.refreshConflictedMetadata(ctx, workspace)
+	if s.coordinator == nil || s.coldWrite != nil {
+		return refresh
+	}
+	return func(conflict error) error {
+		if _, ok := conflictedMetadataKeys(conflict); !ok {
+			return refresh(conflict)
+		}
+		// A row conflict can expose a difference from SQL even at the same
+		// revision. Clear the stamp so the reload reads the canonical copy.
+		s.writeMu.Lock()
+		s.mu.Lock()
+		s.forgetCopyRevisionLocked(workspace)
+		s.mu.Unlock()
+		s.writeMu.Unlock()
+		return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace, false))
+	}
+}
+
 func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string, repairHistory bool) error {
 	key := workspace
 	if repairHistory {

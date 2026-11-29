@@ -2011,7 +2011,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMetadata(ctx, workspaceKey))
+	}, s.refreshConflictedMutationCopy(ctx, workspaceKey))
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil
