@@ -41,7 +41,7 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 	q := IssueRecordQuery{Workspace: workspace, Access: &IssueRecordAccess{
 		UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID},
 	}}
-	checkPage := func(q IssueRecordQuery, wantIDs []string, mysqlQueries int) {
+	checkPage := func(q IssueRecordQuery, wantIDs []string, queries int) {
 		t.Helper()
 		var original []domain.Issue
 		for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
@@ -59,8 +59,9 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 			}); err != nil || !slices.Equal(gotIDs, wantIDs) {
 				t.Fatalf("full-text candidate page got %v, want %v, err=%v", gotIDs, wantIDs, err)
 			}
-			if repo.dialect == "mysql" && (len(statements) != mysqlQueries || !strings.Contains(statements[0], "SELECT output.list_data,NULL FROM")) {
-				t.Fatalf("unexpected mysql candidate statements: %v", statements)
+			if len(statements) != queries || !strings.Contains(statements[0], "SELECT output.list_data,NULL FROM") ||
+				queries == 2 && !strings.Contains(statements[1], "SELECT output.list_data,output.data FROM") {
+				t.Fatalf("unexpected candidate statements: %v", statements)
 			}
 			if repo == view && !reflect.DeepEqual(original, got) {
 				t.Fatal("candidate projections differ with bounded metadata")
@@ -152,10 +153,10 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 	if !ok || !strings.HasPrefix(prefix, "WITH RECURSIVE shared_issues") {
 		t.Fatalf("expected the shared-issue search query, got %q", statement)
 	}
+	if body != "NULL" {
+		t.Fatalf("candidate query selected %s instead of NULL", body)
+	}
 	if f.dialect == "mysql" {
-		if body != "NULL" {
-			t.Fatalf("candidate query selected %s instead of NULL", body)
-		}
 		for _, part := range []string{
 			"FORCE INDEX (issue_records_search_candidates_idx)",
 			"MATCH(s.content) AGAINST (? IN BOOLEAN MODE)",

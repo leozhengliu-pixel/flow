@@ -8,28 +8,10 @@ import (
 	"time"
 )
 
-// SQLite snapshot pool (bounded metadata on).
-//
-// SQLite runs on one connection (writes serialize there). With bounded
-// metadata on, read-only transactions are long: a workspace reload after a
-// COLD legacy write reads every metadata record and builds and normalizes
-// its spools inside one, a COLD facade or legacy view decodes from one,
-// authorization and record reads keep one open while they resolve. On the
-// one connection each of them stopped every other statement of the replica
-// (sign-in, issue reads, writes) for its whole duration; the load rig showed
-// HOT requests queued behind them for about a second each.
-//
-// Read-only transactions (sql.TxOptions.ReadOnly: metadataReadOptions and
-// the other read snapshots) therefore run on a separate pool of
-// FLOW_SQLITE_SNAPSHOT_CONNS (default 2) connections to the same file, with
-// the same connection settings. One additional connection serves standalone
-// SELECTs, such as live authorization, independently of those snapshots.
-// In WAL mode a read transaction sees the commits made before its first read, on
-// whichever connection: the same snapshot it saw on the main connection,
-// only no longer excluding other statements while it runs. Writes stay on
-// the main connection, one at a time. The pool is used only for a
-// file-backed database in WAL mode and only with bounded metadata on; flag
-// off, and for in-memory databases, nothing changes.
+// SQLite WAL separates the single writer, short standalone SELECTs, and
+// expensive search reads. The search pool also handles read-only transactions
+// in bounded metadata mode. Its connection limit bounds concurrent searches
+// while leaving the point-read connection free for live authorization.
 
 func (d *sqlDatabase) openSQLiteSnapshotPool(sqlDriver, dsn, path string, mainConns int) error {
 	if mainConns != 1 || strings.Contains(path, ":memory:") || strings.Contains(path, "mode=memory") {
@@ -48,7 +30,8 @@ func (d *sqlDatabase) openSQLiteSnapshotPool(sqlDriver, dsn, path string, mainCo
 	if !strings.EqualFold(mode, "wal") {
 		return nil
 	}
-	pool, err := sql.Open(sqlDriver, dsn)
+	readDSN := dsn + "&_pragma=query_only(1)"
+	pool, err := sql.Open(sqlDriver, readDSN)
 	if err != nil {
 		return err
 	}
@@ -58,7 +41,7 @@ func (d *sqlDatabase) openSQLiteSnapshotPool(sqlDriver, dsn, path string, mainCo
 		pool.Close()
 		return err
 	}
-	reads, err := sql.Open(sqlDriver, dsn+"&_pragma=query_only(1)")
+	reads, err := sql.Open(sqlDriver, readDSN)
 	if err != nil {
 		pool.Close()
 		return err
@@ -73,4 +56,19 @@ func (d *sqlDatabase) openSQLiteSnapshotPool(sqlDriver, dsn, path string, mainCo
 	d.snapshots = pool
 	d.sqliteReads = reads
 	return nil
+}
+
+type sqliteSearchReadKey struct{}
+
+// Mark only store-owned read paths. A WITH statement can also write, so its
+// first keyword alone cannot route it to a read pool.
+func (d *sqlDatabase) withSQLiteSearchReads(ctx context.Context) context.Context {
+	if d.snapshots == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sqliteSearchReadKey{}, d)
+}
+
+func (d *sqlDatabase) isSQLiteSearchRead(ctx context.Context) bool {
+	return d.snapshots != nil && ctx.Value(sqliteSearchReadKey{}) == d
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 	"strings"
 	"time"
@@ -19,16 +20,49 @@ func (s *SQLiteStore) WorkspaceSearchViewer(workspace string) (domain.User, bool
 	return data.Viewer, ok
 }
 
-func (s *SQLiteStore) SearchResourceSlug(ctx context.Context, workspace, field, id string) (string, error) {
-	var slug string
-	err := s.db.QueryRowContext(ctx, "SELECT COALESCE("+s.jsonText("data", "slugId")+",record_key) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", workspace, field, id).Scan(&slug)
-	if slug == "" {
-		slug = id
+// SearchResourceSlugs resolves links for the final search page (at most 100
+// results). Absent records do not get link targets.
+func (s *SQLiteStore) SearchResourceSlugs(ctx context.Context, workspace, field string, ids []string) (map[string]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
-	return slug, err
+	where, args := bindList("record_key", ids)
+	rows, err := s.db.QueryContext(ctx, "SELECT record_key,"+s.jsonText("data", "slugId")+" FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+where, append([]any{workspace, field}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byKey := make(map[string]sql.NullString, len(ids))
+	for rows.Next() {
+		var id string
+		var slug sql.NullString
+		if err := rows.Scan(&id, &slug); err != nil {
+			return nil, err
+		}
+		byKey[id] = slug
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slugs := make(map[string]string, len(ids))
+	for _, id := range ids {
+		key := s.searchTextID(id)
+		if slug, found := byKey[key]; found {
+			switch {
+			case !slug.Valid:
+				slugs[id] = key
+			case slug.String == "":
+				slugs[id] = id
+			default:
+				slugs[id] = slug.String
+			}
+		}
+	}
+	return slugs, nil
 }
 
 func (s *SQLiteStore) MatchingIssueSearchLabels(ctx context.Context, q IssueRecordQuery, text string) ([]string, error) {
+	ctx = s.db.withSQLiteSearchReads(ctx)
 	rows, err := s.db.QueryContext(ctx, "SELECT record_key,COALESCE("+s.jsonText("data", "scope")+",'') FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND LOWER("+s.jsonText("data", "name")+") LIKE ? ESCAPE '!' AND COALESCE("+s.jsonText("data", "resourceType")+",'issue')='issue' LIMIT 500", q.Workspace, "%"+escapeIssueLike(strings.ToLower(text))+"%")
 	if err != nil {
 		return nil, err
@@ -45,6 +79,14 @@ func (s *SQLiteStore) MatchingIssueSearchLabels(ctx context.Context, q IssueReco
 		}
 	}
 	return ids, rows.Err()
+}
+
+func (s *SQLiteStore) SearchRecentIssues(ctx context.Context, q IssueRecordQuery, ids []string) ([]domain.Issue, error) {
+	q.Filter = IssueFilter{And: []IssueFilter{q.Filter, {Field: "id", Values: ids}}}
+	q.Summary = true
+	q.Limit = 100
+	page, err := s.QueryIssueRecords(s.db.withSQLiteSearchReads(ctx), q)
+	return page.Items, err
 }
 
 func (s *SQLiteStore) RecordSearch(ctx context.Context, workspaceID, userID, query string) error {

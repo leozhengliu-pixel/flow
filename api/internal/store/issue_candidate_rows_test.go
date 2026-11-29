@@ -107,20 +107,21 @@ func TestCandidateRowsDifferential(t *testing.T) {
 	}
 	defer source.Close()
 	for _, test := range []struct {
-		name   string
-		query  IssueRecordQuery
-		terms  []string
-		labels []string
-		limit  int
+		name           string
+		query          IssueRecordQuery
+		terms          []string
+		labels         []string
+		limit          int
+		legacyFallback bool
 	}{
-		{"union", IssueRecordQuery{}, []string{"alpha beta", "alpha", "beta"}, nil, 100},
-		{"mixed-term-union", IssueRecordQuery{Access: &IssueRecordAccess{UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID}}}, []string{`"absent"`, "beta", "11"}, nil, 100},
-		{"title", IssueRecordQuery{Sort: "title", Direction: "asc"}, []string{"Needle"}, nil, 100},
-		{"label-union", IssueRecordQuery{Filter: IssueFilter{Field: "priority", Values: []string{"1"}}}, []string{"absent"}, []string{labelID}, 100},
-		{"selected-empty", IssueRecordQuery{AllowedTeamIDs: []string{}}, []string{"Needle"}, nil, 100},
-		{"selected-set", IssueRecordQuery{AllowedTeamIDs: []string{f.data.Teams[0].ID}}, []string{"Needle"}, nil, 3},
-		{"member", IssueRecordQuery{Access: &IssueRecordAccess{UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID}}}, []string{"Needle"}, nil, 100},
-		{"blank", IssueRecordQuery{}, nil, nil, 100},
+		{"union", IssueRecordQuery{}, []string{"alpha beta", "alpha", "beta"}, nil, 100, true},
+		{"mixed-term-union", IssueRecordQuery{Access: &IssueRecordAccess{UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID}}}, []string{`"absent"`, "beta", "11"}, nil, 100, true},
+		{"title", IssueRecordQuery{Sort: "title", Direction: "asc"}, []string{"Needle"}, nil, 100, true},
+		{"label-union", IssueRecordQuery{Filter: IssueFilter{Field: "priority", Values: []string{"1"}}}, []string{"absent"}, []string{labelID}, 100, true},
+		{"selected-empty", IssueRecordQuery{AllowedTeamIDs: []string{}}, []string{"Needle"}, nil, 100, false},
+		{"selected-set", IssueRecordQuery{AllowedTeamIDs: []string{f.data.Teams[0].ID}}, []string{"Needle"}, nil, 3, false},
+		{"member", IssueRecordQuery{Access: &IssueRecordAccess{UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID}}}, []string{"Needle"}, nil, 100, true},
+		{"blank", IssueRecordQuery{}, nil, nil, 100, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			test.query.Workspace, test.query.Archived = workspace, "all"
@@ -154,8 +155,14 @@ func TestCandidateRowsDifferential(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if repository.dialect == "sqlite" && len(test.terms) > 0 && matches != 1 {
-					t.Fatalf("bounded=%v used %d FTS matches for one candidate selection", bounded, matches)
+				if repository.dialect == "sqlite" && len(test.terms) > 0 {
+					wantMatches := 1
+					if !bounded && test.legacyFallback {
+						wantMatches++ // A corrupt list row retries the scoped page with canonical data.
+					}
+					if matches != wantMatches {
+						t.Fatalf("bounded=%v used %d FTS matches, want %d", bounded, matches, wantMatches)
+					}
 				}
 				if repository.dialect == "sqlite" {
 					checkHits := func(wantAlpha, wantGamma bool) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -59,6 +60,93 @@ func TestSearchCandidateVisibilityMatchesPerHitFilter(t *testing.T) {
 				t.Fatalf("%s: missing %s in %v", test.name, id, got)
 			}
 		}
+	}
+}
+
+func TestMetadataSearchBatchesReferenceVisibility(t *testing.T) {
+	repo, policy := searchVisibilityWorkspace(t)
+	ctx := t.Context()
+	workspace := policy.Workspace.URLKey
+	public, private := policy.Teams[0].ID, policy.Teams[1].ID
+	policy.ViewerRole = "member"
+	const term = "batchscope"
+	put := func(field, id string, item any) {
+		t.Helper()
+		insertSearchMetadata(t, repo, workspace, field, id, item)
+	}
+	for _, item := range []struct{ id, team string }{{"public", public}, {"private", private}} {
+		put("projects", item.id, domain.Project{ID: item.id, TeamIDs: []string{item.team}})
+		put("releasePipelines", item.id, domain.ReleasePipeline{ID: item.id, TeamIDs: []string{item.team}})
+		put("savedViews", item.id, domain.SavedView{ID: item.id, Name: term, ProjectID: item.id})
+	}
+	put("savedViews", "personal", domain.SavedView{ID: "personal", Name: term, ProjectID: "public", Scope: "personal", OwnerID: "someone-else"})
+	put("initiatives", "mixed", domain.Initiative{ID: "mixed", Name: term, ProjectIDs: []string{"private", "public"}})
+	put("initiatives", "private", domain.Initiative{ID: "private", Name: term, LeadTeamID: private, ProjectIDs: []string{"public"}})
+	for _, item := range []domain.Release{
+		{ID: "direct", PipelineID: "public", ProjectIDs: []string{"public"}, IssueIDs: []string{"search_public"}},
+		{ID: "shared", PipelineID: "public", ProjectIDs: []string{"public"}, IssueIDs: []string{"search_shared_child"}},
+		{ID: "hidden-issue", PipelineID: "public", IssueIDs: []string{"search_private_hidden"}},
+		{ID: "hidden-pipeline", PipelineID: "private", IssueIDs: []string{"search_public"}},
+		{ID: "missing-pipeline", PipelineID: "missing"},
+		{ID: "hidden-project", PipelineID: "public", ProjectIDs: []string{"public", "private"}},
+		{ID: "duplicate-project", PipelineID: "public", ProjectIDs: []string{"public", "public"}},
+		{ID: "duplicate-issue", PipelineID: "public", IssueIDs: []string{"search_public", "search_public"}},
+	} {
+		item.Name = term
+		put("releases", item.ID, item)
+	}
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &IssueRecordAccess{
+		UserID: policy.Viewer.ID, WorkspaceID: policy.Workspace.ID, VisibleTeamIDs: []string{public},
+	}}, Types: map[string]bool{"initiative": true, "release": true, "view": true}, Terms: []string{term}}
+	for _, tc := range []struct {
+		teams, want []string
+	}{{nil, []string{"direct", "shared"}}, {[]string{public}, []string{"direct"}}} {
+		q.Scope.AllowedTeamIDs = tc.teams
+		got, err := repo.SearchMetadata(ctx, policy, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, item := range got.Releases {
+			ids = append(ids, item.ID)
+		}
+		if !slices.Equal(ids, tc.want) || len(got.Initiatives) != 1 || got.Initiatives[0].ID != "mixed" || len(got.SavedViews) != 1 || got.SavedViews[0].ID != "public" {
+			t.Fatalf("batched reference scope returned releases %v, %d initiatives and %d views", ids, len(got.Initiatives), len(got.SavedViews))
+		}
+	}
+	// A guest sees themselves and people in their visible team, without
+	// letting the hidden matches consume the page limit.
+	put("users", policy.Viewer.ID, domain.User{ID: policy.Viewer.ID, Name: term})
+	put("users", "0-hidden-user", domain.User{ID: "0-hidden-user", Name: term})
+	put("users", "search-guest", domain.User{ID: "search-guest", Name: term})
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,joined_at) VALUES(?,?,?,'') ON CONFLICT DO NOTHING`, policy.Workspace.ID, public, policy.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantMember := policy.Viewer.ID
+	policy.Viewer, policy.ViewerRole = domain.User{ID: "search-guest"}, "guest"
+	q.Types, q.Scope.Access.UserID = map[string]bool{"member": true}, policy.Viewer.ID
+	q.Limit = 2
+	got, err := repo.SearchMetadata(ctx, policy, q)
+	if err != nil || len(got.Users) != 2 || !slices.ContainsFunc(got.Users, func(item domain.User) bool { return item.ID == wantMember }) ||
+		!slices.ContainsFunc(got.Users, func(item domain.User) bool { return item.ID == policy.Viewer.ID }) {
+		t.Fatalf("batched guest member scope returned %d users, err=%v", len(got.Users), err)
+	}
+}
+
+func TestSearchReferenceIDsUseColumnCollation(t *testing.T) {
+	repo, _ := searchVisibilityWorkspace(t)
+	ctx := t.Context()
+	// Exercise the SQL used for MySQL's collation-sensitive ID lookup with
+	// a case-insensitive SQLite column.
+	if _, err := repo.db.ExecContext(ctx, "CREATE TABLE test_search_refs (id TEXT COLLATE NOCASE PRIMARY KEY, visible INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, "INSERT INTO test_search_refs VALUES ('visible',1),('hidden',0)"); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := repo.matchMySQLSearchIDs(ctx, "", "SELECT DISTINCT id FROM test_search_refs WHERE visible=?", []any{1}, []string{"VISIBLE", "visible", "HIDDEN"})
+	if err != nil || len(matches) != 2 || !searchAllReferencesVisible([]string{"VISIBLE"}, matches) || searchAllReferencesVisible([]string{"VISIBLE", "visible"}, matches) {
+		t.Fatalf("collated reference matching lost visibility or distinctness: %v", err)
 	}
 }
 

@@ -270,7 +270,8 @@ func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any)
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {
-	return "SELECT s.issue_id FROM issue_search_fts JOIN issue_search_documents s ON issue_search_fts.rowid=s.rowid WHERE s.workspace_key=? AND issue_search_fts MATCH ?", []any{workspace, match}
+	// Drive the join from FTS hits and look up each document by rowid.
+	return "SELECT s.issue_id FROM issue_search_fts CROSS JOIN issue_search_documents s ON issue_search_fts.rowid=s.rowid WHERE s.workspace_key=? AND issue_search_fts MATCH ?", []any{workspace, match}
 }
 
 func sqliteIssuePhrase(term string) string {
@@ -340,6 +341,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	if len(terms) == 0 && len(labelIDs) == 0 {
 		return nil
 	}
+	ctx = s.db.withSQLiteSearchReads(ctx)
 	// A non-admin viewer's full-text candidates are restricted to their
 	// visible teams (and shared issues) inside the candidate selection, so the
 	// outer query does not run the shared_issues check per hit. With label-only
@@ -462,7 +464,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	}
 	from := ` FROM (` + inner + `) candidates JOIN issue_records output ON output.id=candidates.id AND output.workspace_key=?` + outer
 	readDone := startSearchMetadataPhase(ctx, "issue_rows")
-	items, err := s.readIssueSearchProjections(ctx, prefix, from, append(params, orderArgs...), s.dialect == "mysql" && len(terms) > 0)
+	items, err := s.readIssueSearchProjections(ctx, prefix, from, append(params, orderArgs...), true)
 	readDone()
 	if err != nil {
 		return err
@@ -493,6 +495,18 @@ func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, fr
 	defer rows.Close()
 	items := []domain.Issue{}
 	seen := map[string]bool{}
+	decode := func(raw []byte) {
+		var issue domain.Issue
+		if err := json.Unmarshal(raw, &issue); err != nil {
+			return
+		}
+		normalizeIssueRecord(&issue)
+		if issue.ID != "" && !seen[issue.ID] {
+			seen[issue.ID] = true
+			items = append(items, issueListProjection(issue))
+		}
+	}
+	var pending [][]byte
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -501,33 +515,33 @@ func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, fr
 		if err := rows.Scan(&listRaw, &dataRaw); err != nil {
 			return nil, err
 		}
-		raw := listRaw
-		if !json.Valid(raw) {
-			if listOnly {
-				if err := rows.Close(); err != nil {
-					return nil, err
-				}
-				// Recheck visibility and order for the whole page so fallback
-				// rows and list projections come from one SQL snapshot.
-				return s.readIssueSearchProjections(ctx, prefix, from, args, false)
-			}
-			raw = dataRaw
-			if !json.Valid(raw) {
-				continue
-			}
-		}
-		var issue domain.Issue
-		if err := json.Unmarshal(raw, &issue); err != nil {
+		if listOnly {
+			pending = append(pending, listRaw)
 			continue
 		}
-		normalizeIssueRecord(&issue)
-		if issue.ID == "" || seen[issue.ID] {
-			continue
+		// Keep only one legacy detail body live at a time.
+		if !json.Valid(listRaw) {
+			listRaw = dataRaw
 		}
-		seen[issue.ID] = true
-		items = append(items, issueListProjection(issue))
+		decode(listRaw)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The exhausted cursor has returned its connection. Decode only list
+	// projections on the common path, with no connection held.
+	for _, raw := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !json.Valid(raw) {
+			// Recheck visibility and order for the whole page so fallback
+			// rows and list projections come from one SQL snapshot.
+			return s.readIssueSearchProjections(ctx, prefix, from, args, false)
+		}
+		decode(raw)
+	}
+	return items, nil
 }
 
 // SearchIssueIDs returns the ids of visible issues whose identifier, title or

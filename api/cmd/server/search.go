@@ -116,15 +116,12 @@ func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(ids) > 0 {
-			scope.Filter = store.IssueFilter{And: []store.IssueFilter{scope.Filter, {Field: "id", Values: ids}}}
-			scope.Summary = true
-			scope.Limit = 100
-			page, err := s.store.QueryIssueRecords(r.Context(), scope)
+			issues, err := s.store.SearchRecentIssues(r.Context(), scope, ids)
 			if err != nil {
 				issueRecordsErrorFor(w, r, err)
 				return
 			}
-			data.Issues = page.Items
+			data.Issues = issues
 		}
 		results = resolveRecentResults(data, recent, types)
 		visibleRecent := map[string]bool{}

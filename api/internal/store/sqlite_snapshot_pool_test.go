@@ -18,7 +18,8 @@ import (
 // connection: it runs while a write transaction is open there and sees
 // exactly the commits made before it began, as it did on that connection.
 // A legacy view decoded from the snapshot pool equals the flag-off store's
-// answer. Flag off, and for an in-memory database, there is no pool.
+// answer. Flag off uses the snapshot pool only for search; standalone reads
+// are separated from the writer in both modes.
 func TestSQLiteSnapshotPool(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -40,8 +41,8 @@ func TestSQLiteSnapshotPool(t *testing.T) {
 		return repo
 	}
 	legacy := open(false)
-	if legacy.db.snapshots != nil || legacy.db.sqliteReads != nil {
-		t.Fatal("SW591 flag-off store opened an extra read pool")
+	if legacy.db.snapshots == nil || legacy.db.sqliteReads == nil || legacy.db.useSQLiteSnapshots {
+		t.Fatal("flag-off SQLite did not configure the search and point-read pools")
 	}
 	user, token, err := legacy.Register(ctx, "SW591 owner", idgen.New("sw591-")+"@example.test", "sw591-fixture-password")
 	if err != nil {
@@ -162,5 +163,54 @@ func TestSQLiteSnapshotPool(t *testing.T) {
 	_ = reader.Rollback()
 	if during != before || after != before || before == 0 {
 		t.Fatalf("SW591 snapshot saw %d then %d labels, want %d (uncommitted writes invisible)", during, after, before)
+	}
+}
+
+func TestSQLiteSearchReadsUseWAL(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_SQLITE_SNAPSHOT_POOL", "on")
+	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
+	repo, data := searchVisibilityWorkspace(t)
+	q := IssueRecordQuery{Workspace: data.Workspace.URLKey, Access: &IssueRecordAccess{
+		UserID: data.Viewer.ID, WorkspaceID: data.Workspace.ID, VisibleTeamIDs: []string{"team_search_public"},
+	}}
+	if repo.db.snapshots == nil || repo.db.sqliteReads == nil {
+		t.Fatal("search and point-read pools are required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	writer, err := repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.ExecContext(ctx, `UPDATE issue_records SET archived=1 WHERE workspace_key=? AND id='search_shared_child'`, q.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	point, err := repo.db.sqliteReads.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer point.Close()
+	// Retain one search connection while a scoped FTS query uses the other.
+	// It must complete even though both the writer and point reader are busy.
+	reader, err := repo.db.snapshots.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	writerBefore, pointBefore := repo.db.Stats(), repo.db.sqliteReads.Stats()
+	var found bool
+	err = repo.SearchIssueCandidates(ctx, q, "Needle", nil, 20, func(issue domain.Issue) error {
+		if issue.ID == "search_shared_child" {
+			found = true
+		}
+		return nil
+	})
+	if err != nil || !found {
+		t.Fatalf("scoped search did not read the committed snapshot: child=%v err=%v", found, err)
+	}
+	if repo.db.Stats().WaitCount != writerBefore.WaitCount || repo.db.sqliteReads.Stats().WaitCount != pointBefore.WaitCount {
+		t.Fatal("search competed for the writer or point-read connection")
 	}
 }

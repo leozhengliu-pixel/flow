@@ -61,6 +61,7 @@ var searchMetadataKinds = []searchMetadataKind{
 // Search reads only matching, authorized shells in keyset batches. Large editor
 // state, revisions, discussions and project resource collections never leave SQL.
 func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery) (domain.Bootstrap, error) {
+	ctx = s.db.withSQLiteSearchReads(ctx)
 	result := domain.Bootstrap{Workspace: policy.Workspace, Viewer: policy.Viewer, ViewerRole: policy.ViewerRole}
 	allowed := map[string]bool{}
 	for _, team := range policy.Teams {
@@ -70,6 +71,12 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 		}
 	}
 	linkScope := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
+	memberTeams := map[string]bool{}
+	for _, member := range policy.TeamMembers {
+		if member.UserID == policy.Viewer.ID {
+			memberTeams[member.TeamID] = true
+		}
+	}
 	limit := q.Limit
 	if limit < 1 || limit > 500 {
 		limit = 100
@@ -107,7 +114,7 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 			prepare = func(ctx context.Context) (context.Context, error) { return ctx, nil }
 		}
 		collection, err := cache.read(ctx, kind, prepare, func(searchCtx context.Context) (searchMetadataProjection, error) {
-			return s.searchMetadataCollection(searchCtx, policy, q, allowed, linkScope, kind, limit)
+			return s.searchMetadataCollection(searchCtx, policy, q, allowed, memberTeams, linkScope, kind, limit)
 		})
 		if perKindSnapshot && releaseSearch != nil {
 			releaseSearch()
@@ -137,7 +144,7 @@ type searchMetadataProjection struct {
 	SavedViews  []domain.SavedView  `json:",omitempty"`
 }
 
-func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery, allowed map[string]bool, linkScope *DocumentLinkScope, kind searchMetadataKind, limit int) (searchMetadataProjection, error) {
+func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery, allowed, memberTeams map[string]bool, linkScope *DocumentLinkScope, kind searchMetadataKind, limit int) (searchMetadataProjection, error) {
 	var result searchMetadataProjection
 	records, column := "workspace_metadata_records", "data"
 	textField := ""
@@ -186,12 +193,18 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 			matchArgs = append(matchArgs, q.Scope.Workspace, kind.field, value)
 		}
 		selection := strings.Join(matches, " UNION ")
-		if s.dialect == "mysql" {
+		switch s.dialect {
+		case "mysql":
 			// Materialize the unique matched keys before sorting. MySQL's
 			// semijoin plan for an IN subquery can discard full-text matches.
 			source += " JOIN (SELECT DISTINCT record_key AS match_key FROM (" + selection + ") search_hits) hits ON " + s.metadataRecordKeyEquals("record_key", "hits.match_key")
 			args = append(matchArgs, args...)
-		} else {
+		case "sqlite":
+			// Drive lookups from index hits instead of scanning the canonical
+			// collection (and reading large payload pages) to test membership.
+			source = "(SELECT record_key AS match_key FROM (" + selection + ")) hits CROSS JOIN " + source + " ON record_key=hits.match_key"
+			args = append(matchArgs, args...)
+		default:
 			where += " AND record_key IN (" + selection + ")"
 			args = append(args, matchArgs...)
 		}
@@ -290,47 +303,20 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		if err != nil {
 			return result, err
 		}
-		encodeDone := startSearchMetadataPhase(ctx, "shell_encode")
-		batch := [][]byte{}
-		for _, row := range rows {
-			lastID, lastValue = row.Key, row.Sort
-			values := row.Values
-			object := map[string]json.RawMessage{}
-			for i, value := range values {
-				if !value.Valid {
-					continue
-				}
-				field := fields[i]
-				if field == "active" && (value.String == "1" || value.String == "0") {
-					if value.String == "1" {
-						value.String = "true"
-					} else {
-						value.String = "false"
-					}
-				}
-				if searchMetadataJSONField(field, kind.kind) {
-					object[field] = json.RawMessage(value.String)
-				} else {
-					raw, _ := json.Marshal(value.String)
-					object[field] = raw
-				}
-			}
-			raw, err := json.Marshal(object)
-			if err != nil {
-				encodeDone()
-				return result, err
-			}
-			batch = append(batch, raw)
+		decodeDone := startSearchMetadataPhase(ctx, "shell_decode")
+		batch, err := decodeSearchMetadataPage(rows, fields, kind.kind, policy.ViewerRole)
+		decodeDone()
+		if err != nil {
+			return result, err
 		}
-		encodeDone()
 		visibilityDone := startSearchMetadataPhase(ctx, "visibility")
-		for i, raw := range batch {
-			ok, err := s.appendSearchMetadata(ctx, &result, policy, q.Scope, allowed, linkScope, kind.kind, raw)
-			if err != nil {
-				visibilityDone()
-				return result, err
-			}
-			if ok {
+		refs, err := s.loadSearchMetadataReferences(ctx, policy, q.Scope, allowed, batch)
+		if err != nil {
+			visibilityDone()
+			return result, err
+		}
+		for i, item := range batch {
+			if appendSearchMetadata(&result, policy, q.Scope, allowed, memberTeams, linkScope, refs, item) {
 				accepted++
 				if useCatalog {
 					acceptedKeys = append(acceptedKeys, rows[i].Key)
@@ -341,9 +327,11 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 			}
 		}
 		visibilityDone()
-		if len(batch) < pageSize {
+		if len(rows) < pageSize {
 			break
 		}
+		last := rows[len(rows)-1]
+		lastID, lastValue = last.Key, last.Sort
 	}
 	if len(acceptedKeys) > 0 {
 		textDone := startSearchMetadataPhase(ctx, "text_"+kind.kind)
@@ -589,7 +577,7 @@ func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value strin
 	match = "LOWER(s.content) LIKE ? ESCAPE '!'"
 	if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
 		value = "\"" + strings.ReplaceAll(term, "\"", "\"\"") + "\""
-		source = "metadata_search_fts JOIN metadata_search_documents s ON metadata_search_fts.rowid=s.rowid"
+		source = "metadata_search_fts CROSS JOIN metadata_search_documents s ON metadata_search_fts.rowid=s.rowid"
 		match = "metadata_search_fts MATCH ?"
 	}
 	if s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2 {
@@ -809,162 +797,60 @@ func (s *SQLiteStore) searchMetadataFilter(kind string, node IssueFilter, depth 
 	return "(" + strings.Join(clauses, " AND ") + ")", args, nil
 }
 
-func (s *SQLiteStore) appendSearchMetadata(ctx context.Context, result *searchMetadataProjection, policy domain.Bootstrap, q IssueRecordQuery, allowed map[string]bool, linkScope *DocumentLinkScope, kind string, raw []byte) (bool, error) {
-	if !json.Valid(raw) {
-		return false, nil
+func decodeSearchMetadataPage(rows []searchMetadataPageRow, fields []string, kind, viewerRole string) ([]any, error) {
+	batch := make([]any, len(rows))
+	for index, row := range rows {
+		object := make(map[string]json.RawMessage, len(fields))
+		for i, value := range row.Values {
+			if !value.Valid {
+				continue
+			}
+			field := fields[i]
+			if field == "active" && value.String == "1" {
+				value.String = "true"
+			} else if field == "active" && value.String == "0" {
+				value.String = "false"
+			}
+			if searchMetadataJSONField(field, kind) {
+				object[field] = json.RawMessage(value.String)
+			} else {
+				raw, _ := json.Marshal(value.String)
+				object[field] = raw
+			}
+		}
+		raw, err := json.Marshal(object)
+		if err != nil {
+			return nil, err
+		}
+		var item any
+		switch kind {
+		case "project":
+			item = new(domain.Project)
+		case "document":
+			item = new(domain.Document)
+		case "initiative":
+			if viewerRole == "guest" {
+				continue
+			}
+			item = new(domain.Initiative)
+		case "member":
+			item = new(domain.User)
+		case "customer":
+			if viewerRole == "guest" {
+				continue
+			}
+			item = new(domain.Customer)
+		case "release":
+			item = new(domain.Release)
+		case "view":
+			item = new(domain.SavedView)
+		}
+		if err := json.Unmarshal(raw, item); err != nil {
+			return nil, err
+		}
+		batch[index] = item
 	}
-	teamAllowed := func(ids []string) bool {
-		return len(ids) == 0 && q.AllowedTeamIDs == nil || slices.ContainsFunc(ids, func(id string) bool { return allowed[id] })
-	}
-	projectAllowed := func(ids []string) (bool, error) {
-		refs := []domain.Issue{}
-		for _, id := range ids {
-			refs = append(refs, domain.Issue{Project: &domain.ProjectSummary{ID: id}})
-		}
-		data, err := s.IssueReferenceMetadata(ctx, q, refs)
-		return len(data.Projects) == len(ids), err
-	}
-	admin := q.Access == nil || q.Access.Admin
-	switch kind {
-	case "project":
-		var item domain.Project
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		if !teamAllowed(item.TeamIDs) {
-			return false, nil
-		}
-		result.Projects = append(result.Projects, item)
-	case "document":
-		var item domain.Document
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		memberTeams := map[string]bool{}
-		for _, member := range policy.TeamMembers {
-			if member.UserID == policy.Viewer.ID {
-				memberTeams[member.TeamID] = true
-			}
-		}
-		// A workspace admin reads every document except those only in private
-		// teams they have not joined.
-		// A document attached to a private team's issue or project is scoped
-		// to that team (see DocumentLinkScope).
-		linkOpen := admin || linkScope.Open(item, func(id string) bool { return allowed[id] })
-		readable := admin || q.Access.WorkspaceAdmin && linkOpen && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return slices.Contains(q.Access.VisibleTeamIDs, id) }))
-		if !readable && item.Creator.ID != policy.Viewer.ID && !(len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return memberTeams[id] })) || documentGrantAllows(&policy, item, memberTeams, linkOpen)) {
-			return false, nil
-		}
-		if q.AllowedTeamIDs != nil && len(item.TeamIDs) > 0 && !teamAllowed(item.TeamIDs) {
-			return false, nil
-		}
-		result.Documents = append(result.Documents, item)
-	case "initiative":
-		if policy.ViewerRole == "guest" {
-			return false, nil
-		}
-		var item domain.Initiative
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		if item.LeadTeamID != "" && !allowed[item.LeadTeamID] {
-			return false, nil
-		}
-		visible := item.LeadTeamID != "" || slices.ContainsFunc(item.ContributingTeamIDs, func(id string) bool { return allowed[id] })
-		if !visible && len(item.ProjectIDs) > 0 {
-			for _, id := range item.ProjectIDs {
-				ok, err := projectAllowed([]string{id})
-				if err != nil {
-					return false, err
-				}
-				if ok {
-					visible = true
-					break
-				}
-			}
-		}
-		if !visible && (len(item.ContributingTeamIDs) > 0 || len(item.ProjectIDs) > 0) {
-			return false, nil
-		}
-		result.Initiatives = append(result.Initiatives, item)
-	case "member":
-		var item domain.User
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		if policy.ViewerRole == "guest" && item.ID != policy.Viewer.ID {
-			teams := []string{}
-			for id := range allowed {
-				teams = append(teams, id)
-			}
-			where, args := bindList("team_id", teams)
-			args = append([]any{policy.Workspace.ID, item.ID}, args...)
-			var visible int
-			if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM team_memberships WHERE workspace_id=? AND user_id=? AND "+where, args...).Scan(&visible); err != nil {
-				return false, err
-			}
-			if visible == 0 {
-				return false, nil
-			}
-		}
-		result.Users = append(result.Users, item)
-	case "customer":
-		if policy.ViewerRole == "guest" {
-			return false, nil
-		}
-		var item domain.Customer
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		result.Customers = append(result.Customers, item)
-	case "release":
-		var item domain.Release
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		ok, err := projectAllowed(item.ProjectIDs)
-		if err != nil || !ok {
-			return false, err
-		}
-		if item.PipelineID != "" {
-			var value string
-			err := s.db.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "teamIds")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='releasePipelines' AND record_key=?", q.Workspace, item.PipelineID).Scan(&value)
-			if err == sql.ErrNoRows {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			var ids []string
-			if err = json.Unmarshal([]byte(value), &ids); err != nil {
-				return false, err
-			}
-			if !teamAllowed(ids) {
-				return false, nil
-			}
-		}
-		visible, err := s.VisibleIssueRecordIDs(ctx, q, item.IssueIDs)
-		if err != nil || len(visible) != len(item.IssueIDs) {
-			return false, err
-		}
-		result.Releases = append(result.Releases, item)
-	case "view":
-		var item domain.SavedView
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return false, err
-		}
-		if item.Scope == "team" && !allowed[item.TeamID] || item.Scope == "personal" && item.OwnerID != policy.Viewer.ID {
-			return false, nil
-		}
-		if item.ProjectID != "" {
-			ok, err := projectAllowed([]string{item.ProjectID})
-			if err != nil || !ok {
-				return false, err
-			}
-		}
-		result.SavedViews = append(result.SavedViews, item)
-	}
-	return true, nil
+	return batch, nil
 }
 
 // searchMetadataPageRow is one row of a metadata search page: its record key,

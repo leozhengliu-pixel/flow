@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -163,6 +164,33 @@ func enrichSearchResults(results []domain.SearchResult, data domain.Bootstrap) {
 
 func (s *server) attachSearchResultLinks(r *http.Request, results []domain.SearchResult, data domain.Bootstrap) {
 	root := "/" + url.PathEscape(data.Workspace.URLKey)
+	views := make(map[string]domain.SavedView, len(data.SavedViews))
+	for _, item := range data.SavedViews {
+		if _, found := views[item.ID]; !found {
+			views[item.ID] = item
+		}
+	}
+	releases := make(map[string]domain.Release, len(data.Releases))
+	for _, item := range data.Releases {
+		if _, found := releases[item.ID]; !found {
+			releases[item.ID] = item
+		}
+	}
+	projectIDs, pipelineIDs := map[string]bool{}, map[string]bool{}
+	for _, result := range results {
+		switch result.Type {
+		case "view":
+			if id := views[result.ID].ProjectID; id != "" {
+				projectIDs[id] = true
+			}
+		case "release":
+			if item, ok := releases[result.ID]; ok {
+				pipelineIDs[item.PipelineID] = true
+			}
+		}
+	}
+	projectSlugs, _ := s.store.SearchResourceSlugs(r.Context(), data.Workspace.URLKey, "projects", slices.Sorted(maps.Keys(projectIDs)))
+	pipelineSlugs, _ := s.store.SearchResourceSlugs(r.Context(), data.Workspace.URLKey, "releasePipelines", slices.Sorted(maps.Keys(pipelineIDs)))
 	for i := range results {
 		result := &results[i]
 		slug := result.ID
@@ -209,10 +237,7 @@ func (s *server) attachSearchResultLinks(r *http.Request, results []domain.Searc
 			result.SlugID = slug
 			result.URL = root + "/document/" + url.PathEscape(slug)
 		case "view":
-			for _, item := range data.SavedViews {
-				if item.ID != result.ID {
-					continue
-				}
+			if item, ok := views[result.ID]; ok {
 				slug = item.SlugID
 				if slug == "" {
 					slug = item.ID
@@ -233,29 +258,22 @@ func (s *server) attachSearchResultLinks(r *http.Request, results []domain.Searc
 						}
 					}
 				}
-				if item.ProjectID != "" {
-					if project, err := s.store.SearchResourceSlug(r.Context(), data.Workspace.URLKey, "projects", item.ProjectID); err == nil {
-						prefix = root + "/project/" + url.PathEscape(project)
-					}
+				if project, ok := projectSlugs[item.ProjectID]; ok {
+					prefix = root + "/project/" + url.PathEscape(project)
 				}
 				result.URL = prefix + "/view/" + url.PathEscape(slug)
-				break
 			}
 		case "release":
-			for _, item := range data.Releases {
-				if item.ID != result.ID {
-					continue
-				}
+			if item, ok := releases[result.ID]; ok {
 				slug = item.SlugID
 				if slug == "" {
 					slug = item.ID
 				}
 				result.SlugID = slug
 				result.CreatedAt = item.CreatedAt
-				if pipeline, err := s.store.SearchResourceSlug(r.Context(), data.Workspace.URLKey, "releasePipelines", item.PipelineID); err == nil {
+				if pipeline, ok := pipelineSlugs[item.PipelineID]; ok {
 					result.URL = root + "/pipeline/" + url.PathEscape(pipeline) + "/release/" + url.PathEscape(slug) + "/issues"
 				}
-				break
 			}
 		}
 	}

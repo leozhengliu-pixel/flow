@@ -25,6 +25,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The unpack subcommand exits before creating any serving or reader scope.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// WAL search routing runs after an inherited reader check. It selects a
+	// pool for store-owned reads without binding workspace metadata.
 	// Sharing DSN parsing with offline maintenance adds no snapshot carrier.
 	// Post-commit event numbering shares the context but owns no document write.
 	// cycle_schedule_write.go retains the scoped writer's output owner
@@ -67,7 +69,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "0e938b5814112b572cba1c0caf54a89df3aed99f61677d45b69194b3a2eb49ae",
 		"authz_epoch.go":                                      "6de890ae6a645e416fbbfb479dfcb165c68b78ccd384851c433f03c5a285e583",
 		"content_records.go":                                  "4adaf9f4d4e104f1f79030dec97bb0643829ed56f66c739bff7fad2c236d04bc",
-		"database.go":                                         "8251022165fe91b5ee39c110e1eee00f5318e49b3bb9018f9d98f7a386913f01",
+		"database.go":                                         "ca6defc7cd9d11478ad3c97a095a9510527226e311ab953ac39a066f842942e4",
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -127,7 +129,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"attachment_visibility_read.go": "d6ae0a5f2e25635ae7a834a18e27eccb2b23b1ef31848d7cb47c376418729221",
 		"issue_read_source.go":          "434b6412f3e6546786feba97a97e5dd5c9c1a726f579949b03bf9d78bf0f9286",
 		// Search binds its local SQL reader for bounded candidates and catalog coverage.
-		"search_metadata.go": "8e47c2d662d818e441cdf74f780affd7313aaa757c5790aaabb622c4f8a84025",
+		// Batched visibility uses that reader and retains only selected results.
+		"search_metadata.go": "8e106f796e65e613a1c525f4a14271ecea2fa688134878edefd57770437af91e",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

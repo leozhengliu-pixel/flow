@@ -78,10 +78,9 @@ type sqlDatabase struct {
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
-	// snapshots, on SQLite with bounded metadata on, is a pool of separate
-	// connections for read-only transactions (sqlite_snapshot_pool.go);
-	// nil uses the main pool.
-	snapshots *sql.DB
+	// SQLite WAL pools keep search and other snapshot reads away from the writer.
+	snapshots          *sql.DB
+	useSQLiteSnapshots bool // route non-search read transactions as well
 	// sqliteReads serves standalone queries without waiting for the sole
 	// writer or taking a connection needed by a retained snapshot.
 	sqliteReads *sql.DB
@@ -472,12 +471,11 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	if bounded || prepare {
 		s.db.boundedCatalog.Store(true)
 	}
-	if bounded {
-		if driver == "sqlite" {
-			if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
-				db.Close()
-				return nil, fmt.Errorf("configure sqlite: %w", err)
-			}
+	if driver == "sqlite" {
+		s.db.useSQLiteSnapshots = bounded
+		if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("configure sqlite: %w", err)
 		}
 	}
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
@@ -763,7 +761,7 @@ func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...an
 	}
 	observeSQLStatement(ctx, query)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(query).QueryContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+	return d.queryPool(ctx, query).QueryContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
@@ -772,10 +770,13 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(query).QueryRowContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+	return d.queryPool(ctx, query).QueryRowContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 }
 
-func (d *sqlDatabase) queryPool(query string) *sql.DB {
+func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
+	if d.isSQLiteSearchRead(ctx) {
+		return d.snapshots
+	}
 	if d.sqliteReads != nil {
 		const verb = "SELECT"
 		query = strings.TrimSpace(query)
@@ -807,7 +808,7 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		}
 	}
 	pool := d.DB
-	if d.snapshots != nil && options != nil && options.ReadOnly {
+	if d.snapshots != nil && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
