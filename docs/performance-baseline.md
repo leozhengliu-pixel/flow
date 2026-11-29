@@ -60,7 +60,11 @@ Fixture failures and repeated save refusals rank first because they block the af
 
 ### MySQL recovery and fixture authentication
 
-The 200,000-issue tier exhausted both the 256 MiB and 2 GiB spools during logical metadata collection recovery. The 2 GiB attempt lasted about 29 minutes. The legacy seed writer was stopped after approximately 90 minutes. The raw matrix preserves the attempt records and log paths. In the completed small `issues / burst / off / run 1` driver report, all 100,183 requests returned HTTP 401. Reproduce the historical workload with `--scenario issues --database mysql --size small --concurrency burst --flag off --runs 1 --duration 2s --warmup 0s`. The driver now checks a seeded reader session on each replica before measuring traffic. The cause of the historical authentication failures remains unconfirmed.
+The 200,000-issue tier exhausted both the 256 MiB and 2 GiB spools during logical metadata collection recovery. The 2 GiB attempt lasted about 29 minutes. The legacy seed writer was stopped after approximately 90 minutes. The raw matrix preserves the attempt records and log paths.
+
+The small and medium restore logs reported success four seconds before the first 401-heavy repetition of each tier. MySQL restore recreated the snapshot database and ran `docker exec` without `-i`, so the client received no SQL. The script treated gzip's broken pipe as success. Both replicas then used a clone without the session rows for the saved fixture cookies. In the small `issues / burst / off / run 1` report, all 100,183 requests returned HTTP 401.
+
+The harness now forwards stdin for both snapshot formats and fails if either side of a MySQL snapshot pipeline fails. The driver checks a seeded reader session on each replica before measuring traffic. Repeat the workload with `--scenario issues --database mysql --size small --concurrency burst --flag off --runs 1 --duration 2s --warmup 0s`.
 
 ### SQLite search CPU and connection wait
 

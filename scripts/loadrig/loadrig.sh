@@ -176,8 +176,15 @@ mysql_url() { # database name -> URL (never printed)
   printf 'mysql://flow:%s@127.0.0.1:%s/%s' "$password" "$MYSQL_PORT" "$1"
 }
 
-# mysql_root runs a command in the container as the MySQL root user (password from the env file, never printed).
-mysql_root() { docker exec -e MYSQL_PWD="$(sed -n 's/^MYSQL_ROOT_PASSWORD=//p' "$HOME_DIR/mysql.env")" "$MYSQL_CONTAINER" "$@"; }
+# mysql_root runs a command as the MySQL root user. Pass -i to forward SQL from the host.
+mysql_root() {
+  local stdin=()
+  if [ "$1" = -i ]; then
+    stdin=(-i)
+    shift
+  fi
+  docker exec ${stdin[@]+"${stdin[@]}"} -e MYSQL_PWD="$(sed -n 's/^MYSQL_ROOT_PASSWORD=//p' "$HOME_DIR/mysql.env")" "$MYSQL_CONTAINER" "$@"
+}
 
 mysql_sql() { mysql_root mysql -uroot -e "$1" >/dev/null; }
 
@@ -214,12 +221,10 @@ mysql_database() {
   mysql_sql "DROP DATABASE IF EXISTS $1; CREATE DATABASE $1 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL PRIVILEGES ON $1.* TO 'flow'@'%'; FLUSH PRIVILEGES"
 }
 
-# mysql_copy copies the seed database into a fresh run database inside the container (no TEMPLATE in MySQL).
+# mysql_copy streams a dump into an empty database and checks both exit codes inside the container.
 mysql_copy() {
-  local seed_db="${LOADRIG_SEED_DB:-flow_seed}"
-  mysql_database flow_run
-  mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables '$seed_db' | mysql -uroot flow_run" ||
-    die "copying the MySQL seed failed"
+  mysql_root bash -o pipefail -c \
+    'mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables "$1" | mysql -uroot "$2"' _ "$1" "$2"
 }
 
 redis_up() {
@@ -323,13 +328,15 @@ cmd_snapshot() {
   elif [ "$topology" = mysql2 ]; then
     mysql_up
     mysql_database "$name"
-    mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables flow_seed | mysql -uroot '$name'" ||
-      die "creating the MySQL snapshot failed"
+    mysql_copy flow_seed "$name" || die "creating the MySQL snapshot failed"
     mkdir -p "$DATA/snapshots"
     local dump="$DATA/snapshots/$name.sql.gz"
     local temp="$dump.tmp.$$"
-    mysql_root sh -c "mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables '$name' | gzip -c" > "$temp" ||
+    if ! mysql_root bash -o pipefail -c \
+      'mysqldump -uroot --single-transaction --quick --triggers --routines --skip-lock-tables "$1" | gzip -c' _ "$name" > "$temp"; then
+      rm -f "$temp"
       die "writing the MySQL snapshot failed"
+    fi
     mv "$temp" "$dump"
   else
     rm -rf "$DATA/sqlite-$name"
@@ -370,18 +377,11 @@ cmd_restore() {
     mysql_up
     mysql_database "$name"
     if [[ "$dump" == *.gz ]]; then
-      local pipe_status gzip_status mysql_status
-      set +e
-      gzip -dc "$dump" | mysql_root mysql -uroot "$name" >/dev/null
-      pipe_status=( "${PIPESTATUS[@]}" )
-      gzip_status="${pipe_status[0]}"
-      mysql_status="${pipe_status[1]}"
-      set -e
-      [ "$mysql_status" -eq 0 ] || die "restoring the MySQL snapshot failed"
-      [ "$gzip_status" -eq 0 ] || [ "$gzip_status" -eq 141 ] ||
-        die "reading the MySQL snapshot failed"
+      gzip -dc "$dump" | mysql_root -i mysql -uroot "$name" >/dev/null ||
+        die "restoring the MySQL snapshot failed"
     else
-      mysql_root mysql -uroot "$name" < "$dump" >/dev/null
+      mysql_root -i mysql -uroot "$name" < "$dump" >/dev/null ||
+        die "restoring the MySQL snapshot failed"
     fi
   else
     [ -d "$DATA/sqlite-$name" ] || die "SQLite snapshot $DATA/sqlite-$name is missing"
@@ -416,7 +416,8 @@ cmd_start() {
   elif [ "$topology" = mysql2 ]; then
     replicas=2
     mysql_up; redis_up
-    mysql_copy
+    mysql_database flow_run
+    mysql_copy "$seed_db" flow_run || die "copying the MySQL seed failed"
   else
     rm -rf "$RUN/sqlite"; mkdir -p "$RUN/sqlite"
     local sqlite_seed_dir="$DATA/sqlite-seed"
