@@ -103,27 +103,42 @@ func TestColdProjectionMemoryConcurrency(t *testing.T) {
 }
 
 func TestScaleRecordReadsBypassSaturatedProjectionGate(t *testing.T) {
-	// The legacy point readers bypass the legacy full projection gate.
+	// Point reads and the project list bypass the full projection gate in legacy mode.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := admissionScaleFixture(t)
 	t.Setenv("FLOW_RECORD_ACCESS", "on")
 	gate := f.service.projectionGate
-	servedBefore := gate.served.Load()
+	servedBefore, rejectedBefore := gate.served.Load(), gate.rejected.Load()
 	gate.wait = time.Millisecond
 	gate.maxQueue = 0
 	for range cap(gate.slots) {
 		gate.slots <- struct{}{}
 	}
-	client := &http.Client{Transport: issueReadKeyTransport{secret: f.secret}}
-	for _, path := range []string{"/api/projects/" + f.data.Projects[0].ID, "/api/initiatives/" + f.data.Initiatives[0].ID} {
-		authRequest[any](t, client, "GET", f.host.URL+path, nil, f.data.Workspace.URLKey, http.StatusOK)
+	defer func() {
+		for range cap(gate.slots) {
+			<-gate.slots
+		}
+	}()
+	client := &http.Client{Transport: issueReadKeyTransport{secret: f.secret}, Timeout: 5 * time.Second}
+	for _, read := range []struct{ name, path string }{
+		{"project detail", "/api/projects/" + f.data.Projects[0].ID},
+		{"initiative detail", "/api/initiatives/" + f.data.Initiatives[0].ID},
+		{"project list", "/api/projects?limit=1"},
+	} {
+		if got := authRequestStatus(t, client, http.MethodGet, f.host.URL+read.path, nil, f.data.Workspace.URLKey); got != http.StatusOK {
+			t.Fatalf("%s status = %d, want %d", read.name, got, http.StatusOK)
+		}
 	}
-	authRequest[any](t, client, "GET", f.host.URL+"/api/projects?limit=1", nil, f.data.Workspace.URLKey, http.StatusServiceUnavailable)
-	for range cap(gate.slots) {
-		<-gate.slots
+	if gate.served.Load() != servedBefore || gate.rejected.Load() != rejectedBefore {
+		t.Fatal("narrow reads entered the full projection gate")
 	}
-	if gate.served.Load() != servedBefore || gate.rejected.Load() != 1 {
-		t.Fatal("record reads entered the full projection gate")
+
+	// The workspace issue template list still needs a full projection.
+	if got := authRequestStatus(t, client, http.MethodGet, f.host.URL+"/api/issue-templates", nil, f.data.Workspace.URLKey); got != http.StatusServiceUnavailable {
+		t.Fatalf("issue template list status = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+	if served, rejected := gate.served.Load()-servedBefore, gate.rejected.Load()-rejectedBefore; served != 0 || rejected != 1 {
+		t.Fatalf("projection gate served %d and rejected %d, want 0 served and 1 rejected", served, rejected)
 	}
 }
 
