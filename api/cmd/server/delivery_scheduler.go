@@ -154,12 +154,23 @@ func (s *server) runChatWorkerLoop(ctx context.Context, interval time.Duration, 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.sweepChatIntegrations(ctx, s.store.WorkspaceKeys(), tick)
+			if err := s.runChatWorkerTick(ctx, tick); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("Chat integration scheduler: %v", err)
+			}
 		}
 	}
 }
 
-// sweepChatIntegrations runs one bounded pass over the workspaces. The
+func (s *server) runChatWorkerTick(ctx context.Context, tick func(context.Context, string) error) error {
+	keys, err := s.store.ChatWorkerWorkspaceKeys(ctx)
+	if err != nil {
+		return err
+	}
+	s.sweepChatIntegrations(ctx, keys, tick)
+	return nil
+}
+
+// sweepChatIntegrations runs one bounded pass over the selected workspaces. The
 // per-workspace database lease (ClaimChatWorker) keeps instances from
 // processing the same workspace at once, so no leader lock is needed.
 func (s *server) sweepChatIntegrations(ctx context.Context, keys []string, tick func(context.Context, string) error) {

@@ -11,14 +11,14 @@
       "temperatureReason": "Shared exact application user/access reader.",
       "callers": ["store/SQLiteStore.BeginApplicationAccessRead"]
     },
-    "BeginApplicationListRead": {
+    "beginApplicationListRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Owns ordered complete installation output with admitted SQL identity headers and child full-typed readers; borrows an enclosing repeatable read transaction and closes row iteration before nested fixed-chunk queries. Selected JSON storage is preflight admitted and retains standard duplicate/null slice merge semantics. All child outputs close on error and remain independently admitted until the list owner closes. Application Access tests compares full list output/ownership and borrowed pool-one snapshot operation.",
+      "reason": "Owns ordered installation output with admitted SQL identity headers and child readers. Borrows an enclosing repeatable read transaction and closes row iteration before nested fixed-chunk queries. General callers use the full typed reader. Webhook reconciliation uses the local-policy reader with the client registry already in hand. All child outputs close on error and remain independently admitted until the list owner closes. Application Access tests compare full output and borrowed pool-one snapshot operation.",
       "accessors": ["BeginApplicationAccessRead"],
       "temperature": "hot",
       "temperatureReason": "Application installation output shares principal resolution.",
-      "callers": ["store/SQLiteStore.ListApplications"]
+      "callers": ["store/SQLiteStore.BeginApplicationListRead", "store/SQLiteStore.BeginApplicationWebhookInstallationsRead"]
     }
   }
 }

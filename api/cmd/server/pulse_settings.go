@@ -128,28 +128,16 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		Settings: read.Snapshot.Settings, UserSettings: read.Snapshot.UserSettings, TeamSettings: read.Snapshot.TeamSettings}
 	cursors := pulseCursors(&metadata)
 	workspaceDefault := metadata.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule
-	if s.store.BoundedMetadataEnabled() {
-		// The scheduler tick has no request: the member list's app users are
-		// decorated from owned installation reads, kept until this pass ends.
-		var closeOutputs func()
-		ctx, closeOutputs = beginMetadataOutputReads(ctx)
-		defer closeOutputs()
-	}
 	// Every active member is a candidate, including invited members who never
 	// wrote anything (the metadata user list only grows on writes).
-	members, err := s.store.ListMembers(ctx, metadata.Workspace.ID)
+	members, err := read.ScheduleMembers(ctx)
 	if err != nil {
 		return err
 	}
 	zones := pulseZones{}
-	roles := map[string]string{}
-	candidates := []domain.User{}
+	var candidates []store.PulseScheduleMember
 	for _, member := range members {
-		if member.Status != "active" {
-			continue
-		}
-		user := member.User
-		settings := metadata.UserSettings[user.ID]
+		settings := metadata.UserSettings[member.UserID]
 		schedule := effectivePulseSchedule(settings.PulseSchedule, workspaceDefault)
 		if schedule != "daily" && schedule != "weekly" {
 			continue
@@ -158,12 +146,11 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		// cursor already reaches today's window end; the others need their
 		// team's zone below.
 		if zone, ok := zones.load(settings.Timezone); ok {
-			if _, end, due := pulseWindow(schedule, now, zone); !due || !cursors[user.ID].Before(end) {
+			if _, end, due := pulseWindow(schedule, now, zone); !due || !cursors[member.UserID].Before(end) {
 				continue
 			}
 		}
-		roles[user.ID] = member.Role
-		candidates = append(candidates, user)
+		candidates = append(candidates, member)
 	}
 	if len(candidates) == 0 {
 		return nil
@@ -177,12 +164,12 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		byUser[membership.UserID] = append(byUser[membership.UserID], membership)
 	}
 	due := []pulseDue{}
-	for _, user := range candidates {
-		settings := metadata.UserSettings[user.ID]
+	for _, member := range candidates {
+		settings := metadata.UserSettings[member.UserID]
 		schedule := effectivePulseSchedule(settings.PulseSchedule, workspaceDefault)
-		zone := pulseUserZone(zones, settings, byUser[user.ID], metadata.TeamSettings)
+		zone := pulseUserZone(zones, settings, byUser[member.UserID], metadata.TeamSettings)
 		start, end, isDue := pulseWindow(schedule, now, zone)
-		cursor := cursors[user.ID]
+		cursor := cursors[member.UserID]
 		if !isDue || !cursor.Before(end) {
 			continue
 		}
@@ -195,9 +182,9 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 				start = limit
 			}
 		}
-		role := roles[user.ID]
 		// Guests never receive Pulse; app users neither.
-		due = append(due, pulseDue{user: user, schedule: schedule, start: start, end: end, role: role, eligible: role != "guest" && role != "app" && !user.App})
+		due = append(due, pulseDue{user: domain.User{ID: member.UserID}, schedule: schedule, start: start, end: end,
+			role: member.Role, eligible: member.Role != "guest" && member.Role != "app" && !member.Application})
 		if len(due) >= pulseMaxUsersPerTick {
 			break
 		}

@@ -5,7 +5,7 @@
     "BeginApplicationWebhookReconcileRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reuses the reviewed WebhookDeliveryRead owner (routing=false, workspace ID/URLKey). Selects every ManagedBy=application hook whole in collection order, live grant headers (RevokedAt nil, ClientID non-empty: ClientID/UserID only, in order) and reachable team IDs (not Private, ArchivedAt and RetiredAt nil, in order); revoked/client-less grants and other teams are visited, never retained. Exactly the inputs reconcileApplicationWebhooksWith reads. Admission is per retained value; refusal returns ErrMetadataWorkBudget. TestApplicationWebhookReconcileDifferential (persistent SQLite x2, race).",
+      "reason": "Uses the WebhookDeliveryRead owner to select workspace identity, managed hooks in collection order, live grant headers and reachable team IDs. The reader returns after selecting hooks when the registry has no configured hook and the workspace has none to remove. Team IDs are needed only for grants that can produce a hook. TestApplicationWebhookReconcileDifferential covers ordered effects, while TestDeliverySchedulerIdleWorkspaceWork covers the idle branch.",
       "accessors": [
         "BeginWebhookDeliveryRead"
       ],
@@ -14,6 +14,24 @@
       "callers": [
         "server/server.reconcileApplicationWebhooksWith"
       ]
+    },
+    "BeginApplicationWebhookInstallationsRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Selects active external installations relevant to configured and existing managed webhooks. The legacy resolver borrows only the installation's home teams and settings under the registry read lock. The bounded list owns each projected installation through reconciliation.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Every-minute delivery tick and lifecycle-event application webhook reconcile.",
+      "callers": ["server/server.reconcileApplicationWebhooksWith"]
+    },
+    "readApplicationWebhookInstallation": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Projects the required installation fields under the list's SQL snapshot and resolves access from the exact JSON-named installed home. TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy verifies effective team access and release under a quota that the full reader exceeds.",
+      "accessors": ["BeginInstalledMetadataRead"],
+      "temperature": "hot",
+      "temperatureReason": "Every-minute delivery tick and lifecycle-event application webhook reconcile.",
+      "callers": ["store/SQLiteStore.beginApplicationListRead"]
     },
     "BeginApplicationWebhookClientsRead": {
       "owner": "P21",

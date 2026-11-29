@@ -95,6 +95,14 @@ func (s *SQLiteStore) ListApplications(ctx context.Context, workspace string) ([
 		}
 		return read.Applications, nil
 	}
+	out, err := s.listApplicationInstallations(ctx, workspace)
+	for index := range out {
+		s.resolveApplicationAccess(&out[index])
+	}
+	return out, err
+}
+
+func (s *SQLiteStore) listApplicationInstallations(ctx context.Context, workspace string) ([]domain.ApplicationInstallation, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? ORDER BY id`, workspace)
 	if err != nil {
 		return nil, err
@@ -111,9 +119,6 @@ func (s *SQLiteStore) ListApplications(ctx context.Context, workspace string) ([
 			return nil, err
 		}
 		out = append(out, a)
-	}
-	for index := range out {
-		s.resolveApplicationAccess(&out[index])
 	}
 	return out, rows.Err()
 }

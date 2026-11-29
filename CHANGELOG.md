@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reduce idle scheduler CPU by reusing the OAuth client registry for webhooks, reading only Pulse scheduling member fields, and selecting chat workspaces by their replay cursors.
 - Run the bounded metadata rollback comparison on PostgreSQL and wait for each Loop output contract to commit before the next test request.
 - Fix duplicate releases in the response when linking an issue to a release retries after a concurrent database write.
 - Account for bounded JSON response capture bookkeeping in all builds and temporary buffer allocations in race builds.

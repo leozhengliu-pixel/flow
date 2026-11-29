@@ -14,7 +14,10 @@ import (
 	"flow/api/internal/domain"
 )
 
-const applicationAccessMaxWork = 64 << 20
+const (
+	applicationAccessMaxWork = 64 << 20
+	applicationAccessWebhook = "webhook-reconcile"
+)
 
 // ApplicationAccessRead owns the installation and every value shared with User.
 // Keep it open while derived credentials, actors or response values are in use.
@@ -132,6 +135,9 @@ func (r *ApplicationAccessRead) installation(ctx context.Context, input io.Reade
 		if projection == "delivery" && (field.Name == "ID" || field.Name == "WebhookURL") {
 			selected = true
 		}
+		if projection == applicationAccessWebhook {
+			selected = field.Name == "WorkspaceKey" || field.Name == "ClientID" || field.Name == "UserID" || field.Name == "InstalledBy"
+		}
 		switch field.Type {
 		case reflect.TypeFor[string]():
 			null, err := VisitMetadataJSONStringChunks(ctx, reader, func([]byte) error { return nil })
@@ -180,7 +186,8 @@ func (r *ApplicationAccessRead) installation(ctx context.Context, input io.Reade
 	}
 	err = visitCredentialFields(ctx, input, size, typ, func(index int, part metadataCollectionRange) error {
 		field := typ.Field(index)
-		if field.Type != reflect.TypeFor[[]string]() || projection != "full" && field.Name == "TeamIDs" && r.Installation.AllTeams {
+		if field.Type != reflect.TypeFor[[]string]() || projection == applicationAccessWebhook && field.Name != "TeamIDs" ||
+			projection != "full" && field.Name == "TeamIDs" && r.Installation.AllTeams {
 			return nil
 		}
 		if part.size > applicationAccessMaxWork/16 {
@@ -453,12 +460,16 @@ func (r *ApplicationListRead) Close() {
 	}
 }
 
-func (s *SQLiteStore) BeginApplicationListRead(ctx context.Context, workspace string) (_ *ApplicationListRead, err error) {
-	r := &ApplicationListRead{}
+func (s *SQLiteStore) BeginApplicationListRead(ctx context.Context, workspace string) (*ApplicationListRead, error) {
 	if !s.BoundedMetadataEnabled() {
-		r.Applications, err = s.ListApplications(ctx, workspace)
-		return r, err
+		items, err := s.ListApplications(ctx, workspace)
+		return &ApplicationListRead{Applications: items}, err
 	}
+	return s.beginApplicationListRead(ctx, workspace, nil)
+}
+
+func (s *SQLiteStore) beginApplicationListRead(ctx context.Context, workspace string, webhookClient func(string) bool) (_ *ApplicationListRead, err error) {
+	r := &ApplicationListRead{}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	defer func() {
 		if err != nil {
@@ -508,9 +519,18 @@ func (s *SQLiteStore) BeginApplicationListRead(ctx context.Context, workspace st
 	}
 	r.Applications = make([]domain.ApplicationInstallation, 0, len(ids))
 	for _, id := range ids {
-		read, err := s.BeginApplicationAccessRead(ctx, id, "full")
+		var read *ApplicationAccessRead
+		var err error
+		if webhookClient == nil {
+			read, err = s.BeginApplicationAccessRead(ctx, id, "full")
+		} else {
+			read, err = s.readApplicationWebhookInstallation(ctx, tx, id, webhookClient)
+		}
 		if err != nil {
 			return nil, err
+		}
+		if read == nil {
+			continue
 		}
 		r.reads = append(r.reads, read)
 		r.Applications = append(r.Applications, read.Installation)

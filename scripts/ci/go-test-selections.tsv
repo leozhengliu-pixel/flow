@@ -1611,6 +1611,7 @@ dialect	./internal/store	TestScaleApplicationTaskContextReadPinned
 dialect	./internal/store	TestScaleApplicationTaskContextReadRawBatches
 dialect	./internal/store	TestScaleApplicationTaskContextReadRawCodec
 dialect	./internal/store	TestScaleApplicationTaskContextReadSQLDifferential
+dialect	./internal/store	TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy
 dialect	./internal/store	TestScaleApplicationWebhookSweepCapturedAndFailure
 dialect	./internal/store	TestScaleApplicationWebhookSweepNative
 dialect	./internal/store	TestScaleApplicationWebhookSweepWarmReloadBodyBound

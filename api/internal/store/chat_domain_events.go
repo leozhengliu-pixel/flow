@@ -99,6 +99,27 @@ func (s *SQLiteStore) ResetChatDomainCursor(ctx context.Context, workspace strin
 	return since, head, err
 }
 
+// ChatWorkerWorkspaceKeys selects installed workspaces that can claim a chat
+// worker lease. A cursor is created on first setup and retained for replay.
+func (s *SQLiteStore) ChatWorkerWorkspaceKeys(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key FROM chat_domain_cursors ORDER BY workspace_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var workspace string
+		if err := rows.Scan(&workspace); err != nil {
+			return nil, err
+		}
+		if s.HasWorkspace(workspace) {
+			keys = append(keys, workspace)
+		}
+	}
+	return keys, rows.Err()
+}
+
 // ClaimChatWorker serializes message updates even when several servers share a
 // database without a Redis coordinator. The worker deadline must be shorter
 // than this lease; conditional release cannot clear a successor's claim.

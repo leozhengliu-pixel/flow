@@ -6,12 +6,125 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "idle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	owner := repo.Bootstrap().Viewer
+	ctx := store.ContextWithActor(t.Context(), owner)
+	for i := range 32 {
+		key := fmt.Sprintf("idle-%02d", i)
+		if _, err := repo.CreateWorkspaceWith(ctx, "Idle workspace", key, "us", func(data *domain.Bootstrap) error {
+			// A registration without a configured hook and an installed app in
+			// every workspace used to trigger a global OAuth scan per workspace.
+			data.OAuthApplications = []domain.OAuthApplication{{ID: key, ClientID: key, Name: "Idle app"}}
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule = "daily"
+			for id, settings := range data.TeamSettings {
+				settings.Timezone = "UTC"
+				data.TeamSettings[id] = settings
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := repo.EnsureBuiltinApplication(ctx, key, true); err != nil || !changed {
+			t.Fatalf("seed built-in installation: %v, %v", changed, err)
+		}
+	}
+	keys := repo.WorkspaceKeys()
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []struct {
+		name string
+		repo *store.SQLiteStore
+	}{{"legacy", repo}, {"bounded", view}} {
+		t.Run(mode.name, func(t *testing.T) {
+			s := &server{store: mode.repo}
+			var installationQueries, memberQueries int
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.Contains(query, "FROM application_installations") {
+					installationQueries++
+				}
+				if strings.Contains(query, "FROM workspace_memberships m") {
+					memberQueries++
+				}
+			})
+			s.reconcileAllApplicationWebhooks(ctx)
+			if installationQueries != 0 {
+				t.Errorf("idle webhook sweep read installations %d times", installationQueries)
+			}
+			installationQueries = 0
+			now := time.Date(2026, time.November, 29, 2, 0, 0, 0, time.UTC)
+			for _, key := range keys {
+				if err := s.preparePulseSummaries(ctx, key, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if installationQueries != 0 || memberQueries != len(keys) {
+				t.Errorf("idle Pulse sweep made %d installation queries and %d member queries for %d workspaces", installationQueries, memberQueries, len(keys))
+			}
+			if used := mode.repo.MetadataWorkUsedForTesting(); used != 0 {
+				t.Errorf("idle sweeps retained %d bytes of metadata work", used)
+			}
+		})
+	}
+
+	t.Run("chat", func(t *testing.T) {
+		s := &server{store: view}
+		var selections, claims atomic.Int32
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			switch {
+			case strings.HasPrefix(query, "SELECT workspace_key FROM chat_domain_cursors"):
+				selections.Add(1)
+			case strings.HasPrefix(query, "UPDATE chat_domain_cursors SET lease_until="):
+				claims.Add(1)
+			}
+		})
+		var calls atomic.Int32
+		work := func(ctx context.Context, key string) error {
+			calls.Add(1)
+			if key != keys[0] {
+				t.Errorf("chat scheduler visited a workspace without a cursor")
+			}
+			if err := s.processChatIntegrationTick(ctx, key); err != nil {
+				t.Error(err)
+				return err
+			}
+			return nil
+		}
+		if err := s.runChatWorkerTick(ctx, work); err != nil {
+			t.Fatal(err)
+		}
+		if selections.Load() != 1 || calls.Load() != 0 || claims.Load() != 0 {
+			t.Fatalf("idle chat tick made %d selections, %d worker calls and %d lease updates", selections.Load(), calls.Load(), claims.Load())
+		}
+		if err := repo.InitializeChatDomainCursor(ctx, keys[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.runChatWorkerTick(ctx, work); err != nil {
+			t.Fatal(err)
+		}
+		if selections.Load() != 2 || calls.Load() != 1 || claims.Load() != 1 {
+			t.Errorf("chat tick after cursor setup made %d total selections, %d worker calls and %d lease updates", selections.Load(), calls.Load(), claims.Load())
+		}
+	})
+}
 
 func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 	for _, mode := range []string{"legacy", "flags-off", "bounded"} {

@@ -329,12 +329,12 @@ func TestApplicationWebhookClients(t *testing.T) {
 	var want string
 	for _, source := range []string{"legacy", "warm", "reloaded"} {
 		service := f.service(t, source)
-		apps, release, ok := service.applicationWebhookClients(t.Context())
-		if !ok {
+		registry := service.applicationWebhookClients(t.Context())
+		if registry == nil || registry.partial || !registry.configured {
 			t.Fatal(source, "index refused")
 		}
-		got := project(apps)
-		release()
+		got := project(registry.apps)
+		registry.close()
 		if service.store.BoundedMetadataEnabled() && service.store.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal(source, "index leaked work")
 		}

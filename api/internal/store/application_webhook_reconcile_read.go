@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,7 +17,7 @@ import (
 // revoked, with a client) as client/user headers in order, and the IDs of the
 // teams a grant reaches (not private, archived or retired) in order. The
 // reconcile reads nothing else of them, so the selection keeps its decisions.
-func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, workspace string) (_ *WebhookDeliveryRead, found bool, err error) {
+func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, workspace string, hasConfiguredHooks bool) (_ *WebhookDeliveryRead, found bool, err error) {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	read, found, err := s.BeginWebhookDeliveryRead(ctx, workspace, false)
 	if err != nil || !found {
@@ -51,6 +52,9 @@ func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, 
 	})
 	if err != nil {
 		return nil, true, err
+	}
+	if !hasConfiguredHooks && len(read.Data.Webhooks) == 0 {
+		return read, true, ctx.Err()
 	}
 	// Headers of revoked or client-less grants and of unreachable teams are
 	// visited, never retained.
@@ -113,6 +117,9 @@ func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, 
 	if err != nil {
 		return nil, true, err
 	}
+	if !hasConfiguredHooks || len(read.Data.OAuthAuthorizations) == 0 {
+		return read, true, ctx.Err()
+	}
 	err = read.field("teams").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		private, err := issueHotField(ctx, record, "Private")
 		if err != nil {
@@ -141,6 +148,74 @@ func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, 
 		return nil, true, err
 	}
 	return read, true, nil
+}
+
+// BeginApplicationWebhookInstallationsRead resolves only the active external
+// installations relevant to the current reconcile. The caller already owns
+// the global client registry. Only the installation's own team policy is read.
+func (s *SQLiteStore) BeginApplicationWebhookInstallationsRead(ctx context.Context, workspace string, webhookClient func(string) bool) (*ApplicationListRead, error) {
+	if webhookClient == nil {
+		return nil, ErrMetadataRecordQuery
+	}
+	if s.BoundedMetadataEnabled() {
+		return s.beginApplicationListRead(ctx, workspace, webhookClient)
+	}
+	items, err := s.listApplicationInstallations(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	items = slices.DeleteFunc(items, func(item domain.ApplicationInstallation) bool {
+		return item.Builtin || !item.Active || !webhookClient(item.ClientID)
+	})
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range items {
+		home := s.workspaces[items[i].WorkspaceKey]
+		items[i].ResolveTeamAccess(home.Teams, home.TeamSettings)
+	}
+	return &ApplicationListRead{Applications: items}, ctx.Err()
+}
+
+func (s *SQLiteStore) readApplicationWebhookInstallation(ctx context.Context, tx *sqlTx, userID string, webhookClient func(string) bool) (*ApplicationAccessRead, error) {
+	r := &ApplicationAccessRead{store: s}
+	keep := false
+	defer func() {
+		if !keep {
+			r.Close()
+		}
+	}()
+	if err := r.charge(ctx, 256<<10); err != nil {
+		return nil, err
+	}
+	input, size, err := s.applicationInstallationInput(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.installation(ctx, input, size, applicationAccessWebhook); err != nil {
+		return nil, err
+	}
+	a := &r.Installation
+	if a.Builtin || !a.Active || !webhookClient(a.ClientID) {
+		return nil, ctx.Err()
+	}
+	// Preserve the JSON workspace key, including an absent home. Use the
+	// current installed generation independently of an enclosing context pin.
+	var home *metadataLogicalSource
+	if a.WorkspaceKey != "" {
+		read, found, err := s.BeginInstalledMetadataRead(metadataLogicalUnpinnedContext(ctx), a.WorkspaceKey)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			defer read.Close()
+			home = read.source
+		}
+	}
+	if err := r.teams(ctx, home); err != nil {
+		return nil, err
+	}
+	keep = true
+	return r, nil
 }
 
 // ApplicationWebhookClientsRead owns, by client ID, the webhook settings of

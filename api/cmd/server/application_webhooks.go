@@ -292,52 +292,72 @@ func (s *server) oauthApplicationsByClient() map[string]domain.OAuthApplication 
 	return result
 }
 
-// applicationWebhookClients is oauthApplicationsByClient. Bounded, the index
-// is an owned read of the installed applications' webhook fields, held until
-// release; a refused read (budget) skips the reconcile.
-func (s *server) applicationWebhookClients(ctx context.Context) (map[string]domain.OAuthApplication, func(), bool) {
+type applicationWebhookRegistry struct {
+	apps       map[string]domain.OAuthApplication
+	configured bool
+	partial    bool
+	close      func()
+}
+
+func applicationWebhookConfigured(app domain.OAuthApplication) bool {
+	return app.WebhookEnabled && app.WebhookURL != ""
+}
+
+// applicationWebhookClients holds the per-pass client index. A refused
+// admission skips the reconcile, while coverage gaps preserve the old
+// per-workspace installation resolver's decisions.
+func (s *server) applicationWebhookClients(ctx context.Context) *applicationWebhookRegistry {
+	registry := &applicationWebhookRegistry{close: func() {}}
 	if !s.store.BoundedMetadataEnabled() {
-		return s.oauthApplicationsByClient(), func() {}, true
+		registry.apps = s.oauthApplicationsByClient()
+	} else {
+		read, err := s.store.BeginApplicationWebhookClientsRead(ctx)
+		if err != nil {
+			log.Printf("Application webhooks: application index: %v", err)
+			return nil
+		}
+		uncovered := map[string]bool{}
+		for _, workspace := range read.Uncovered {
+			uncovered[workspace] = true
+			s.skipUncoveredWorkspace("Application webhooks", workspace, store.ErrBoundedMetadataCoverage)
+		}
+		for _, workspace := range s.store.WorkspaceKeys() {
+			if !uncovered[workspace] {
+				s.coveredWorkspacePassed("Application webhooks", workspace)
+			}
+		}
+		registry.apps, registry.close, registry.partial = read.Apps, read.Close, len(read.Uncovered) != 0
 	}
-	read, err := s.store.BeginApplicationWebhookClientsRead(ctx)
-	if err != nil {
-		log.Printf("Application webhooks: application index: %v", err)
-		return nil, nil, false
-	}
-	uncovered := map[string]bool{}
-	for _, workspace := range read.Uncovered {
-		uncovered[workspace] = true
-		s.skipUncoveredWorkspace("Application webhooks", workspace, store.ErrBoundedMetadataCoverage)
-	}
-	for _, workspace := range s.store.WorkspaceKeys() {
-		if !uncovered[workspace] {
-			s.coveredWorkspacePassed("Application webhooks", workspace)
+	for _, app := range registry.apps {
+		if applicationWebhookConfigured(app) {
+			registry.configured = true
+			break
 		}
 	}
-	return read.Apps, read.Close, true
+	return registry
 }
 
 func (s *server) reconcileAllApplicationWebhooks(ctx context.Context) {
-	apps, release, ok := s.applicationWebhookClients(ctx)
-	if !ok {
+	registry := s.applicationWebhookClients(ctx)
+	if registry == nil {
 		return
 	}
-	defer release()
+	defer registry.close()
 	for _, key := range s.store.WorkspaceKeys() {
 		if ctx.Err() != nil {
 			return
 		}
-		s.reconcileApplicationWebhooksWith(ctx, key, apps)
+		s.reconcileApplicationWebhooksWith(ctx, key, registry)
 	}
 }
 
 func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace string) {
-	apps, release, ok := s.applicationWebhookClients(ctx)
-	if !ok {
+	registry := s.applicationWebhookClients(ctx)
+	if registry == nil {
 		return
 	}
-	defer release()
-	s.reconcileApplicationWebhooksWith(ctx, workspace, apps)
+	defer registry.close()
+	s.reconcileApplicationWebhooksWith(ctx, workspace, registry)
 }
 
 var applicationWebhookReconcile sync.Mutex
@@ -360,17 +380,16 @@ func managedWebhookID(workspace, clientID string) string {
 // reconcileApplicationWebhooksWith brings the workspace's managed webhooks in
 // line with the installed applications, sending revoked and permission
 // change events for the differences.
-func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, apps map[string]domain.OAuthApplication) {
+func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, registry *applicationWebhookRegistry) {
 	applicationWebhookReconcile.Lock()
 	defer applicationWebhookReconcile.Unlock()
 	bounded := s.store.BoundedMetadataEnabled()
 	var data domain.Bootstrap
 	var ok bool
-	listCtx := ctx
 	if bounded {
 		// The managed hooks whole, live grant headers and reachable team IDs:
 		// all the reconcile reads of these fields.
-		read, found, err := s.store.BeginApplicationWebhookReconcileRead(ctx, workspace)
+		read, found, err := s.store.BeginApplicationWebhookReconcileRead(ctx, workspace, registry.configured)
 		if err != nil {
 			if !s.skipUncoveredWorkspace("Application webhooks", workspace, err) {
 				log.Printf("Application webhooks workspace=%s: %v", workspace, err)
@@ -382,16 +401,45 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		}
 		defer read.Close()
 		data, ok = read.Data, true
-		var close func()
-		listCtx, close = applicationOutputContext(ctx)
-		defer close()
 	} else {
-		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations", "teams", "teamSettings")
+		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations", "teams")
 	}
 	if !ok {
 		return
 	}
-	installations, err := s.store.ListApplications(listCtx, workspace)
+	existing := map[string]domain.Webhook{}
+	for _, hook := range data.Webhooks {
+		if hook.ManagedBy == "application" {
+			existing[hook.ApplicationClientID] = hook
+		}
+	}
+	if !registry.configured && len(existing) == 0 {
+		return
+	}
+	apps := registry.apps
+	var installations []domain.ApplicationInstallation
+	var err error
+	if registry.partial {
+		listCtx, close := applicationOutputContext(ctx)
+		defer close()
+		installations, err = s.store.ListApplications(listCtx, workspace)
+	} else {
+		read, readErr := s.store.BeginApplicationWebhookInstallationsRead(ctx, workspace, func(clientID string) bool {
+			app, registered := apps[clientID]
+			if applicationWebhookConfigured(app) {
+				return true
+			}
+			// An existing hook may need a revocation event instead of quiet
+			// removal. An installation of a deleted Flow OAuth app is inactive.
+			_, hadHook := existing[clientID]
+			return hadHook && (registered || !strings.HasPrefix(clientID, "flow_client_"))
+		})
+		if readErr != nil {
+			return
+		}
+		defer read.Close()
+		installations = read.Applications
+	}
 	if err != nil {
 		return
 	}
@@ -422,19 +470,13 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	}
 	desired := map[string]desiredApplicationWebhook{}
 	for clientID, item := range authorized {
-		app, ok := apps[clientID]
-		if !ok || !app.WebhookEnabled || app.WebhookURL == "" || item.withoutRealtime {
+		app := apps[clientID]
+		if !applicationWebhookConfigured(app) || item.withoutRealtime {
 			continue
 		}
 		app.WebhookResourceTypes = applicationWebhookResourceIDs(app.WebhookResourceTypes)
 		item.app = app
 		desired[clientID] = item
-	}
-	existing := map[string]domain.Webhook{}
-	for _, hook := range data.Webhooks {
-		if hook.ManagedBy == "application" {
-			existing[hook.ApplicationClientID] = hook
-		}
 	}
 	changed := len(desired) != len(existing)
 	for clientID, item := range desired {

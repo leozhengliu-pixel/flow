@@ -228,6 +228,42 @@ func (r *PulseRead) LoadSchedule(ctx context.Context) error {
 	return nil
 }
 
+type PulseScheduleMember struct {
+	UserID, Role string
+	Application  bool
+}
+
+// ScheduleMembers preserves the member order used by the scheduler's batch
+// limit. App members still participate in cursor advancement.
+func (r *PulseRead) ScheduleMembers(ctx context.Context) ([]PulseScheduleMember, error) {
+	if r.Snapshot == nil {
+		return nil, errMetadataLogicalClosed
+	}
+	rows, err := r.store.db.QueryContext(ctx, `SELECT u.id,m.role FROM workspace_memberships m
+		JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.status='active' ORDER BY lower(u.display_name)`, r.Snapshot.Workspace.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var members []PulseScheduleMember
+	for rows.Next() {
+		var member PulseScheduleMember
+		if err := rows.Scan(&member.UserID, &member.Role); err != nil {
+			return nil, err
+		}
+		if r.source != nil {
+			release, err := r.reserve(ctx, 256+2*uint64(len(member.UserID)+len(member.Role)))
+			if err != nil {
+				return nil, err
+			}
+			r.releases = append(r.releases, release)
+		}
+		member.Application = strings.HasPrefix(member.UserID, "app_")
+		members = append(members, member)
+	}
+	return members, rows.Err()
+}
+
 func (s *SQLiteStore) legacyPulseSchedule(workspace string, settings bool) (*PulseFeedSnapshot, bool) {
 	if s.BoundedMetadataEnabled() {
 		// Off-mode only: a bounded image holds no settings collections.

@@ -319,6 +319,49 @@ func TestScaleApplicationAccessGlobalAllMatchesAndBodyBound(t *testing.T) {
 	}
 }
 
+func TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	const client = "flow_client_webhook_fixture"
+	raw := string(mustMarshalScaleApplication(t, domain.ApplicationInstallation{
+		UserID: "app_webhook", ClientID: client, WorkspaceKey: workspace,
+		Active: true, AllPublicTeams: true, WithoutRealtime: true, InstalledBy: "owner",
+	}))
+	scaleApplicationAccessRow(t, f, workspace, raw)
+	scaleApplicationAccessRow(t, f, workspace, `{"clientId":"ignored","active":true,"builtin":true}`)
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{
+		workspace: {Teams: []domain.Team{{ID: "public"}, {ID: "private", Private: true}, {ID: "private-child"}},
+			TeamSettings: map[string]domain.TeamSettings{"private-child": {ParentTeamID: "private"}}},
+		"app-registration": {OAuthApplications: []domain.OAuthApplication{{ClientID: client, LogoURL: strings.Repeat("x", 128<<10)}}},
+	})
+	view.db, view.dialect = f.db, f.dialect
+	restore := view.SetMetadataWorkLimitForTesting(1 << 20)
+	defer restore()
+	full, err := view.BeginApplicationListRead(t.Context(), workspace)
+	if !errors.Is(err, ErrMetadataWorkBudget) {
+		full.Close()
+		t.Fatalf("full application list should exceed quota with the unrelated logo: %v", err)
+	}
+	read, err := view.BeginApplicationWebhookInstallationsRead(t.Context(), workspace, func(id string) bool { return id == client })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if len(read.Applications) != 1 {
+		t.Fatalf("reconcile selected %d installations, want one", len(read.Applications))
+	}
+	app := read.Applications[0]
+	if app.ClientID != client || app.UserID != "app_webhook" || app.InstalledBy != "owner" || !app.WithoutRealtime ||
+		!reflect.DeepEqual(app.AccessTeamIDs(), []string{"public"}) {
+		t.Fatal("reconcile lost the installation identity, consent or effective team access")
+	}
+	read.Close()
+	if used := view.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("reconcile retained %d bytes of metadata work", used)
+	}
+}
+
 func TestScaleApplicationAccessCapturedSourcesAndConcurrentReads(t *testing.T) {
 	before := domain.Bootstrap{
 		Teams:             []domain.Team{{ID: "before"}},

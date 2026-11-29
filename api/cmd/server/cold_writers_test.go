@@ -158,6 +158,7 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 	}
 	const client = "cold-writers-client"
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	var appUserID string
 	// An installed application: its app user is an active workspace member.
 	installApplication := func(t *testing.T) {
 		f.mutate(t, "scale_p21.cold_writers_app", func(data *domain.Bootstrap) {
@@ -166,10 +167,12 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 				SupportsClientCredentials: true, CreatorID: user.ID, RedirectURIs: []string{"https://example.test/callback"}, CreatedAt: at, UpdatedAt: at,
 			})
 		})
-		if _, err := repo.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{ClientID: client, Name: "Cold Writers App", AvatarURL: "https://example.test/app.png",
-			InstalledBy: user.ID, Scopes: []string{"read", "write"}, TeamIDs: []string{f.data.Teams[0].ID}, Active: true}, ""); err != nil {
+		app, err := repo.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{ClientID: client, Name: "Cold Writers App", AvatarURL: "https://example.test/app.png",
+			InstalledBy: user.ID, Scopes: []string{"read", "write"}, TeamIDs: []string{f.data.Teams[0].ID}, Active: true}, "")
+		if err != nil {
 			t.Fatal(err)
 		}
+		appUserID = app.UserID
 		if len(f.rows(t, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND role='app' AND status='active'`, f.data.Workspace.ID)) == 0 {
 			t.Fatal("the installed application has no active member")
 		}
@@ -221,8 +224,17 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 		if outcomes[0].Result != "<nil> <nil>" {
 			t.Fatalf("pulse-%s: legacy scheduler pass failed: %s", schedule, outcomes[0].Result)
 		}
+		var settings struct {
+			Cursors map[string]time.Time `json:"pulseDeliveryCursors"`
+		}
+		if err := json.Unmarshal(outcomes[0].Installed["settings"], &settings); err != nil || !settings.Cursors[appUserID].Equal(end) {
+			t.Fatalf("pulse-%s: app member cursor did not advance: %v", schedule, err)
+		}
 		written := false
 		for _, row := range outcomes[0].Content {
+			if row[0] == "notification" && row[3] == appUserID {
+				t.Fatalf("pulse-%s: app member received a notification", schedule)
+			}
 			written = written || fmt.Sprint(row[2]) == notificationID
 		}
 		if written != (schedule == "daily") {
