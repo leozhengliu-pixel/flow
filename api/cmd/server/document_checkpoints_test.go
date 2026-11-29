@@ -653,12 +653,26 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 		}
 	})
 	run("WorkspaceReadersHandleNineCheckpoints", func(t *testing.T, f *checkpointHTTPFixture) {
-		for i := range 9 {
-			f.seed(t, fmt.Sprintf("Search backlog %d", i))
+		var ids [9]string
+		for i := range ids {
+			document, _ := f.seed(t, fmt.Sprintf("Search backlog %d", i))
+			ids[i] = document.ID
 		}
-		result := authRequest[struct{ Results []domain.SearchResult }](t, f.owner, http.MethodGet, f.address+"/api/search?types=document&q=checkpoint+base+first", nil, f.db.key, http.StatusOK)
-		if len(result.Results) < 9 {
-			t.Fatalf("search had %d results after nine acknowledgements", len(result.Results))
+		// Exercise an incomplete reconciliation without depending on fold speed.
+		head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, ids[len(ids)-1])
+		if err != nil || head.Receipt == "" {
+			t.Fatalf("expected a pending checkpoint: %v", err)
+		}
+		if err := f.db.repo.DeferDocumentCheckpoint(t.Context(), head, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		result := authRequest[domain.SearchResponse](t, f.owner, http.MethodGet, f.address+"/api/search?types=document&q=checkpoint+base+first", nil, f.db.key, http.StatusOK)
+		for i, id := range ids {
+			if !slices.ContainsFunc(result.Results, func(result domain.SearchResult) bool {
+				return result.Type == "document" && result.ID == id
+			}) {
+				t.Fatalf("search omitted acknowledged checkpoint %d of %d", i+1, len(ids))
+			}
 		}
 		for i := range 9 {
 			f.seed(t, fmt.Sprintf("Export backlog %d", i))
@@ -690,6 +704,10 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 		}
 		if head, err := service.drainDocumentCheckpoint(t.Context(), now.Add(time.Second)); head.DocumentID != good.ID || err != nil {
 			t.Fatalf("second drain did not install the next document: %+v, %v", head, err)
+		}
+		for _, path := range []string{"/api/search", "/api/search/semantic"} {
+			authRequest[any](t, f.owner, http.MethodGet, f.address+path+"?types=issue&q=checkpoint", nil, db.key, http.StatusOK)
+			authRequest[any](t, f.owner, http.MethodGet, f.address+path+"?types=document&q=checkpoint", nil, db.key, http.StatusInternalServerError)
 		}
 	})
 }

@@ -74,8 +74,7 @@ func (s *server) documentCheckpointBarrier(r *http.Request, workspace string) er
 	if r.Method == http.MethodGet && (path == "/api/documents" ||
 		path == "/api/bootstrap" && !r.URL.Query().Has("surface") ||
 		path == "/api/realtime/changes" || path == "/api/sync/changes" ||
-		strings.HasPrefix(path, "/api/exports/") && strings.HasSuffix(path, "/download")) ||
-		path == "/api/search" || path == "/api/search/semantic" {
+		strings.HasPrefix(path, "/api/exports/") && strings.HasSuffix(path, "/download")) {
 		return s.flushDocumentCheckpoints(r.Context(), workspace, true)
 	}
 	if strings.HasPrefix(path, "/api/workspaces/") && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
@@ -659,8 +658,8 @@ func (s *server) flushDocumentCheckpointForRef(ctx context.Context, workspace, r
 }
 
 // Reconcile one document at a time before the consumer opens its own
-// snapshot. Read-only consumers can use the last installed snapshot when a
-// particular document is waiting to retry. Destructive writes must drain it.
+// snapshot. Best-effort reads can use the installed snapshot when a fold
+// is deferred or exceeds the reconciliation budget.
 func (s *server) flushDocumentCheckpoints(ctx context.Context, workspace string, allowSnapshot bool) (err error) {
 	if !s.store.DocumentCheckpointRecoveryEnabled() || workspace == "" {
 		return nil

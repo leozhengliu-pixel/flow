@@ -45,6 +45,9 @@ func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
 			delete(types, "release")
 		}
 	}
+	if query != "" && types["document"] && !s.reconcileSearchDocuments(w, r, scope.Workspace) {
+		return
+	}
 	userID := policy.Viewer.ID
 	historyDone := phase("history")
 	if query != "" {
@@ -164,6 +167,16 @@ func searchRequestTiming(ctx context.Context) (context.Context, func(string) fun
 func searchMetadataQueryForRequest(r *http.Request, scope store.IssueRecordQuery, types map[string]bool, terms []string, recent []domain.RecentResource, limit int) store.SearchMetadataQuery {
 	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	return store.SearchMetadataQuery{Scope: scope, Types: types, Terms: terms, Recent: recent, Limit: limit, CredentialID: key.ID, SkipSharedCache: key.Actor == "app"}
+}
+
+func (s *server) reconcileSearchDocuments(w http.ResponseWriter, r *http.Request, workspace string) bool {
+	// Only a fold updates the index. Reconcile within the search deadline
+	// before opening the search snapshot or looking up cached results.
+	if err := s.flushDocumentCheckpoints(r.Context(), workspace, false); err != nil {
+		issueRequestAccessError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *server) clearSearchHistory(w http.ResponseWriter, r *http.Request) {
