@@ -30,6 +30,7 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	}
 	const teamID, docID, previousSlug = "budget-team", "budget-document", "budget-previous-slug"
 	const privateTeamID = "budget-parent-0/private"
+	const issueTemplateID, hiddenIssueTemplateID, hiddenProjectTemplateID = "budget-issue-template", "budget-hidden-issue-template", "budget-hidden-project-template"
 	if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.document_team_budget", "", nil, func(data *domain.Bootstrap) error {
 		parent := ""
 		for i := range 10 {
@@ -39,7 +40,16 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 			parent = id
 		}
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "BDG"}, domain.Team{ID: privateTeamID, Key: "BPR", Private: true})
-		data.TeamSettings[teamID] = domain.TeamSettings{TeamID: teamID, ParentTeamID: parent, InheritIssueEstimation: true, Description: "original"}
+		data.TeamSettings[teamID] = domain.TeamSettings{
+			TeamID: teamID, ParentTeamID: parent, InheritIssueEstimation: true, Description: "original",
+			DefaultIssueTemplateForMembersID: issueTemplateID, DefaultIssueTemplateForNonMembersID: hiddenIssueTemplateID,
+			DefaultProjectTemplateID: hiddenProjectTemplateID,
+		}
+		data.IssueTemplates = append(data.IssueTemplates,
+			domain.IssueTemplate{ID: issueTemplateID, TeamID: teamID, Name: "Visible issue template"},
+			domain.IssueTemplate{ID: hiddenIssueTemplateID, VisibilityTeamID: privateTeamID, Name: "Private issue template"},
+		)
+		data.ProjectTemplates = append(data.ProjectTemplates, domain.ProjectTemplate{ID: hiddenProjectTemplateID, TeamIDs: []string{privateTeamID}, Name: "Private project template"})
 		now := time.Now().UTC()
 		data.Documents = append(data.Documents,
 			domain.Document{ID: "budget-secret", SlugID: previousSlug, TeamIDs: []string{privateTeamID}, Creator: owner},
@@ -112,6 +122,9 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					settings := decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
 					if settings.TeamID != teamID || settings.EstimateType != "fibonacci" {
 						t.Fatal("settings did not preserve inheritance")
+					}
+					if settings.DefaultIssueTemplateForMembersID != issueTemplateID || settings.DefaultIssueTemplateForNonMembersID != "" || settings.DefaultProjectTemplateID != "" {
+						t.Fatal("settings did not filter default templates by visibility")
 					}
 					observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodHead, teamPath, "", http.StatusOK, false)
 					observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodPatch, "/api/teams/budget-parent-0%2Fprivate/settings", `{"description":"denied"}`, http.StatusForbidden, false)

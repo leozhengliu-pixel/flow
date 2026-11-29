@@ -927,6 +927,7 @@ func TestResidentImageReadersDetect(t *testing.T) {
 	want := map[string]string{
 		"store/SQLiteStore.AccountSettings":                  "UserSettings",
 		"store/SQLiteStore.BeginGitLabConnectionConfigsRead": "IntegrationConnections",
+		"store/SQLiteStore.BeginTeamSettingsRead":            "IssueTemplates ProjectTemplates States",
 		"store/SQLiteStore.CycleForCalendar":                 "Cycles",
 		"store/SQLiteStore.TrashSnapshot":                    "Trash",
 		"store/SQLiteStore.DocumentByID":                     "Documents",
@@ -954,9 +955,12 @@ func TestResidentImageReadersDetect(t *testing.T) {
 	analysis.memo = map[residentImageReadersContext]*residentImageReadersResult{}
 	analysis.noGuards = true
 	for _, fn := range analysis.sorted() {
-		if field, ok := want[fn.key]; ok && fn.pkg == "store" {
-			if _, read := analysis.analyze(fn.obj, 0).fields[field]; !read {
-				t.Errorf("SW559 walk without guards does not see %s read %s", fn.key, field)
+		if fields, ok := want[fn.key]; ok && fn.pkg == "store" {
+			reads := analysis.analyze(fn.obj, 0).fields
+			for _, field := range strings.Fields(fields) {
+				if _, read := reads[field]; !read {
+					t.Errorf("SW559 walk without guards does not see %s read %s", fn.key, field)
+				}
 			}
 		}
 	}

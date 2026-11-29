@@ -35,11 +35,15 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// within that same attempt.
 	// Document and project writes pass record selections into the owning
 	// mutation. Reloads install workspace data only after a stamp check.
+	// A coordinated row-conflict retry clears the stamp and reloads the same
+	// workspace from SQL before reacquiring the coordinator.
 	// Record scope validation checks ambiguity within the selected fields.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
 	// collaboration_document_read.go copies only the installed stamp and IDs
 	// into the join cursor. The recovery transaction checks the stamp again.
+	// The shared credential check still requires a selected direct team or
+	// an app's permitted inherited links. Filtering trims the owned header.
 	// document_read.go keeps the projected headers and response work in
 	// DocumentRead's owner. Wire bodies have their own bounded reader.
 	// metadata_decode.go and metadata_record_scope.go retain packed-body work
@@ -80,7 +84,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
-		"metadata_copy_revision.go":                           "667b8251269d65f60119537798651001150cce3d138dd49b139f36e162c05962",
+		"metadata_copy_revision.go":                           "84af2b38aeffde655c3ff2c399176675d740d58850f5b30d81b022666a56e767",
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
@@ -99,7 +103,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
 		"bootstrap_projection_read.go":                        "2f3a7f0955fa03c089526e1ad3a04b47c4557ddb762039e93a5fb9fe9fe07687",
-		"collaboration_document_read.go":                      "d9f4e0cff39d5780430859f450724be8c21798751bfc78be5c5651e6ae1016b6",
+		"collaboration_document_read.go":                      "d719f2b50baab0fc2c5437844cc36cc2cc9d1efb91e0a18936f6d1c489df9474",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
 		"cycle_schedule_write.go":                             "c286871fc78b2af8f491e9ae07f8dfe0d88255d29b76fe05e577b2e6726afc75",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",

@@ -26,6 +26,7 @@ type TeamSettingsRead struct {
 // BeginTeamSettingsRead checks the team row and selects the settings chain.
 // Only teams without settings need workflow states. Default templates are
 // checked by ID so their visibility can be enforced without reading a catalog.
+// Bounded reads obtain both from the retained logical source.
 func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace string, request TeamSettingsReadRequest) (_ *TeamSettingsRead, err error) {
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	read := &TeamSettingsRead{ResourceRead: &ResourceRead{store: s}}
@@ -38,12 +39,13 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		return nil, err
 	}
 	development := request.Viewer.ID == ""
+	legacyImage := !s.BoundedMetadataEnabled()
 	s.mu.RLock()
 	if workspace == "" {
 		workspace = s.lastWorkspaceKey
 	}
 	data, found := s.workspaces[workspace]
-	if found && data.Workspace.ID == request.WorkspaceID && !request.AuthorizationOnly && s.BoundedMetadataEnabled() {
+	if found && data.Workspace.ID == request.WorkspaceID && !request.AuthorizationOnly && !legacyImage {
 		read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	}
 	s.mu.RUnlock()
@@ -82,12 +84,21 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 	read.Data.TeamSettings = teamSettingsChain(data.TeamSettings, request.Ref, canSee, inKey)
 	settings := read.Data.TeamSettings[request.Ref]
 	if settings.TeamID == "" {
-		if err := read.teamSettingsDefaultStates(ctx, data.States, request.Ref, policy.Teams, visible, canSee, development); err != nil {
+		var legacyStates []domain.WorkflowState
+		if legacyImage {
+			legacyStates = data.States
+		}
+		if err := read.teamSettingsDefaultStates(ctx, legacyStates, request.Ref, policy.Teams, visible, canSee, development); err != nil {
 			return nil, err
 		}
 	}
 	if !development {
-		if err := read.teamSettingsDefaultTemplates(ctx, data, settings, visible, canSee); err != nil {
+		var legacyIssueTemplates []domain.IssueTemplate
+		var legacyProjectTemplates []domain.ProjectTemplate
+		if legacyImage {
+			legacyIssueTemplates, legacyProjectTemplates = data.IssueTemplates, data.ProjectTemplates
+		}
+		if err := read.teamSettingsDefaultTemplates(ctx, legacyIssueTemplates, legacyProjectTemplates, settings, visible, canSee); err != nil {
 			return nil, err
 		}
 	}
@@ -175,7 +186,7 @@ func (r *ResourceRead) teamSettingsDefaultStates(ctx context.Context, legacy []d
 	return ctx.Err()
 }
 
-func (r *ResourceRead) teamSettingsDefaultTemplates(ctx context.Context, legacy domain.Bootstrap, settings domain.TeamSettings, visible, canSee func(string) bool) error {
+func (r *ResourceRead) teamSettingsDefaultTemplates(ctx context.Context, legacyIssues []domain.IssueTemplate, legacyProjects []domain.ProjectTemplate, settings domain.TeamSettings, visible, canSee func(string) bool) error {
 	if settings.DefaultIssueTemplateForMembersID != "" || settings.DefaultIssueTemplateForNonMembersID != "" {
 		match := func(id string) bool {
 			return id != "" && (id == settings.DefaultIssueTemplateForMembersID || id == settings.DefaultIssueTemplateForNonMembersID)
@@ -183,7 +194,7 @@ func (r *ResourceRead) teamSettingsDefaultTemplates(ctx context.Context, legacy 
 		keep := func(item domain.IssueTemplate) bool {
 			return match(item.ID) && IssueTemplateTeamsVisible(item, canSee)
 		}
-		rows, err := teamSettingsTemplateRows(ctx, r, "issueTemplates", legacy.IssueTemplates, match, keep, "ID", "TeamID", "VisibilityTeamID", "SubIssues")
+		rows, err := teamSettingsTemplateRows(ctx, r, "issueTemplates", legacyIssues, match, keep, "ID", "TeamID", "VisibilityTeamID", "SubIssues")
 		if err != nil {
 			return err
 		}
@@ -194,7 +205,7 @@ func (r *ResourceRead) teamSettingsDefaultTemplates(ctx context.Context, legacy 
 		keep := func(item domain.ProjectTemplate) bool {
 			return match(item.ID) && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, visible) && slices.ContainsFunc(item.TeamIDs, canSee))
 		}
-		rows, err := teamSettingsTemplateRows(ctx, r, "projectTemplates", legacy.ProjectTemplates, match, keep, "ID", "TeamIDs")
+		rows, err := teamSettingsTemplateRows(ctx, r, "projectTemplates", legacyProjects, match, keep, "ID", "TeamIDs")
 		if err != nil {
 			return err
 		}
