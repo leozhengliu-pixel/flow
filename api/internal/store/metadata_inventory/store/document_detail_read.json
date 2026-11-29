@@ -1,0 +1,22 @@
+{
+  "source": "store/document_detail_read.go",
+  "unmigrated": 0,
+  "consumers": {
+    "installedDocumentDetail": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Binds the resident team policy to the retained logical source. Selects a visible document from reference and ACL headers before decoding the chosen value. The metadata stamp and authorization epoch guard the read.",
+      "accessors": ["resident-state", "retainMetadataLogicalSource"],
+      "temperature": "hot",
+      "callers": ["BeginDocumentDetailRead"]
+    },
+    "legacyDocumentDetail": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Borrows the installed workspace generation under a short lock and selects one document. Copies the slices required for credential redaction. The metadata stamp and authorization epoch guard the read.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "callers": ["BeginDocumentDetailRead"]
+    }
+  }
+}

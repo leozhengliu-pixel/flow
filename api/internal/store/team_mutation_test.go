@@ -172,6 +172,32 @@ func TestTeamSettingsNoopDoesNotWrite(t *testing.T) {
 	}
 }
 
+func TestScopedTeamSettingsPatchRollbackPreservesCycleSettings(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	workspace := seedBulkTeams(t, repo, 1)
+	teamID := "bulk-team-00000"
+	want := repo.Bootstrap().CycleSettings[teamID]
+	if want.DurationWeeks != 2 {
+		t.Fatal("missing cycle settings fixture")
+	}
+	patchErr := errors.New("invalid settings patch")
+	ctx := WithTeamSettingsPatch(t.Context(), true, nil)
+	err = repo.MutateWorkspace(ctx, workspace, "team.settings_updated", teamID, domain.TeamSettingsMutationInput{}, func(*domain.Bootstrap) error {
+		return patchErr
+	})
+	if !errors.Is(err, patchErr) {
+		t.Fatal("patch did not return its validation error")
+	}
+	if got := repo.Bootstrap().CycleSettings[teamID]; !reflect.DeepEqual(got, want) {
+		t.Fatal("invalid settings patch changed installed cycle settings")
+	}
+}
+
 func TestTeamSettingsParentMutationWritesOneRecordAndSyncsAncestors(t *testing.T) {
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {

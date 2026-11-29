@@ -70,13 +70,17 @@ func teamOperationPermission(settings domain.TeamSettings, r *http.Request) stri
 	case strings.HasSuffix(path, "/default-favorites"):
 		return "owners"
 	case strings.HasSuffix(path, "/settings"):
-		if teamOwnerPatch(r, "access", "membershipRestriction", "settingsPermission", "labelPermission", "templatePermission", "agentSkillPermission", "loopPermission", "memberPermission", "pinnedViewPermission", "parentTeamId") {
-			return "owners"
-		}
-		return settings.SettingsPermission
+		return teamSettingsPatchPermission(r, settings.SettingsPermission)
 	default:
 		return settings.SettingsPermission
 	}
+}
+
+func teamSettingsPatchPermission(r *http.Request, settingsPermission string) string {
+	if teamOwnerPatch(r, "access", "membershipRestriction", "settingsPermission", "labelPermission", "templatePermission", "agentSkillPermission", "loopPermission", "memberPermission", "pinnedViewPermission", "parentTeamId") {
+		return "owners"
+	}
+	return settingsPermission
 }
 
 func teamOwnerPatch(r *http.Request, fields ...string) bool {

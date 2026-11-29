@@ -51,7 +51,7 @@ func BenchmarkScaleMutationInputs(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			next, _ := teamCallbackInput(data, "team.updated", map[string]string{"name": "Renamed"})
-			_ = snapshotTeamMutation("team.updated", "team_test", &data)
+			_ = snapshotTeamMutation("team.updated", "team_test", &data, false)
 			scaleInputSink = next
 		}
 	})

@@ -515,27 +515,28 @@ func collaborationCredentialDocument(document domain.Document, key *domain.APIKe
 	if !(&resourceAccessPolicy{key: key}).selected() {
 		return document, true
 	}
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
-	if !slices.ContainsFunc(document.TeamIDs, allowed) &&
-		(key.Actor != "app" || len(document.TeamIDs) > 0 || !slices.ContainsFunc(document.InheritedTeamIDs, allowed)) {
+	if !documentWithinKeyTeams(document, key, links) {
 		return domain.Document{}, false
 	}
-	if len(document.TeamIDs) > 0 {
-		if !slices.ContainsFunc(document.TeamIDs, allowed) {
-			return domain.Document{}, false
-		}
-	} else {
-		closed := links.ClosedTeams(document)
-		if len(closed) > 0 && !slices.ContainsFunc(closed, allowed) {
-			return domain.Document{}, false
-		}
-	}
+	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
 	document.TeamIDs = slices.DeleteFunc(document.TeamIDs, func(id string) bool { return !allowed(id) })
 	document.InheritedTeamIDs = slices.DeleteFunc(document.InheritedTeamIDs, func(id string) bool { return !allowed(id) })
 	document.Permissions = slices.DeleteFunc(document.Permissions, func(permission domain.DocumentPermission) bool {
 		return permission.SubjectType == "team" && !allowed(permission.SubjectID)
 	})
 	return document, true
+}
+
+func documentWithinKeyTeams(document domain.Document, key *domain.APIKey, links *DocumentLinkScope) bool {
+	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	if len(document.TeamIDs) > 0 {
+		return slices.ContainsFunc(document.TeamIDs, allowed)
+	}
+	if key.Actor != "app" || !slices.ContainsFunc(document.InheritedTeamIDs, allowed) {
+		return false
+	}
+	closed := links.ClosedTeams(document)
+	return len(closed) == 0 || slices.ContainsFunc(closed, allowed)
 }
 
 func collaborationNativeDocument(ctx context.Context, owner *ResourceRead, node metadataLogicalNode) (domain.Document, error) {

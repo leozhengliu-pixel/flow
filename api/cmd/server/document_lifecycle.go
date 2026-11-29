@@ -219,8 +219,8 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	if s.scaleDocumentRead(w, r) {
 		return
 	}
-	data, readErr := s.readDocumentWorkspaceData(r)
-	if readErr != nil && s.store.DocumentCheckpointRecoveryEnabled() {
+	read, readErr := s.documentDetailRead(r, false, false)
+	if readErr != nil {
 		if errors.Is(readErr, store.ErrAuthForbidden) {
 			writeError(w, http.StatusNotFound, "document not found")
 		} else if !writeStoreReadUnavailable(w, readErr) {
@@ -228,6 +228,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	defer read.Close()
+	data := read.Data
+	filterBootstrapForAPIKey(&data, r)
 	id := r.PathValue("id")
 	if document, err := documentByID(&data, id); err == nil {
 		if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
@@ -248,6 +251,25 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, http.StatusNotFound, "document not found")
+}
+
+func (s *server) documentDetailRead(r *http.Request, summary, wire bool) (*store.DocumentRead, error) {
+	userID := authUser(r).ID
+	if s.authDisabled {
+		userID = ""
+	}
+	key := documentRecordCredential(r)
+	request := store.DocumentReadRequest{
+		Ref: r.PathValue("id"), Trash: true, Suffix: summary, ReadOnly: true,
+		Summary:  wire && key == nil,
+		WireBody: wire && documentEditorSnapshot(r), StreamJSON: s.streamDocumentDetail(r),
+	}
+	for attempt := 0; ; attempt++ {
+		read, err := s.store.BeginDocumentDetailRead(r.Context(), workspaceKey(r), userID, key, request)
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+			return read, err
+		}
+	}
 }
 
 // withDocumentVersions loads the bodies of a document's offloaded versions for

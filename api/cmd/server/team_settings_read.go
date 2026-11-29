@@ -3,45 +3,83 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
-// getTeamSettingsBounded is getTeamSettings with bounded metadata on. The
-// literal body derives teamSettings from workspaceData's metadata branch: the
-// paged viewer projection (or development mode's unprojected metadata),
-// narrowed by the request's API key. teamSettings reads only the projected
-// team settings, the parent chain's settings and, for a team without
-// settings, the workflow states, so the reviewed BeginTeamSettingsRead
-// projection of those fields, narrowed by the same filterBootstrapForAPIKey,
-// answers the same settings. A projection that cannot run now answers busy;
-// one the store refuses answers as the literal empty projection does.
-func (s *server) getTeamSettingsBounded(w http.ResponseWriter, r *http.Request) {
-	userID := ""
-	if !s.authDisabled {
-		userID = authUser(r).ID
-		if !acquireProjection(r) {
-			if retryAfter, refused := projectionRefused(r); refused {
-				writeProjectionBusy(w, retryAfter)
-			}
-			return
+func teamSettingsPatchRef(r *http.Request) (string, bool) {
+	if r.Method != http.MethodPatch {
+		return "", false
+	}
+	if _, matched := scaleEscapedRouteParts(r, "/api/teams/{id}/settings"); !matched {
+		return "", false
+	}
+	// Unescape only the matched segment, as ServeMux does for PathValue.
+	ref, err := url.PathUnescape(strings.Split(r.URL.EscapedPath(), "/")[3])
+	return ref, err == nil
+}
+
+func (s *server) authorizeTeamSettingsPatch(w http.ResponseWriter, r *http.Request, ref string) bool {
+	read, err := s.readTeamSettings(r, ref, true)
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		}
+		return false
+	}
+	defer read.Close()
+	membership, _ := checkedSettingsReadMembership(r, workspaceKey(r), authUser(r).ID)
+	if !workspaceAdminRole(membership.role) {
+		permission := teamSettingsPatchPermission(r, read.SettingsPermission)
+		if writeAuthorizationBodyError(w, r) {
+			return false
+		}
+		if !teamOperationAllowed(domain.TeamSettings{}, permission, read.TeamRole, membership.role) {
+			writeError(w, http.StatusForbidden, teamOperationDeniedMessage(permission, membership.role))
+			return false
 		}
 	}
-	data := domain.Bootstrap{}
-	read, found, err := s.store.BeginTeamSettingsRead(r.Context(), workspaceKey(r), userID)
-	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-		publicResourceDirectoryError(w, err)
+	if !read.Allowed {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return false
+	}
+	return true
+}
+
+func (s *server) readTeamSettings(r *http.Request, ref string, authorizationOnly bool) (*store.TeamSettingsRead, error) {
+	viewer := authUser(r)
+	membership, close, err := s.settingsReadAccess(r, viewer.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer close()
+	if s.authDisabled {
+		viewer.ID = ""
+	}
+	return s.store.BeginTeamSettingsRead(r.Context(), membership.workspace, store.TeamSettingsReadRequest{
+		WorkspaceID: membership.workspaceID, Viewer: viewer, Role: membership.role,
+		Key: documentRecordCredential(r), Ref: ref, AuthorizationOnly: authorizationOnly,
+	})
+}
+
+func (s *server) getTeamSettings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	read, err := s.readTeamSettings(r, id, false)
+	if err != nil {
+		if errors.Is(err, store.ErrAuthForbidden) {
+			writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		} else {
+			publicResourceDirectoryError(w, err)
+		}
 		return
 	}
-	if err == nil && found {
-		defer read.Close()
-		data = read.Data
-		if s.authDisabled {
-			data.ViewerRole = "admin"
-		} else {
-			filterBootstrapForAPIKey(&data, r)
-		}
+	defer read.Close()
+	if !read.Allowed {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return
 	}
-	writeJSON(w, http.StatusOK, teamSettings(&data, r.PathValue("id")))
+	writeJSON(w, http.StatusOK, teamSettings(&read.Data, id))
 }

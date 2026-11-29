@@ -95,20 +95,6 @@
         "workspaceData"
       ]
     },
-    "getTeamSettings": {
-      "owner": "P18",
-      "status": "reviewed",
-      "reason": "Flag off the literal body reads workspaceData unchanged. Bounded it returns before workspaceData through getTeamSettingsBounded: teamSettings reads only the projected teamSettings entries (the team and its parent chain) and, for a team without settings, the projected workflow states, so the reviewed BeginTeamSettingsRead (those fields of the installed source projected by the same projectBootstrapForUser; development mode unprojected with the admin role) narrowed by the same filterBootstrapForAPIKey answers the same settings; a refused projection answers the literal empty-projection defaults, a busy one 503. TestTeamSettingsRead compares the real route legacy vs warm vs SQL-reloaded for every role, private, inheriting, settings-less and missing teams and team-restricted keys, with zero full decodes.",
-      "accessors": [
-        "workspaceData",
-        "BeginTeamSettingsRead"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Team settings page read by team members (every team settings tab).",
-      "callers": [
-        "GET /api/teams/{id}/settings -> getTeamSettings"
-      ]
-    },
     "listIssueTemplates": {
       "owner": "P18",
       "status": "unmigrated",
@@ -232,6 +218,7 @@
     "updateStructuredTeamSettings": {
       "owner": "P18",
       "status": "unmigrated",
+      "reason": "The authorized patch uses the team metadata writer with one workspace and patch-specific fields. The existing COLD writer handles cascade transactions and publication.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"

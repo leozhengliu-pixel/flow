@@ -46,6 +46,8 @@ func (s *SQLiteStore) decodeColdMetadataRead(ctx context.Context, sources map[st
 			// facade needs workspace identity, the locally installed rows it
 			// updates, and the inputs to webhookNeeded.
 			fields = []string{"loops", "loopVersions", "webhooks", "integrationConnections"}
+		} else if scoped, ok := ctx.Value(coldTeamSettingsPatchKey{}).(coldTeamSettingsPatch); ok {
+			fields = scoped.fields
 		} else if labelAutomationScope(ctx) != nil {
 			// Label mutations load only referencing automations inside their
 			// transaction. The facade publishes these edits from canonical rows.
@@ -172,20 +174,37 @@ func (s *SQLiteStore) pinColdMetadataRead(ctx context.Context) (*SQLiteStore, ma
 	r := s.metadataResidency
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	facade := s.newColdFacadeLocked(len(s.workspaces))
-	sources := make(map[string]*metadataLogicalSource, len(s.workspaces))
-	for workspace := range s.workspaces {
+	selected, scoped := ctx.Value(coldTeamSettingsPatchKey{}).(coldTeamSettingsPatch)
+	count := len(s.workspaces)
+	if scoped {
+		count = 1
+	}
+	facade := s.newColdFacadeLocked(count)
+	sources := make(map[string]*metadataLogicalSource, count)
+	pin := func(workspace string) error {
 		if err := ctx.Err(); err != nil {
-			return facade, sources, err
+			return err
 		}
 		source := r.logical[workspace]
 		if source == nil {
-			return facade, sources, ErrBoundedMetadataCoverage
+			return ErrBoundedMetadataCoverage
 		}
 		if err := source.Retain(); err != nil {
-			return facade, sources, err
+			return err
 		}
 		sources[workspace] = source
+		return nil
+	}
+	if scoped {
+		if _, found := s.workspaces[selected.workspace]; found {
+			return facade, sources, pin(selected.workspace)
+		}
+		return facade, sources, nil
+	}
+	for workspace := range s.workspaces {
+		if err := pin(workspace); err != nil {
+			return facade, sources, err
+		}
 	}
 	return facade, sources, nil
 }

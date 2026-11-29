@@ -55,6 +55,9 @@ func scaleSnapshotConsumer(node ast.Node) bool {
 		if slices.Contains([]string{"projectedWorkspace", "ProjectedWorkspaceWithScope", "ProjectionScope", "WithColdMetadataRead", "WithColdMetadataMutation", "withColdMetadataRequest", "workspaceDataWithError"}, selector.Sel.Name) {
 			found = true
 		}
+		if selector.Sel.Name == "BeginDocumentDetailRead" || selector.Sel.Name == "BeginTeamSettingsRead" {
+			found = true
+		}
 		if slices.Contains([]string{"sweepWorkerChatWorkspace", "BeginAskStatusRead", "BeginResourceRelationRead", "BeginSlackNotificationRead", "BeginMetadataJSONRead", "chatAuthorizedPointRead", "chatAuthorizedBootstrapHeaders", "chatAuthorizedWorkflowHeaders", "beginIssueRecordsBootstrapRead", "openIssueRecordsBootstrapRead", "BeginIssueWriteAuthorizationRead", "BeginCollaborationDocumentRead", "BeginCollaborationDocumentContentRead", "socketWorkspaceMetadata", "BeginPresenceDocumentRead", "BeginIssueBootstrapRead", "BeginGeneralBootstrapRead", "BeginRecurringNormalizationRead", "mutateBoundedScopedIssuePoint", "ReadCommentActions", "CommentActionExists", "LoadValidationHeaders", "LoadWorkflow", "ReadIssueSuggestions", "ViewerProjectionScope", "AuthorizationProjectionScope", "IssueAuthorizationReleaseVisible", "CycleVisibleInProjection", "ProjectVisibleInProjection", "ReadIssueSuggestion", "VisitIssueSuggestions", "LabelVisibleInProjection", "mutateBoundedIssueSuggestions", "ProjectedWorkspace", "mcpWorkspaceDataFrom", "TriageScoringInputs"}, selector.Sel.Name) || slices.Contains(scaleSnapshotMethods, selector.Sel.Name) ||
 			slices.Contains([]string{"VisitOAuthApplicationLogos", "boundedOAuthAppIconAccess", "ownedImageAccess", "InstalledReviewReferenceVisible", "BeginResourceRead", "BeginInstalledResourcePointRead", "BeginProjectedInstalledResourcePointRead", "BeginTeamMaintenanceRead", "BeginPulseRead", "BeginPulseSourceRead", "BeginPulseScheduleRead", "BeginNotificationVisibilityRead", "BeginMemberDirectoryRead", "BeginNotificationDeliveryContextRead", "DueIntegrationDeliveryIDs", "BeginDocumentRead", "BeginDocumentDirectoryRead", "BeginTeamMemberRequestRead", "BeginWebhookDeliveryRead", "BeginWebhookAggregateRead", "BeginLoopScheduleRead", "BeginChatDisplayRead", "BeginChatEventPolicyRead", "BeginApplicationAccessRead", "BeginApplicationListRead", "BeginAgentSessionRead", "BeginApplicationWebhookSweepRead", "BeginApplicationSLAEventRead", "BeginApplicationTaskContextRead", "BeginResourceDirectoryRead", "BeginAttachmentVisibilityRead", "CommitPulseSummaries", "RecordWebhookDeliveryFailure", "MutateFailingWebhookDisable"}, selector.Sel.Name) {
 			if qualifier, ok := selector.X.(*ast.Ident); !ok || qualifier.Name != "domain" {
@@ -349,6 +352,8 @@ func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 		`package probe; func tick() { _ = s.BeginNotificationDeliveryContextRead(ctx, key, statuses, now) }`,
 		`package probe; func tick() { _ = s.DueIntegrationDeliveryIDs(ctx, key, now, visit) }`,
 		`package probe; func request() { _ = s.BeginDocumentRead(ctx, key, user, credential, request) }`,
+		`package probe; var callback = s.BeginDocumentDetailRead`,
+		`package probe; var callback = s.BeginTeamSettingsRead`,
 		`package probe; func request() { _ = s.BeginDocumentDirectoryRead(ctx, key, user, credential, request) }`,
 		`package probe; func request() { _ = s.BeginTeamMemberRequestRead(ctx, key, user, credential, ref, false) }`,
 		`package probe; func tick() { _ = s.BeginWebhookDeliveryRead(ctx, key, true) }`,

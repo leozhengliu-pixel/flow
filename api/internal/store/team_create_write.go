@@ -87,7 +87,7 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 		data := inputs.data
 		storedViewer, storedRole := data.Viewer, data.ViewerRole
 		domain.EnsureTeamDirectory(&data)
-		snap := snapshotTeamMutation(eventType, request.TeamID, &data)
+		snap := snapshotTeamMutation(eventType, request.TeamID, &data, false)
 		if actor, ok := actorFromContext(ctx); ok {
 			data.Viewer = actor
 			if role, status, roleErr := s.WorkspaceRole(ctx, data.Workspace.ID, actor.ID); roleErr == nil && status == "active" {

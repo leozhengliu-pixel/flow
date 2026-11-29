@@ -681,6 +681,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	// authorization below loads the entities required by the specific route.
 	var data domain.Bootstrap
 	var ok bool
+	_, settingsPatch := teamSettingsPatchRef(r)
+	settingsRead := settingsReadRequest(r)
+	manageTeam := teamManagementRequest(r) && !settingsRead
 	if boundedIssueAuthorizationRequest(r) || boundedSettingsDeletionRequest(r) {
 		var accessErr error
 		data, _, accessErr = s.requestIssueQueryAccess(r)
@@ -694,7 +697,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		}
 	} else {
 		data, ok = s.store.WorkspaceSettingsMetadata(key)
-		if ok && teamManagementRequest(r) {
+		if ok && manageTeam && !settingsPatch {
 			teamID := s.store.ResolveTeamID(key, teamIDFromWorkspacePath(r.URL.Path))
 			if settings, found := s.store.TeamSettingsFor(key, teamID); found {
 				data.TeamSettings = map[string]domain.TeamSettings{teamID: settings}
@@ -791,7 +794,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if writeAuthorizationBodyError(w, r) {
 		return false
 	}
-	if teamManagementRequest(r) && !workspaceAdminRole(role) && !selfService {
+	if manageTeam && !settingsPatch && !workspaceAdminRole(role) && !selfService {
 		teamID := s.store.ResolveTeamID(key, teamIDFromWorkspacePath(r.URL.Path))
 		allowed := teamOperationPermission(data.TeamSettings[teamID], r)
 		if writeAuthorizationBodyError(w, r) {
@@ -821,7 +824,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusForbidden, "Guests cannot access this workspace resource")
 		return false
 	}
-	if permission := permissionForRequest(r); permission != "" && !teamManagementRequest(r) && !workspacePermissionAllows(data.WorkspaceSettings, permission, role) {
+	if permission := permissionForRequest(r); permission != "" && !manageTeam && !workspacePermissionAllows(data.WorkspaceSettings, permission, role) {
 		writeError(w, http.StatusForbidden, "Your workspace role cannot perform this action")
 		return false
 	}
@@ -835,7 +838,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
-	if settingsReadRequest(r) {
+	if settingsRead || settingsPatch {
 		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
 		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
 	}
@@ -862,7 +865,12 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	// team-scoped resourceAllowed checks must not block local/dev fixtures.
 	// Settings readers apply their own row policy after the membership check.
 	_, settingsRead := checkedSettingsReadMembership(r, workspace, userID)
-	allowed := s.authDisabled || settingsRead || s.resourceAllowed(r, workspace, userID)
+	if ref, patch := teamSettingsPatchRef(r); patch && !s.authDisabled {
+		return s.authorizeTeamSettingsPatch(w, r, ref)
+	}
+	// Document detail applies document visibility and credential scope in its
+	// handler. Its workspace membership was checked above.
+	allowed := s.authDisabled || documentPointRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	if writeAuthorizationBodyError(w, r) {
 		return false
 	}

@@ -2,6 +2,14 @@
   "source": "server/document_lifecycle.go",
   "unmigrated": 4,
   "consumers": {
+    "documentDetailRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Shares one installed document selection and principal policy between full detail and summary in both metadata modes. The selected record owns its read lifetime through response encoding.",
+      "accessors": ["BeginDocumentDetailRead"],
+      "temperature": "hot",
+      "callers": ["getDocument", "scaleDocumentRead"]
+    },
     "changeDocumentSubscribers": {
       "owner": "P17",
       "status": "unmigrated",

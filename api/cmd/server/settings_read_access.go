@@ -21,7 +21,7 @@ func settingsReadRequest(r *http.Request) bool {
 	if mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux); mux != nil {
 		_, pattern := mux.Handler(r)
 		switch pattern {
-		case "GET /api/account/settings", "GET /api/api-keys", "GET /api/oauth-applications/{id}/webhook", "GET /api/webhooks", "GET /api/webhooks/{id}",
+		case "GET /api/account/settings", "GET /api/api-keys", "GET /api/teams/{id}/settings", "GET /api/oauth-applications/{id}/webhook", "GET /api/webhooks", "GET /api/webhooks/{id}",
 			"GET /api/webhooks/{id}/failures", "GET /api/webhooks/{id}/deliveries", "GET /api/webhooks/{id}/deliveries/{deliveryId}":
 			return true
 		}

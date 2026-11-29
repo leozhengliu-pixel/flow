@@ -46,9 +46,10 @@ type teamMutationSnapshot struct {
 	oldTeam    domain.Team
 	oldTeamKey string
 
-	hadSettings bool
-	oldSettings domain.TeamSettings
-	oldParent   string
+	hadSettings  bool
+	oldSettings  domain.TeamSettings
+	oldParent    string
+	settingsOnly bool
 
 	oldLabels map[int]domain.IssueLabel
 
@@ -110,6 +111,8 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 	var deletedIssues bool
 	var deletedProjectRefs bool
 	var changedIssues []string
+	patch, settingsInput, scopedSettings := teamSettingsPatchFromContext(ctx, eventType, payload)
+	settingsOnly := scopedSettings && !teamSettingsPatchCascadesMetadata(settingsInput)
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
 	traceStart(ctx, "team")
 	apply := func() error {
@@ -143,8 +146,8 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspaceKey, base, baseKnown)
 		domain.EnsureTeamDirectory(&current)
 		next := current
-		detachTeamMutationCollections(eventType, &next)
-		snap := snapshotTeamMutation(eventType, mutationAggregateID(ctx), &next)
+		detachTeamMutationCollections(eventType, &next, settingsOnly)
+		snap := snapshotTeamMutation(eventType, mutationAggregateID(ctx), &next, settingsOnly)
 		detachTeamMutationRecords(&next, &snap)
 		originalViewerRole, originalViewer := next.ViewerRole, next.Viewer
 		if actor, ok := actorFromContext(ctx); ok {
@@ -166,6 +169,16 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				next.Users = append(next.Users, actor)
 			}
 		}
+		originalTeamMembers := next.TeamMembers
+		memberInputCount := len(originalTeamMembers)
+		if scopedSettings {
+			read, err := s.teamSettingsPatchMembers(ctx, &next, snap.hintID, patch, settingsInput)
+			if err != nil {
+				return err
+			}
+			next.TeamMembers = read
+			memberInputCount = len(read)
+		}
 		// The issues a settings write may rewrite are loaded (and locked) in
 		// the transaction that writes them back.
 		var cascade *teamIssueCascade
@@ -184,6 +197,11 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 		}
 		aggregateID, err := mutate(&next)
+		if scopedSettings && (!(patch.development && settingsInput.ParentTeamID != nil) || len(next.TeamMembers) == memberInputCount) {
+			// Actor grants and privacy-cascade memberships are callback inputs.
+			// Do not publish them as the workspace's membership collection.
+			next.TeamMembers = originalTeamMembers
+		}
 		traceMark(ctx, "mutate")
 		if cascade != nil {
 			cascade.issues = next.Issues
@@ -200,10 +218,6 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			return err
 		}
-		previousValues := json.RawMessage(nil)
-		if webhookEnabled {
-			previousValues = teamMutationPreviousValues(eventType, aggregateID, &snap, next)
-		}
 		upserts, err := collectDirtyTeamRecords(eventType, aggregateID, &snap, next)
 		if err != nil {
 			rollbackTeamMutation(&next, &snap, aggregateID)
@@ -217,6 +231,19 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		}
 		membersChanged := len(next.Members) != snap.membersLen
 		teamMembersChanged := len(next.TeamMembers) != snap.teamMembersLen
+		if scopedSettings {
+			if len(upserts) == 0 && !teamMembersChanged {
+				return nil
+			}
+			if upserts, err = stampTeamSettingsPatch(&next, &snap, upserts); err != nil {
+				rollbackTeamMutation(&next, &snap, aggregateID)
+				return err
+			}
+		}
+		previousValues := json.RawMessage(nil)
+		if webhookEnabled {
+			previousValues = teamMutationPreviousValues(eventType, aggregateID, &snap, next)
+		}
 		if eventType == "team.deleted" {
 			// Membership rows live in team_memberships. Rewriting the root
 			// teamMembers array would marshal every member in the workspace.
@@ -354,10 +381,13 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 // may yet be rolled back. Appends past an installed length stay shared: no
 // installed copy exposes those slots, and every shrink below happens on a
 // detached slice. Collections a write type only appends to are not copied.
-func detachTeamMutationCollections(eventType string, next *domain.Bootstrap) {
+func detachTeamMutationCollections(eventType string, next *domain.Bootstrap, settingsOnly bool) {
 	next.Teams = slices.Clone(next.Teams)
 	next.Users = slices.Clone(next.Users)
 	next.TeamSettings = maps.Clone(next.TeamSettings)
+	if settingsOnly {
+		return
+	}
 	next.CycleSettings = maps.Clone(next.CycleSettings)
 	next.TeamByID = maps.Clone(next.TeamByID)
 	next.TeamByKey = maps.Clone(next.TeamByKey)
@@ -449,7 +479,7 @@ func detachTeamMutationRecords(next *domain.Bootstrap, snap *teamMutationSnapsho
 	}
 }
 
-func snapshotTeamMutation(eventType, hintID string, data *domain.Bootstrap) teamMutationSnapshot {
+func snapshotTeamMutation(eventType, hintID string, data *domain.Bootstrap, settingsOnly bool) teamMutationSnapshot {
 	snap := teamMutationSnapshot{
 		hintID:         hintID,
 		teamsLen:       len(data.Teams),
@@ -462,6 +492,7 @@ func snapshotTeamMutation(eventType, hintID string, data *domain.Bootstrap) team
 		teamMembersLen: len(data.TeamMembers),
 		actorIndex:     -1,
 		teamIndex:      -1,
+		settingsOnly:   settingsOnly,
 	}
 	if catalogImportMutation(eventType) {
 		snapshotImportCatalog(&snap, eventType, data)
@@ -486,7 +517,7 @@ func snapshotTeamMutation(eventType, hintID string, data *domain.Bootstrap) team
 		snap.oldSettings = cloneMutationTeamSettings(settings)
 		snap.oldParent = settings.ParentTeamID
 	}
-	if eventType != "team.settings_updated" {
+	if eventType != "team.settings_updated" || settingsOnly {
 		return snap
 	}
 	snap.oldParent = data.TeamSettings[hintID].ParentTeamID
@@ -571,6 +602,9 @@ func rollbackTeamMutation(next *domain.Bootstrap, snap *teamMutationSnapshot, ag
 				delete(next.TeamSettings, id)
 			}
 		}
+	}
+	if snap.settingsOnly {
+		return
 	}
 	if next.CycleSettings != nil {
 		for _, id := range snap.cycleIDs {
@@ -818,6 +852,9 @@ func collectDirtyTeamRecords(eventType, aggregateID string, snap *teamMutationSn
 			if err := appendRecord("teams", team.ID, snap.oldTeam, team); err != nil {
 				return nil, err
 			}
+		}
+		if snap.settingsOnly {
+			return upserts, nil
 		}
 		for i, old := range snap.oldLabels {
 			if i >= 0 && i < len(next.Labels) && !metadataLabelEqual(old, next.Labels[i]) {

@@ -1,0 +1,347 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"reflect"
+	"slices"
+
+	"flow/api/internal/domain"
+)
+
+// BeginDocumentDetailRead selects the document and its viewer policy from the
+// installed generation. Full detail and history summaries share this read.
+func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (_ *DocumentRead, err error) {
+	if workspace == "" {
+		s.mu.RLock()
+		workspace = s.lastWorkspaceKey
+		s.mu.RUnlock()
+	}
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	owner := &ResourceRead{store: s}
+	read := &DocumentRead{owner: owner}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	if err = owner.reserve(ctx, 64<<10); err != nil {
+		return nil, err
+	}
+	read.stamp, read.epoch, err = s.accessStampAndEpoch(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	if !s.BoundedMetadataEnabled() {
+		err = read.legacyDocumentDetail(ctx, workspace, userID, key, request)
+	} else {
+		err = read.installedDocumentDetail(ctx, workspace, userID, key, request)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = read.ValidateDetail(ctx); err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+// ValidateDetail also guards summary bodies read after selecting the document.
+func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
+	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.Data.Workspace.URLKey)
+	if err != nil {
+		return err
+	}
+	if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch {
+		return ErrAuthForbidden
+	}
+	// Inline responses come from one installed generation. When the journal
+	// is available, its epoch protects authorization without rejecting writes
+	// to unrelated records such as API key usage telemetry.
+	if (r.WireSummary || epoch == "") && stamp != r.stamp {
+		return ErrResourceAccessChanged
+	}
+	return ctx.Err()
+}
+
+func (r *DocumentRead) AuthzEpoch() string { return r.epoch }
+
+func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
+	s := r.owner.store
+	// Pair the small resident policy with its logical document generation.
+	s.mu.RLock()
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	data := s.workspaces[workspace]
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	r.owner.source = source
+	stamp := source.Stamp()
+	if stamp.workspaceID != r.stamp.workspaceID || source.behind.Load() || (stamp.revision >= 0 && stamp != r.stamp) {
+		return ErrResourceAccessChanged
+	}
+	r.Data = resourcePolicyMetadata(data)
+	r.Data.Viewer = data.Viewer
+	r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
+	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
+		return err
+	}
+	scope, visible := r.documentDetailVisibility(userID, key)
+	choice, err := r.documentDetailChoice(ctx, request, visible)
+	if err != nil {
+		return err
+	}
+	if choice.id != "" {
+		r.Data.Documents = make([]domain.Document, 1)
+		r.Data.Documents[0], err = r.loadDocumentRecord(ctx, choice.ordinal, choice.node, request)
+		if err != nil {
+			return err
+		}
+		if userID != "" && !request.AuthorizationOnly {
+			if err := r.documentFavorites(ctx); err != nil {
+				return err
+			}
+		}
+		if (&resourceAccessPolicy{key: key}).selected() && len(r.Data.Documents[0].ProjectIDs) > 0 {
+			if err := r.documentDetailProjects(ctx, scope.Content); err != nil {
+				return err
+			}
+		}
+	}
+	if request.Trash && len(r.Data.Documents) == 0 {
+		if err := r.documentTrash(ctx, request); err != nil {
+			return err
+		}
+	}
+	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)
+}
+
+func (r *DocumentRead) legacyDocumentDetail(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
+	s := r.owner.store
+	s.mu.RLock()
+	data, found := s.workspaces[workspace]
+	installed, known := s.copyRevisionLocked(workspace)
+	s.mu.RUnlock()
+	if !found || data.Workspace.ID != r.stamp.workspaceID {
+		return ErrResourceAccessChanged
+	}
+	if known && installed.revision != r.stamp.revision {
+		return ErrResourceAccessChanged
+	}
+	r.Data = resourcePolicyMetadata(data)
+	r.Data.Viewer = data.Viewer
+	if err := r.documentDetailViewer(ctx, userID); err != nil {
+		return err
+	}
+	scope, visible := r.documentDetailVisibility(userID, key)
+	best := documentDetailIndex(data.Documents, request, visible)
+	if best >= 0 {
+		doc := data.Documents[best]
+		// Selected keys redact these slices in place. The document body stays
+		// borrowed from the immutable installed generation.
+		if (&resourceAccessPolicy{key: key}).selected() {
+			doc.TeamIDs = slices.Clone(doc.TeamIDs)
+			doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
+			doc.Permissions = slices.Clone(doc.Permissions)
+			doc.ProjectIDs = slices.Clone(doc.ProjectIDs)
+			if len(doc.ProjectIDs) > 0 {
+				for _, project := range data.Projects {
+					if slices.Contains(doc.ProjectIDs, project.ID) {
+						r.appendDocumentDetailProject(project, scope.Content)
+					}
+				}
+			}
+		}
+		r.Data.Documents = []domain.Document{doc}
+		if userID != "" && !request.AuthorizationOnly {
+			for _, favorite := range data.Favorites {
+				if favorite.UserID == userID && favorite.ResourceType == "document" && favorite.ResourceID == doc.ID {
+					r.Data.Favorites = append(r.Data.Favorites, favorite)
+					break
+				}
+			}
+		}
+	}
+	if request.Trash && len(r.Data.Documents) == 0 {
+		entries := data.Trash
+		exact := request.Suffix && slices.ContainsFunc(entries, func(entry domain.TrashEntry) bool {
+			return entry.ResourceType == "document" && (entry.ID == request.Ref || entry.ResourceID == request.Ref)
+		})
+		for _, entry := range entries {
+			if !r.documentDetailTrashVisible(entry) {
+				continue
+			}
+			match := entry.ID == request.Ref || entry.ResourceID == request.Ref
+			if !exact {
+				err := r.documentJSONHeader(ctx, bytes.NewReader(entry.Payload), 0, int64(len(entry.Payload)), func(header domain.Document) error {
+					match = documentReadRank(header, request) != 0
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+			}
+			if match {
+				r.Data.Trash = append(r.Data.Trash, entry)
+			}
+		}
+	}
+	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)
+}
+
+func (r *DocumentRead) documentDetailViewer(ctx context.Context, userID string) error {
+	if userID == "" {
+		r.Data.ViewerRole = "admin"
+		return nil
+	}
+	user, role, teams, err := r.owner.store.resourceAccessPrincipal(ctx, r.Data.Workspace.ID, userID)
+	r.Data.Viewer, r.Data.ViewerRole, r.Data.TeamMembers = user, role, teams
+	return err
+}
+
+// Rank only documents visible to the viewer and credential. An invisible
+// document's current slug must not hide a visible document's former slug.
+func (r *DocumentRead) documentDetailVisibility(userID string, key *domain.APIKey) (bootstrapTeamScope, func(domain.Document) bool) {
+	data := &r.Data
+	role := data.ViewerRole
+	allowed := make(map[string]bool, len(data.Teams))
+	for _, team := range data.Teams {
+		if userID == "" || teamVisibleToUser(*data, team.ID, userID, role) {
+			allowed[team.ID] = true
+		}
+	}
+	scope := viewerTeamScope(*data, allowed, userID, role)
+	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
+	links := NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	projected := make(map[string]domain.TeamSettings, len(allowed))
+	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(member domain.TeamMember) bool { return !allowed[member.TeamID] })
+	for id := range allowed {
+		if settings, found := data.TeamSettings[id]; found {
+			projected[id] = settings
+		}
+	}
+	data.TeamSettings = projected
+	var keyLinks *DocumentLinkScope
+	if (&resourceAccessPolicy{key: key}).selected() {
+		teams := make([]domain.Team, 0, len(key.TeamIDs))
+		for _, team := range data.Teams {
+			if slices.Contains(key.TeamIDs, team.ID) {
+				teams = append(teams, team)
+			}
+		}
+		keyLinks = NewDocumentLinkScope(teams, projected)
+	}
+	if userID == "" {
+		scope.Content = allowed
+	}
+	return scope, func(document domain.Document) bool {
+		return (userID == "" || bootstrapDocumentVisible(data, document, scope, links)) &&
+			(keyLinks == nil || documentWithinKeyTeams(document, key, keyLinks))
+	}
+}
+
+func documentDetailIndex(documents []domain.Document, request DocumentReadRequest, visible func(domain.Document) bool) int {
+	best, rank := -1, 0
+	for i, doc := range documents {
+		if next := documentReadRank(doc, request); next > rank && visible(doc) {
+			best, rank = i, next
+			if rank == 3 {
+				break
+			}
+		}
+	}
+	return best
+}
+
+func (r *DocumentRead) documentDetailChoice(ctx context.Context, request DocumentReadRequest, visible func(domain.Document) bool) (documentNativeChoice, error) {
+	choice := documentNativeChoice{}
+	if field := r.owner.residentField("documents"); field.IsValid() {
+		docs := field.Interface().([]domain.Document)
+		i := documentDetailIndex(docs, request, visible)
+		if i < 0 {
+			return choice, ctx.Err()
+		}
+		err := r.owner.visitResidentOrdinals(ctx, "documents", len(docs), []int{i}, func(_ int, node metadataLogicalNode) error {
+			choice = documentNativeChoice{node, docs[i].ID, i}
+			return nil
+		})
+		return choice, err
+	}
+	rank := 0
+	err := r.owner.visitNative(ctx, "documents", func(i int, node metadataLogicalNode) error {
+		return r.owner.withHeader(ctx, node, []string{"ID", "SlugID", "PreviousSlugIDs"}, func(value reflect.Value) error {
+			doc := value.Interface().(domain.Document)
+			next := documentReadRank(doc, request)
+			if next <= rank {
+				return nil
+			}
+			header, err := collaborationNativeDocument(ctx, r.owner, node)
+			if err != nil || !visible(header) {
+				return err
+			}
+			choice, rank = documentNativeChoice{node, doc.ID, i}, next
+			if rank == 3 {
+				return ErrMetadataIterationDone
+			}
+			return nil
+		})
+	})
+	return choice, err
+}
+
+func (r *DocumentRead) appendDocumentDetailProject(project domain.Project, readable map[string]bool) {
+	teams := make([]string, 0, len(project.TeamIDs))
+	for _, id := range project.TeamIDs {
+		if readable[id] {
+			teams = append(teams, id)
+		}
+	}
+	if len(teams) > 0 {
+		r.Data.Projects = append(r.Data.Projects, domain.Project{ID: project.ID, TeamIDs: teams})
+	}
+}
+
+func (r *DocumentRead) documentDetailProjects(ctx context.Context, readable map[string]bool) error {
+	ids := r.Data.Documents[0].ProjectIDs
+	return r.owner.visitNative(ctx, "projects", func(_ int, node metadataLogicalNode) error {
+		return r.owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
+			if !slices.Contains(ids, value.Interface().(domain.Project).ID) {
+				return nil
+			}
+			fields, err := r.owner.projectNode(ctx, node, "ID", "TeamIDs")
+			if err == nil {
+				r.appendDocumentDetailProject(fields.Interface().(domain.Project), readable)
+			}
+			return err
+		})
+	})
+}
+
+func (r *DocumentRead) documentDetailTrashVisible(entry domain.TrashEntry) bool {
+	return entry.ResourceType == "document" && (isWorkspaceAdminRole(r.Data.ViewerRole) || entry.DeletedBy.ID == r.Data.Viewer.ID)
+}
+
+func (r *DocumentRead) finishDocumentDetail(ctx context.Context, userID string, authorizationOnly bool) error {
+	data := &r.Data
+	data.Trash = slices.DeleteFunc(data.Trash, func(entry domain.TrashEntry) bool { return !r.documentDetailTrashVisible(entry) })
+	stripTrashLinks(data)
+	if userID == "" || len(data.Documents) == 0 || authorizationOnly {
+		return ctx.Err()
+	}
+	doc := &data.Documents[0]
+	doc.Favorite = slices.ContainsFunc(data.Favorites, func(item domain.Favorite) bool {
+		return item.UserID == data.Viewer.ID && item.ResourceID == doc.ID
+	})
+	if doc.Favorite {
+		return ctx.Err()
+	}
+	err := r.owner.store.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM team_default_favorites d
+		JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=?
+		WHERE d.workspace_key=? AND d.resource_type='document' AND d.resource_id=? AND NOT EXISTS (
+			SELECT 1 FROM team_default_favorite_overrides o
+			WHERE o.workspace_key=d.workspace_key AND o.user_id=tm.user_id AND o.resource_type=d.resource_type AND o.resource_id=d.resource_id AND o.hidden=1
+		))`, data.Workspace.ID, data.Viewer.ID, data.Workspace.URLKey, doc.ID).Scan(&doc.Favorite)
+	return err
+}

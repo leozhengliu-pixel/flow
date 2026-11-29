@@ -633,47 +633,20 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
-func (s *server) getTeamSettings(w http.ResponseWriter, r *http.Request) {
-	if s.store.BoundedMetadataEnabled() {
-		s.getTeamSettingsBounded(w, r)
-		return
-	}
-	data := s.workspaceData(r)
-	settings := teamSettings(&data, r.PathValue("id"))
-	writeJSON(w, http.StatusOK, settings)
-}
-
 func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Request) {
 	var input domain.TeamSettingsMutationInput
 	if !decodeJSON(w, r, &input) {
 		return
 	}
 	teamID := r.PathValue("id")
-	var persistedTeamMembers []domain.TeamMember
-	if current, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r)); ok {
-		var err error
-		persistedTeamMembers, err = s.store.ListTeamMembers(r.Context(), current.Workspace.ID)
-		if writeAuthCheckFailure(w, err) {
-			return
-		}
-	}
 	var updated domain.TeamSettings
-	ctx := store.WithTeamIssueCascade(r.Context(), func(data *domain.Bootstrap) []string {
+	ctx := store.WithTeamSettingsPatch(r.Context(), s.authDisabled, func(data *domain.Bootstrap) []string {
 		return teamSettingsIssueCascade(data, teamID, input)
 	})
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "team.settings_updated", teamID, input, func(data *domain.Bootstrap) error {
-		if len(data.TeamMembers) == 0 && len(persistedTeamMembers) > 0 {
-			data.TeamMembers = slices.Clone(persistedTeamMembers)
-		}
 		if !teamExists(data, teamID) {
 			return errNotFound
 		}
-		// Settings edits reach sub-teams, the team record, its statuses,
-		// cycles and members; a patch that changes none of them writes nothing.
-		touched := func() any {
-			return []any{data.TeamSettings, data.Teams, data.States, data.Cycles, data.TeamMembers}
-		}
-		before := jsonSnapshot(touched())
 		settings := teamSettings(data, teamID)
 		previousParentTeamID := settings.ParentTeamID
 		if input.Description != nil {
@@ -1098,16 +1071,6 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 		}
 		if input.ParentTeamID != nil && s.authDisabled {
 			domain.SyncTeamAncestorMembers(data)
-		}
-		if unchangedJSON(before, touched()) {
-			updated = settings
-			return store.ErrNoMutation
-		}
-		for index := range data.Teams {
-			if data.Teams[index].ID == teamID {
-				now := time.Now().UTC()
-				data.Teams[index].UpdatedAt = &now
-			}
 		}
 		if strings.EqualFold(settings.Access, "private") && previousAccess != "private" {
 			memberIDs := map[string]bool{}

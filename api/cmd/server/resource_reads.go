@@ -249,12 +249,7 @@ func (s *server) scaleMembers(w http.ResponseWriter, r *http.Request) {
 	s.scalePage(w, r, kind)
 }
 
-type documentWireRead struct {
-	summary  bool
-	revision string
-}
-
-func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, ref string, trashOnly bool, wire *documentWireRead) (domain.Bootstrap, domain.Document, *domain.TrashEntry, func(), bool) {
+func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, ref string, trashOnly bool) (domain.Bootstrap, domain.Document, *domain.TrashEntry, func(), bool) {
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
@@ -264,18 +259,11 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	var err error
 	if s.store.BoundedMetadataEnabled() {
 		var read *store.DocumentRead
-		key := documentRecordCredential(r)
-		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, store.DocumentReadRequest{
+		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), store.DocumentReadRequest{
 			Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true,
-			Summary:  wire != nil && key == nil,
-			WireBody: wire != nil && documentEditorSnapshot(r),
 		})
 		if err == nil {
 			data, closeRead = read.Data, read.Close
-			if wire != nil {
-				wire.summary = read.WireSummary
-				wire.revision = read.WorkspaceRevision()
-			}
 		}
 	} else {
 		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
@@ -315,19 +303,24 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 		return data, domain.Document{}, nil, closeRead, false
 	}
 	filterBootstrapForAPIKey(&data, r)
+	doc, entry, ok := s.selectScaleDocument(w, data, ref, trashOnly)
+	return data, doc, entry, closeRead, ok
+}
+
+func (s *server) selectScaleDocument(w http.ResponseWriter, data domain.Bootstrap, ref string, trashOnly bool) (domain.Document, *domain.TrashEntry, bool) {
 	if doc, err := scaleDocumentByRef(&data, ref); !trashOnly && err == nil && documentRole(s, data, *doc) != "none" {
-		return data, *doc, nil, closeRead, true
+		return *doc, nil, true
 	}
 	for _, entry := range data.Trash {
 		var doc domain.Document
 		if json.Unmarshal(entry.Payload, &doc) == nil && documentRole(s, data, doc) != "none" {
 			at := entry.DeletedAt
 			doc.DeletedAt = &at
-			return data, doc, &entry, closeRead, true
+			return doc, &entry, true
 		}
 	}
 	writeError(w, http.StatusNotFound, "document not found")
-	return data, domain.Document{}, nil, closeRead, false
+	return domain.Document{}, nil, false
 }
 
 func scaleSameDocumentSuffix(slug, ref string) bool {
@@ -386,22 +379,23 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	if r.URL.Query().Get("history") != "summary" {
 		return false
 	}
-	access, allowed := s.syncAccess(w, r)
-	if !allowed {
-		return true
-	}
-	var wire *documentWireRead
-	if _, signed := requestedFileURLLifetime(r); !signed && s.store.DocumentCheckpointRecoveryEnabled() {
-		wire = &documentWireRead{}
-	}
+	_, signed := requestedFileURLLifetime(r)
+	wire := !signed && s.store.DocumentCheckpointRecoveryEnabled()
 	for attempt := range 3 {
-		data, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, wire)
-		if !ok {
-			closeRead()
+		read, err := s.documentDetailRead(r, true, wire)
+		if err != nil {
+			writeSyncError(w, err)
 			return true
 		}
-		if wire != nil && wire.summary && entry == nil {
-			key := documentSnapshotKey{data.Workspace.URLKey, doc.ID, "", doc.Version, doc.ContentVersion}
+		data := read.Data
+		filterBootstrapForAPIKey(&data, r)
+		doc, entry, ok := s.selectScaleDocument(w, data, r.PathValue("id"), false)
+		if !ok {
+			read.Close()
+			return true
+		}
+		if read.WireSummary && entry == nil {
+			key := documentSnapshotKey{read.Data.Workspace.URLKey, doc.ID, "", doc.Version, doc.ContentVersion}
 			var body documentSnapshot
 			var receipt string
 			var packed *store.RecordSpool
@@ -417,7 +411,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				body, receipt, release, err = s.readDocumentWireBody(r, key)
 			}
 			if err != nil {
-				closeRead()
+				read.Close()
 				if errors.Is(err, store.ErrDocumentCheckpointConflict) {
 					if attempt < 2 {
 						continue
@@ -427,27 +421,23 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				writeSyncError(w, err)
 				return true
 			}
-			defer closeRead()
+			defer read.Close()
 			defer release()
 			if packed != nil {
 				defer packed.Close()
 			}
-			if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+			if err := read.ValidateDetail(r.Context()); err != nil {
 				writeSyncError(w, err)
 				return true
 			}
 			revision, epoch := "", ""
 			if documentEditorSnapshot(r) {
-				revision, epoch = wire.revision, access.AuthzEpoch
+				revision, epoch = read.WorkspaceRevision(), read.AuthzEpoch()
 			}
 			writeDocumentWireSummary(w, r, doc, body, packed, revision, epoch, receipt)
 			return true
 		}
-		defer closeRead()
-		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-			writeSyncError(w, err)
-			return true
-		}
+		defer read.Close()
 		writeJSON(w, http.StatusOK, scaleDocumentJSON(doc))
 		return true
 	}
@@ -534,7 +524,7 @@ func (s *server) scaleTrash(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	_, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, true, nil)
+	_, doc, entry, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, true)
 	defer closeRead()
 	if !ok {
 		return
@@ -556,7 +546,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if !allowed {
 		return true
 	}
-	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, nil)
+	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
 	defer closeRead()
 	if ok {
 		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
@@ -573,7 +563,7 @@ func (s *server) scaleRevision(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	data, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false, nil)
+	data, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
 	defer closeRead()
 	if !ok {
 		return
@@ -623,7 +613,7 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		probe := *r
 		probe.SetPathValue("id", key.ID)
 		recorder := newScaleReadRecorder()
-		_, doc, _, closeRead, found := s.scaleDocumentMetadata(recorder, &probe, key.ID, false, nil)
+		_, doc, _, closeRead, found := s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
 		item := store.MetadataRecord{Key: key, Missing: !found}
 		if !found && recorder.code != http.StatusNotFound {
 			closeRead()

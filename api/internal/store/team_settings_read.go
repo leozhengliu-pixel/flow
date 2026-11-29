@@ -3,95 +3,237 @@ package store
 import (
 	"context"
 	"reflect"
-	"sync"
+	"slices"
 
 	"flow/api/internal/domain"
 )
 
-// teamSettingsReadFields are the fields team settings derive from (the team's
-// settings entry, its inherited parent's, and the team's or the global
-// workflow states for a team without settings) together with the inputs of
-// the viewer projection that narrows them (teams, team visibility settings,
-// workspace settings, the viewer).
-// The template collections let the projection clear default templates the
-// viewer may not see (BlankHiddenTemplateDefaults).
-var teamSettingsReadFields = []string{"workspace", "viewer", "teams", "teamSettings", "teamParents", "states", "workspaceSettings", "issueTemplates", "projectTemplates"}
+type TeamSettingsReadRequest struct {
+	WorkspaceID       string
+	Viewer            domain.User
+	Role              string
+	Key               *domain.APIKey
+	Ref               string
+	AuthorizationOnly bool
+}
 
-// TeamSettingsRead owns the viewer projection of teamSettingsReadFields.
 type TeamSettingsRead struct {
-	Data   domain.Bootstrap
-	source *InstalledMetadataRead
-	owner  *ResourceRead
-	once   sync.Once
+	*ResourceRead
+	SettingsPermission string
+	TeamRole           string
 }
 
-func (r *TeamSettingsRead) Close() {
-	if r != nil {
-		r.once.Do(func() {
-			r.Data = domain.Bootstrap{}
-			if r.source != nil {
-				r.source.Close()
-				r.source = nil
-			}
-			if r.owner != nil {
-				r.owner.Close()
-				r.owner = nil
-			}
-		})
-	}
-}
-
-// BeginTeamSettingsRead answers the team settings inputs of the paged
-// metadata projection (PagedWorkspaceMetadata) without its other fields: the
-// installed source's teamSettingsReadFields, as they decode from the wire,
-// projected by the same projectBootstrapForUser for userID. With no userID
-// (development mode) the fields are unprojected with the admin role, as
-// WorkspaceMetadata answers them. found reports the workspace's existence.
-func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace, userID string) (_ *TeamSettingsRead, found bool, err error) {
-	if !s.BoundedMetadataEnabled() {
-		return nil, false, ErrBoundedMetadataCoverage
-	}
-	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	source, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
-	if err != nil || !found {
-		return nil, found, err
-	}
-	read := &TeamSettingsRead{source: source, owner: &ResourceRead{store: s}}
+// BeginTeamSettingsRead checks the team row and selects the settings chain.
+// Only teams without settings need workflow states. Default templates are
+// checked by ID so their visibility can be enforced without reading a catalog.
+func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace string, request TeamSettingsReadRequest) (_ *TeamSettingsRead, err error) {
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	read := &TeamSettingsRead{ResourceRead: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			read.Close()
 		}
 	}()
-	if err = read.owner.reserve(ctx, 256<<10); err != nil {
-		return nil, true, err
+	if err := read.reserve(ctx, 64<<10); err != nil {
+		return nil, err
 	}
-	data := domain.Bootstrap{}
-	for _, name := range teamSettingsReadFields {
-		index, _, ok := metadataLogicalField(name)
-		if !ok {
-			return nil, true, ErrMetadataRecordQuery
-		}
-		value, err := read.owner.node(ctx, source.source.fields[index], true)
-		if err != nil {
-			return nil, true, err
-		}
-		reflect.ValueOf(&data).Elem().Field(index).Set(value)
+	development := request.Viewer.ID == ""
+	s.mu.RLock()
+	if workspace == "" {
+		workspace = s.lastWorkspaceKey
 	}
-	if userID == "" {
-		data.ViewerRole = "admin"
-		read.Data = data
-		return read, true, ctx.Err()
+	data, found := s.workspaces[workspace]
+	if found && data.Workspace.ID == request.WorkspaceID && !request.AuthorizationOnly && s.BoundedMetadataEnabled() {
+		read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	}
-	if !metadataOutputOwnerPresent(ctx) {
-		ctx = WithMetadataOutputOwner(ctx, nil)
-	}
-	projected, ok, err := s.projectBootstrapForUser(ctx, data, userID)
+	s.mu.RUnlock()
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	if !ok {
-		return nil, true, ErrAuthForbidden
+	if !found || data.Workspace.ID != request.WorkspaceID {
+		return nil, ErrAuthForbidden
 	}
-	read.Data = projected
-	return read, true, ctx.Err()
+	// The installed team directory is copy-on-write. Borrow its policy and
+	// own only the settings returned for this reference.
+	policy := domain.Bootstrap{Teams: data.Teams, TeamSettings: data.TeamSettings, Viewer: request.Viewer}
+	teamID := teamReference(policy.Teams, request.Ref, func(domain.Team) bool { return true })
+	if !development {
+		membership, err := s.readIssueMemberships(ctx, data.Workspace.ID, request.Viewer.ID, request.Role)
+		if err != nil {
+			return nil, err
+		}
+		policy.TeamMembers = membership.Teams
+	}
+	visible := func(id string) bool {
+		return development || teamVisibleToUser(policy, id, request.Viewer.ID, request.Role)
+	}
+	selected := (&resourceAccessPolicy{key: request.Key}).selected()
+	inKey := func(id string) bool { return !selected || slices.Contains(request.Key.TeamIDs, id) }
+	read.Allowed = development || teamID != "" && visible(teamID) && inKey(teamID)
+	if request.AuthorizationOnly {
+		read.SettingsPermission = data.TeamSettings[teamID].SettingsPermission
+		read.TeamRole = teamSettingsActorRole(policy, teamID)
+		return read, ctx.Err()
+	}
+	if !read.Allowed {
+		return read, ctx.Err()
+	}
+	canSee := func(id string) bool { return visible(id) && inKey(id) }
+	read.Data.TeamSettings = teamSettingsChain(data.TeamSettings, request.Ref, canSee, inKey)
+	settings := read.Data.TeamSettings[request.Ref]
+	if settings.TeamID == "" {
+		if err := read.teamSettingsDefaultStates(ctx, data.States, request.Ref, policy.Teams, visible, canSee, development); err != nil {
+			return nil, err
+		}
+	}
+	if !development {
+		if err := read.teamSettingsDefaultTemplates(ctx, data, settings, visible, canSee); err != nil {
+			return nil, err
+		}
+	}
+	return read, ctx.Err()
+}
+
+func teamSettingsActorRole(policy domain.Bootstrap, teamID string) string {
+	roles := make(map[string]string, len(policy.TeamMembers))
+	for _, member := range policy.TeamMembers {
+		roles[member.TeamID] = member.Role
+	}
+	seen := map[string]bool{}
+	for id := teamID; id != "" && !seen[id]; id = policy.TeamSettings[id].ParentTeamID {
+		seen[id] = true
+		if roles[id] == "owner" {
+			return "owner"
+		}
+	}
+	return roles[teamID]
+}
+
+func teamSettingsChain(all map[string]domain.TeamSettings, id string, visible, inKey func(string) bool) map[string]domain.TeamSettings {
+	settings := make(map[string]domain.TeamSettings)
+	for id != "" && visible(id) {
+		row, found := all[id]
+		if _, seen := settings[id]; seen || !found {
+			break
+		}
+		if row.ParentTeamID != "" && !inKey(row.ParentTeamID) {
+			row.ParentTeamID = ""
+		}
+		settings[id] = cloneMutationTeamSettings(row)
+		if !row.InheritIssueEstimation {
+			break
+		}
+		id = row.ParentTeamID
+	}
+	return settings
+}
+
+func (r *ResourceRead) teamSettingsDefaultStates(ctx context.Context, legacy []domain.WorkflowState, teamID string, teams []domain.Team, visible, canSee func(string) bool, development bool) error {
+	hasSpecific := make(map[string]bool)
+	for current, seen := teamID, map[string]bool{}; !seen[current]; {
+		seen[current] = true
+		teamID = current
+		settings := r.Data.TeamSettings[current]
+		if !settings.InheritWorkflowStatuses || settings.ParentTeamID == "" {
+			break
+		}
+		current = settings.ParentTeamID
+	}
+	keep := func(state domain.WorkflowState) bool {
+		if state.TeamID == "" {
+			return true
+		}
+		hasSpecific[state.TeamID] = true
+		return state.TeamID == teamID && canSee(teamID)
+	}
+	if r.source == nil {
+		for _, state := range legacy {
+			if keep(state) {
+				r.Data.States = append(r.Data.States, state)
+			}
+		}
+	} else {
+		err := r.visitNative(ctx, "states", func(_ int, node metadataLogicalNode) error {
+			return r.withHeader(ctx, node, []string{"TeamID"}, func(header reflect.Value) error {
+				if !keep(header.Interface().(domain.WorkflowState)) {
+					return nil
+				}
+				value, err := r.projectNode(ctx, node, "TeamID", "ID", "Name", "Position", "Default")
+				if err == nil {
+					r.Data.States = append(r.Data.States, value.Interface().(domain.WorkflowState))
+				}
+				return err
+			})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if !development && !slices.ContainsFunc(teams, func(team domain.Team) bool { return !hasSpecific[team.ID] && visible(team.ID) }) {
+		r.Data.States = slices.DeleteFunc(r.Data.States, func(state domain.WorkflowState) bool { return state.TeamID == "" })
+	}
+	return ctx.Err()
+}
+
+func (r *ResourceRead) teamSettingsDefaultTemplates(ctx context.Context, legacy domain.Bootstrap, settings domain.TeamSettings, visible, canSee func(string) bool) error {
+	if settings.DefaultIssueTemplateForMembersID != "" || settings.DefaultIssueTemplateForNonMembersID != "" {
+		match := func(id string) bool {
+			return id != "" && (id == settings.DefaultIssueTemplateForMembersID || id == settings.DefaultIssueTemplateForNonMembersID)
+		}
+		keep := func(item domain.IssueTemplate) bool {
+			return match(item.ID) && IssueTemplateTeamsVisible(item, canSee)
+		}
+		rows, err := teamSettingsTemplateRows(ctx, r, "issueTemplates", legacy.IssueTemplates, match, keep, "ID", "TeamID", "VisibilityTeamID", "SubIssues")
+		if err != nil {
+			return err
+		}
+		r.Data.IssueTemplates = rows
+	}
+	if id := settings.DefaultProjectTemplateID; id != "" {
+		match := func(candidate string) bool { return candidate == id }
+		keep := func(item domain.ProjectTemplate) bool {
+			return match(item.ID) && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, visible) && slices.ContainsFunc(item.TeamIDs, canSee))
+		}
+		rows, err := teamSettingsTemplateRows(ctx, r, "projectTemplates", legacy.ProjectTemplates, match, keep, "ID", "TeamIDs")
+		if err != nil {
+			return err
+		}
+		r.Data.ProjectTemplates = rows
+	}
+	BlankHiddenTemplateDefaults(&r.Data)
+	return nil
+}
+
+func teamSettingsTemplateRows[T any](ctx context.Context, r *ResourceRead, field string, legacy []T, match func(string) bool, keep func(T) bool, fields ...string) ([]T, error) {
+	if r.source == nil {
+		if legacy == nil {
+			return nil, nil
+		}
+		rows := []T{}
+		for _, item := range legacy {
+			if keep(item) {
+				rows = append(rows, item)
+			}
+		}
+		return rows, nil
+	}
+	index, _, _ := metadataLogicalField(field)
+	absent, err := r.source.fields[index].isNil(ctx)
+	if err != nil || absent {
+		return nil, err
+	}
+	rows := []T{}
+	err = r.visitNative(ctx, field, func(_ int, node metadataLogicalNode) error {
+		return r.withHeader(ctx, node, []string{"ID"}, func(header reflect.Value) error {
+			if !match(header.FieldByName("ID").String()) {
+				return nil
+			}
+			value, err := r.projectNode(ctx, node, fields...)
+			if err == nil && keep(value.Interface().(T)) {
+				rows = append(rows, value.Interface().(T))
+			}
+			return err
+		})
+	})
+	return rows, err
 }

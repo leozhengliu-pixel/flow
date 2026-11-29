@@ -1,0 +1,14 @@
+{
+  "source": "server/team_settings_read.go",
+  "unmigrated": 0,
+  "consumers": {
+    "readTeamSettings": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reuses the checked workspace membership for GET settings and PATCH authorization. Team visibility and inherited owner permissions come from the scoped store reader.",
+      "accessors": ["BeginTeamSettingsRead"],
+      "temperature": "hot",
+      "callers": ["getTeamSettings", "authorizeTeamSettingsPatch"]
+    }
+  }
+}

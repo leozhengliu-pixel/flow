@@ -598,6 +598,17 @@ func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventTy
 		!projectRecordSelectionEnabled(ctx) && ctx.Value(coldMetadataReadKey{}) == nil {
 		ctx = context.WithValue(ctx, coldLoopContractReadKey{}, true)
 	}
+	if patch, input, ok := teamSettingsPatchFromContext(ctx, eventType, payload); ok && ctx.Value(coldMetadataReadKey{}) == nil {
+		if workspace == "" {
+			s.mu.RLock()
+			workspace = s.lastWorkspaceKey
+			s.mu.RUnlock()
+		}
+		ctx = context.WithValue(ctx, coldTeamSettingsPatchKey{}, coldTeamSettingsPatch{
+			workspace: workspace,
+			fields:    teamSettingsPatchFields(input, patch.development, s.webhookConfigured()),
+		})
+	}
 	return s.coldLegacyWrite(ctx, workspace, func(ctx context.Context, facade *SQLiteStore) error {
 		return facade.dispatchMutation(ctx, workspace, eventType, payload, mutate)
 	})
