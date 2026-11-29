@@ -3602,6 +3602,8 @@ type DomainEvent struct {
 	Snapshot json.RawMessage `json:"-"`
 }
 
+const MaxRealtimeLivePayloadBytes = 256 << 10
+
 type RealtimeEvent struct {
 	ID string `json:"id"`
 	// Seq is the event's change-log cursor within its workspace. It is zero

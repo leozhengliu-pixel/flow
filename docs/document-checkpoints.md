@@ -14,13 +14,13 @@ The editor reads the authorized snapshot and can join collaboration with that in
 
 Upgrade all writers before enabling acceptance. Migration 37 creates the log table on SQLite, PostgreSQL, and MySQL. Migration 38 adds the retry deadline. Neither rewrites existing document rows. SQLite appends and folds use full synchronous mode. PostgreSQL requires `fsync` and synchronous commits. MySQL requires InnoDB commit-time flushing and binlog synchronization when enabled. Configure replication and promotion to retain acknowledged transactions. Continue sizing the work, request and transaction budgets for legacy full writes and restores.
 
-For a flag rollback, disable acceptance on every writer. Keep bounded metadata and the journal enabled until `SELECT COUNT(*) FROM document_checkpoints` returns zero. A drained, disabled server stops its worker and checkpoint commit probes. It can still read previously packed documents and warns at startup when packed records remain.
+For a flag rollback, disable acceptance on every writer. Keep bounded metadata and the journal enabled until `SELECT COUNT(*) FROM document_checkpoints` returns zero. A drained, disabled server stops its worker and checkpoint commit probes. It can still read previously packed documents and warns at startup when packed records remain. Large full saves on SQLite with bounded metadata, journal coverage and a search text cap also produce packed records with checkpoint acceptance disabled.
 
 ### Downgrade the Binary
 
 A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. There are two ways to downgrade.
 
-1. Stop Flow and restore a database backup made before enabling checkpoints, along with any associated object storage backup. The restored database contains edits through the backup time.
+1. Stop Flow and restore a database backup made before the first packed document write, along with any associated object storage backup. The restored database contains edits through the backup time.
 2. To keep later edits, disable checkpoint acceptance on every writer and drain the acknowledged receipts with the current release. Stop all Flow replicas and writers, and take a backup. Run the following commands with the current binary and the same database configuration. Start the previous release after both commands exit `0`.
 
    ```sh

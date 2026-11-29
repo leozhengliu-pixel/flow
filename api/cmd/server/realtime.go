@@ -446,7 +446,7 @@ func (h *realtimeHub) resyncAll() {
 
 // deliverLocked appends an event to the replay window and fans it out.
 func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent) {
-	if len(event.Payload) > 256<<10 {
+	if len(event.Payload) > domain.MaxRealtimeLivePayloadBytes {
 		diagnoseRealtimeResync("oversized-live")
 		event = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", ClientID: event.ClientID, ActorID: event.ActorID, CreatedAt: event.CreatedAt}
 	}

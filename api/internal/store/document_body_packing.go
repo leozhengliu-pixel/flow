@@ -1064,22 +1064,7 @@ func (p *legacyMetadataWritePlan) writePackedCheckpointRow(ctx context.Context, 
 			return true, err
 		}
 	}
-	doc.Content = capSearchText(doc.Content, p.tx.database.searchMaxChars)
-	doc.ContentState, doc.ContentData, doc.Revisions = "", nil, nil
-	header, err := marshalMetadataJSON(struct {
-		domain.Document
-		Ref       domain.ContentRef `json:"_documentBody"`
-		Revisions []json.RawMessage `json:"revisions"`
-	}{Document: doc, Ref: ref, Revisions: revisions})
-	if err != nil {
-		return true, err
-	}
-	// Store the same deterministic field order as a packed full write.
-	var stored map[string]json.RawMessage
-	if err := json.Unmarshal(header, &stored); err != nil {
-		return true, err
-	}
-	header, err = marshalMetadataRawObject(stored)
+	header, err := packedDocumentRow(doc, ref, revisions, p.tx.database.searchMaxChars)
 	if err != nil {
 		return true, err
 	}
@@ -1103,6 +1088,25 @@ func (p *legacyMetadataWritePlan) writePackedCheckpointRow(ctx context.Context, 
 		}
 	}
 	return true, nil
+}
+
+func packedDocumentRow(doc domain.Document, ref domain.ContentRef, revisions []json.RawMessage, searchLimit int) ([]byte, error) {
+	doc.Content = capSearchText(doc.Content, searchLimit)
+	doc.ContentState, doc.ContentData, doc.Revisions = "", nil, nil
+	header, err := marshalMetadataJSON(struct {
+		domain.Document
+		Ref       domain.ContentRef `json:"_documentBody"`
+		Revisions []json.RawMessage `json:"revisions"`
+	}{Document: doc, Ref: ref, Revisions: revisions})
+	if err != nil {
+		return nil, err
+	}
+	// The packed reader recognizes the marker at the start of the row.
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(header, &stored); err != nil {
+		return nil, err
+	}
+	return marshalMetadataRawObject(stored)
 }
 
 type packedCheckpointDocumentNode struct {

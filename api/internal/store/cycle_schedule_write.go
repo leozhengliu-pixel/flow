@@ -615,12 +615,16 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		nextRealtime := payloadRaw
 		fold := checkpointDocumentWrite(ctx)
+		// The live hub replaces an oversized input with a resync signal.
+		// Skip building the even larger entity envelope unless a webhook needs it.
+		_, documentUpdate := profile.(*documentUpdateImageProfile)
+		largeDocumentInput := documentUpdate && oversizedDocumentUpdate(eventType, payloadRaw)
 		// Large checkpoint events are projected from the authorized document
 		// by the realtime reader. The raw Yjs update has already been sent.
-		if fold == nil || webhookEnabled || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin {
+		if webhookEnabled || !largeDocumentInput && (fold == nil || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin) {
 			eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, aggregate, false, payloadRaw, eventType)
 			if err != nil {
-				return err
+				return fmt.Errorf("scoped image realtime publication: %w", err)
 			}
 			attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 			nextRealtime = eventPublication.RealtimePayload
@@ -687,6 +691,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			slices.Sort(progress.projects)
 		}
 		persistContext := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, profile.extraFields())
+		if documentUpdate && fold == nil && len(payloadRaw) >= packedFullDocumentMin {
+			persistContext = context.WithValue(persistContext, largeFullDocumentSaveKey{}, true)
+		}
 		if err := s.persistLegacyImportInputs(persistContext, tx, workspace, requested); err != nil {
 			return fmt.Errorf("scoped image import inputs: %w", err)
 		}

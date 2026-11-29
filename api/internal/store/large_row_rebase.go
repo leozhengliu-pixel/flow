@@ -84,6 +84,23 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	if size < 0 || size > metadataLogicalFrameBytes {
 		return true, ErrMetadataWorkBudget
 	}
+	_, scopedDocument := documentUpdateWriteFromContext(ctx)
+	scopedDocument = scopedDocument && name == "documents"
+	packDocument := scopedDocument && checkpointDocumentWrite(ctx) == nil && p.tx.database.canPackFullDocument()
+	largeSave, _ := ctx.Value(largeFullDocumentSaveKey{}).(bool)
+	if packDocument && (size >= packedFullDocumentMin || largeSave) {
+		stamp, err := readMetadataStamp(ctx, p.tx, p.workspace)
+		if err != nil {
+			return true, err
+		}
+		if stamp == p.baseStamp {
+			// At the installed revision, the callback already saw the
+			// canonical document. SQLite keeps this snapshot through the write.
+			row.packDocument = true
+			mark()
+			return true, nil
+		}
+	}
 	canonical, err := newMetadataLogicalRecordSpool(ctx)
 	if err != nil {
 		return true, err
@@ -105,7 +122,7 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 			return true, err
 		}
 		if isPackedDocumentRecord(name, prefix[:]) {
-			if _, scoped := documentUpdateWriteFromContext(ctx); scoped {
+			if scopedDocument {
 				// The scoped writer reads committed rows. Check the stamp
 				// after locking the document to avoid expanding its packed
 				// body when the callback already saw the exact preimage.
@@ -114,6 +131,7 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 					return true, err
 				}
 				if stamp == p.baseStamp {
+					row.packDocument = packDocument && row.next.size >= packedFullDocumentMin
 					mark()
 					return true, nil
 				}

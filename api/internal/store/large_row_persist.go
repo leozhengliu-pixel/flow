@@ -28,6 +28,9 @@ var largeRowHookMembers = map[string][]string{
 // search document follows metadataSearchText's member rules and character
 // cap without decoding the record into an interface map.
 func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMetadataWriteField, row *legacyMetadataWriteRow, order int) (bool, error) {
+	if row.packDocument {
+		return true, p.writePackedFullDocumentRow(ctx, row, order)
+	}
 	if _, ok := largeRowKind(f); !ok || row.next.typ == nil || !largeRowSelected(row.before, row.next) {
 		return false, nil
 	}

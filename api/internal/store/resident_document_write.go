@@ -553,6 +553,9 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 	}
 	e.payload = raw
 	e.owner.release = append(e.owner.release, release)
+	if len(raw) >= packedFullDocumentMin && e.store.db.canPackFullDocument() {
+		return residentFallback("large document save")
+	}
 	// The aggregate's previous values and realtime entity, as flag-off
 	// computes them: before is the stored generation with the loaded
 	// content, after is the written generation with the callback's.
@@ -577,12 +580,15 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 		}
 		return nil, ctx.Err()
 	}
-	publication, err := e.store.prepareMetadataAggregateResolvedOutputs(ctx, resolve, e.aggregate, webhookEnabled, e.payload, e.eventType, true)
-	if err != nil {
-		return err
+	e.realtime = e.payload
+	if webhookEnabled || !oversizedDocumentUpdate(e.eventType, e.payload) {
+		publication, err := e.store.prepareMetadataAggregateResolvedOutputs(ctx, resolve, e.aggregate, webhookEnabled, e.payload, e.eventType, true)
+		if err != nil {
+			return err
+		}
+		e.previous, e.realtime = publication.PreviousValues, publication.RealtimePayload
+		e.owner.release = append(e.owner.release, publication.Close)
 	}
-	e.previous, e.realtime = publication.PreviousValues, publication.RealtimePayload
-	e.owner.release = append(e.owner.release, publication.Close)
 	// The rows: each record rebased onto its stored row as the scoped
 	// writer rebases it under its lock (rebaseMetadata). The stored rows are
 	// read at the pinned generation's stamp; the commit proves the stamp
@@ -812,6 +818,9 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	}
 	if size < 0 || size > int64(metadataWorkBytes()/3) {
 		return ErrMetadataWorkBudget
+	}
+	if change.field == "documents" && size >= packedFullDocumentMin && e.store.db.canPackFullDocument() {
+		return residentFallback("large document row")
 	}
 	if err := work.reserve(ctx, uint64(size)*3+4096); err != nil {
 		return err

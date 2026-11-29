@@ -21,6 +21,7 @@ type legacyMetadataWriteRow struct {
 	oldOrdinal, ordinal int
 	changed, deleted    bool
 	forced              bool
+	packDocument        bool
 }
 
 type legacyMetadataWriteField struct {
@@ -41,18 +42,19 @@ type legacyMetadataWriteField struct {
 }
 
 type legacyMetadataWritePlan struct {
-	store             *SQLiteStore
-	tx                *sqlTx
-	workspace         string
-	workspaceID       string
-	baseStamp         copyStamp
-	work              *ResourceRead
-	frames            *metadataLogicalBuilder
-	requested, actual *metadataLogicalSource
-	fields            []*legacyMetadataWriteField
-	progress          legacyMetadataProgress
-	progressBackfill  bool
-	inlineRoot        *metadataInlineRoot
+	store                  *SQLiteStore
+	tx                     *sqlTx
+	workspace              string
+	workspaceID            string
+	baseStamp              copyStamp
+	work                   *ResourceRead
+	frames                 *metadataLogicalBuilder
+	requested, actual      *metadataLogicalSource
+	fields                 []*legacyMetadataWriteField
+	progress               legacyMetadataProgress
+	progressBackfill       bool
+	inlineRoot             *metadataInlineRoot
+	documentHistoryChanged bool
 }
 
 type legacyMetadataProgress interface {
@@ -453,7 +455,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if fold := checkpointDocumentWrite(ctx); tx.checkpointPacked && fold != nil && fold.options.Streams != nil {
+	if fold := checkpointDocumentWrite(ctx); plan.documentHistoryChanged || tx.checkpointPacked && fold != nil && fold.options.Streams != nil {
 		return plan.postimage(ctx, actual)
 	}
 	if err := actual.Retain(); err != nil {
