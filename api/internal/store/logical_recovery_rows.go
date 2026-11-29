@@ -1,0 +1,255 @@
+package store
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"io"
+)
+
+type metadataRecoveryRowKey struct {
+	id   string
+	blob bool // SQLite may store both a TEXT and a BLOB key with the same bytes.
+}
+
+func (key metadataRecoveryRowKey) sqlValue(dialect string) any {
+	if key.blob || dialect == "mysql" {
+		return []byte(key.id)
+	}
+	return key.id
+}
+
+type metadataRecoveryRow struct {
+	key  metadataRecoveryRowKey
+	size int64
+	raw  []byte
+}
+
+func (r *metadataLogicalRecovery) canonicalColumns() (where, data, bodyLength, keyLength, physical string) {
+	where, data, bodyLength, keyLength, physical = "workspace_key=? AND field=?", "data", "LENGTH(data)", "LENGTH(record_key)", "0"
+	switch r.store.dialect {
+	case "sqlite":
+		data = "CAST(data AS BLOB)"
+		bodyLength, keyLength = "LENGTH("+data+")", "LENGTH(CAST(record_key AS BLOB))"
+		physical = "CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END"
+	case "postgres":
+		bodyLength, keyLength = "OCTET_LENGTH(data)", "OCTET_LENGTH(record_key)"
+	case "mysql":
+		// Keep the indexed predicate and filter out collation aliases of
+		// field names. The old local stage also compared the names by bytes.
+		where += " AND CAST(field AS BINARY)=CAST(? AS BINARY)"
+	}
+	return
+}
+
+func (r *metadataLogicalRecovery) canonicalArgs(name string) []any {
+	args := []any{r.workspace, name}
+	if r.store.dialect == "mysql" {
+		args = append(args, name)
+	}
+	return args
+}
+
+// Keep only one field's locators on disk. Sorting the short locators preserves
+// (collection_order, key bytes, physical SQL order) without copying bodies or
+// asking the source database to sort BLOBs. Close its cursor before fetching
+// any bodies, so all reads can use the same repeatable-read transaction.
+func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, error) {
+	where, _, bodyLength, keyLength, physical := r.canonicalColumns()
+	args := r.canonicalArgs(name)
+	var maxKey sql.NullInt64
+	if err := r.tx.QueryRowContext(r.ctx, `SELECT MAX(`+keyLength+`) FROM workspace_metadata_records WHERE `+where, args...).Scan(&maxKey); err != nil {
+		return false, err
+	}
+	if !maxKey.Valid {
+		return false, nil
+	}
+	if _, _, err := r.recordWork(maxKey.Int64); err != nil {
+		return false, err
+	}
+	rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,collection_order,`+bodyLength+`,`+physical+`
+		FROM workspace_metadata_records WHERE `+where+` ORDER BY record_key`, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	sequence := int64(0)
+	for rows.Next() {
+		var key string
+		var position, size int64
+		var blob bool
+		if err := rows.Scan(&key, &position, &size, &blob); err != nil {
+			return false, err
+		}
+		if sequence == 0 {
+			if err := r.ensureStage(); err != nil {
+				return false, err
+			}
+		}
+		sequence++
+		if _, err := r.stage.exec(r.ctx, int64(len(key)+128), `INSERT INTO canonical(position,key,seq,physical,size) VALUES(?,?,?,?,?)`,
+			position, []byte(key), sequence, blob, size); err != nil {
+			return false, err
+		}
+	}
+	return sequence != 0, errors.Join(rows.Err(), rows.Close())
+}
+
+func (r *metadataLogicalRecovery) checkOrphanRows(name string) (err error) {
+	defer func() { err = r.closeField(err) }()
+	return r.rows(name, func(string, []byte) error { return nil })
+}
+
+func (r *metadataLogicalRecovery) rows(name string, visit func(string, []byte) error) error {
+	return r.rowsWithFrames(name, visit, nil)
+}
+
+func (r *metadataLogicalRecovery) rowsWithFrames(name string, visit func(string, []byte) error, stream func(string, int64, bool) error) error {
+	found, err := r.stageCanonicalHeaders(name)
+	if err != nil || !found {
+		return err
+	}
+	// This cursor reads only canonical. Merges on the private SQLite
+	// connection write only values_stage, and bodies come from the source tx.
+	headers, err := r.stage.db.QueryContext(r.ctx, `SELECT key,physical,size FROM canonical ORDER BY position,key,seq`)
+	if err != nil {
+		return err
+	}
+	defer headers.Close()
+	_, work := r.recordLimits()
+	pageLimit := min(int64(MetadataRecordPageMaxBytes), int64(max(work-(128<<10), 0))/16)
+	if _, _, err := r.holdWork(int(pageLimit)*4 + 128<<10); err != nil {
+		return err
+	}
+	page := make([]metadataRecoveryRow, 0, metadataRecoveryPageRows)
+	used := int64(0)
+	flush := func() error {
+		if len(page) == 0 {
+			return nil
+		}
+		// Charge retained raw bodies and key/driver copies beside the work
+		// admitted while decoding the current record.
+		r.pageWork = int(used) * 4
+		defer func() { r.pageWork = 0 }()
+		if err := r.readCanonicalPage(name, page); err != nil {
+			return err
+		}
+		for _, row := range page {
+			if err := r.visitCanonicalRow(name, row, visit, nil); err != nil {
+				return err
+			}
+		}
+		clear(page)
+		page, used = page[:0], 0
+		return nil
+	}
+	for headers.Next() {
+		var row metadataRecoveryRow
+		if err := headers.Scan(&row.key.id, &row.key.blob, &row.size); err != nil {
+			return err
+		}
+		if row.size < 0 {
+			return ErrMetadataRecordQuery
+		}
+		cost := row.size + int64(len(row.key.id)) + 128
+		if cost > pageLimit-used || len(page) == cap(page) {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		if cost > pageLimit {
+			if err := r.visitCanonicalRow(name, row, visit, stream); err != nil {
+				return err
+			}
+			continue
+		}
+		page = append(page, row)
+		used += cost
+	}
+	if err := errors.Join(headers.Err(), headers.Close()); err != nil {
+		return err
+	}
+	return flush()
+}
+
+func (r *metadataLogicalRecovery) readCanonicalPage(name string, page []metadataRecoveryRow) error {
+	where, _, bodyLength, _, physical := r.canonicalColumns()
+	keys := make([]any, 0, len(page))
+	byKey := make(map[metadataRecoveryRowKey]int, len(page))
+	for i, row := range page {
+		keys = append(keys, row.key.sqlValue(r.store.dialect))
+		byKey[row.key] = i
+	}
+	rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,`+physical+`,CASE WHEN `+bodyLength+`<=? THEN data END
+		FROM workspace_metadata_records WHERE `+where+` AND record_key IN (`+placeholders(len(keys))+`)`,
+		append(append([]any{MetadataRecordPageMaxBytes}, r.canonicalArgs(name)...), keys...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key metadataRecoveryRowKey
+		var raw []byte
+		if err := rows.Scan(&key.id, &key.blob, &raw); err != nil {
+			return err
+		}
+		i, ok := byKey[key]
+		if !ok || int64(len(raw)) != page[i].size {
+			return io.ErrUnexpectedEOF
+		}
+		page[i].raw = raw
+		if raw == nil {
+			page[i].raw = []byte{}
+		}
+		delete(byKey, key)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(byKey) != 0 {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func (r *metadataLogicalRecovery) visitCanonicalRow(name string, row metadataRecoveryRow, visit func(string, []byte) error, stream func(string, int64, bool) error) error {
+	if stream != nil && row.size >= checkpointDocumentStreamBytes {
+		return stream(row.key.id, row.size, row.key.blob)
+	}
+	ctx, release, err := r.recordWork(row.size)
+	if err != nil {
+		return err
+	}
+	defer release()
+	raw := row.raw
+	if raw == nil {
+		where, data, _, _, _ := r.canonicalColumns()
+		args := append(r.canonicalArgs(name), row.key.sqlValue(r.store.dialect))
+		raw = make([]byte, int(row.size))
+		for offset := int64(0); offset < row.size; {
+			length := min(canonicalMetadataReadBytes(offset), row.size-offset)
+			var chunk []byte
+			if err := r.tx.QueryRowContext(ctx, `SELECT SUBSTR(`+data+`,?,?) FROM workspace_metadata_records WHERE `+where+` AND record_key=?`,
+				append([]any{offset + 1, length}, args...)...).Scan(&chunk); err != nil {
+				return err
+			}
+			if int64(len(chunk)) != length {
+				return io.ErrUnexpectedEOF
+			}
+			copy(raw[offset:], chunk)
+			offset += length
+		}
+	}
+	if !isPackedDocumentRecord(name, raw) && (name == "documents" || name == "trash") && bytes.Contains(raw, documentMarkerBytes) {
+		rows := []metadataCacheRow{{Field: name, Key: row.key.id, Data: raw}}
+		if err := r.store.inlineOffloadedRows(ctx, r.workspace, r.tx, rows, nil); err != nil {
+			return err
+		}
+		raw = rows[0].Data
+		if _, _, err := r.recordWork(int64(len(raw))); err != nil {
+			return err
+		}
+	}
+	r.currentValueWork, r.currentValueBytes = 0, 0
+	return visit(row.key.id, raw)
+}

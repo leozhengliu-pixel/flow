@@ -1403,8 +1403,8 @@ func coldPublishRecoveryOrder(records map[string]coldPublishRecord, isMap bool) 
 	return order
 }
 
-// readColdPublishRow reads one canonical row's body as recovery does
-// (readCanonical): its stored bytes with offloaded markers resolved.
+// readColdPublishRow reads a canonical body with document markers resolved,
+// matching logical recovery.
 func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, record coldPublishRecord, owner *ResourceRead) ([]byte, error) {
 	data, length := "data", "LENGTH(data)"
 	if s.dialect == "sqlite" {
