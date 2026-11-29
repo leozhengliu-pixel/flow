@@ -219,7 +219,8 @@ func TestScaleLargestLegalCollaborationUpdateReconnect(t *testing.T) {
 	if issue.DocumentContent != nil && issue.DocumentContent.ID != "" {
 		documentID = issue.DocumentContent.ID
 	}
-	headerSize := len(encodeCollaborationFrame(collaborationUpdateFrame, documentID, updateID, nil))
+	// The update header contains one kind byte, two uint16 lengths, and both IDs.
+	headerSize := 5 + len(documentID) + len(updateID)
 	payload := bytes.Repeat([]byte{42}, maxCollaborationFrameSize-headerSize)
 	frame := encodeCollaborationFrame(collaborationUpdateFrame, documentID, updateID, payload)
 	if len(frame) != maxCollaborationFrameSize {

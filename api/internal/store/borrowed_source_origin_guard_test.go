@@ -33,6 +33,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// through publication, including when a fold requires webhook diffs.
 	// Large document saves choose the realtime payload and packing mode
 	// within that same attempt.
+	// Document and project writes pass record selections into the owning
+	// mutation. Reloads install workspace data only after a stamp check.
+	// Record scope validation checks ambiguity within the selected fields.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
 	// collaboration_document_read.go copies only the installed stamp and IDs
@@ -55,9 +58,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "837a2be5080e716c34e5e640aa8d97a0120cdd91b943f8fe6185da1e07c8f92b",
+		"../../cmd/server/advanced_features.go":  "3f7abe80281fd1d81102fba47c857fa65d5dbec510e75b9fa5461d9c653a9ee1",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "84f57c08b019b0f7b9e24471c5dd0aed67955b0d9cf02eb8f385575e453a62e8",
+		"../../cmd/server/main.go":               "8c079c9b2b355ccfee776ada24841a963704858b7f4a2edbec93f81d4740823e",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -77,9 +80,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
-		"metadata_copy_revision.go":                           "92d7334ac527c66c79c288b629f9c1d2c16fb4643be0ffb16319a0585d8610fb",
+		"metadata_copy_revision.go":                           "667b8251269d65f60119537798651001150cce3d138dd49b139f36e162c05962",
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
-		"metadata_record_scope.go":                            "1cb7e6431d21fc60626f661f7f07fa08e2d2bc5fbf0032e87d8d07d8cb7ceda7",
+		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
 		"resource_access.go":                                  "460e374d1cf4a0915d8887aa408d68a6bb79f6ae267c3ebfff2d1d298977de64",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
@@ -98,7 +101,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":                        "2f3a7f0955fa03c089526e1ad3a04b47c4557ddb762039e93a5fb9fe9fe07687",
 		"collaboration_document_read.go":                      "d9f4e0cff39d5780430859f450724be8c21798751bfc78be5c5651e6ae1016b6",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
-		"cycle_schedule_write.go":                             "6896286f9d005e6c131b00838614830ab20648c15f6266644ed828b93b024751",
+		"cycle_schedule_write.go":                             "c286871fc78b2af8f491e9ae07f8dfe0d88255d29b76fe05e577b2e6726afc75",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",

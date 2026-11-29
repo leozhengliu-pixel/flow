@@ -2,6 +2,20 @@
   "source": "store/bounded_portfolio_documents.go",
   "unmigrated": 0,
   "consumers": {
+    "CreatePortfolioDocument": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The legacy branch passes the selected issues, projects and subscribers to the writer. The bounded branch uses the closed document-create profile in writePortfolioImage.",
+      "accessors": ["MutateWorkspaceWithAggregate"],
+      "callers": ["server/server.createPortfolioDocument"]
+    },
+    "UpdatePortfolioProject": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The legacy branch passes the project write profile to MutateWorkspace. The bounded branch uses the closed project-edit profile in writePortfolioImage, which owns the selected project and linked document headers.",
+      "accessors": ["MutateWorkspace"],
+      "callers": ["server/server.updatePortfolioProject", "server/server.updateProject"]
+    },
     "writePortfolioImage": {
       "owner": "P21",
       "status": "reviewed",

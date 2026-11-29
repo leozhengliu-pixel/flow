@@ -862,7 +862,7 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 		"NextIssueNumber is json:\"-\": the snapshot's wire output never carries it; the projection reads the installed logical source."},
 	"store/SQLiteStore.projectDirectoryInstalledSource": {"Projects",
 		"Projects == nil detects a policy-only recovery only together with a missing logical source (the documented SQL fallback); otherwise the installed source is read."},
-	"store/SQLiteStore.recordMetadataEvent": {"Cycles ImportJobs Issues Labels MigrationJobs Projects States TeamPinnedResources TeamResourceSections Users WorkflowDefinitions WorkflowRuns whole",
+	"store/SQLiteStore.recordMetadataEvent": {"Cycles Documents ImportJobs Issues Labels MigrationJobs Projects States TeamPinnedResources TeamResourceSections Users WorkflowDefinitions WorkflowRuns whole",
 		"Its only caller (team_member.cleaned_up) names a team, which the resident team directory resolves; the other collections are the generic entity fallback."},
 	"store/SQLiteStore.resourceReadCompatibility": {"Initiatives Projects",
 		"The skeleton never matches the cached-copy fast path, so the record is normalized from SQL as one written after the copy is (bounded readers pass their owned read first)."},
@@ -925,6 +925,7 @@ func TestResidentImageReaders(t *testing.T) {
 // and with them it reads none.
 func TestResidentImageReadersDetect(t *testing.T) {
 	want := map[string]string{
+		"store/SQLiteStore.AccountSettings":                  "UserSettings",
 		"store/SQLiteStore.BeginGitLabConnectionConfigsRead": "IntegrationConnections",
 		"store/SQLiteStore.CycleForCalendar":                 "Cycles",
 		"store/SQLiteStore.TrashSnapshot":                    "Trash",

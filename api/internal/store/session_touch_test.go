@@ -124,6 +124,14 @@ func scaleStoreAt(t *testing.T, config DatabaseConfig) (*SQLiteStore, *scaleSQL)
 	repo.db.DB = sql.OpenDB(sessionTouchScaleConnector{driver: base.Driver(), dsn: dsn, stats: stats})
 	repo.db.SetMaxOpenConns(config.MaxOpenConns)
 	repo.db.SetMaxIdleConns(1)
+	if baseReads := repo.db.sqliteReads; baseReads != nil {
+		// SQLite routes the live authentication SELECTs to its point-read pool.
+		reads := sql.OpenDB(sessionTouchScaleConnector{driver: baseReads.Driver(), dsn: dsn + "&_pragma=query_only(1)", stats: stats})
+		reads.SetMaxOpenConns(baseReads.Stats().MaxOpenConnections)
+		reads.SetMaxIdleConns(1)
+		repo.db.sqliteReads = reads
+		t.Cleanup(func() { _ = baseReads.Close() })
+	}
 	t.Cleanup(func() {
 		_ = repo.Close()
 		_ = base.Close()

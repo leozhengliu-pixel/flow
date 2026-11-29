@@ -502,14 +502,6 @@
         "decodeWorkspaceMetadata"
       ]
     },
-    "ReloadWorkspace": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests.",
-      "accessors": [
-        "loadWorkspaceStamped"
-      ]
-    },
     "ScheduleWorkspaceDeletion": {
       "owner": "P21",
       "status": "unmigrated",

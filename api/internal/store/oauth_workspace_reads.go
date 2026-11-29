@@ -200,8 +200,12 @@ func (s *SQLiteStore) AccountCollections(workspace, userID string) (passkeys []d
 	return passkeys, settings, true
 }
 
-// AccountSettings reads the installed user's entry without walking passkeys.
+// AccountSettings reads the user's legacy settings entry without walking passkeys.
+// Bounded callers use BeginAccountCollectionRead.
 func (s *SQLiteStore) AccountSettings(workspace, userID string) (domain.UserSettings, bool) {
+	if s.BoundedMetadataEnabled() {
+		return domain.UserSettings{}, false
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if workspace == "" {
