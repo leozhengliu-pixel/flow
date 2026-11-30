@@ -146,6 +146,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
+		// Team settings credential checks use only the writer's SQL reader.
+		// The metadata callback never receives that context.
+		"team_mutation.go": "7f890bb5214c614c1bfaf5f8088c26f6bba386e2713b6d38647dcb6e8940280a",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "894774ef15c193373601031cd2b5aa670334b39d0bbec90754a9c91a3c722372",
@@ -186,6 +189,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_directory_read.go:BeginResourceDirectoryRead:sql":         1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
 		"sync_requests.go:visitRequest:sql":                                 1,
+		"team_mutation.go:mutateTeamMetadata:sql":                           1,
 		"triage_suggestion_read.go:ViewerProjectionScope:metadata":          1,
 		"triage_suggestion_read.go:projectedWorkspace:metadata":             1,
 		"search_metadata.go:beginMetadataSearch:sql":                        1,

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"reflect"
 	"slices"
 
@@ -11,7 +12,6 @@ import (
 type TeamSettingsReadRequest struct {
 	WorkspaceID       string
 	Viewer            domain.User
-	Role              string
 	Key               *domain.APIKey
 	Ref               string
 	AuthorizationOnly bool
@@ -19,8 +19,15 @@ type TeamSettingsReadRequest struct {
 
 type TeamSettingsRead struct {
 	*ResourceRead
+	Access TeamSettingsAccess
+}
+
+type TeamSettingsAccess struct {
+	WorkspaceID        string
+	WorkspaceRole      string
 	SettingsPermission string
 	TeamRole           string
+	Visible            bool
 }
 
 // BeginTeamSettingsRead checks the team row and selects the settings chain.
@@ -39,6 +46,14 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		return nil, err
 	}
 	development := request.Viewer.ID == ""
+	var membership issueQueryMembership
+	if !development {
+		teamAccessReadHook()
+		membership, err = s.readTeamSettingsMemberships(ctx, s.db, request.WorkspaceID, request.Viewer.ID, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
 	legacyImage := !s.BoundedMetadataEnabled()
 	s.mu.RLock()
 	if workspace == "" {
@@ -57,26 +72,22 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 	}
 	// The installed team directory is copy-on-write. Borrow its policy and
 	// own only the settings returned for this reference.
-	policy := domain.Bootstrap{Teams: data.Teams, TeamSettings: data.TeamSettings, Viewer: request.Viewer}
+	policy := domain.Bootstrap{
+		Workspace: data.Workspace, Teams: data.Teams, TeamSettings: data.TeamSettings,
+		Viewer: request.Viewer, ViewerRole: membership.Role, TeamMembers: membership.Teams,
+	}
 	teamID := teamReference(policy.Teams, request.Ref, func(domain.Team) bool { return true })
-	if !development {
-		membership, err := s.readIssueMemberships(ctx, data.Workspace.ID, request.Viewer.ID, request.Role)
-		if err != nil {
-			return nil, err
-		}
-		policy.TeamMembers = membership.Teams
+	if request.AuthorizationOnly {
+		read.Access = teamSettingsAccess(policy, teamID, request.Key)
+		read.Allowed = read.Access.Visible
+		return read, ctx.Err()
 	}
 	visible := func(id string) bool {
-		return development || teamVisibleToUser(policy, id, request.Viewer.ID, request.Role)
+		return development || teamVisibleToUser(policy, id, request.Viewer.ID, membership.Role)
 	}
 	selected := (&resourceAccessPolicy{key: request.Key}).selected()
 	inKey := func(id string) bool { return !selected || slices.Contains(request.Key.TeamIDs, id) }
 	read.Allowed = development || teamID != "" && visible(teamID) && inKey(teamID)
-	if request.AuthorizationOnly {
-		read.SettingsPermission = data.TeamSettings[teamID].SettingsPermission
-		read.TeamRole = teamSettingsActorRole(policy, teamID)
-		return read, ctx.Err()
-	}
 	if !read.Allowed {
 		return read, ctx.Err()
 	}
@@ -103,6 +114,57 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		}
 	}
 	return read, ctx.Err()
+}
+
+// Observe active workspace membership and the actor's team grants in one
+// statement. A writer asks for only the grants on the target's parent chain
+// and locks the rows that authorize the write until its transaction ends.
+func (s *SQLiteStore) readTeamSettingsMemberships(ctx context.Context, reader metadataReader, workspaceID, userID string, teamIDs []string) (issueQueryMembership, error) {
+	workspaceRole := `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`
+	teamGrants := `SELECT team_id,role FROM team_memberships WHERE workspace_id=? AND user_id=?`
+	args := []any{workspaceID, userID, workspaceID, userID}
+	if teamIDs != nil {
+		clause, teamArgs := bindList("team_id", teamIDs)
+		teamGrants += " AND " + clause
+		args = append(args, teamArgs...)
+	}
+	if _, writing := reader.(*sqlTx); writing && s.dialect != "sqlite" {
+		workspaceRole += " FOR UPDATE"
+		teamGrants += " FOR UPDATE"
+	}
+	result := issueQueryMembership{}
+	rows, err := reader.QueryContext(ctx, `SELECT m.role,m.status,t.team_id,t.role FROM (`+workspaceRole+`) m LEFT JOIN (`+teamGrants+`) t ON TRUE`, args...)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	var status string
+	for rows.Next() {
+		var teamID, teamRole sql.NullString
+		if err := rows.Scan(&result.Role, &status, &teamID, &teamRole); err != nil {
+			return result, err
+		}
+		if teamID.Valid {
+			result.Teams = append(result.Teams, domain.TeamMember{UserID: userID, TeamID: teamID.String, Role: teamRole.String})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	if status != "active" {
+		return result, ErrAuthForbidden
+	}
+	return result, nil
+}
+
+func teamSettingsAccess(policy domain.Bootstrap, teamID string, key *domain.APIKey) TeamSettingsAccess {
+	return TeamSettingsAccess{
+		WorkspaceID: policy.Workspace.ID, WorkspaceRole: policy.ViewerRole,
+		SettingsPermission: policy.TeamSettings[teamID].SettingsPermission,
+		TeamRole:           teamSettingsActorRole(policy, teamID),
+		Visible: teamID != "" && teamVisibleToUser(policy, teamID, policy.Viewer.ID, policy.ViewerRole) &&
+			(!(&resourceAccessPolicy{key: key}).selected() || slices.Contains(key.TeamIDs, teamID)),
+	}
 }
 
 func teamSettingsActorRole(policy domain.Bootstrap, teamID string) string {

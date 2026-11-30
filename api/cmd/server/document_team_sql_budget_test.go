@@ -146,12 +146,15 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, w
 	request := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	request.Header.Set("X-Workspace-Key", workspace)
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
-	statements, memberships, workspaceRoles := 0, 0, 0
+	statements, memberships, writerMemberships, workspaceRoles := 0, 0, 0, 0
 	patch := method == http.MethodPatch && status == http.StatusOK
 	request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 		statements++
 		compact := strings.Join(strings.Fields(query), " ")
 		switch {
+		case patch && strings.Contains(compact, "FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id IN (") &&
+			strings.Contains(compact, "FROM workspace_memberships WHERE workspace_id=? AND user_id=?"):
+			writerMemberships++
 		case strings.Contains(compact, "FROM team_memberships WHERE workspace_id=? AND user_id=?"):
 			memberships++
 		case document && strings.Contains(compact, "LEFT JOIN team_memberships t ON"):
@@ -177,20 +180,21 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, w
 	if w.Code != status {
 		t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, status)
 	}
-	budget, roles := 7, 1 // Cookie authentication, sign-in policy, workspace role and team grants.
+	budget := 7 // Cookie authentication, sign-in policy, workspace role and team grants.
 	if document {
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
 	}
 	wantColdSlots := int64(0)
+	wantWriterMemberships := 0
 	if patch {
-		budget, roles = 24, 2 // Includes the writer's actor check, changed records and event.
+		budget, wantWriterMemberships = 24, 1 // Includes the writer's scoped role and grant check, changed records and event.
 		if s.store.BoundedMetadataEnabled() {
 			budget = 48 // Includes publication of the team and settings changes.
 			wantColdSlots = 1
 		}
 	}
-	if statements > budget || memberships != 1 || workspaceRoles != roles {
-		t.Errorf("%s %s used %d statements (budget %d), %d workspace roles (want %d) and %d team grants queries (want 1)", method, path, statements, budget, workspaceRoles, roles, memberships)
+	if statements > budget || memberships != 1 || workspaceRoles != 1 || writerMemberships != wantWriterMemberships {
+		t.Errorf("%s %s used %d statements (budget %d), %d workspace roles (want 1), %d team grants queries (want 1) and %d scoped writer checks (want %d)", method, path, statements, budget, workspaceRoles, memberships, writerMemberships, wantWriterMemberships)
 	}
 	if clones, decodes, workDelta := store.WorkspaceMetadataClonesForTesting()-clones, s.store.WorkspaceMetadataDecodes()-decodes, s.store.MetadataWorkUsedForTesting()-work; clones != 0 || decodes != 0 || workDelta != 0 {
 		t.Errorf("%s %s changed workspace cost counters: clones=%d full decodes=%d work=%d", method, path, clones, decodes, workDelta)

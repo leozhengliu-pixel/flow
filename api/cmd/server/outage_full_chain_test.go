@@ -435,6 +435,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 	const teamIDsRead = "SELECT team_id FROM team_memberships "
 	const teamMembersRead = "SELECT m.team_id,m.user_id,m.role,m.joined_at,"
 	const membersRead = "SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,"
+	teamSettings := outageRequest{http.MethodPatch, teamPath + "/settings", `{"timezone":"Pacific/Auckland"}`, cookie}
 	for _, tc := range []struct {
 		name, writer, query string
 		request             outageRequest
@@ -458,7 +459,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"team-create", "mutateTeamMetadata", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-create-members", "createTeam", teamMembersRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-edit", "updateTeam", teamMembersRead, outageRequest{http.MethodPatch, workspaceTeamPath, `{"name":"Outage team"}`, cookie}},
-		{"team-settings", "updateStructuredTeamSettings", teamMembersRead, outageRequest{http.MethodPatch, teamPath + "/settings", `{"timezone":"Etc/UTC"}`, cookie}},
+		{"team-settings", "authorizeTeamSettingsWrite", "FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id IN (", teamSettings},
 		{"account-settings", "mutateUserSettingsRecord", roleRead, outageRequest{http.MethodPatch, "/api/account/settings", `{"timezone":"Etc/UTC"}`, cookie}},
 		{"last-workspace", "SetLastWorkspace", roleRead, outageRequest{http.MethodPut, "/api/account/last-workspace", fmt.Sprintf(`{"workspaceKey":%q}`, workspace), cookie}},
 		{"team-member-actor", "changeTeamMember", roleRead, outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
@@ -531,6 +532,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"issue-record-comment", "mutateIssueScope", outageComment("issue-records", issue.ID, cookie)},
 		{"issue-comment", "mutateIssueScope", outageComment("issues", issue.ID, cookie)},
 		{"personal-key", "mutateFull", outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
+		{"team-settings", "authorizeTeamSettingsWrite", teamSettings},
 	} {
 		t.Run(tc.name+"-suspended-at-write", func(t *testing.T) {
 			setStatus := func(status string) {
@@ -551,6 +553,30 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 			}
 		})
 	}
+	t.Run("team-settings-grant-revoked-at-write", func(t *testing.T) {
+		path := "/api/teams/" + private.ID + "/settings"
+		outageResponse[domain.TeamSettings](t, handler, outageRequest{http.MethodPatch, path, `{"settingsPermission":"teamMembers"}`, cookie}, http.StatusOK)
+		if err := repo.UpdateMemberRole(t.Context(), metadata.Workspace.ID, member.User.ID, "member"); err != nil {
+			t.Fatal("could not set fixture workspace role")
+		}
+		if err := repo.SetTeamMembership(t.Context(), metadata.Workspace.ID, private.ID, member.User.ID, "member", true); err != nil {
+			t.Fatal("could not grant fixture team access")
+		}
+		before := outageMutationCounts(t, db)
+		request := outageRequest{http.MethodPatch, path, `{"description":"must be refused"}`, outageCookie(workspace, memberToken)}
+		w := serveAtWriterRead(t, t.Context(), handler, request, "authorizeTeamSettingsWrite", roleRead, func() {
+			if _, err := db.ExecContext(t.Context(), `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`,
+				metadata.Workspace.ID, private.ID, member.User.ID); err != nil {
+				t.Fatal("could not revoke fixture team access")
+			}
+		})
+		if w.Code != http.StatusForbidden || w.Header().Get("Retry-After") != "" {
+			t.Fatalf("former team member got status %d, want 403 without Retry-After", w.Code)
+		}
+		if outageMutationCounts(t, db) != before {
+			t.Fatal("a former team member persisted a mutation")
+		}
+	})
 }
 
 func outageInWriter(writer string) bool {

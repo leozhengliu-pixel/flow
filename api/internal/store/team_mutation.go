@@ -116,27 +116,44 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
 	traceStart(ctx, "team")
 	apply := func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 		if s.coldWrite != nil {
-			s.writeMu.Lock()
 			var err error
 			workspaceKey, err = s.refreshColdFullWriteLocked(ctx)
 			if err != nil {
-				s.writeMu.Unlock()
 				return err
 			}
-			s.mu.Lock()
-		} else {
-			s.lockWorkspaceWrites()
 		}
-		defer s.unlockWorkspaceWrites()
-		traceLocked(ctx)
-		defer traceUnlocked(ctx)
-		event, realtimePayload, changedIssues = domain.DomainEvent{}, nil, nil
 		if s.coordinator != nil && s.coldWrite == nil {
-			if err := s.refreshWorkspaceCopyLocked(ctx, workspaceKey); err != nil {
+			s.mu.Lock()
+			err := s.refreshWorkspaceCopyLocked(ctx, workspaceKey)
+			s.mu.Unlock()
+			if err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}
+		var tx *sqlTx
+		if scopedSettings && !patch.development() {
+			// Begin the write transaction before taking mu, as in lockWorkspaceWritesTx.
+			var err error
+			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			defer tx.Rollback()
+			if check := patch.authorization.CheckCredential; check != nil {
+				bound := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspaceKey, reader: tx})
+				if err := check(bound); err != nil {
+					return PreWriteDatabaseError(err)
+				}
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		traceLocked(ctx)
+		defer traceUnlocked(ctx)
+		event, realtimePayload, changedIssues = domain.DomainEvent{}, nil, nil
 		current, ok := s.workspaces[workspaceKey]
 		if !ok {
 			return fmt.Errorf("workspace %q: %w", workspaceKey, errors.New("not found"))
@@ -144,20 +161,34 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		// mu holds the copy (and its revision) until the install.
 		base, baseKnown := s.copyRevisionLocked(workspaceKey)
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspaceKey, base, baseKnown)
+		actor, hasActor := actorFromContext(ctx)
+		var settingsMembership issueQueryMembership
+		if tx != nil {
+			tx.ctx = ctx
+			var err error
+			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), actor, patch.authorization)
+			if err != nil {
+				return err
+			}
+		}
 		domain.EnsureTeamDirectory(&current)
 		next := current
 		detachTeamMutationCollections(eventType, &next, settingsOnly)
 		snap := snapshotTeamMutation(eventType, mutationAggregateID(ctx), &next, settingsOnly)
 		detachTeamMutationRecords(&next, &snap)
 		originalViewerRole, originalViewer := next.ViewerRole, next.Viewer
-		if actor, ok := actorFromContext(ctx); ok {
-			role, err := s.mutationWorkspaceRole(ctx, next.Workspace.ID, actor.ID)
-			if err != nil && !errors.Is(err, ErrAuthForbidden) {
-				return err
-			}
+		if hasActor {
 			next.Viewer = actor
-			if err == nil {
-				next.ViewerRole = role
+			if tx != nil {
+				next.ViewerRole = settingsMembership.Role
+			} else {
+				role, err := s.mutationWorkspaceRole(ctx, next.Workspace.ID, actor.ID)
+				if err != nil && !errors.Is(err, ErrAuthForbidden) {
+					return err
+				}
+				if err == nil {
+					next.ViewerRole = role
+				}
 			}
 			if index := slices.IndexFunc(next.Users, func(user domain.User) bool { return user.ID == actor.ID }); index >= 0 {
 				snap.oldActor = cloneSnapshotValue(reflect.ValueOf(next.Users[index])).Interface().(domain.User)
@@ -172,9 +203,13 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		originalTeamMembers := next.TeamMembers
 		memberInputCount := len(originalTeamMembers)
 		if scopedSettings {
-			read, err := s.teamSettingsPatchMembers(ctx, &next, snap.hintID, patch, settingsInput)
+			var reader metadataReader = s.db
+			if tx != nil {
+				reader = tx
+			}
+			read, err := s.teamSettingsPatchMembers(ctx, reader, &next, snap.hintID, patch, settingsInput, settingsMembership.Teams)
 			if err != nil {
-				return err
+				return PreWriteDatabaseError(err)
 			}
 			next.TeamMembers = read
 			memberInputCount = len(read)
@@ -185,7 +220,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if resolve := teamIssueCascadeFromContext(ctx); resolve != nil && eventType == "team.settings_updated" {
 			var issues []domain.Issue
 			var err error
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, workspaceKey, &next, resolve(&next))
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next))
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -197,7 +232,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 		}
 		aggregateID, err := mutate(&next)
-		if scopedSettings && (!(patch.development && settingsInput.ParentTeamID != nil) || len(next.TeamMembers) == memberInputCount) {
+		if scopedSettings && (!(patch.development() && settingsInput.ParentTeamID != nil) || len(next.TeamMembers) == memberInputCount) {
 			// Actor grants and privacy-cascade memberships are callback inputs.
 			// Do not publish them as the workspace's membership collection.
 			next.TeamMembers = originalTeamMembers
@@ -264,7 +299,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: payloadRaw, PreviousValues: previousValues, CreatedAt: time.Now().UTC()}
 			realtimePayload = enrichRealtimePayload(payloadRaw, teamMutationEntity(&next, aggregateID, snap.teamsLen), eventType)
-			removedIssues, err := s.persistTeamMetadata(ctx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade)
+			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade)
 			if snap.deletion != nil {
 				snap.deletion.removedIssues = removedIssues
 			}
@@ -1062,11 +1097,11 @@ func (s *SQLiteStore) prepareColdTeamWrite(ctx context.Context, tx *sqlTx, works
 // persistTeamMetadata writes a team write's records. cascade (a settings
 // write's) also writes back, in the transaction that loaded them, the issue
 // records its cascades changed.
-func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade) (int64, error) {
-	var tx *sqlTx
+func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade) (int64, error) {
 	if cascade != nil {
 		tx = cascade.tx
-	} else {
+	}
+	if tx == nil {
 		var err error
 		if tx, err = s.db.BeginTx(ctx, nil); err != nil {
 			return 0, err

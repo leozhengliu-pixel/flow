@@ -5,10 +5,10 @@
     "BeginTeamSettingsRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses the installed team directory and one actor membership query. Reads copy the visible settings inheritance chain and select fallback workflow states and default-template visibility headers as needed. PATCH authorization needs only the row and actor role.",
+      "reason": "Uses the installed team directory and one query for the active workspace role and the actor's team grants. Reads copy the visible settings inheritance chain and select fallback workflow states and default-template visibility headers as needed. PATCH authorization needs only the team policy and actor grants.",
       "accessors": [
         "resident-state",
-        "readIssueMemberships"
+        "readTeamSettingsMemberships"
       ],
       "temperature": "hot",
       "temperatureReason": "Backs the HOT team settings read.",

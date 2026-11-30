@@ -1,14 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+type teamSettingsPatchAuthorizationKey struct{}
 
 func teamSettingsPatchRef(r *http.Request) (string, bool) {
 	if r.Method != http.MethodPatch {
@@ -31,21 +33,29 @@ func (s *server) authorizeTeamSettingsPatch(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	defer read.Close()
-	membership, _ := checkedSettingsReadMembership(r, workspaceKey(r), authUser(r).ID)
-	if !workspaceAdminRole(membership.role) {
-		permission := teamSettingsPatchPermission(r, read.SettingsPermission)
-		if writeAuthorizationBodyError(w, r) {
-			return false
+	ownersOnly := teamSettingsPatchPermission(r, "") == "owners"
+	if writeAuthorizationBodyError(w, r) {
+		return false
+	}
+	if !read.Access.AllowsPatch(ownersOnly) {
+		permission := read.Access.SettingsPermission
+		if ownersOnly {
+			permission = "owners"
 		}
-		if !teamOperationAllowed(domain.TeamSettings{}, permission, read.TeamRole, membership.role) {
-			writeError(w, http.StatusForbidden, teamOperationDeniedMessage(permission, membership.role))
-			return false
-		}
+		writeError(w, http.StatusForbidden, teamOperationDeniedMessage(permission, read.Access.WorkspaceRole))
+		return false
 	}
 	if !read.Allowed {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return false
 	}
+	access := store.TeamSettingsPatchAuthorization{WorkspaceID: read.Access.WorkspaceID, OwnersOnly: ownersOnly, Key: documentRecordCredential(r)}
+	if key := access.Key; key != nil && key.SecretHash != "" {
+		access.CheckCredential = func(ctx context.Context) error {
+			return s.requestAPIKeyCredentialValid(ctx, r, *key, key.SecretHash)
+		}
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), teamSettingsPatchAuthorizationKey{}, &access))
 	return true
 }
 
@@ -59,10 +69,21 @@ func (s *server) readTeamSettings(r *http.Request, ref string, authorizationOnly
 	if s.authDisabled {
 		viewer.ID = ""
 	}
-	return s.store.BeginTeamSettingsRead(r.Context(), membership.workspace, store.TeamSettingsReadRequest{
-		WorkspaceID: membership.workspaceID, Viewer: viewer, Role: membership.role,
-		Key: documentRecordCredential(r), Ref: ref, AuthorizationOnly: authorizationOnly,
+	key := documentRecordCredential(r)
+	read, err := s.store.BeginTeamSettingsRead(r.Context(), membership.workspace, store.TeamSettingsReadRequest{
+		WorkspaceID: membership.workspaceID, Viewer: viewer,
+		Key: key, Ref: ref, AuthorizationOnly: authorizationOnly,
 	})
+	// PATCH rechecks the credential in the writer. Internal callers may carry
+	// a synthetic key whose scope still applies.
+	if err == nil && !authorizationOnly && key != nil && key.SecretHash != "" {
+		err = s.requestAPIKeyCredentialValid(r.Context(), r, *key, key.SecretHash)
+		if err != nil {
+			read.Close()
+			return nil, err
+		}
+	}
+	return read, err
 }
 
 func (s *server) getTeamSettings(w http.ResponseWriter, r *http.Request) {

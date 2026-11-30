@@ -206,26 +206,34 @@ func testTeamAccessSurvivesConcurrentRevisionChange(t *testing.T, repository *st
 			t.Errorf("demote admin: %v", err)
 		}
 	})
-	// An admin's API key, revoked.
-	created := authRequest[struct {
-		Secret string        `json:"secret"`
-		Key    domain.APIKey `json:"key"`
-	}](t, admin, http.MethodPost, url("/api/api-keys"), map[string]any{"name": "Race key " + suffix, "scopes": []string{"read", "write"}}, workspace, http.StatusCreated)
-	if code, raw := send(nil, created.Secret, http.MethodGet, "/api/teams/"+private.ID+"/members", nil, workspace); code != http.StatusOK {
-		t.Fatalf("key reads the team's members = %d %s", code, raw)
+	// An admin's API key can be revoked after authentication.
+	for _, item := range []struct {
+		method, endpoint string
+		input            any
+	}{
+		{http.MethodGet, "members", nil},
+		{http.MethodPatch, "settings", map[string]any{"description": "Before revocation"}},
+	} {
+		created := authRequest[struct {
+			Secret string        `json:"secret"`
+			Key    domain.APIKey `json:"key"`
+		}](t, admin, http.MethodPost, url("/api/api-keys"), map[string]any{"name": "Race key " + suffix, "scopes": []string{"read", "write"}}, workspace, http.StatusCreated)
+		path := "/api/teams/" + private.ID + "/" + item.endpoint
+		if code, _ := send(nil, created.Secret, item.method, path, item.input, workspace); code != http.StatusOK {
+			t.Fatalf("active key got status %d for %s %s", code, item.method, item.endpoint)
+		}
+		refused("key revoked for "+item.endpoint, nil, created.Secret, item.method, path, item.input, workspace, func() {
+			request, _ := http.NewRequest(http.MethodDelete, url("/api/api-keys/"+created.Key.ID), nil)
+			request.Header.Set("X-Workspace-Key", workspace)
+			response, err := admin.Do(request)
+			if err != nil {
+				t.Errorf("revoke key: %v", err)
+				return
+			}
+			response.Body.Close()
+			if response.StatusCode >= 300 {
+				t.Errorf("revoke key = %d", response.StatusCode)
+			}
+		})
 	}
-	keyID := created.Key.ID
-	refused("key revoked", nil, created.Secret, http.MethodGet, "/api/teams/"+private.ID+"/members", nil, workspace, func() {
-		request, _ := http.NewRequest(http.MethodDelete, url("/api/api-keys/"+keyID), nil)
-		request.Header.Set("X-Workspace-Key", workspace)
-		response, err := admin.Do(request)
-		if err != nil {
-			t.Errorf("revoke key: %v", err)
-			return
-		}
-		response.Body.Close()
-		if response.StatusCode >= 300 {
-			t.Errorf("revoke key = %d", response.StatusCode)
-		}
-	})
 }

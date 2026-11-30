@@ -12,12 +12,36 @@ import (
 
 type teamSettingsPatchKey struct{}
 
-type teamSettingsPatchScope struct{ development bool }
+// TeamSettingsPatchAuthorization binds the request to a workspace and its
+// permission requirements. The writer resolves the role and grants again.
+type TeamSettingsPatchAuthorization struct {
+	WorkspaceID     string
+	Key             *domain.APIKey
+	OwnersOnly      bool
+	CheckCredential func(context.Context) error
+}
+
+func (a TeamSettingsAccess) AllowsPatch(ownersOnly bool) bool {
+	if isWorkspaceAdminRole(a.WorkspaceRole) {
+		return true
+	}
+	if a.WorkspaceRole == "guest" {
+		return false
+	}
+	return a.TeamRole == "owner" || !ownersOnly && a.TeamRole == "member" &&
+		(a.SettingsPermission == "allMembers" || a.SettingsPermission == "teamMembers")
+}
+
+type teamSettingsPatchScope struct {
+	authorization *TeamSettingsPatchAuthorization
+}
+
+func (p teamSettingsPatchScope) development() bool { return p.authorization == nil }
 
 // WithTeamSettingsPatch marks the HTTP callback's scoped metadata and issue
-// inputs. Other callers of team.settings_updated keep the legacy contract.
-func WithTeamSettingsPatch(ctx context.Context, development bool, resolve func(*domain.Bootstrap) []string) context.Context {
-	return context.WithValue(WithTeamIssueCascade(ctx, resolve), teamSettingsPatchKey{}, teamSettingsPatchScope{development})
+// inputs. Only trusted development-mode callers can omit authorization.
+func WithTeamSettingsPatch(ctx context.Context, authorization *TeamSettingsPatchAuthorization, resolve func(*domain.Bootstrap) []string) context.Context {
+	return context.WithValue(WithTeamIssueCascade(ctx, resolve), teamSettingsPatchKey{}, teamSettingsPatchScope{authorization})
 }
 
 func teamSettingsPatchFromContext(ctx context.Context, event string, payload any) (teamSettingsPatchScope, domain.TeamSettingsMutationInput, bool) {
@@ -76,25 +100,48 @@ func privateTeamSettingsPatch(input domain.TeamSettingsMutationInput) bool {
 	return input.Access != nil && *input.Access == "private"
 }
 
-func (s *SQLiteStore) teamSettingsPatchMembers(ctx context.Context, data *domain.Bootstrap, teamID string, patch teamSettingsPatchScope, input domain.TeamSettingsMutationInput) ([]domain.TeamMember, error) {
-	if patch.development && input.ParentTeamID != nil {
+func (s *SQLiteStore) authorizeTeamSettingsWrite(ctx context.Context, tx *sqlTx, data *domain.Bootstrap, teamID string, actor domain.User, authorization *TeamSettingsPatchAuthorization) (issueQueryMembership, error) {
+	if actor.ID == "" || data.Workspace.ID != authorization.WorkspaceID {
+		return issueQueryMembership{}, ErrAuthForbidden
+	}
+	teamID = teamReference(data.Teams, teamID, func(domain.Team) bool { return true })
+	if teamID == "" {
+		return issueQueryMembership{}, ErrAuthForbidden
+	}
+	teamIDs := []string{}
+	for id := teamID; id != "" && !slices.Contains(teamIDs, id); id = data.TeamSettings[id].ParentTeamID {
+		teamIDs = append(teamIDs, id)
+	}
+	membership, err := s.readTeamSettingsMemberships(ctx, tx, data.Workspace.ID, actor.ID, teamIDs)
+	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return membership, PreWriteDatabaseError(err)
+	}
+	policy := domain.Bootstrap{
+		Workspace: data.Workspace, Teams: data.Teams, TeamSettings: data.TeamSettings,
+		Viewer: actor, ViewerRole: membership.Role, TeamMembers: membership.Teams,
+	}
+	access := teamSettingsAccess(policy, teamID, authorization.Key)
+	if !access.Visible || !access.AllowsPatch(authorization.OwnersOnly) {
+		return membership, ErrAuthForbidden
+	}
+	return membership, nil
+}
+
+func (s *SQLiteStore) teamSettingsPatchMembers(ctx context.Context, reader metadataReader, data *domain.Bootstrap, teamID string, patch teamSettingsPatchScope, input domain.TeamSettingsMutationInput, actorGrants []domain.TeamMember) ([]domain.TeamMember, error) {
+	if patch.development() && input.ParentTeamID != nil {
 		if len(data.TeamMembers) > 0 {
 			return slices.Clone(data.TeamMembers), nil
 		}
 		return s.ListTeamMembers(ctx, data.Workspace.ID)
 	}
-	var members []domain.TeamMember
-	if !patch.development && !isWorkspaceAdminRole(data.ViewerRole) && (input.ParentTeamID != nil || input.IssueViewInsights != nil) {
-		actor, err := s.readIssueMemberships(ctx, data.Workspace.ID, data.Viewer.ID, data.ViewerRole)
-		if err != nil {
-			return nil, err
-		}
-		members = actor.Teams
-	}
+	members := actorGrants
 	if !privateTeamSettingsPatch(input) || strings.EqualFold(strings.TrimSpace(data.TeamSettings[teamID].Access), "private") {
 		return members, nil
 	}
-	if patch.development && len(data.TeamMembers) > 0 {
+	if patch.development() && len(data.TeamMembers) > 0 {
 		for _, member := range data.TeamMembers {
 			if member.TeamID == teamID {
 				members = append(members, member)
@@ -102,7 +149,7 @@ func (s *SQLiteStore) teamSettingsPatchMembers(ctx context.Context, data *domain
 		}
 		return members, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=?`, data.Workspace.ID, teamID)
+	rows, err := reader.QueryContext(ctx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=?`, data.Workspace.ID, teamID)
 	if err != nil {
 		return nil, err
 	}

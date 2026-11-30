@@ -640,7 +640,12 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 	}
 	teamID := r.PathValue("id")
 	var updated domain.TeamSettings
-	ctx := store.WithTeamSettingsPatch(r.Context(), s.authDisabled, func(data *domain.Bootstrap) []string {
+	access, _ := r.Context().Value(teamSettingsPatchAuthorizationKey{}).(*store.TeamSettingsPatchAuthorization)
+	if !s.authDisabled && access == nil {
+		respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+		return
+	}
+	ctx := store.WithTeamSettingsPatch(r.Context(), access, func(data *domain.Bootstrap) []string {
 		return teamSettingsIssueCascade(data, teamID, input)
 	})
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "team.settings_updated", teamID, input, func(data *domain.Bootstrap) error {

@@ -47,17 +47,21 @@ type teamIssueCascade struct {
 	written []string
 }
 
-// loadTeamIssueCascade opens the write's transaction and loads the teams'
-// issue records in collection order, their references resolved against data
-// as the full path presents them. It returns nil when the teams have none.
-func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, workspace string, data *domain.Bootstrap, teams []string) (*teamIssueCascade, []domain.Issue, error) {
+// loadTeamIssueCascade loads the teams' issue records in the write transaction,
+// opening one if needed. It resolves references against data in collection
+// order and returns nil when the teams have no issues.
+func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 {
 		return nil, nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return nil, nil, err
+	ownTx := tx == nil
+	if ownTx {
+		var err error
+		tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	ids := []string{}
 	for start := 0; start < len(teams); start += 500 {
@@ -84,7 +88,10 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, workspace string
 		}
 	}
 	if len(ids) == 0 {
-		return nil, nil, tx.Rollback()
+		if ownTx {
+			return nil, nil, tx.Rollback()
+		}
+		return nil, nil, nil
 	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
 	if err != nil {

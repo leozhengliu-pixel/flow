@@ -606,7 +606,7 @@ func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventTy
 		}
 		ctx = context.WithValue(ctx, coldTeamSettingsPatchKey{}, coldTeamSettingsPatch{
 			workspace: workspace,
-			fields:    teamSettingsPatchFields(input, patch.development, s.webhookConfigured()),
+			fields:    teamSettingsPatchFields(input, patch.development(), s.webhookConfigured()),
 		})
 	}
 	return s.coldLegacyWrite(ctx, workspace, func(ctx context.Context, facade *SQLiteStore) error {

@@ -123,15 +123,7 @@ func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) 
 			return store.ErrAuthForbidden
 		}
 		secret := strings.TrimSpace(header[len("Bearer "):])
-		current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), secretHash(secret), applicationApproved)
-		if err != nil {
-			return err
-		}
-		if current.Key.ID != key.ID || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
-			apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
-			return store.ErrAuthForbidden
-		}
-		return nil
+		return s.requestAPIKeyCredentialValid(ctx, r, key, secretHash(secret))
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
@@ -142,6 +134,18 @@ func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) 
 		return err // A failed session read is not a denial (database outages answer 503).
 	}
 	if !valid {
+		return store.ErrAuthForbidden
+	}
+	return nil
+}
+
+func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request, key domain.APIKey, hash string) error {
+	current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), hash, applicationApproved)
+	if err != nil {
+		return err
+	}
+	if current.Key.ID != key.ID || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
+		apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
 		return store.ErrAuthForbidden
 	}
 	return nil
