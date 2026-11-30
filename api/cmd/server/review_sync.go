@@ -466,7 +466,14 @@ func (s *server) syncReviewFromCodeHost(w http.ResponseWriter, r *http.Request) 
 	force := input.Force == nil || *input.Force
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
+	if !reviewMemberCanAct(w, data) {
+		return
+	}
 	review, err := reviewByID(data, r.PathValue("id"))
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

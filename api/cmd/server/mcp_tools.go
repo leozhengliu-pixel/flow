@@ -639,6 +639,17 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		return data, fmt.Errorf("workspace access denied")
 	}
 	filterApplicationScopeProjection(&data, actor.APIKey)
+	if !s.authDisabled && len(data.Loops) > 0 {
+		readable := s.loopReadableFilter(&data)
+		if apiKeyTeamRestrictionSelected(actor.APIKey) {
+			inner := readable
+			allowed := actor.APIKey.TeamIDs
+			readable = func(loop domain.Loop) bool {
+				return inner(loop) && (loop.TeamID == "" || slices.Contains(allowed, loop.TeamID))
+			}
+		}
+		data.Loops = slices.DeleteFunc(slices.Clone(data.Loops), func(loop domain.Loop) bool { return !readable(loop) })
+	}
 	if actor.AuthorizationUserID != "" {
 		appData, err := paged(ctx, actor.WorkspaceKey, actor.User.ID)
 		if err != nil {

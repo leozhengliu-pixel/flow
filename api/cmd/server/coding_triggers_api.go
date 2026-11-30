@@ -303,10 +303,11 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 		ChangeRequest: changeRequestFromReview(review), ReviewID: review.ID, EnvironmentID: strings.TrimSpace(input.EnvironmentID),
 		CreatorID: actor.ID, AnchorAppUserID: s.builtinAgentUserID(r.Context(), workspace),
 	}
-	if len(review.IssueIDs) > 0 {
-		// The linked issue only joins the session when the actor can read it.
-		if issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, review.IssueIDs[0]); err == nil {
+	for _, issueID := range review.IssueIDs {
+		// Linked issues only join the session when the actor can read them.
+		if issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, issueID); err == nil {
 			trigger.IssueID, trigger.TeamID = issue.ID, issue.Team.ID
+			break
 		}
 	}
 	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {

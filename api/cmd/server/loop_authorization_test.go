@@ -9,8 +9,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
@@ -312,5 +316,135 @@ func runLoopAuthorizationScenario(t *testing.T, bounded bool) {
 	authRequest[any](t, admin, http.MethodPut, url("/api/workspaces/"+workspace+"/teams/"+private.ID+"/members/"+insiderUser.ID), map[string]any{"member": false}, "", http.StatusNoContent)
 	if err := asOwner(); err == nil {
 		t.Fatal("a loop whose owner left the team is still runnable")
+	}
+}
+
+// Non-members, guests, unauthorized team members and team-restricted keys
+// cannot analyze output contracts, cancel runs they didn't start, or probe
+// private team loops through MCP tools; no run record or model request is sent.
+func TestLoopAuthorizationOutputContractCancelAndMCP(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "loop-auth-extra.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	var modelRequests atomic.Int32
+	fakeModel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelRequests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"outputs\":[]}"}}]}`))
+	}))
+	defer fakeModel.Close()
+
+	srv := &server{store: repository, uploadPath: t.TempDir()}
+	srv.agent = appconfig.AgentConfig{Enabled: true, Protocol: "openai", BaseURL: fakeModel.URL, APIKey: "test-key", Model: "gpt-test"}
+	host := httptest.NewServer(newHandler(srv))
+	defer host.Close()
+	const workspace = "test-workspace"
+	url := func(path string) string { return host.URL + path }
+
+	admin := authClient(t)
+	authRequest[domain.AuthSession](t, admin, http.MethodPost, url("/api/auth/login"), map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
+	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, url("/api/workspace/preferences"), map[string]any{"featureFlags": map[string]bool{"loops": true}}, workspace, http.StatusOK)
+
+	join := func(name, email string) (*http.Client, domain.User) {
+		client, user := verifiedAuthClient(t, host.URL, name, email)
+		invitation := authRequest[[]domain.Invitation](t, admin, http.MethodPost, url("/api/workspaces/"+workspace+"/invitations"), map[string]any{"emails": []string{user.Email}, "role": "member"}, "", http.StatusCreated)
+		authRequest[domain.WorkspaceMembership](t, client, http.MethodPost, url("/api/invitations/accept"), map[string]string{"token": invitation[0].Token}, "", http.StatusOK)
+		return client, user
+	}
+	insider, insiderUser := join("Insider", "loop2-insider@example.com")
+	outsider, outsiderUser := join("Outsider", "loop2-outsider@example.com")
+	bootstrap := authRequest[domain.Bootstrap](t, admin, http.MethodGet, url("/api/bootstrap"), nil, workspace, http.StatusOK)
+	publicTeam := bootstrap.Teams[0]
+	private := authRequest[domain.Team](t, admin, http.MethodPost, url("/api/workspaces/"+workspace+"/teams"), map[string]any{"name": "Secret Ops", "key": "SOP", "private": true}, "", http.StatusCreated)
+	authRequest[any](t, admin, http.MethodPut, url("/api/workspaces/"+workspace+"/teams/"+private.ID+"/members/"+insiderUser.ID), map[string]any{"member": true}, "", http.StatusNoContent)
+	authRequest[any](t, admin, http.MethodPut, url("/api/workspaces/"+workspace+"/teams/"+publicTeam.ID+"/members/"+outsiderUser.ID), map[string]any{"member": true}, "", http.StatusNoContent)
+
+	privateLoop := authRequest[domain.Loop](t, insider, http.MethodPost, url("/api/loops"), map[string]any{
+		"name":         "Private secret loop",
+		"level":        "team",
+		"teamId":       private.ID,
+		"instructions": "Summarize CONFIDENTIAL_LOOP_INSTRUCTIONS_20491.",
+		"status":       "published",
+	}, workspace, http.StatusCreated)
+
+	// Wait briefly in case async contract extraction fired on creation, then reset counter.
+	time.Sleep(50 * time.Millisecond)
+	modelRequests.Store(0)
+
+	// 1. Outsider cannot call POST /api/loops/{id}/output-contract on a private team loop.
+	if code := authRequestStatus(t, outsider, http.MethodPost, url("/api/loops/"+privateLoop.ID+"/output-contract"), map[string]any{"force": true}, workspace); code != http.StatusNotFound && code != http.StatusForbidden {
+		t.Fatalf("outsider analyzeLoopOutputs = %d, want 403 or 404", code)
+	}
+	// Outsider cannot trigger a run (no run record, no model request).
+	if code := authRequestStatus(t, outsider, http.MethodPost, url("/api/loops/"+privateLoop.ID+"/runs"), nil, workspace); code != http.StatusNotFound && code != http.StatusForbidden {
+		t.Fatalf("outsider runLoopNow = %d, want 403 or 404", code)
+	}
+	if runs, err := repository.ListLoopRuns(t.Context(), workspace, privateLoop.ID, 10); err != nil || len(runs) != 0 {
+		t.Fatalf("outsider created runs: len=%d err=%v", len(runs), err)
+	}
+	if got := modelRequests.Load(); got != 0 {
+		t.Fatalf("outsider triggered %d model requests, want 0", got)
+	}
+
+	// 2. Team-restricted admin API key cannot analyze output-contract or cancel runs of out-of-scope teams.
+	scopedKey := authRequest[struct {
+		Secret string `json:"secret"`
+	}](t, admin, http.MethodPost, url("/api/api-keys"), map[string]any{"name": "Public only", "scopes": []string{"read", "write"}, "teamIds": []string{publicTeam.ID}}, workspace, http.StatusCreated).Secret
+	keyDo := func(method, path string, input any) (int, []byte) {
+		var body io.Reader
+		if input != nil {
+			raw, _ := json.Marshal(input)
+			body = bytes.NewReader(raw)
+		}
+		req, _ := http.NewRequest(method, url(path), body)
+		req.Header.Set("Authorization", "Bearer "+scopedKey)
+		req.Header.Set("X-Workspace-Key", workspace)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+	if code, raw := keyDo(http.MethodPost, "/api/loops/"+privateLoop.ID+"/output-contract", map[string]any{"force": true}); code != http.StatusNotFound && code != http.StatusForbidden {
+		t.Fatalf("scoped key analyzeLoopOutputs = %d %s", code, raw)
+	}
+	if got := modelRequests.Load(); got != 0 {
+		t.Fatalf("scoped key triggered %d model requests, want 0", got)
+	}
+
+	// 3. Seed a running run started by admin; restricting team loopPermission to "owners" blocks insider from cancelling it.
+	running := domain.LoopRun{ID: "loop_run_cancel_auth", LoopID: privateLoop.ID, Status: "running", Trigger: "manual", ActorID: bootstrap.Viewer.ID, StartedAt: time.Now().UTC()}
+	if err := repository.CreateLoopRun(t.Context(), workspace, running, store.LoopRunLease{}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[any](t, admin, http.MethodPatch, url("/api/teams/"+private.ID+"/settings"), map[string]any{"loopPermission": "owners"}, workspace, http.StatusOK)
+	if code := authRequestStatus(t, insider, http.MethodPost, url("/api/loops/"+privateLoop.ID+"/runs/"+running.ID+"/cancel"), nil, workspace); code != http.StatusForbidden {
+		t.Fatalf("non-owner team member cancelLoopRun = %d, want 403", code)
+	}
+	if code, raw := keyDo(http.MethodPost, "/api/loops/"+privateLoop.ID+"/runs/"+running.ID+"/cancel", nil); code != http.StatusNotFound && code != http.StatusForbidden {
+		t.Fatalf("scoped key cancelLoopRun = %d %s", code, raw)
+	}
+
+	// 4. MCP save_loop and delete_loop hide private team loops from outsiders (no existence or run count leak).
+	outsiderActor := mcpActor{WorkspaceKey: workspace, User: outsiderUser}
+	outsiderData, err := srv.mcpWorkspaceData(store.WithColdWork(t.Context(), "test"), outsiderActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(outsiderData.Loops, func(item domain.Loop) bool { return item.ID == privateLoop.ID }) {
+		t.Fatal("mcpWorkspaceData exposed private team loop to outsider")
+	}
+	if _, err := srv.saveMCPLoop(t.Context(), outsiderActor, outsiderData, map[string]any{"id": privateLoop.Name, "name": "Hijacked"}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("outsider MCP save_loop err = %v, want not found", err)
+	}
+	if _, err := srv.deleteMCPResource(t.Context(), outsiderActor, outsiderData, "delete_loop", map[string]any{"id": privateLoop.Name}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("outsider MCP delete_loop err = %v, want not found", err)
 	}
 }

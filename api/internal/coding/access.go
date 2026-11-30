@@ -89,12 +89,20 @@ func (s *Service) authorizeStart(ctx context.Context, in StartInput) (IssueConte
 // get a sandbox (environment secrets and git credentials follow only after it
 // passes). nil means the creator may still run it.
 func (s *Service) creatorStillAllowed(ctx context.Context, session domain.CodingSession) *ProvisionOutcome {
+	denied := func(message string) *ProvisionOutcome {
+		return &ProvisionOutcome{Code: domain.CodingErrPermissionDenied, Message: message}
+	}
+	if session.Source != domain.CodingSourceEnvironmentSetup && session.EnvironmentID != "" {
+		if err := s.checkEnvironment(ctx, session.WorkspaceKey, session.EnvironmentID); err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) {
+				return denied("This session's coding environment is no longer available.")
+			}
+			return &ProvisionOutcome{Code: domain.CodingErrInternal, Message: err.Error(), Transient: true}
+		}
+	}
 	directory := s.actorDirectory()
 	if directory == nil || session.CreatorID == "" {
 		return nil
-	}
-	denied := func(message string) *ProvisionOutcome {
-		return &ProvisionOutcome{Code: domain.CodingErrPermissionDenied, Message: message}
 	}
 	if err := directory.CodingActorAllowed(ctx, session.WorkspaceKey, session.CreatorID, session.ApprovalState == "approved"); err != nil {
 		if errors.Is(err, ErrForbidden) {

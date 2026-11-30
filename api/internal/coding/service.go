@@ -951,6 +951,9 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 	if session.Phase != domain.CodingPhaseDone || session.ApprovalState == "rejected" {
 		return session, ErrConflict
 	}
+	if err := s.CreatorAllowed(ctx, session); err != nil {
+		return session, err
+	}
 	if err := s.aiAllowed(ctx, workspaceKey, firstNonEmpty(userID, session.CreatorID)); err != nil {
 		return session, err
 	}
@@ -1020,6 +1023,9 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	}
 	if session.ApprovalState == "rejected" || session.Phase != domain.CodingPhaseDone && session.Phase != domain.CodingPhaseIdle {
 		return session, ErrConflict
+	}
+	if err := s.CreatorAllowed(ctx, session); err != nil {
+		return session, err
 	}
 	if err := s.aiAllowed(ctx, workspaceKey, firstNonEmpty(userID, session.CreatorID)); err != nil {
 		return session, err

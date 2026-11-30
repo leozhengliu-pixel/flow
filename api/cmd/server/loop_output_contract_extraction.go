@@ -688,6 +688,10 @@ func (s *server) analyzeLoopOutputs(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSON(w, r, &input) {
 		return
 	}
+	access, ok := s.loopWriteAccess(w, r)
+	if !ok {
+		return
+	}
 	data, ok := s.store.WorkspaceMetadata(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
@@ -698,7 +702,7 @@ func (s *server) analyzeLoopOutputs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "loop not found")
 		return
 	}
-	if err := s.checkLoopEditor(&data, *loop); err != nil {
+	if err := s.checkLoopEditor(s.loopMutationView(&data, access), *loop); err != nil {
 		respondLoopMutation(w, err, http.StatusOK, nil)
 		return
 	}

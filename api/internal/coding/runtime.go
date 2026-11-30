@@ -95,6 +95,9 @@ func (s *Service) Bootstrap(ctx context.Context, token string, wait time.Duratio
 }
 
 func (s *Service) bootstrapSession(ctx context.Context, grant SandboxGrant, session domain.CodingSession) (BootstrapResponse, error) {
+	if err := s.CreatorAllowed(ctx, session); err != nil {
+		return BootstrapResponse{}, err
+	}
 	turn, err := s.currentOrNextTurn(ctx, session)
 	if err != nil {
 		return BootstrapResponse{}, err
@@ -178,6 +181,9 @@ func (s *Service) SetupSecrets(ctx context.Context, token string) (SetupSecretsR
 		if environmentID == "" || s.envs == nil {
 			return SetupSecretsResponse{}, ErrForbidden
 		}
+		if err := s.checkEnvironment(ctx, workspaceKey, environmentID); err != nil {
+			return SetupSecretsResponse{}, ErrForbidden
+		}
 	case grant.SessionID == "":
 		return SetupSecretsResponse{}, ErrForbidden
 	default:
@@ -187,6 +193,9 @@ func (s *Service) SetupSecrets(ctx context.Context, token string) (SetupSecretsR
 		}
 		if session.Phase != domain.CodingPhaseSetup || session.EnvironmentID == "" || s.envs == nil {
 			return SetupSecretsResponse{}, ErrForbidden
+		}
+		if err := s.CreatorAllowed(ctx, session); err != nil {
+			return SetupSecretsResponse{}, err
 		}
 		workspaceKey, environmentID = session.WorkspaceKey, session.EnvironmentID
 	}
@@ -526,6 +535,13 @@ func (s *Service) Credentials(ctx context.Context, token string, request Credent
 	}
 	session, err := s.credentialSubject(ctx, grant)
 	if err != nil {
+		return CredentialResponse{}, err
+	}
+	if grant.Kind == sandbox.KindSnapshot {
+		if err := s.checkEnvironment(ctx, grant.WorkspaceKey, grant.EnvironmentID); err != nil {
+			return CredentialResponse{}, ErrForbidden
+		}
+	} else if err := s.CreatorAllowed(ctx, session); err != nil {
 		return CredentialResponse{}, err
 	}
 	if session.Repository == "" {

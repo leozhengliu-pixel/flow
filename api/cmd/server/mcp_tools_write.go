@@ -1279,6 +1279,9 @@ func (s *server) updateMCPReview(ctx context.Context, _ mcpActor, data domain.Bo
 }
 
 func (s *server) resolveMCPDiffThread(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
+	if data.ViewerRole == "guest" {
+		return nil, fmt.Errorf("Guests cannot change reviews")
+	}
 	threadID := stringArg(args, "threadId")
 	reviewID, _, err := mcpReviewEvent(data, threadID)
 	if err != nil {

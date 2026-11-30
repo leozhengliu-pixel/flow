@@ -540,7 +540,7 @@ func (s *server) cancelLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewerID := data.Viewer.ID
-	if !s.authDisabled && !canEditLoop(&data, *loop, viewerID) && (viewerID == "" || run.ActorID != viewerID) {
+	if !s.authDisabled && s.checkLoopEditor(&data, *loop) != nil && (viewerID == "" || run.ActorID != viewerID) {
 		writeError(w, http.StatusForbidden, "Only people who can edit this loop, or who started the run, can cancel it")
 		return
 	}
@@ -631,7 +631,7 @@ func (s *server) listLoopRunEvents(w http.ResponseWriter, r *http.Request) {
 // on: loops, team roles and the viewer's workspace role.
 func (s *server) loopViewerData(r *http.Request) (domain.Bootstrap, error) {
 	workspace := workspaceKey(r)
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "loops", "viewer", "workspaceSettings", "teamSettings", "teamMembers", "agentSkills")
+	data, ok := s.store.WorkspaceMetadataFields(workspace, "loops", "teams", "viewer", "workspaceSettings", "teamSettings", "teamMembers", "agentSkills")
 	if !ok {
 		return data, errNotFound
 	}
@@ -651,6 +651,12 @@ func (s *server) loopViewerData(r *http.Request) (domain.Bootstrap, error) {
 	data.TeamMembers, err = s.store.ListTeamMembers(r.Context(), data.Workspace.ID)
 	if err != nil {
 		return data, err
+	}
+	if allowed, restricted := requestKeyTeams(r); restricted {
+		data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return !slices.Contains(allowed, team.ID) })
+		if workspaceAdminRole(data.ViewerRole) {
+			data.ViewerRole = "member"
+		}
 	}
 	return data, nil
 }

@@ -458,6 +458,9 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
 		return
 	}
+	if !reviewMemberCanAct(w, data) {
+		return
+	}
 	current, err := reviewByID(data, id)
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

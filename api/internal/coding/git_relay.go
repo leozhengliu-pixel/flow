@@ -207,6 +207,9 @@ func (s *Service) GitRelay(ctx context.Context, placeholder string, path GitRela
 	if err != nil {
 		return GitRelayTarget{}, err
 	}
+	if err := s.CreatorAllowed(ctx, session); err != nil {
+		return GitRelayTarget{}, err
+	}
 	if !s.usesGitRelay(session) || !strings.EqualFold(path.HostName, session.HostName) || !strings.EqualFold(path.Repository, session.Repository) {
 		return GitRelayTarget{}, ErrForbidden
 	}

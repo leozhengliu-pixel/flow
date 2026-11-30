@@ -164,6 +164,10 @@ func (s *server) codingMCPGateway(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Coding sessions: internal error"})
 		return
 	}
+	if err := s.coding.service.CreatorAllowed(r.Context(), caller.session); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "The person this session runs as can no longer use this workspace's coding environments", "code": string(domain.CodingErrPermissionDenied)})
+		return
+	}
 	policy, ok := s.codingMCPGatewayPolicy(caller, r.PathValue("server"))
 	if !ok {
 		// Unknown, unapproved or another workspace's server: the same answer.

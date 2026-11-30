@@ -12,6 +12,7 @@ import (
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
 	"flow/api/internal/llmproxy"
+	"flow/api/internal/sandbox"
 	"flow/api/internal/store"
 )
 
@@ -285,6 +286,181 @@ func TestCodingPromptAndModelRequestsRecheckCreator(t *testing.T) {
 		}
 		if after, _ := f.s.store.CodingInbox(t.Context(), session.ID, 0); len(after) != before {
 			t.Fatalf("a refused prompt was queued: %d items, was %d", len(after), before)
+		}
+	})
+}
+
+// Re-verifying creator + environment permission at bootstrap, secret injection,
+// repository credential minting, restart, and MCP gateway boundaries ensures an
+// unauthorized actor or archived environment never receives sentinel secrets.
+func TestCodingEnvironmentPermissionEnforcedAtCredentialInjection(t *testing.T) {
+	enableConnectorSecrets(t)
+	codingActorModes(t, func(t *testing.T, f *codingActorFixture) {
+		workspace := f.workspace.Workspace.URLKey
+		env, err := f.s.codingStore().CreateCodingEnvironment(t.Context(), domain.CodingEnvironment{
+			WorkspaceKey: workspace, Name: "synthetic-env", CodeHost: domain.CodeHostGitHub,
+			HostName: "github.com", Repository: "acme/synthetic", DefaultBranch: "main", SandboxSize: domain.CodingSizeMedium,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const sentinelSecret = "SENTINEL_SECRET_VALUE_20493"
+		if err := f.s.codingStore().PutCodingEnvironmentSecret(t.Context(), workspace, env.ID, "SYNTHETIC_API_KEY", sentinelSecret, "usr_admin"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Start a session as usr_member on the synthetic environment and bind a sandbox in setup phase.
+		created := f.expectCreate(f.secrets["usr_member"], `{"prompt":"run tests","source":"agentChat","environmentId":"`+env.ID+`"}`, http.StatusCreated)
+		var session domain.CodingSession
+		if err := json.Unmarshal(created.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		sbID := "sbcred20493"
+		sbRecord := sandbox.Record{
+			ID: sbID, WorkspaceKey: workspace, SessionID: session.ID,
+			Kind: sandbox.KindSession, Phase: sandbox.PhaseRunning,
+		}
+		if err := f.s.codingStore().CreateCodingSandbox(t.Context(), sbRecord); err != nil {
+			t.Fatal(err)
+		}
+		token, err := f.s.codingStore().MintSandboxToken(t.Context(), sbRecord, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.codingStore().UpdateCodingSession(t.Context(), workspace, session.ID, func(s *domain.CodingSession) error {
+			s.Phase = domain.CodingPhaseSetup
+			s.SandboxID = sbID
+			s.EnvironmentID = env.ID
+			s.CodeHost = domain.CodeHostGitHub
+			s.HostName = "github.com"
+			s.Repository = "acme/synthetic"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		f.s.authDisabled = false
+		defer func() { f.s.authDisabled = true }()
+
+		// 1. Archiving the environment blocks SetupSecrets, Credentials, Bootstrap, and MCP gateway.
+		if _, err := f.s.codingStore().SetCodingEnvironmentArchived(t.Context(), workspace, env.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := f.s.coding.service.SetupSecrets(t.Context(), token); !errors.Is(err, coding.ErrForbidden) || len(resp.Variables) != 0 {
+			t.Fatalf("SetupSecrets on archived env = (%+v, %v), want ErrForbidden and no secrets", resp, err)
+		}
+		if resp, err := f.s.coding.service.Credentials(t.Context(), token, coding.CredentialRequest{Protocol: "https", Host: "github.com", Path: "acme/synthetic.git"}); !errors.Is(err, coding.ErrForbidden) || resp.Password != "" {
+			t.Fatalf("Credentials on archived env = (%+v, %v), want ErrForbidden", resp, err)
+		}
+		if _, err := f.s.coding.service.Bootstrap(t.Context(), token, 0); !errors.Is(err, coding.ErrForbidden) {
+			t.Fatalf("Bootstrap on archived env = %v, want ErrForbidden", err)
+		}
+		mcpReq := httptest.NewRequest(http.MethodPost, "/internal/coding-runtime/mcp/mcp-test", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+token)
+		mcpRec := httptest.NewRecorder()
+		f.handler.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusForbidden {
+			t.Fatalf("MCP gateway on archived env = %d %s, want 403", mcpRec.Code, mcpRec.Body.String())
+		}
+
+		// 2. Unarchiving restores environment, then demoting the creator to guest still blocks SetupSecrets and Credentials.
+		if _, err := f.s.codingStore().SetCodingEnvironmentArchived(t.Context(), workspace, env.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.store.UpdateMemberRole(t.Context(), f.workspace.Workspace.ID, "usr_member", "guest"); err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := f.s.coding.service.SetupSecrets(t.Context(), token); !errors.Is(err, coding.ErrForbidden) || len(resp.Variables) != 0 {
+			t.Fatalf("SetupSecrets after demotion = (%+v, %v), want ErrForbidden and no secrets", resp, err)
+		}
+		if resp, err := f.s.coding.service.Credentials(t.Context(), token, coding.CredentialRequest{Protocol: "https", Host: "github.com", Path: "acme/synthetic.git"}); !errors.Is(err, coding.ErrForbidden) || resp.Password != "" {
+			t.Fatalf("Credentials after demotion = (%+v, %v), want ErrForbidden", resp, err)
+		}
+
+		// 3. Restoring member role allows SetupSecrets once and delivers the sentinel secret.
+		if err := f.s.store.UpdateMemberRole(t.Context(), f.workspace.Workspace.ID, "usr_member", "member"); err != nil {
+			t.Fatal(err)
+		}
+		gotSecrets, err := f.s.coding.service.SetupSecrets(t.Context(), token)
+		if err != nil {
+			t.Fatalf("SetupSecrets for authorized member: %v", err)
+		}
+		if len(gotSecrets.Variables) != 1 || gotSecrets.Variables[0].Value != sentinelSecret {
+			t.Fatalf("SetupSecrets variables = %+v, want sentinel secret", gotSecrets.Variables)
+		}
+	})
+}
+
+// Source issue visibility is enforced across session creation, review triggers,
+// and mid-session revocation so private issue content never enters the session
+// or model prompt, while authorized team members keep intact context.
+func TestCodingSessionContextEnforcesSourceIssueVisibility(t *testing.T) {
+	codingActorModes(t, func(t *testing.T, f *codingActorFixture) {
+		workspace := f.workspace.Workspace.URLKey
+		// Use the fixture's private issue ("Secret rollout plan" / "private details").
+		const sentinelIssueText = "Secret rollout plan"
+		secretIssue := f.privateIssue
+
+		// 1. Member starting on the private issue directly is refused; no session or prompt contains sentinel text.
+		f.expectCreate(f.secrets["usr_member"], `{"prompt":"investigate","issueId":"`+secretIssue.ID+`"}`, http.StatusNotFound)
+		if got := f.sessionCount(); got != 0 {
+			t.Fatalf("sessions created for private issue = %d", got)
+		}
+
+		// 2. Grant usr_member access to the private team, start a session, then revoke team membership.
+		if err := f.s.store.SetTeamMembership(t.Context(), f.workspace.Workspace.ID, "coding-private", "usr_member", "member", true); err != nil {
+			t.Fatal(err)
+		}
+		created := f.expectCreate(f.secrets["usr_member"], `{"prompt":"fix it","issueId":"`+secretIssue.ID+`"}`, http.StatusCreated)
+		var session domain.CodingSession
+		if err := json.Unmarshal(created.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		sbID := "sbctx20505"
+		sbRecord := sandbox.Record{
+			ID: sbID, WorkspaceKey: workspace, SessionID: session.ID,
+			Kind: sandbox.KindSession, Phase: sandbox.PhaseRunning,
+		}
+		if err := f.s.codingStore().CreateCodingSandbox(t.Context(), sbRecord); err != nil {
+			t.Fatal(err)
+		}
+		token, err := f.s.codingStore().MintSandboxToken(t.Context(), sbRecord, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.codingStore().UpdateCodingSession(t.Context(), workspace, session.ID, func(s *domain.CodingSession) error {
+			s.Phase = domain.CodingPhaseStarting
+			s.SandboxID = sbID
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		f.s.authDisabled = false
+		defer func() { f.s.authDisabled = true }()
+
+		// Authorized team member gets intact issue context in Bootstrap.
+		boot, err := f.s.coding.service.Bootstrap(t.Context(), token, 0)
+		if err != nil {
+			t.Fatalf("authorized member Bootstrap: %v", err)
+		}
+		if !strings.Contains(boot.Guidance, sentinelIssueText) {
+			t.Fatalf("authorized member Bootstrap guidance missing source issue context: %s", boot.Guidance)
+		}
+
+		// Removing usr_member from the private team revokes Bootstrap, Prompt, and model requests.
+		if err := f.s.store.SetTeamMembership(t.Context(), f.workspace.Workspace.ID, "coding-private", "usr_member", "member", false); err != nil {
+			t.Fatal(err)
+		}
+		if revokedBoot, err := f.s.coding.service.Bootstrap(t.Context(), token, 0); !errors.Is(err, coding.ErrForbidden) || strings.Contains(revokedBoot.Guidance, sentinelIssueText) {
+			t.Fatalf("revoked member Bootstrap = (%q, %v), want ErrForbidden and no sentinel content", revokedBoot.Guidance, err)
+		}
+		if _, err := f.s.coding.service.Prompt(t.Context(), workspace, session.ID, coding.PromptInput{Prompt: "continue", AuthorID: "usr_member"}); !errors.Is(err, coding.ErrForbidden) {
+			t.Fatalf("revoked member Prompt = %v, want ErrForbidden", err)
+		}
+		caller := codingSandboxCaller{session: session, grant: coding.SandboxGrant{WorkspaceKey: workspace, SessionID: session.ID}}
+		if err := f.s.codingLLMPolicy(t.Context(), caller); !errors.Is(err, llmproxy.ErrPolicy) {
+			t.Fatalf("revoked member model request = %v, want ErrPolicy", err)
 		}
 	})
 }

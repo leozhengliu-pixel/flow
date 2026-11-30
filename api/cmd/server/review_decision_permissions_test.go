@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/outbound"
 	"flow/api/internal/store"
 )
 
@@ -321,5 +324,156 @@ func TestGitHubReviewPatchCannotSetDecisionStates(t *testing.T) {
 		if rec := m.do(http.MethodPatch, "/api/reviews/"+f.review.ID+"?workspace=test-workspace", map[string]string{"status": status}); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", status, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A view-only guest who can see a review cannot modify metadata, resolve
+// threads, update deploy previews, trigger sync, approve, request changes, or
+// merge (zero state changes and zero code-host writes), while an authorized
+// member with a linked code-host account succeeds.
+func TestReviewGuestViewOnlySeparatedFromWriteApproveMerge(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	enableConnectorSecrets(t)
+	var mu sync.Mutex
+	var calls []string
+	githubTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+token)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/owner/repo/pulls/5/merge":
+			_, _ = w.Write([]byte(`{"merged":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/pulls/5/reviews":
+			_, _ = w.Write([]byte(`{"id":11}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer githubTLS.Close()
+	snapshotCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: githubTLS.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const hostName = "127.0.0.1"
+	useOutboundPolicy(t, outbound.Config{TrustedHosts: []string{hostName}, TrustedNetworks: []string{"127.0.0.0/8"}, CAFile: caFile}, intranetDNS{hostName: "127.0.0.1"}, githubTLS)
+	githubURL := githubTLS.URL
+	githubHost := strings.TrimPrefix(githubURL, "https://")
+	t.Setenv("FLOW_INTEGRATION_GITHUB_CLIENT_ID", "cid")
+	t.Setenv("FLOW_INTEGRATION_GITHUB_CLIENT_SECRET", "csecret")
+	t.Setenv("FLOW_INTEGRATION_GITHUB_AUTHORIZATION_URL", githubURL+"/login/oauth/authorize")
+	t.Setenv("FLOW_INTEGRATION_GITHUB_TOKEN_URL", githubURL+"/login/oauth/access_token")
+	t.Setenv("FLOW_INTEGRATION_GITHUB_API_URL", githubURL)
+
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "review-perms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	const workspace = "test-workspace"
+	seedIntegrationOAuthTokens(t, repository, workspace, "github", "workspace-token", "")
+
+	srv := &server{store: repository, uploadPath: t.TempDir()}
+	api := httptest.NewServer(newHandler(srv))
+	defer api.Close()
+	url := func(path string) string { return api.URL + path }
+
+	admin := authClient(t)
+	authRequest[domain.AuthSession](t, admin, http.MethodPost, url("/api/auth/login"), map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
+	bootstrap := authRequest[domain.Bootstrap](t, admin, http.MethodGet, url("/api/bootstrap"), nil, workspace, http.StatusOK)
+	team := bootstrap.Teams[0]
+
+	join := func(name, email, role string) (*http.Client, domain.User) {
+		client, user := verifiedAuthClient(t, api.URL, name, email)
+		invites := authRequest[[]domain.Invitation](t, admin, http.MethodPost, url("/api/workspaces/"+workspace+"/invitations"), map[string]any{"emails": []string{email}, "role": role, "teamIds": []string{team.ID}}, "", http.StatusCreated)
+		authRequest[domain.WorkspaceMembership](t, client, http.MethodPost, url("/api/invitations/accept"), map[string]string{"token": invites[0].Token}, "", http.StatusOK)
+		return client, user
+	}
+	guest, guestUser := join("Guest", "review-guest@example.com", "guest")
+	member, memberUser := join("Member", "review-member@example.com", "member")
+
+	// Link an issue in the guest's team to the GitHub review so the guest can view it.
+	linkedIssue := authRequest[domain.Issue](t, admin, http.MethodPost, url("/api/issues"), map[string]any{"title": "Review target", "teamId": team.ID}, workspace, http.StatusCreated)
+	const reviewID = "review_gh_perm"
+	const commentID = "review_comment_1"
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.review_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.IntegrationConnections = []domain.IntegrationConnection{{ID: "github", Provider: "github", OAuthAuthorized: true, Status: "connected", Config: map[string]string{"apiUrl": githubURL, "organization": "owner"}}}
+		review := data.Reviews[0]
+		review.ID, review.SlugID, review.Provider, review.RepositoryOwner, review.RepositoryName, review.Number, review.Status = reviewID, "github-5-perm", "github", "owner", "repo", 5, "open"
+		review.Title, review.URL, review.Draft = "Original PR Title", githubURL+"/owner/repo/pull/5", false
+		review.IssueIDs = []string{linkedIssue.ID}
+		review.Events = []domain.ReviewEvent{{ID: commentID, Type: "commented", Body: "Please check", Path: "main.go", Line: 10, Actor: memberUser, CreatedAt: time.Now().UTC()}}
+		data.Reviews = append(data.Reviews, review)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Guest CAN view the review.
+	viewed := authRequest[domain.CodeReview](t, guest, http.MethodGet, url("/api/reviews/"+reviewID), nil, workspace, http.StatusOK)
+	if viewed.ID != reviewID {
+		t.Fatalf("guest view id = %q", viewed.ID)
+	}
+
+	// Guest CANNOT modify, approve, request changes, merge, close, resolve thread, update preview, or sync.
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"edit title", http.MethodPatch, "/api/reviews/" + reviewID, map[string]any{"title": "Hijacked"}},
+		{"edit draft", http.MethodPatch, "/api/reviews/" + reviewID, map[string]any{"draft": true}},
+		{"approve", http.MethodPost, "/api/reviews/" + reviewID + "/submit", map[string]any{"decision": "approve", "body": "lgtm"}},
+		{"requestChanges", http.MethodPost, "/api/reviews/" + reviewID + "/submit", map[string]any{"decision": "requestChanges", "body": "no"}},
+		{"merge", http.MethodPatch, "/api/reviews/" + reviewID, map[string]any{"status": "merged"}},
+		{"close", http.MethodPatch, "/api/reviews/" + reviewID, map[string]any{"status": "closed"}},
+		{"resolve thread", http.MethodPatch, "/api/reviews/" + reviewID + "/comments/" + commentID, map[string]any{"resolved": true}},
+		{"put preview", http.MethodPut, "/api/reviews/" + reviewID + "/previews", map[string]any{"environment": "prod", "state": "ready", "url": "https://preview.example.test"}},
+		{"sync", http.MethodPost, "/api/reviews/" + reviewID + "/sync", map[string]any{"force": true}},
+	}
+	for _, tc := range cases {
+		if code := authRequestStatus(t, guest, tc.method, url(tc.path), tc.body, workspace); code != http.StatusForbidden {
+			t.Fatalf("guest %s = %d, want 403", tc.name, code)
+		}
+	}
+	// Guest CANNOT resolve a diff thread through MCP either.
+	guestData, err := srv.mcpWorkspaceData(store.WithColdWork(t.Context(), "test"), mcpActor{WorkspaceKey: workspace, User: guestUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.resolveMCPDiffThread(t.Context(), mcpActor{WorkspaceKey: workspace, User: guestUser}, guestData, map[string]any{"threadId": commentID, "resolved": true}); err == nil {
+		t.Fatal("guest resolved diff thread via MCP")
+	}
+	// Zero external writes and zero local state mutations occurred.
+	if got := snapshotCalls(); len(got) != 0 {
+		t.Fatalf("guest triggered external host calls: %v", got)
+	}
+	afterGuest := authRequest[domain.CodeReview](t, admin, http.MethodGet, url("/api/reviews/"+reviewID), nil, workspace, http.StatusOK)
+	if afterGuest.Title != "Original PR Title" || afterGuest.Status != "open" || afterGuest.Draft || len(afterGuest.Previews) != 0 || afterGuest.Events[0].Resolved {
+		t.Fatalf("guest mutated review state: %+v", afterGuest)
+	}
+
+	// Authorized member with a linked GitHub account succeeds on edit, resolve, approve, and merge.
+	account, err := repository.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_gh_perm_member", UserID: memberUser.ID, CodeHost: domain.CodeHostGitHub, HostName: githubHost, BaseURL: githubURL, ExternalUserID: "42", Login: "member-gh", AuthType: domain.CodeHostAuthOAuth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.writeCodeHostTokens(t.Context(), account.ID, codeHostAccountTokens{AccessToken: "ghu_member_perm", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.CodeReview](t, member, http.MethodPatch, url("/api/reviews/"+reviewID), map[string]any{"title": "Member Updated"}, workspace, http.StatusOK)
+	authRequest[domain.CodeReview](t, member, http.MethodPatch, url("/api/reviews/"+reviewID+"/comments/"+commentID), map[string]any{"resolved": true}, workspace, http.StatusOK)
+	authRequest[domain.CodeReview](t, member, http.MethodPost, url("/api/reviews/"+reviewID+"/submit"), map[string]any{"decision": "approve", "body": "Approved"}, workspace, http.StatusOK)
+	authRequest[domain.CodeReview](t, member, http.MethodPatch, url("/api/reviews/"+reviewID), map[string]any{"status": "merged"}, workspace, http.StatusOK)
+	wantCalls := []string{"POST /repos/owner/repo/pulls/5/reviews ghu_member_perm", "PUT /repos/owner/repo/pulls/5/merge ghu_member_perm"}
+	if got := snapshotCalls(); !slices.Equal(got, wantCalls) {
+		t.Fatalf("member host calls = %v, want %v", got, wantCalls)
 	}
 }
