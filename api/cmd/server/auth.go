@@ -2662,7 +2662,7 @@ func (s *server) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		for _, key := range s.store.WorkspaceKeys() {
 			var membership domain.WorkspaceMembership
 			found := false
-			err := s.store.MutateWorkspace(r.Context(), key, "workspace_invitation.accepted", input.Token, nil, func(workspace *domain.Bootstrap) error {
+			err := s.store.MutateWorkspace(r.Context(), key, "workspace_invitation.accepted", "", nil, func(workspace *domain.Bootstrap) error {
 				materializeDevelopmentMembers(workspace)
 				index := slices.IndexFunc(workspace.Invitations, func(item domain.Invitation) bool {
 					return item.Token == input.Token && item.Status == "pending" && item.ExpiresAt.After(time.Now())

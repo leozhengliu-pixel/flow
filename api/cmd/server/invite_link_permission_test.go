@@ -86,3 +86,74 @@ func TestWorkspaceInviteLinkNeedsInvitePermission(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceInviteLinkDoesNotLeakTokenInEventsOrDisabledBootstrap(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "invite-link-audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	host := httptest.NewServer(newHandler(&server{store: repository, uploadPath: t.TempDir()}))
+	defer host.Close()
+	const workspace = "test-workspace"
+	url := func(path string) string { return host.URL + path }
+
+	admin := authClient(t)
+	authRequest[domain.AuthSession](t, admin, http.MethodPost, url("/api/auth/login"), map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
+	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, url("/api/workspace/preferences"), map[string]any{"inviteLinksEnabled": true, "invitePermission": "admins"}, workspace, http.StatusOK)
+
+	linkPath := "/api/workspaces/" + workspace + "/invite-link"
+	link := authRequest[domain.WorkspaceInviteLink](t, admin, http.MethodPost, url(linkPath), map[string]any{}, workspace, http.StatusOK)
+	if link.Token == "" {
+		t.Fatal("missing invite link token")
+	}
+
+	joiner, _ := verifiedAuthClient(t, host.URL, "Joiner", "joiner@example.com")
+	authRequest[domain.WorkspaceMembership](t, joiner, http.MethodPost, url("/api/invite-links/join"), map[string]string{"token": link.Token}, "", http.StatusOK)
+
+	// Workspace events must never persist or broadcast the secret invite link token.
+	leaked, err := repository.Events(t.Context(), link.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leaked) != 0 {
+		t.Fatalf("workspace events leaked invite token as aggregate ID: %#v", leaked)
+	}
+	allEvents, err := repository.Events(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range allEvents {
+		if ev.AggregateID == link.Token {
+			t.Fatalf("workspace event %s leaked invite token in aggregate ID: %q", ev.Type, ev.AggregateID)
+		}
+	}
+
+	// Revoking/disabling the link invalidates preview and join, and never leaks the revoked token.
+	authRequest[any](t, admin, http.MethodDelete, url(linkPath), nil, workspace, http.StatusNoContent)
+	if status := authRequestStatus(t, joiner, http.MethodGet, url("/api/invite-links/preview/"+link.Token), nil, ""); status != http.StatusNotFound {
+		t.Fatalf("disabled link preview status = %d, want 404", status)
+	}
+	if status := authRequestStatus(t, joiner, http.MethodPost, url("/api/invite-links/join"), map[string]string{"token": link.Token}, ""); status != http.StatusBadRequest {
+		t.Fatalf("disabled link join status = %d, want 400", status)
+	}
+	disabledResp := authRequest[map[string]any](t, admin, http.MethodGet, url(linkPath), nil, workspace, http.StatusOK)
+	if disabledResp["token"] != nil && disabledResp["token"] != "" {
+		t.Fatalf("disabled invite-link response disclosed token: %#v", disabledResp)
+	}
+	adminBoot := authRequest[domain.Bootstrap](t, admin, http.MethodGet, url("/api/bootstrap"), nil, workspace, http.StatusOK)
+	if adminBoot.WorkspaceInviteLink != nil && adminBoot.WorkspaceInviteLink.Token != "" {
+		t.Fatalf("bootstrap disclosed revoked invite link token: %#v", adminBoot.WorkspaceInviteLink)
+	}
+
+	// Turning inviteLinksEnabled off hides the link from bootstrap and blocks GET /invite-link.
+	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, url("/api/workspace/preferences"), map[string]any{"inviteLinksEnabled": false}, workspace, http.StatusOK)
+	if status := authRequestStatus(t, admin, http.MethodGet, url(linkPath), nil, workspace); status != http.StatusForbidden {
+		t.Fatalf("invite-link with inviteLinksEnabled=false status = %d, want 403", status)
+	}
+	adminBoot = authRequest[domain.Bootstrap](t, admin, http.MethodGet, url("/api/bootstrap"), nil, workspace, http.StatusOK)
+	if adminBoot.WorkspaceInviteLink != nil {
+		t.Fatalf("bootstrap exposed invite link when inviteLinksEnabled=false: %#v", adminBoot.WorkspaceInviteLink)
+	}
+}

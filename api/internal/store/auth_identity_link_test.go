@@ -144,3 +144,35 @@ func TestLinkExternalIdentityBindsToTheSessionUser(t *testing.T) {
 		t.Fatalf("linked identity login: %v %v", session.User.ID, err)
 	}
 }
+
+func TestLoginExternalIdentityRefusesConflictingExistingProviderBinding(t *testing.T) {
+	f := newIdentityLinkFixture(t)
+	if err := f.repository.LinkExternalIdentity(t.Context(), f.victimID, "oidc", "https://idp.example", "victim-sub-1", "victim", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	sessionsBefore := f.count(t, `SELECT COUNT(*) FROM auth_sessions WHERE user_id=?`, f.victimID)
+	// A different subject from the same provider+issuer claiming the victim's verified email
+	// must NOT silently merge into the already-bound account.
+	session, token, err := f.repository.LoginExternalIdentityWithPolicy(t.Context(), "oidc", "https://idp.example", "attacker-sub-2", "attacker", "victim@example.com", "Attacker", "", `{}`, true, ExternalLinkPolicy{TrustedEmail: true})
+	if !errors.Is(err, ErrIdentityConflict) || token != "" || session.User.ID != "" {
+		t.Fatalf("conflicting subject merged: err=%v token=%q user=%q", err, token, session.User.ID)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM auth_identities WHERE user_id=?`, f.victimID); n != 1 {
+		t.Fatalf("victim identities=%d, want 1", n)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM auth_sessions WHERE user_id=?`, f.victimID); n != sessionsBefore {
+		t.Fatalf("victim sessions=%d, want %d", n, sessionsBefore)
+	}
+	// An unverified email on an already-linked identity with no email must not be marked verified.
+	noEmailSession, _, err := f.repository.LoginExternalIdentityWithPolicy(t.Context(), "oidc", "https://idp.example", "no-email-sub", "noemail", "", "No Email", "", `{}`, true, ExternalLinkPolicy{UnverifiedEmail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := f.repository.LoginExternalIdentityWithPolicy(t.Context(), "oidc", "https://idp.example", "no-email-sub", "noemail", "unverified@example.com", "No Email", "", `{}`, true, ExternalLinkPolicy{UnverifiedEmail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.User.ID != noEmailSession.User.ID || again.User.Email != "" || again.User.EmailVerified {
+		t.Fatalf("unverified email was backfilled as verified: %+v", again.User)
+	}
+}

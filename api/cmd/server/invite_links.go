@@ -173,7 +173,7 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 		found := false
 		joined := false
 		joinedUserID := ""
-		err := s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", input.Token, nil, func(workspace *domain.Bootstrap) error {
+		err := s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, func(workspace *domain.Bootstrap) error {
 			materializeDevelopmentMembers(workspace)
 			if workspace.WorkspaceInviteLink == nil || !workspace.WorkspaceInviteLink.Enabled || workspace.WorkspaceInviteLink.Token != input.Token {
 				return errNotFound

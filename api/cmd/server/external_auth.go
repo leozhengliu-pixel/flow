@@ -325,6 +325,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.LinkExternalIdentity(r.Context(), user.ID, providerID, issuer, subject, username, string(claimsJSON)); err != nil {
+			s.recordAccountAudit(r, user, state.LinkWorkspace, "external_identity_linked", store.AuditResultFailure, map[string]any{"provider": providerID, "issuer": issuer, "reason": signInFailureReason(err)})
 			message := "could not link this identity"
 			if errors.Is(err, store.ErrIdentityConflict) {
 				message = "This identity is already linked to another account."
@@ -332,6 +333,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			redirectAuthError(w, r, appURL, message)
 			return
 		}
+		s.recordAccountAudit(r, user, state.LinkWorkspace, "external_identity_linked", store.AuditResultSuccess, map[string]any{"provider": providerID, "issuer": issuer})
 		clearExternalState(w, r)
 		http.Redirect(w, r, linkSettingsRedirect(appURL, state.LinkWorkspace), http.StatusFound)
 		return

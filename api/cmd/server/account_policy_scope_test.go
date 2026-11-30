@@ -288,3 +288,116 @@ func TestAccountFactorChangesNeedRecentVerification(t *testing.T) {
 		f.factorRequest(t, http.MethodDelete, "/api/account/passkeys/passkey_policy", "test-workspace", http.StatusNoContent)
 	})
 }
+
+func TestEnforcedSSOCrossWorkspaceHeaderSpoofingAndPolicyChanges(t *testing.T) {
+	for _, bounded := range []string{"off", "on"} {
+		t.Run("bounded="+bounded, func(t *testing.T) {
+			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
+			t.Setenv("FLOW_RECORD_HYDRATION", "on")
+			t.Setenv("FLOW_RECORD_JOURNAL", "on")
+			f := newPolicyScopeFixture(t)
+			// Create a second workspace without forced SSO.
+			plain := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Plain", "urlKey": "plain-sso-test"}, "", http.StatusCreated)
+			// Pre-existing password session works before SSO is enforced.
+			f.signIn(t, "password", "", false)
+			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
+			// Enable invite links and enforced SSO on test-workspace.
+			f.mutate(t, func(data *domain.Bootstrap) {
+				data.WorkspaceSettings.InviteLinksEnabled = true
+				data.WorkspaceSettings.DisableAdminBypass = true
+				data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+			})
+			// Pre-existing password session is blocked on reads, writes, and policy changes.
+			for _, tc := range []struct {
+				method, path, header string
+				body                 any
+			}{
+				{http.MethodGet, "/api/bootstrap", "test-workspace", nil},
+				{http.MethodPatch, "/api/workspace/preferences", "test-workspace", map[string]any{"disableAdminBypass": false}},
+				// Cross-workspace header spoofing: X-Workspace-Key names plain workspace while URL targets SSO workspace.
+				{http.MethodGet, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, nil},
+				{http.MethodPost, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, map[string]any{}},
+			} {
+				blocked := authRequest[map[string]string](t, f.admin, tc.method, f.baseURL+tc.path, tc.body, tc.header, http.StatusForbidden)
+				if blocked["code"] != "authentication_method_required" {
+					t.Fatalf("%s %s (header=%s): got %#v, want authentication_method_required", tc.method, tc.path, tc.header, blocked)
+				}
+			}
+			// Plain workspace without forced SSO remains accessible to the password session.
+			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, plain.Workspace.URLKey, http.StatusOK)
+			// Empty issuer must never satisfy an enforced provider with empty issuer.
+			if allowedAuthenticationMethod(domain.Bootstrap{
+				WorkspaceSettings: domain.WorkspaceSettings{DisableAdminBypass: true, EmailAuthEnabled: true, GoogleAuthEnabled: true},
+				IdentityProviders: []domain.IdentityProvider{{ID: "blank-issuer", Issuer: "", Enabled: true, Enforced: true}},
+			}, "member", store.SessionAuthentication{Provider: "oidc", Issuer: ""}) {
+				t.Fatal("empty OIDC issuer matched enforced provider with empty issuer")
+			}
+			// Compliant IdP session succeeds on reads and writes, even with a different header.
+			f.signIn(t, "enterprise:idp", "https://sso.example.test", false)
+			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
+			authRequest[domain.WorkspaceInviteLink](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces/test-workspace/invite-link", map[string]any{}, plain.Workspace.URLKey, http.StatusOK)
+		})
+	}
+}
+
+func TestMFAPolicyPasskeyRegistrationIsolationAndNoElevation(t *testing.T) {
+	f := newPolicyScopeFixture(t)
+	plain := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Plain MFA", "urlKey": "plain-mfa-test"}, "", http.StatusCreated)
+	f.mutate(t, func(data *domain.Bootstrap) {
+		data.WorkspaceSettings.RequireTwoFactor = true
+	})
+
+	// Controlled first enrollment: fresh session with 0 passkeys may start registration,
+	// but does NOT elevate MFA state for workspace access.
+	f.factorRequest(t, http.MethodPost, "/api/account/passkeys/register/start", plain.Workspace.URLKey, http.StatusOK)
+	auth, err := f.repository.SessionAuthentication(t.Context(), f.token)
+	if err != nil || auth.MFAVerifiedAt != nil {
+		t.Fatalf("registration start must not elevate MFA state: auth=%+v err=%v", auth, err)
+	}
+	blocked := authRequest[map[string]string](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusForbidden)
+	if blocked["code"] != "mfa_required" {
+		t.Fatalf("unverified session accessed MFA workspace: %#v", blocked)
+	}
+
+	// Once a passkey is enrolled, an unverified session cannot register, rename, or delete
+	// passkeys regardless of whether X-Workspace-Key names a non-MFA workspace or is omitted.
+	f.addPasskey(t)
+	before, ok := f.repository.BootstrapFor("test-workspace")
+	if !ok {
+		t.Fatal("missing test-workspace")
+	}
+	passkeysBefore := len(before.Passkeys)
+	challengesBefore := len(before.PasskeyRegistrationChallenges)
+
+	for _, header := range []string{"", plain.Workspace.URLKey, "test-workspace"} {
+		for _, call := range [][2]string{
+			{http.MethodPost, "/api/account/passkeys/register/start"},
+			{http.MethodPost, "/api/account/passkeys/register/finish"},
+			{http.MethodPatch, "/api/account/passkeys/passkey_policy"},
+			{http.MethodDelete, "/api/account/passkeys/passkey_policy"},
+		} {
+			refused := f.factorRequest(t, call[0], call[1], header, http.StatusForbidden)
+			if refused["code"] != "mfa_required" {
+				t.Fatalf("%s %s (header=%q): got %#v, want mfa_required", call[0], call[1], header, refused)
+			}
+		}
+	}
+
+	after, _ := f.repository.BootstrapFor("test-workspace")
+	if len(after.Passkeys) != passkeysBefore || len(after.PasskeyRegistrationChallenges) != challengesBefore {
+		t.Fatalf("rejected factor requests mutated passkeys (%d->%d) or challenges (%d->%d)", passkeysBefore, len(after.Passkeys), challengesBefore, len(after.PasskeyRegistrationChallenges))
+	}
+	auth, err = f.repository.SessionAuthentication(t.Context(), f.token)
+	if err != nil || auth.MFAVerifiedAt != nil {
+		t.Fatalf("rejected requests elevated MFA state: auth=%+v err=%v", auth, err)
+	}
+	blocked = authRequest[map[string]string](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusForbidden)
+	if blocked["code"] != "mfa_required" {
+		t.Fatalf("subsequent workspace access was not blocked: %#v", blocked)
+	}
+
+	// After MFA verification, both workspace access and factor changes succeed.
+	f.signIn(t, "password", "", true)
+	authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
+	f.factorRequest(t, http.MethodPost, "/api/account/passkeys/register/start", plain.Workspace.URLKey, http.StatusOK)
+}

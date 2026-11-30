@@ -37,12 +37,16 @@ func allowedAuthenticationMethod(data domain.Bootstrap, role string, auth store.
 		return false
 	}
 	enforced := false
+	authIssuer := strings.TrimRight(strings.TrimSpace(auth.Issuer), "/")
 	for _, provider := range data.IdentityProviders {
 		if !provider.Enabled || !provider.Enforced {
 			continue
 		}
 		enforced = true
-		if auth.Provider == "enterprise:"+provider.ID || ((auth.Provider == "oidc" || auth.Provider == "saml") && strings.TrimRight(auth.Issuer, "/") == strings.TrimRight(provider.Issuer, "/")) {
+		providerID := strings.TrimSpace(provider.ID)
+		providerIssuer := strings.TrimRight(strings.TrimSpace(provider.Issuer), "/")
+		if (providerID != "" && auth.Provider == "enterprise:"+providerID) ||
+			((auth.Provider == "oidc" || auth.Provider == "saml") && providerIssuer != "" && authIssuer == providerIssuer) {
 			return true
 		}
 	}
@@ -162,7 +166,11 @@ func (s *server) authorizeAuthenticationPolicy(w http.ResponseWriter, r *http.Re
 		// A first enrolment is how a locked-out account gets its second factor.
 		mfaExempt = len(s.accountPasskeys(authUser(r).ID)) == 0
 	}
-	failure := s.workspaceAuthenticationFailure(r.Context(), workspaceKey(r), data, role, s.policyPrincipalFor(r.Context(), r), mfaExempt)
+	workspace := strings.TrimSpace(data.Workspace.URLKey)
+	if workspace == "" {
+		workspace = workspaceKey(r)
+	}
+	failure := s.workspaceAuthenticationFailure(r.Context(), workspace, data, role, s.policyPrincipalFor(r.Context(), r), mfaExempt)
 	if failure != nil {
 		failure.write(w)
 		return false

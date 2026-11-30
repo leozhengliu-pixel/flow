@@ -36,8 +36,10 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 	match := "(?=1 AND " + s.metadataRecordKeyEquals(providerID, "?") + ") OR (?=1 AND " + s.metadataRecordKeyEquals(issuer, "?") + ")"
 	policy := "(" + enabled + " AND " + required + ")"
 	var anyEnforced, anyMatched int
+	trimmedProvider := strings.TrimSpace(strings.TrimPrefix(auth.Provider, "enterprise:"))
+	trimmedIssuer := strings.TrimRight(strings.TrimSpace(auth.Issuer), "/")
 	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN `+policy+` THEN 1 ELSE 0 END),0),COALESCE(MAX(CASE WHEN `+policy+` AND (`+match+`) THEN 1 ELSE 0 END),0) FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key AND r.field='identityProviders' WHERE w.workspace_key=? GROUP BY w.workspace_key`,
-		boolInt(strings.HasPrefix(auth.Provider, "enterprise:")), strings.TrimPrefix(auth.Provider, "enterprise:"),
-		boolInt(auth.Provider == "oidc" || auth.Provider == "saml"), strings.TrimRight(auth.Issuer, "/"), workspace).Scan(&anyEnforced, &anyMatched)
+		boolInt(strings.HasPrefix(auth.Provider, "enterprise:") && trimmedProvider != ""), trimmedProvider,
+		boolInt((auth.Provider == "oidc" || auth.Provider == "saml") && trimmedIssuer != ""), trimmedIssuer, workspace).Scan(&anyEnforced, &anyMatched)
 	return anyEnforced != 0, anyMatched != 0, err
 }

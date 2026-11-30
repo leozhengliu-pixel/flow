@@ -326,7 +326,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			}
 			user.Name, user.DisplayName, user.AvatarURL = name, name, avatarURL
 		}
-		if email != "" && user.Email == "" {
+		if email != "" && user.Email == "" && !policy.UnverifiedEmail {
 			now := formatStoredTime(time.Now())
 			_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET email=?,email_verified_at=?,updated_at=? WHERE id=? AND (email IS NULL OR email='')`, email, now, now, user.ID)
 			if err == nil {
@@ -362,6 +362,13 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 				return domain.AuthSession{}, "", ErrAuthInvalid
 			}
 			if !s.externalEmailLinkAllowed(ctx, existing.ID, policy) {
+				return domain.AuthSession{}, "", ErrIdentityConflict
+			}
+			conflict, conflictErr := s.hasConflictingProviderBinding(ctx, existing.ID, provider, issuer, subject)
+			if conflictErr != nil {
+				return domain.AuthSession{}, "", conflictErr
+			}
+			if conflict {
 				return domain.AuthSession{}, "", ErrIdentityConflict
 			}
 			user = existing
@@ -414,6 +421,21 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		return domain.AuthSession{}, "", err
 	}
 	return s.createSession(ctx, user)
+}
+
+// hasConflictingProviderBinding reports whether the local account already has a
+// different subject bound for the same provider and issuer. Silent email-only
+// merging must never attach a second subject for the same provider+issuer.
+func (s *SQLiteStore) hasConflictingProviderBinding(ctx context.Context, userID, provider, issuer, subject string) (bool, error) {
+	var existingSubject string
+	err := s.db.QueryRowContext(ctx, `SELECT subject FROM auth_identities WHERE user_id=? AND provider=? AND issuer=? AND subject<>? LIMIT 1`, userID, provider, issuer, subject).Scan(&existingSubject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // externalEmailLinkAllowed is the account-takeover guard for a first sign-in

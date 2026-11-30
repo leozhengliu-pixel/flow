@@ -174,6 +174,25 @@ func TestOIDCSignInWithVerifiedEmailLinksFirstTime(t *testing.T) {
 	}
 }
 
+func TestOIDCSignInRefusesConflictingSubjectForAlreadyBoundAccount(t *testing.T) {
+	e := newLinkTestEnv(t)
+	// First bind victim's real subject via verified email.
+	rec := e.callback(t, map[string]any{"sub": "victim-sub-1", "email": "victim@example.com", "email_verified": true, "name": "Victim"}, loginState(false), "")
+	if rec.Code != http.StatusFound || !hasSessionCookie(rec) || len(e.identities(t, e.victim.User.ID)) != 1 {
+		t.Fatalf("initial verified bind failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	// A different subject from the same provider claiming the victim's verified email must be rejected.
+	rec = e.callback(t, map[string]any{"sub": "conflicting-sub-2", "email": "victim@example.com", "email_verified": true, "name": "Other"}, loginState(false), "")
+	location := rec.Header().Get("Location")
+	if rec.Code != http.StatusFound || !strings.Contains(location, "/auth/error") || hasSessionCookie(rec) {
+		t.Fatalf("conflicting subject was not refused: status=%d location=%q session=%t", rec.Code, location, hasSessionCookie(rec))
+	}
+	identities := e.identities(t, e.victim.User.ID)
+	if len(identities) != 1 || identities[0].Subject != "victim-sub-1" {
+		t.Fatalf("victim binding changed: %#v", identities)
+	}
+}
+
 func TestOIDCSignInProvisionsNewUsersAsBefore(t *testing.T) {
 	e := newLinkTestEnv(t)
 	rec := e.callback(t, map[string]any{"sub": "new-sub", "email": "new@example.com", "email_verified": true, "name": "New"}, loginState(false), "")
