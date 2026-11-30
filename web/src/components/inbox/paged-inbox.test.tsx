@@ -53,14 +53,15 @@ function pagedData(overrides: Partial<BootstrapData> = {}) {
   return makeBootstrap({ issueCollectionPaged: true, issues: [], notifications: [], reviews: [], comments: {}, userSettings: {}, ...overrides } as Partial<BootstrapData>)
 }
 
-function renderInbox(data: BootstrapData, onLoadIssueContext = vi.fn(async () => undefined)) {
+function renderInbox(data: BootstrapData, onLoadIssueContext = vi.fn(async () => undefined), pending = false) {
   const noop = vi.fn(async () => undefined)
-  const view = render(
+  const element = (nextData: BootstrapData, nextPending = pending) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage data={data} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={onLoadIssueContext}/>
-    </TooltipProvider></I18nProvider>,
+      <InboxAppPage data={nextData} pending={nextPending} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={onLoadIssueContext}/>
+    </TooltipProvider></I18nProvider>
   )
-  return { ...view, onLoadIssueContext }
+  const view = render(element(data))
+  return { ...view, rerenderInbox: (nextData: BootstrapData, nextPending = pending) => view.rerender(element(nextData, nextPending)), onLoadIssueContext }
 }
 
 const row = (text: string) => screen.getAllByRole('link').find(item => item.textContent?.includes(text))!
@@ -126,6 +127,50 @@ describe('paged inbox', () => {
     window.history.replaceState(null, '', '/workspace/inbox?notification=pulse-1')
     renderInbox(pagedData())
     expect(await screen.findByRole('heading', { name: 'Daily Pulse' })).toBeInTheDocument()
+  })
+
+  it('displays resolved rows while workspace bootstrap is still pending', async () => {
+    renderInbox(pagedData(), undefined, true)
+    expect(await screen.findByText('Daily Pulse')).toBeInTheDocument()
+    expect(await screen.findByText('Paged issue')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument()
+  })
+
+  it('displays the empty state while workspace bootstrap is still pending', async () => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([]))
+    renderInbox(pagedData(), undefined, true)
+    expect(await screen.findByText('No notifications')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument()
+  })
+
+  it('displays the retry error state when the notification page fails while bootstrap is pending', async () => {
+    vi.mocked(fetchInboxNotifications).mockRejectedValueOnce(new Error('network error'))
+    renderInbox(pagedData(), undefined, true)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load notifications')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument()
+  })
+
+  it('discards in-flight notification results if the active viewer or workspace changes', async () => {
+    let resolveFirst!: (value: NotificationList) => void
+    const otherNotification = notification({ id: 'n-other', recipientId: 'user-2', type: 'mention', category: 'mentions', title: 'Other workspace notice', text: 'Fresh notice', issueId: undefined })
+    vi.mocked(fetchInboxNotifications)
+      .mockImplementationOnce(() => new Promise<NotificationList>(resolve => { resolveFirst = resolve }))
+      .mockResolvedValueOnce(list([otherNotification]))
+    const firstData = pagedData()
+    const { rerenderInbox } = renderInbox(firstData, undefined, true)
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(1))
+    // Switch both active viewer and workspace before the first request settles.
+    const nextData = pagedData({
+      viewer: { ...viewer, id: 'user-2' },
+      workspace: { ...firstData.workspace, id: 'ws-2', urlKey: 'other-workspace', name: 'Other' },
+    })
+    rerenderInbox(nextData, true)
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    await act(async () => { resolveFirst(list([dailyPulse, assignment])) })
+    expect(await screen.findByText('Other workspace notice')).toBeInTheDocument()
+    expect(screen.queryByText('Daily Pulse')).not.toBeInTheDocument()
+    expect(screen.queryByText('Paged issue')).not.toBeInTheDocument()
   })
 })
 

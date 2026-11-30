@@ -120,7 +120,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const { t } = useI18n()
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
-  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, live: data.notifications, loadedIssues: data.issues })
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
   const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
   const savedPulseFrequency = effectivePulseFrequency(data)
@@ -190,7 +190,11 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   }, [displayOptions])
 
   // Until the first paged load lands, keep a `?notification=` selection from a desktop/email link.
-  const listPending = pending || (paged && pagedInbox.loading && !pagedInbox.notifications.length)
+  // Paged workspaces fetch notifications directly via GET /api/notifications, so once that authorized
+  // read settles (rows, empty, or error), render it even while a cached workspace bootstrap is still pending.
+  const listPending = paged
+    ? (pagedInbox.loading || !pagedInbox.settled) && !pagedInbox.notifications.length
+    : pending
   // The local list follows a fresh source (adjusted while rendering; unset so the first render also reconciles the selection).
   const [syncedSource, setSyncedSource] = useState<{ listPending: boolean; source: InboxProjection[] }>()
   if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {

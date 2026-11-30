@@ -8,8 +8,9 @@ import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
 export const INBOX_PAGE_SIZE = 50
 const MAX_RELOAD = 500
 const ISSUE_BATCH = 100
+const EMPTY_NOTIFICATIONS: Notification[] = []
 
-type PageState = { items: Notification[]; cursor?: string; hasMore: boolean; loading: boolean; loadingMore: boolean; error: boolean }
+type PageState = { scope: string; items: Notification[]; cursor?: string; hasMore: boolean; loading: boolean; loadingMore: boolean; error: boolean; settled: boolean }
 
 function upsertAll(current: Notification[], incoming: Notification[]) {
   if (!incoming.length) return current
@@ -37,9 +38,15 @@ function query(limit: number, cursor?: string) {
  * first page on realtime activity, and loads the summaries of issues the
  * loaded notifications point at that the app does not hold.
  */
-export function usePagedInbox({ enabled, workspaceKey, live, loadedIssues }: { enabled: boolean; workspaceKey: string; live: Notification[]; loadedIssues: Issue[] }) {
-  const [page, setPage] = useState<PageState>({ items: [], hasMore: false, loading: enabled, loadingMore: false, error: false })
-  const pageRef = useLatestRef(page)
+export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[] }) {
+  const scopeKey = `${workspaceKey}\0${viewerId}`
+  const scopeRef = useLatestRef(scopeKey)
+  const [page, setPage] = useState<PageState>(() => ({ scope: scopeKey, items: EMPTY_NOTIFICATIONS, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false }))
+  const activePage = useMemo<PageState>(
+    () => page.scope === scopeKey ? page : { scope: scopeKey, items: EMPTY_NOTIFICATIONS, cursor: undefined, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false },
+    [enabled, page, scopeKey],
+  )
+  const pageRef = useLatestRef(activePage)
   const generation = useRef(0)
 
   const applyCount = useCallback((unreadCount: number | undefined) => {
@@ -48,9 +55,12 @@ export function usePagedInbox({ enabled, workspaceKey, live, loadedIssues }: { e
 
   const reload = useCallback(async () => {
     const run = ++generation.current
-    setPage(current => ({ ...current, loading: true, error: false }))
+    const targetScope = scopeKey
+    setPage(current => current.scope === targetScope
+      ? { ...current, loading: true, error: false }
+      : { scope: targetScope, items: [], hasMore: false, loading: true, loadingMore: false, error: false, settled: false })
     try {
-      const requested = Math.max(INBOX_PAGE_SIZE, pageRef.current.items.length)
+      const requested = Math.max(INBOX_PAGE_SIZE, pageRef.current.scope === targetScope ? pageRef.current.items.length : 0)
       const recipientOverlay = inboxUnread.overlayEnabled(workspaceKey)
       const target = recipientOverlay ? requested : Math.min(MAX_RELOAD, requested)
       const items: Notification[] = []
@@ -58,56 +68,70 @@ export function usePagedInbox({ enabled, workspaceKey, live, loadedIssues }: { e
       let hasMore = false
       do {
         const result = await fetchInboxNotifications(query(Math.min(MAX_RELOAD, target - items.length), cursor))
-        if (run !== generation.current) return
+        if (run !== generation.current || scopeRef.current !== targetScope) return
         applyCount(result.unreadCount)
         items.push(...(result.notifications ?? []))
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
         if (recipientOverlay && (cursor === result.nextCursor || !result.notifications?.length)) hasMore = false
         cursor = result.nextCursor
       } while (recipientOverlay && items.length < target && hasMore && cursor)
-      setPage({ items, cursor, hasMore, loading: false, loadingMore: false, error: false })
+      if (run !== generation.current || scopeRef.current !== targetScope) return
+      setPage({ scope: targetScope, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
-      if (run === generation.current) setPage(current => ({ ...current, loading: false, error: true }))
+      if (run === generation.current && scopeRef.current === targetScope) {
+        setPage(current => current.scope === targetScope
+          ? { ...current, loading: false, error: true, settled: true }
+          : { scope: targetScope, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
+      }
     }
-  }, [applyCount, pageRef, workspaceKey])
+  }, [applyCount, pageRef, scopeKey, scopeRef, workspaceKey])
 
   const cancel = useCallback(() => { generation.current++ }, [])
   useEffect(() => {
+    seenLive.current.clear()
+    requested.current.clear()
     if (!enabled) return
     // reload() flips the loading state up front; start it from a microtask so the effect itself never sets state.
     queueMicrotask(() => { void reload() })
     return cancel
-  }, [cancel, enabled, reload, workspaceKey])
+  }, [cancel, enabled, reload, scopeKey])
 
   const loadMore = useCallback(async () => {
     const { cursor, loadingMore } = pageRef.current
     if (!cursor || loadingMore) return
     const run = generation.current
-    setPage(current => ({ ...current, loadingMore: true }))
+    const targetScope = scopeKey
+    setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
       const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, cursor))
-      if (run !== generation.current) return
-      setPage(current => ({ ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], cursor: result.nextCursor, hasMore: Boolean(result.hasMore ?? result.nextCursor), loadingMore: false }))
+      if (run !== generation.current || scopeRef.current !== targetScope) return
+      setPage(current => current.scope === targetScope
+        ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], cursor: result.nextCursor, hasMore: Boolean(result.hasMore ?? result.nextCursor), loadingMore: false }
+        : current)
     } catch {
-      if (run === generation.current) setPage(current => ({ ...current, loadingMore: false }))
+      if (run === generation.current && scopeRef.current === targetScope) {
+        setPage(current => current.scope === targetScope ? { ...current, loadingMore: false } : current)
+      }
     }
-  }, [pageRef])
+  }, [pageRef, scopeKey, scopeRef])
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */
   const refreshFirstPage = useCallback(async () => {
     const run = generation.current
+    const targetScope = scopeKey
     try {
       const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE))
-      if (run !== generation.current) return
+      if (run !== generation.current || scopeRef.current !== targetScope) return
       applyCount(result.unreadCount)
-      setPage(current => ({ ...current, items: upsertAll(current.items, result.notifications ?? []) }))
+      setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, result.notifications ?? []) } : current)
     } catch { /* the next event retries */ }
-  }, [applyCount])
+  }, [applyCount, scopeKey, scopeRef])
 
   const upsert = useCallback((notification: Notification | undefined) => {
     if (!notification || typeof notification !== 'object' || !('id' in notification)) return
-    setPage(current => ({ ...current, items: upsertAll(current.items, [notification]) }))
-  }, [])
+    const targetScope = scopeKey
+    setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, [notification]) } : current)
+  }, [scopeKey])
 
   // Realtime notification patches land in the app's data.notifications.
   const seenLive = useRef(new Map<string, Notification>())
@@ -115,8 +139,8 @@ export function usePagedInbox({ enabled, workspaceKey, live, loadedIssues }: { e
     if (!enabled) return
     const changed = live.filter(item => seenLive.current.get(item.id) !== item)
     for (const item of changed) seenLive.current.set(item.id, item)
-    if (changed.length) setPage(current => ({ ...current, items: upsertAll(current.items, changed) }))
-  }, [enabled, live])
+    if (changed.length) setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, changed) } : current)
+  }, [enabled, live, scopeKey])
 
   // Other realtime activity: batch updates re-read what is loaded; anything else re-reads the first page.
   useEffect(() => {
@@ -164,37 +188,43 @@ export function usePagedInbox({ enabled, workspaceKey, live, loadedIssues }: { e
   }, [enabled, pageRef, refreshFirstPage, reload, upsert, workspaceKey])
 
   // Issue summaries for notifications whose issue the app has not loaded.
-  const [fetchedIssues, setFetchedIssues] = useState<Map<string, Issue>>(() => new Map())
+  const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
   const requested = useRef(new Set<string>())
   const loadedIds = useMemo(() => new Set(loadedIssues.map(issue => issue.id)), [loadedIssues])
   useEffect(() => {
     if (!enabled) return
-    const missing = [...new Set(page.items.map(item => item.issueId).filter((id): id is string => Boolean(id) && !loadedIds.has(id!) && !requested.current.has(id!)))]
+    const targetScope = scopeKey
+    const run = generation.current
+    const missing = [...new Set(activePage.items.map(item => item.issueId).filter((id): id is string => Boolean(id) && !loadedIds.has(id!) && !requested.current.has(id!)))]
     if (!missing.length) return
     missing.forEach(id => requested.current.add(id))
     for (let start = 0; start < missing.length; start += ISSUE_BATCH) {
       const ids = missing.slice(start, start + ISSUE_BATCH)
       void listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
-        .then(result => setFetchedIssues(current => {
-          const next = new Map(current)
-          for (const issue of result.items ?? []) next.set(issue.id, issue)
-          return next
-        }))
-        .catch(() => { ids.forEach(id => requested.current.delete(id)) })
+        .then(result => {
+          if (run !== generation.current || scopeRef.current !== targetScope) return
+          setFetchedIssues(current => {
+            const next = current.scope === targetScope ? new Map(current.items) : new Map<string, Issue>()
+            for (const issue of result.items ?? []) next.set(issue.id, issue)
+            return { scope: targetScope, items: next }
+          })
+        })
+        .catch(() => { if (scopeRef.current === targetScope) ids.forEach(id => requested.current.delete(id)) })
     }
-  }, [enabled, loadedIds, page.items, workspaceKey])
+  }, [activePage.items, enabled, loadedIds, scopeKey, scopeRef, workspaceKey])
   const issues = useMemo(() => {
-    if (!enabled || !fetchedIssues.size) return loadedIssues
-    return [...loadedIssues, ...[...fetchedIssues.values()].filter(issue => !loadedIds.has(issue.id))]
-  }, [enabled, fetchedIssues, loadedIds, loadedIssues])
+    if (!enabled || fetchedIssues.scope !== scopeKey || !fetchedIssues.items.size) return loadedIssues
+    return [...loadedIssues, ...[...fetchedIssues.items.values()].filter(issue => !loadedIds.has(issue.id))]
+  }, [enabled, fetchedIssues, loadedIds, loadedIssues, scopeKey])
 
   return {
-    notifications: page.items,
+    notifications: activePage.items,
     issues,
-    loading: page.loading,
-    loadingMore: page.loadingMore,
-    hasMore: page.hasMore,
-    error: page.error,
+    loading: activePage.loading,
+    settled: activePage.settled,
+    loadingMore: activePage.loadingMore,
+    hasMore: activePage.hasMore,
+    error: activePage.error,
     reload,
     loadMore,
     upsert,

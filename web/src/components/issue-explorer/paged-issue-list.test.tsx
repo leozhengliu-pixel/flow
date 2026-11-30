@@ -366,6 +366,44 @@ describe('nested sub-issues in server-backed lists', () => {
     await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledTimes(2))
     expect(vi.mocked(listIssueRecordGroups).mock.calls.every(([query]) => !query?.nested)).toBe(true)
   })
+
+  it('uses authorized issue status metadata instead of raw state IDs on list and board layouts', async () => {
+    const missingId = 'workflow-state-without-catalog-entry'
+    const missingState = { id: missingId, name: 'Ready for review', type: 'started' as const, color: '#f2c94c', position: 4 }
+    const sharedIssue = makeIssue({ id: 'issue-shared', title: 'Shared review issue', state: missingState })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: missingId, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [sharedIssue], hasMore: false, total: 1 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, states: [backlog, completed] })
+    const onCollapse = vi.fn()
+    const { unmount } = render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onGroupCollapsedChange={onCollapse} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    expect(await screen.findByRole('button', { name: 'Shared review issue' })).toBeInTheDocument()
+    const listHeader = screen.getByText('Ready for review').closest('header')!
+    expect(listHeader).toHaveTextContent('1')
+    expect(screen.queryByText(missingId)).not.toBeInTheDocument()
+    // Collapse state preserves the original group key.
+    await userEvent.click(listHeader.querySelector('button[aria-label="Collapse group"]')!)
+    expect(onCollapse).toHaveBeenCalledWith(missingId, true)
+    unmount()
+    clearPagedIssueListCache()
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const boardTitle = await screen.findByText('Ready for review')
+    expect(boardTitle.closest('header')).toHaveTextContent('1')
+    expect(screen.queryByText(missingId)).not.toBeInTheDocument()
+  })
+
+  it('uses a neutral localized label for an uncataloged workflow state until its page loads', async () => {
+    const missingId = 'workflow-state-without-catalog-entry'
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }, { value: missingId, count: 2 }] })
+    vi.mocked(listIssueRecords).mockImplementation(async query => {
+      if (query?.groupValue === missingId) return new Promise(() => undefined)
+      return { items: [makeIssue({ id: 'issue-backlog', title: 'Backlog item', state: backlog })], hasMore: false, total: 1 }
+    })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, states: [backlog] })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await screen.findByRole('button', { name: 'Backlog item' })
+    expect(screen.queryByText(missingId)).not.toBeInTheDocument()
+    expect(screen.getByText('Status').closest('header')).toHaveTextContent('2')
+  })
 })
 
 describe('nestedIssuePage', () => {

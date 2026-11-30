@@ -15,6 +15,7 @@ import styles from '@/components/my-issues/my-issues-list.module.css'
 import boardStyles from './issue-board.module.css'
 import { HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
+import { useOptionalTranslate } from '@/i18n/i18n'
 import { useBoardEstimateTotals } from './use-board-estimate-totals'
 /** The server's customer group for requests whose customer no longer exists. */
 const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
@@ -44,6 +45,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   onShowGroup?: (id: string) => void
   onMoveIssueRecord?: (issue: Issue, input: IssueUpdateInput) => Promise<unknown>
 }) {
+  const translate = useOptionalTranslate()
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
   // Nested sub-issues (list layout): the server leaves sub-issues whose parent is in the list out of the groups and
   // returns them with the parent's page, wherever their own group is (like the full list). The board stays flat.
@@ -294,10 +296,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const [{ rank: _rank, ...item }] = groupDescriptors(row, field === 'labels' ? 'label' : field, { data, labelGroupId: query.labelGroupId })
       return { ...item, id: group.value, issues: [], totalCount: group.count }
     }
-    const state = field === 'status' ? data.states.find(state => state.id === group.value) : undefined
-    const label = state?.name ?? (field === 'none' ? 'All issues' : field === 'priority' ? ['No priority', 'Urgent', 'High', 'Medium', 'Low'][Number(group.value)] : field === 'assignee' || field === 'creator' ? data.users.find(user => user.id === group.value)?.displayName : field === 'project' ? data.projects.find(project => project.id === group.value)?.name : field === 'team' ? data.teams.find(team => team.id === group.value)?.name : field === 'cycle' ? data.cycles.find(cycle => cycle.id === group.value)?.name : field === 'label' ? data.labels.find(label => label.id === group.value)?.name : field === 'milestone' ? data.projects.flatMap(project => project.milestones ?? []).find(milestone => milestone.id === group.value)?.name : field === 'customer' ? (group.value === UNKNOWN_CUSTOMER_GROUP ? 'Unknown customer' : group.value ? data.customers?.find(customer => customer.id === group.value)?.name ?? 'Unknown customer' : 'No customer') : undefined) ?? (group.value || `No ${field}`)
-    return { id: group.value, label, state, stateType: state?.type, issues: [], totalCount: group.count, createContext: state ? { stateId: state.id } : field === 'priority' ? { priority: Number(group.value) as 0|1|2|3|4 } : field === 'project' ? { projectId: group.value } : field === 'assignee' ? { assigneeId: group.value } : field === 'team' ? { teamId: group.value } : field === 'cycle' ? { cycleId: group.value } : field === 'label' ? { labelIds: group.value ? [group.value] : [] } : undefined }
-  }, [data, query.groupBy, query.labelGroupId])
+    const catalogState = field === 'status' ? data.states.find(state => state.id === group.value) : undefined
+    const loadedState = field === 'status' && !catalogState && group.value
+      ? (cache.get(group.value, 0)?.items.find(issue => issue.state?.id === group.value && issue.state?.name)?.state
+        ?? cache.records().find(issue => issue.state?.id === group.value && issue.state?.name)?.state)
+      : undefined
+    const state = catalogState ?? loadedState
+    const missingStatusLabel = field === 'status' && !state
+    const label = state?.name ?? (field === 'status' ? (group.value ? 'Status' : 'No status') : field === 'none' ? 'All issues' : field === 'priority' ? ['No priority', 'Urgent', 'High', 'Medium', 'Low'][Number(group.value)] : field === 'assignee' || field === 'creator' ? data.users.find(user => user.id === group.value)?.displayName : field === 'project' ? data.projects.find(project => project.id === group.value)?.name : field === 'team' ? data.teams.find(team => team.id === group.value)?.name : field === 'cycle' ? data.cycles.find(cycle => cycle.id === group.value)?.name : field === 'label' ? data.labels.find(label => label.id === group.value)?.name : field === 'milestone' ? data.projects.flatMap(project => project.milestones ?? []).find(milestone => milestone.id === group.value)?.name : field === 'customer' ? (group.value === UNKNOWN_CUSTOMER_GROUP ? 'Unknown customer' : group.value ? data.customers?.find(customer => customer.id === group.value)?.name ?? 'Unknown customer' : 'No customer') : undefined) ?? (group.value || `No ${field}`)
+    return { id: group.value, label, translatableLabel: missingStatusLabel || undefined, state, stateType: state?.type, issues: [], totalCount: group.count, createContext: catalogState ? { stateId: catalogState.id } : field === 'priority' ? { priority: Number(group.value) as 0|1|2|3|4 } : field === 'project' ? { projectId: group.value } : field === 'assignee' ? { assigneeId: group.value } : field === 'team' ? { teamId: group.value } : field === 'cycle' ? { cycleId: group.value } : field === 'label' ? { labelIds: group.value ? [group.value] : [] } : undefined }
+  }, [cache, data, query.groupBy, query.labelGroupId])
   const counts = groups.map(group => collapsedGroupIds?.has(group.value) || hiddenGroupIds.includes(group.value) ? 0 : group.loaded + (group.hasMore ? 1 : 0))
   const selectGroup = async (group: Group) => {
     const request = active.current
@@ -376,8 +384,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
       }
       return <div className={boardStyles.board} role="list" aria-label="Issue board">
-        {boardGroups.filter(group => !isHidden(group)).map(group => <VisibleIssueColumn key={group.value} label={descriptor(group).label}>
-          <IssueBoardGroupHeader group={descriptor(group)} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={rowProps.onSelectIssue}/>
+        {boardGroups.filter(group => !isHidden(group)).map(group => {
+          const groupData = descriptor(group)
+          const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label
+          return <VisibleIssueColumn key={group.value} label={columnLabel}>
+          <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={rowProps.onSelectIssue}/>
           <div style={{ flex: 1, minHeight: 0 }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
             <Virtuoso style={{ height: '100%' }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} context={revision} increaseViewportBy={240} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
@@ -386,7 +397,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
               return <div style={{ padding: '4px 8px' }}><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><IssueBoardCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => onOpenIssueRecord(issue, cache.sequence(group.value, issue.id))} onOpenSubIssue={child => { const issue = page!.items.find(issue => issue.id === child.id); if (issue) onOpenIssueRecord(issue, cache.sequence(group.value, issue.id)) }} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>
           </div>
-        </VisibleIssueColumn>)}
+        </VisibleIssueColumn>
+        })}
         <HiddenBoardColumns groups={boardGroups.filter(isHidden).map(descriptor)} onShowGroup={id => { setRevealed(current => ({ setting: showEmptyGroups, ids: [...current.ids, id] })); onShowGroup?.(id) }}/>
       </div>
     }
