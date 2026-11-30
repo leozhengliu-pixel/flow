@@ -145,6 +145,9 @@ func issueTemplateUsableBy(data *domain.Bootstrap, viewer templateAccess, templa
 	if owner := issueTemplateOwnerTeamID(template); owner != "" && owner != targetTeamID && !slices.Contains(teamAncestorIDs(data, targetTeamID), owner) {
 		return errTemplateTeamMismatch
 	}
+	if targetTeamID != "" && !viewer.teamContent(targetTeamID) {
+		return errTemplateTeamOutOfReach
+	}
 	for _, child := range template.SubIssues {
 		if child.TeamID != "" && !viewer.teamContent(child.TeamID) {
 			return errTemplateTeamOutOfReach

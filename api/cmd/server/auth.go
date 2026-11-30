@@ -515,10 +515,77 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 	data.Documents = slices.DeleteFunc(data.Documents, func(document domain.Document) bool {
 		return apiKeyDocumentOutOfTeams(key, allowed, linkScope, document)
 	})
+	visibleIssue := func(id string) bool {
+		return visibleIssues[id] || (data.IssueCollectionPaged && len(data.Issues) == 0)
+	}
+	if len(data.Documents) > 0 {
+		data.Documents = slices.Clone(data.Documents)
+		for index := range data.Documents {
+			doc := &data.Documents[index]
+			if len(doc.TeamIDs) > 0 {
+				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
+			}
+			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
+				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })
+			}
+			if doc.IssueID != "" && !visibleIssue(doc.IssueID) {
+				doc.IssueID = ""
+			}
+		}
+	}
+	if len(data.ProjectTemplates) > 0 {
+		data.ProjectTemplates = slices.DeleteFunc(slices.Clone(data.ProjectTemplates), func(item domain.ProjectTemplate) bool {
+			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] })
+		})
+		for index := range data.ProjectTemplates {
+			if len(data.ProjectTemplates[index].TeamIDs) > 0 {
+				data.ProjectTemplates[index].TeamIDs = slices.DeleteFunc(slices.Clone(data.ProjectTemplates[index].TeamIDs), func(id string) bool { return !allowed[id] })
+			}
+		}
+	}
+	if len(data.TeamParents) > 0 {
+		filteredParents := make(map[string]string, len(data.TeamParents))
+		for id, parentID := range data.TeamParents {
+			if allowed[id] && (parentID == "" || allowed[parentID]) {
+				filteredParents[id] = parentID
+			}
+		}
+		data.TeamParents = filteredParents
+	}
 	// Templates, team settings and team page collections stay within the
 	// key's teams; release notes and history follow the releases left above.
 	store.FilterTeamScopedCollections(data, func(id string) bool { return allowed[id] }, func(id string) bool { return allowed[id] })
 	store.BlankHiddenTemplateDefaults(data)
+	if len(data.WorkflowRuns) > 0 {
+		data.WorkflowRuns = slices.DeleteFunc(slices.Clone(data.WorkflowRuns), func(item domain.WorkflowRun) bool {
+			if item.ResourceID == "" {
+				return false
+			}
+			switch item.ResourceType {
+			case "issue":
+				return !visibleIssue(item.ResourceID)
+			case "project":
+				return data.Projects != nil && !visibleProjects[item.ResourceID]
+			default:
+				return false
+			}
+		})
+	}
+	if len(data.TriageAssignments) > 0 {
+		data.TriageAssignments = slices.DeleteFunc(slices.Clone(data.TriageAssignments), func(item domain.TriageAssignment) bool {
+			return item.IssueID != "" && !visibleIssue(item.IssueID)
+		})
+	}
+	if len(data.EmailIntakeMessages) > 0 {
+		data.EmailIntakeMessages = slices.DeleteFunc(slices.Clone(data.EmailIntakeMessages), func(item domain.EmailIntakeMessage) bool {
+			return item.IssueID != "" && !visibleIssue(item.IssueID)
+		})
+	}
+	if len(data.AgentActivities) > 0 {
+		data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
+			return item.IssueID != "" && !visibleIssue(item.IssueID)
+		})
+	}
 	data.SavedViews = slices.DeleteFunc(data.SavedViews, func(view domain.SavedView) bool {
 		return view.Scope == "team" && !allowed[view.TeamID] || view.ProjectID != "" && !visibleProjects[view.ProjectID]
 	})

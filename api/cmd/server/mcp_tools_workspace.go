@@ -1485,7 +1485,7 @@ func (s *server) saveMCPTemplate(ctx context.Context, actor mcpActor, data domai
 		var current domain.IssueTemplate
 		if id != "" {
 			index := slices.IndexFunc(data.IssueTemplates, func(item domain.IssueTemplate) bool {
-				return equalFoldAny(id, item.ID, item.Name) && mcpTeamVisible(data, item.TeamID) && mcpTeamVisible(data, item.VisibilityTeamID)
+				return equalFoldAny(id, item.ID, item.Name) && store.IssueTemplateTeamsVisible(item, func(team string) bool { return mcpTeamVisible(data, team) })
 			})
 			if index < 0 {
 				return nil, fmt.Errorf("issue template %q not found", id)
@@ -1527,13 +1527,14 @@ func (s *server) saveMCPTemplate(ctx context.Context, actor mcpActor, data domai
 			}
 			input.LabelIDs = &ids
 		}
+		ownerTeamID := issueTemplateOwnerTeamID(current)
 		switch {
 		case id == "" && teamID != "":
 			result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/teams/"+pathID(teamID)+"/templates", map[string]string{"id": teamID}, input, s.createIssueTemplate)
 		case id == "":
 			result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/issue-templates", nil, input, s.createWorkspaceIssueTemplate)
-		case current.Scope != "workspace" && current.TeamID != "":
-			result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/teams/"+pathID(current.TeamID)+"/templates/"+pathID(current.ID), map[string]string{"id": current.TeamID, "templateId": current.ID}, input, s.updateIssueTemplate)
+		case ownerTeamID != "":
+			result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/teams/"+pathID(ownerTeamID)+"/templates/"+pathID(current.ID), map[string]string{"id": ownerTeamID, "templateId": current.ID}, input, s.updateIssueTemplate)
 		default:
 			result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/issue-templates/"+pathID(current.ID), map[string]string{"id": current.ID}, input, s.updateWorkspaceIssueTemplate)
 		}

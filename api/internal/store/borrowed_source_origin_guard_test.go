@@ -52,13 +52,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3391b4f96ad925d1a92957572ca2f7b6acd00f2ed4da2b9326d2c84ce436c927",
 		"issue_records.go":      "be9f8c98917855684875a475b99d906e5607243072adecd59ee6c91f598f0546",
-		"issue_query.go":        "1e7cfc29bebf6e58999abc0cb7bf5924e563558b48d346f03865ee1be5c3a621",
+		"issue_query.go":        "990e3d3d25b6f3311165a55ef3d124c1769bb1fd9cc27dff12140aff89942279",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
 		// database and workspace; the IDs come from the authorized outline.
 		"issue_scan.go": "dd147c46e1bad9c304a87f9968b4944171159f97463b741d523d74dc9940d7ba",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go":                 "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
-		"auth.go":                                "32dac0cadad5629c7796f73596f7bc292cf43880e983fdb2dcb6850b4c1b6b73",
+		"auth.go":                                "a6be7b4609eb9539e0343c0dccc038f97ebdd20ef6a83846f485c004d20cebaa",
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",

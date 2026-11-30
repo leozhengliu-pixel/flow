@@ -210,6 +210,7 @@ func ProjectListBootstrapProjection(data *domain.Bootstrap) {
 	data.Webhooks = []domain.Webhook{}
 	data.WebhookFailureEvents = []domain.WebhookFailureEvent{}
 	data.IntegrationConnections = []domain.IntegrationConnection{}
+	data.JiraLinks = []domain.JiraLink{}
 	data.IdentityProviders = []domain.IdentityProvider{}
 	data.IntegrationDeliveries = []domain.IntegrationDelivery{}
 	data.GitAutomationStates = []domain.GitAutomationState{}
@@ -222,7 +223,9 @@ func ProjectListBootstrapProjection(data *domain.Bootstrap) {
 	data.TeamParents = make(map[string]string, len(data.TeamSettings))
 	for teamID, settings := range data.TeamSettings {
 		if settings.ParentTeamID != "" {
-			data.TeamParents[teamID] = settings.ParentTeamID
+			if _, ok := data.TeamSettings[settings.ParentTeamID]; ok {
+				data.TeamParents[teamID] = settings.ParentTeamID
+			}
 		}
 	}
 	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(member domain.TeamMember) bool {

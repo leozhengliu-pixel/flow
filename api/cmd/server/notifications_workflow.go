@@ -1160,6 +1160,15 @@ func (s *server) createIssueTemplate(w http.ResponseWriter, r *http.Request) {
 		if err := applyIssueTemplate(data, &created, input); err != nil {
 			return "", err
 		}
+		if afterOwner := issueTemplateOwnerTeamID(created); afterOwner != teamID {
+			if afterOwner != "" {
+				if err := viewer.teamTemplateWritable(afterOwner); err != nil {
+					return "", err
+				}
+			} else if !viewer.all && !workspacePermissionAllows(data.WorkspaceSettings, "template", viewer.data.ViewerRole) {
+				return "", errTeamTemplatePermission
+			}
+		}
 		data.IssueTemplates = append(data.IssueTemplates, created)
 		return created.ID, nil
 	})
@@ -1187,6 +1196,17 @@ func (s *server) updateIssueTemplate(w http.ResponseWriter, r *http.Request) {
 		before := data.IssueTemplates[index]
 		if err := applyIssueTemplate(data, &data.IssueTemplates[index], input); err != nil {
 			return err
+		}
+		if afterOwner := issueTemplateOwnerTeamID(data.IssueTemplates[index]); afterOwner != teamID {
+			if afterOwner != "" {
+				if err := viewer.teamTemplateWritable(afterOwner); err != nil {
+					data.IssueTemplates[index] = before
+					return err
+				}
+			} else if !viewer.all && !workspacePermissionAllows(data.WorkspaceSettings, "template", viewer.data.ViewerRole) {
+				data.IssueTemplates[index] = before
+				return errTeamTemplatePermission
+			}
 		}
 		if unchangedEdit(before, data.IssueTemplates[index]) {
 			updated = before

@@ -92,8 +92,9 @@ func documentNotificationText(kind, actor, detail string) string {
 // The stored workspace snapshot only lists people who wrote something, so
 // recipients and subscribers are resolved against the membership instead.
 type memberDirectory struct {
-	users map[string]domain.User
-	roles map[string]string
+	loaded bool
+	users  map[string]domain.User
+	roles  map[string]string
 	// teams are each member's team memberships, read from the membership
 	// records: a mutation callback's TeamMembers do not carry them, and its
 	// ViewerTeamIDs are the actor's own.
@@ -102,11 +103,13 @@ type memberDirectory struct {
 
 // memberDirectoryTTL bounds how stale the cached member list may be.
 // Document saves arrive every few seconds while people type; the list
-// changes rarely, so one membership query per workspace serves them all.
+// changes rarely, so one membership query per workspace serves them all
+// while the workspace's live authorization epoch stays unchanged.
 const memberDirectoryTTL = 30 * time.Second
 
 type cachedMemberDirectory struct {
 	directory memberDirectory
+	epoch     string
 	loadedAt  time.Time
 }
 
@@ -144,8 +147,14 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		return directory
 	}
 	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
-	if cached, ok := memberDirectories.Load(key); ok && time.Since(cached.(cachedMemberDirectory).loadedAt) < memberDirectoryTTL {
-		return cached.(cachedMemberDirectory).directory
+	epoch, epochErr := s.store.AuthzEpoch(ctx, workspaceID)
+	if epochErr == nil && epoch != "" {
+		if cached, ok := memberDirectories.Load(key); ok {
+			entry := cached.(cachedMemberDirectory)
+			if entry.epoch == epoch && time.Since(entry.loadedAt) < memberDirectoryTTL {
+				return entry.directory
+			}
+		}
 	}
 	members, err := s.store.ListMembers(ctx, workspaceID)
 	if err != nil {
@@ -155,9 +164,12 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 	if err != nil {
 		return directory
 	}
-	defer func() {
-		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, loadedAt: time.Now()})
-	}()
+	directory.loaded = true
+	if epochErr == nil && epoch != "" {
+		defer func() {
+			memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
+		}()
+	}
 	for _, member := range members {
 		if member.Status != "" && member.Status != "active" {
 			continue
@@ -194,9 +206,14 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 	view.Viewer = *user
 	// ViewerTeamIDs are the acting viewer's own memberships, read for the
 	// callback; anyone else is judged by their own memberships, never the
-	// actor's.
+	// actor's or stale snapshot TeamMembers rows.
 	if userID != data.Viewer.ID {
 		view.ViewerTeamIDs = directory.teams[userID]
+		if directory.loaded {
+			view.TeamMembers = slices.DeleteFunc(slices.Clone(view.TeamMembers), func(member domain.TeamMember) bool {
+				return member.UserID == userID
+			})
+		}
 	}
 	view.ViewerRole = directory.roles[userID]
 	if view.ViewerRole == "" {
@@ -217,23 +234,31 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 }
 
 // documentAdminClosed reports whether one of the document's active teams
-// keeps its content from the viewer although they administer the workspace
-// (the projection's AdminClosed set).
+// (or an inherited private-team link) keeps its content from the viewer
+// although they administer the workspace (the projection's AdminClosed set).
 func documentAdminClosed(view domain.Bootstrap, document domain.Document) bool {
-	if len(document.TeamIDs) == 0 {
+	if len(document.TeamIDs) == 0 && len(document.InheritedTeamIDs) == 0 {
 		return false
 	}
 	view.TeamMembers = slices.Clone(view.TeamMembers)
 	for _, id := range view.ViewerTeamIDs {
 		view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: view.Viewer.ID, Role: "member"})
 	}
-	return slices.ContainsFunc(document.TeamIDs, func(teamID string) bool {
+	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool {
 		index := slices.IndexFunc(view.Teams, func(team domain.Team) bool { return team.ID == teamID })
 		if index < 0 || view.Teams[index].ArchivedAt != nil {
 			return false
 		}
 		return !store.TeamContentVisible(view, teamID, view.Viewer.ID, view.ViewerRole)
-	})
+	}) {
+		return true
+	}
+	if len(document.InheritedTeamIDs) > 0 {
+		memberView := view
+		memberView.ViewerRole = "member"
+		return !documentLinkScopeOpen(memberView, document)
+	}
+	return false
 }
 
 type documentNotice struct {

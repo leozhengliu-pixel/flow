@@ -36,9 +36,47 @@ func FilterTeamScopedCollections(data *domain.Bootstrap, rows, content func(team
 	})
 	data.DocumentTemplates = keepTeamScoped(data.DocumentTemplates, func(item domain.DocumentTemplate) bool { return inRows(item.TeamID) })
 	data.EmailIntakeAddresses = keepTeamScoped(data.EmailIntakeAddresses, func(item domain.EmailIntakeAddress) bool { return inRows(item.TeamID) })
+	if len(data.EmailIntakeMessages) > 0 && data.EmailIntakeAddresses != nil {
+		addresses := make(map[string]bool, len(data.EmailIntakeAddresses))
+		for _, address := range data.EmailIntakeAddresses {
+			addresses[address.ID] = true
+		}
+		data.EmailIntakeMessages = keepTeamScoped(data.EmailIntakeMessages, func(item domain.EmailIntakeMessage) bool {
+			return item.AddressID == "" || addresses[item.AddressID]
+		})
+	}
 	data.TriageResponsibilities = keepTeamScoped(data.TriageResponsibilities, func(item domain.TriageResponsibility) bool { return inRows(item.TeamID) })
 	data.TriageRoutingRules = keepTeamScoped(data.TriageRoutingRules, func(item domain.TriageRoutingRule) bool { return inRows(item.TeamID) })
+	if len(data.TriageAssignments) > 0 && (data.TriageResponsibilities != nil || data.TriageRoutingRules != nil) {
+		responsibilities := make(map[string]bool, len(data.TriageResponsibilities))
+		for _, item := range data.TriageResponsibilities {
+			responsibilities[item.ID] = true
+		}
+		rules := make(map[string]bool, len(data.TriageRoutingRules))
+		for _, item := range data.TriageRoutingRules {
+			rules[item.ID] = true
+		}
+		data.TriageAssignments = keepTeamScoped(data.TriageAssignments, func(item domain.TriageAssignment) bool {
+			if item.ResponsibilityID != "" && data.TriageResponsibilities != nil && !responsibilities[item.ResponsibilityID] {
+				return false
+			}
+			if item.RuleID != "" && data.TriageRoutingRules != nil && !rules[item.RuleID] {
+				return false
+			}
+			return true
+		})
+	}
 	data.WorkflowDefinitions = keepTeamScoped(data.WorkflowDefinitions, func(item domain.WorkflowDefinition) bool { return inRows(item.TeamID) })
+	if len(data.WorkflowRuns) > 0 && data.WorkflowDefinitions != nil {
+		workflows := make(map[string]bool, len(data.WorkflowDefinitions))
+		for _, item := range data.WorkflowDefinitions {
+			workflows[item.ID] = true
+		}
+		data.WorkflowRuns = keepTeamScoped(data.WorkflowRuns, func(item domain.WorkflowRun) bool {
+			return item.WorkflowID == "" || workflows[item.WorkflowID]
+		})
+	}
+	data.JiraLinks = keepTeamScoped(data.JiraLinks, func(item domain.JiraLink) bool { return inRows(item.TeamID) })
 	data.TeamResourceSections = keepTeamScoped(data.TeamResourceSections, func(item domain.TeamResourceSection) bool { return content(item.TeamID) })
 	data.TeamPinnedResources = keepTeamScoped(data.TeamPinnedResources, func(item domain.TeamPinnedResource) bool { return content(item.TeamID) })
 	if len(data.ReleaseNotes) == 0 && len(data.ReleaseHistory) == 0 {

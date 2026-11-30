@@ -176,6 +176,31 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 			ids = append(ids, item.IssueID)
 		}
 	}
+	for _, doc := range data.Documents {
+		if doc.IssueID != "" {
+			ids = append(ids, doc.IssueID)
+		}
+	}
+	for _, run := range data.WorkflowRuns {
+		if run.ResourceType == "issue" && run.ResourceID != "" {
+			ids = append(ids, run.ResourceID)
+		}
+	}
+	for _, item := range data.TriageAssignments {
+		if item.IssueID != "" {
+			ids = append(ids, item.IssueID)
+		}
+	}
+	for _, item := range data.EmailIntakeMessages {
+		if item.IssueID != "" {
+			ids = append(ids, item.IssueID)
+		}
+	}
+	for _, item := range data.AgentActivities {
+		if item.IssueID != "" {
+			ids = append(ids, item.IssueID)
+		}
+	}
 	if len(ids) > 0 {
 		_, access, err := s.IssueQueryAccess(ctx, data.Workspace.URLKey, userID)
 		if err != nil {
@@ -228,6 +253,34 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 			if item.UserID == userID && item.ResourceType == "issue" && visible[item.ResourceID] {
 				data.Subscriptions = append(data.Subscriptions, item)
 			}
+		}
+		if len(data.Documents) > 0 {
+			data.Documents = slices.Clone(data.Documents)
+			for index := range data.Documents {
+				if data.Documents[index].IssueID != "" && !visible[data.Documents[index].IssueID] {
+					data.Documents[index].IssueID = ""
+				}
+			}
+		}
+		if len(data.WorkflowRuns) > 0 {
+			data.WorkflowRuns = slices.DeleteFunc(slices.Clone(data.WorkflowRuns), func(item domain.WorkflowRun) bool {
+				return item.ResourceType == "issue" && item.ResourceID != "" && !visible[item.ResourceID]
+			})
+		}
+		if len(data.TriageAssignments) > 0 {
+			data.TriageAssignments = slices.DeleteFunc(slices.Clone(data.TriageAssignments), func(item domain.TriageAssignment) bool {
+				return item.IssueID != "" && !visible[item.IssueID]
+			})
+		}
+		if len(data.EmailIntakeMessages) > 0 {
+			data.EmailIntakeMessages = slices.DeleteFunc(slices.Clone(data.EmailIntakeMessages), func(item domain.EmailIntakeMessage) bool {
+				return item.IssueID != "" && !visible[item.IssueID]
+			})
+		}
+		if len(data.AgentActivities) > 0 {
+			data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
+				return item.IssueID != "" && !visible[item.IssueID]
+			})
 		}
 	}
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.ResourceType == "review" })

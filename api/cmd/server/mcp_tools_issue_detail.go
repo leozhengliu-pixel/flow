@@ -689,13 +689,13 @@ func listMCPTemplates(data domain.Bootstrap, args map[string]any) (any, error) {
 	}
 	items := []map[string]any{}
 	for _, item := range data.IssueTemplates {
-		teams := []string{}
-		for _, id := range []string{item.TeamID, item.VisibilityTeamID} {
-			if id != "" {
-				teams = append(teams, id)
-			}
+		if kind != "" && kind != "issue" || query != "" && !containsFold(item.Name, query) {
+			continue
 		}
-		if !matches("issue", item.Name, teams...) {
+		if !store.IssueTemplateTeamsVisible(item, func(id string) bool { return mcpTeamVisible(data, id) }) {
+			continue
+		}
+		if teamID != "" && item.TeamID != teamID && item.VisibilityTeamID != teamID {
 			continue
 		}
 		items = append(items, map[string]any{"id": item.ID, "type": "issue", "name": item.Name, "description": item.Description, "teamId": item.TeamID, "title": item.Title, "body": item.Body, "priority": item.Priority, "labels": labelNames(item.LabelIDs), "subIssueCount": len(item.SubIssues), "updatedAt": item.UpdatedAt})

@@ -1109,7 +1109,8 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 			}
 		}
 	}
-	filterBootstrapTeams(&data, viewerTeamScope(data, allowed, userID, role), role == "guest")
+	scope := viewerTeamScope(data, allowed, userID, role)
+	filterBootstrapTeams(&data, scope, role == "guest")
 	hasSpecificStates := map[string]bool{}
 	for _, state := range data.States {
 		if state.TeamID != "" {
@@ -1128,6 +1129,15 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 			delete(data.TeamSettings, teamID)
 		}
 	}
+	if len(data.TeamParents) > 0 {
+		filteredParents := make(map[string]string, len(data.TeamParents))
+		for teamID, parentID := range data.TeamParents {
+			if allowed[teamID] && (parentID == "" || allowed[parentID]) {
+				filteredParents[teamID] = parentID
+			}
+		}
+		data.TeamParents = filteredParents
+	}
 	for teamID := range data.CycleSettings {
 		if !allowed[teamID] {
 			delete(data.CycleSettings, teamID)
@@ -1137,6 +1147,14 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 	data.ProjectTemplates = slices.DeleteFunc(data.ProjectTemplates, func(item domain.ProjectTemplate) bool {
 		return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return allowed[teamID] })
 	})
+	if len(data.ProjectTemplates) > 0 {
+		data.ProjectTemplates = slices.Clone(data.ProjectTemplates)
+		for index := range data.ProjectTemplates {
+			if len(data.ProjectTemplates[index].TeamIDs) > 0 {
+				data.ProjectTemplates[index].TeamIDs = slices.DeleteFunc(slices.Clone(data.ProjectTemplates[index].TeamIDs), func(teamID string) bool { return !allowed[teamID] })
+			}
+		}
+	}
 	BlankHiddenTemplateDefaults(&data)
 	data.Notifications = slices.DeleteFunc(data.Notifications, func(item domain.Notification) bool { return item.RecipientID != userID })
 	data.NotificationDeliveries = slices.DeleteFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.RecipientID != userID })
@@ -1178,9 +1196,27 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 	}
 	data.ImportJobs = slices.DeleteFunc(data.ImportJobs, func(item domain.ImportJob) bool { return item.UserID != userID })
 	data.ExportJobs = slices.DeleteFunc(data.ExportJobs, func(item domain.ExportJob) bool { return item.UserID != userID })
+	data.MigrationJobs = slices.DeleteFunc(data.MigrationJobs, func(item domain.MigrationJob) bool {
+		return item.UserID != userID && !isWorkspaceAdminRole(role)
+	})
+	data.AIConversations = slices.DeleteFunc(data.AIConversations, func(item domain.AIConversation) bool { return item.UserID != userID })
+	if len(data.AIPromptProgress) > 0 {
+		conversations := make(map[string]bool, len(data.AIConversations))
+		for _, item := range data.AIConversations {
+			conversations[item.ID] = true
+		}
+		data.AIPromptProgress = slices.DeleteFunc(data.AIPromptProgress, func(item domain.AIPromptProgress) bool {
+			return item.ConversationID != "" && !conversations[item.ConversationID]
+		})
+	}
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.DeletedBy.ID != userID })
+	} else if len(scope.AdminClosed) > 0 {
+		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool {
+			return len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
+				!slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.Content[teamID] })
+		})
 	}
 	stripTrashLinks(&data)
 	if role == "guest" {
@@ -1974,6 +2010,7 @@ func viewerTeamScope(data domain.Bootstrap, teams map[string]bool, userID, role 
 
 func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, guest bool) {
 	allowed, teamRows := scope.Content, scope.Teams
+	hasIssues := len(data.Issues) > 0
 	archived := map[string]bool{}
 	for _, id := range ArchivedTeamIDs(*data) {
 		archived[id] = true
@@ -2181,6 +2218,53 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 		data.Releases[index].IssueIDs = slices.DeleteFunc(data.Releases[index].IssueIDs, func(id string) bool { return !visibleIssues[id] })
 	}
 	FilterTeamScopedCollections(data, func(id string) bool { return teamRows[id] }, func(id string) bool { return allowed[id] })
+	if len(data.Documents) > 0 {
+		data.Documents = slices.Clone(data.Documents)
+		for index := range data.Documents {
+			doc := &data.Documents[index]
+			if len(doc.TeamIDs) > 0 {
+				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
+			}
+			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
+				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })
+			}
+			if hasIssues && doc.IssueID != "" && !visibleIssues[doc.IssueID] {
+				doc.IssueID = ""
+			}
+		}
+	}
+	if len(data.WorkflowRuns) > 0 {
+		data.WorkflowRuns = slices.DeleteFunc(slices.Clone(data.WorkflowRuns), func(item domain.WorkflowRun) bool {
+			if item.ResourceID == "" {
+				return false
+			}
+			switch item.ResourceType {
+			case "issue":
+				return hasIssues && !visibleIssues[item.ResourceID]
+			case "project":
+				return data.Projects != nil && !visibleProjects[item.ResourceID]
+			default:
+				return false
+			}
+		})
+	}
+	if hasIssues {
+		if len(data.TriageAssignments) > 0 {
+			data.TriageAssignments = slices.DeleteFunc(slices.Clone(data.TriageAssignments), func(item domain.TriageAssignment) bool {
+				return item.IssueID != "" && !visibleIssues[item.IssueID]
+			})
+		}
+		if len(data.EmailIntakeMessages) > 0 {
+			data.EmailIntakeMessages = slices.DeleteFunc(slices.Clone(data.EmailIntakeMessages), func(item domain.EmailIntakeMessage) bool {
+				return item.IssueID != "" && !visibleIssues[item.IssueID]
+			})
+		}
+		if len(data.AgentActivities) > 0 {
+			data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
+				return item.IssueID != "" && !visibleIssues[item.IssueID]
+			})
+		}
+	}
 	for id := range data.ProjectUpdates {
 		if !visibleProjects[id] {
 			delete(data.ProjectUpdates, id)
