@@ -242,7 +242,7 @@ func TestReleaseCIScheduledSyncUpdateCompleteRollsOverAndWritesNotes(t *testing.
 
 func TestReleaseRolloverPrefersExistingNextReleaseAndRespectsSetting(t *testing.T) {
 	open := domain.WorkflowState{ID: "todo", TeamID: "team", Type: "unstarted"}
-	data := domain.Bootstrap{Viewer: domain.User{ID: "owner"}, Issues: []domain.Issue{{ID: "a", Identifier: "T-1", Team: domain.Team{ID: "team"}, State: open}}, Activities: map[string][]domain.ActivityEvent{}}
+	data := domain.Bootstrap{Viewer: domain.User{ID: "owner"}, Teams: []domain.Team{{ID: "team"}}, Issues: []domain.Issue{{ID: "a", Identifier: "T-1", Team: domain.Team{ID: "team"}, State: open}}, Activities: map[string][]domain.ActivityEvent{}}
 	off := false
 	data.ReleasePipelines = []domain.ReleasePipeline{{ID: "p", Type: "scheduled", Stages: []string{"Planned", "Done"}, StageStatuses: map[string]string{"Planned": "planned", "Done": "released"}, MoveOpenIssuesToNextRelease: &off}}
 	data.Releases = []domain.Release{
