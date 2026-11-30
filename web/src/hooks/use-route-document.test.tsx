@@ -27,7 +27,7 @@ describe('useRouteDocument', () => {
     render(<DocumentRoute slugId={created.slugId} initial={makeBootstrap({ documents: [] })}/>)
     expect(screen.getByText('loading')).toBeInTheDocument()
     expect(await screen.findByText('open:Release checklist')).toBeInTheDocument()
-    expect(api.getDocument).toHaveBeenCalledWith(created.slugId)
+    expect(api.getDocument).toHaveBeenCalledWith(created.slugId, expect.any(AbortSignal), 'workspace')
   })
 
   it('does not fetch a document the data already holds', () => {
