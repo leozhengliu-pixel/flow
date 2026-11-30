@@ -3342,6 +3342,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			data.CustomerRequests = append([]domain.CustomerRequest{value}, data.CustomerRequests...)
 			restored = value
 		case "customer":
+			if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+				return err
+			}
 			var value domain.Customer
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid

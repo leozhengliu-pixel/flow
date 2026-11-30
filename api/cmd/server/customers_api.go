@@ -112,6 +112,9 @@ func (s *server) upsertCustomer(w http.ResponseWriter, r *http.Request) {
 		eventType = "customer.created"
 	}
 	err := s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), eventType, input, func(data *domain.Bootstrap) (string, error) {
+		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+			return "", err
+		}
 		now := time.Now().UTC()
 		index := upsertCustomerMatch(data, input.ID, externalIDs, domains)
 		if index < 0 && input.ID != "" {

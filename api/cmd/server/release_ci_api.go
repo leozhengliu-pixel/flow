@@ -618,8 +618,9 @@ func (s *server) applyReleaseCIOperation(ctx context.Context, base, workspace, p
 			return err
 		}
 		// Re-read by id: completion may have appended a follow-up release.
-		outcome.release = data.Releases[slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })]
-		outcome.result.Release = releaseCIView(base, data.Workspace.URLKey, pipeline, outcome.release)
+		stored := data.Releases[slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })]
+		outcome.release = releaseForPipelineScope(data, pipeline, stored)
+		outcome.result.Release = releaseCIView(base, data.Workspace.URLKey, pipeline, stored)
 		return nil
 	})
 	return outcome, err
@@ -922,6 +923,24 @@ func issueInPipelineScope(scope *store.DocumentLinkScope, pipeline *domain.Relea
 		return slices.Contains(pipeline.TeamIDs, issue.Team.ID)
 	}
 	return !scope.TeamClosed(issue.Team.ID)
+}
+
+// releaseForPipelineScope returns a copy of release whose IssueIDs are limited
+// to issues within the pipeline's authorized scope, preventing CI event outputs
+// from disclosing out-of-scope private issues linked to the release.
+func releaseForPipelineScope(data *domain.Bootstrap, pipeline *domain.ReleasePipeline, release domain.Release) domain.Release {
+	if pipeline == nil {
+		return release
+	}
+	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	filtered := make([]string, 0, len(release.IssueIDs))
+	for _, id := range release.IssueIDs {
+		if issue, err := issueByID(data, id); err == nil && issueInPipelineScope(scope, pipeline, issue) {
+			filtered = append(filtered, id)
+		}
+	}
+	release.IssueIDs = filtered
+	return release
 }
 
 func findReleaseCIIssue(data *domain.Bootstrap, identifier string) *domain.Issue {

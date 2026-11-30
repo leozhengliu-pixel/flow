@@ -2479,6 +2479,9 @@ func (s *server) createCustomer(w http.ResponseWriter, r *http.Request) {
 	customer := domain.Customer{ID: idgen.New("customer_"), Name: strings.TrimSpace(*input.Name), Status: "active", Domains: []string{}, CreatedAt: now, UpdatedAt: now}
 	applyCustomerInput(&customer, input)
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "customer.created", customer.ID, input, func(data *domain.Bootstrap) error {
+		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+			return err
+		}
 		if input.Status == nil {
 			customer.Status = defaultCustomerStatus(data)
 		} else if status, ok := resolveCustomerStatus(data, *input.Status); ok {
@@ -2515,6 +2518,9 @@ func (s *server) updateCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated domain.Customer
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "customer.updated", id, input, func(data *domain.Bootstrap) error {
+		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+			return err
+		}
 		index := slices.IndexFunc(data.Customers, func(customer domain.Customer) bool { return customer.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -2558,6 +2564,9 @@ func (s *server) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var uploads []string
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "customer.deleted", id, nil, func(data *domain.Bootstrap) error {
+		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+			return err
+		}
 		index := slices.IndexFunc(data.Customers, func(customer domain.Customer) bool { return customer.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -7539,6 +7548,10 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	if errors.Is(err, errManualCustomerEditsDisabled) {
+		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if errors.Is(err, store.ErrAuthExpired) {

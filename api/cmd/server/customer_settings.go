@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -43,8 +45,32 @@ func customerDomainMatch(value string, entries []string) string {
 	return ""
 }
 
+var errManualCustomerEditsDisabled = errors.New("manual customer attribute edits are disabled")
+
+// requestHasIntegrationAPIKey reports whether ctx carries a persisted API key
+// (as opposed to a browser session or the in-app agent's synthetic key, whose
+// ID is empty). Integration keys may still sync customers when manual edits
+// are disabled.
+func requestHasIntegrationAPIKey(ctx context.Context) bool {
+	key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
+	return ok && key.ID != ""
+}
+
+// manualCustomerEditAllowed is the shared server-side write gate for customer
+// mutations (create, update, upsert, merge, delete, restore) when the
+// workspace restricts manual customer edits.
+func manualCustomerEditAllowed(ctx context.Context, data *domain.Bootstrap) error {
+	if requestHasIntegrationAPIKey(ctx) {
+		return nil
+	}
+	if !data.WorkspaceSettings.FeatureSettings.CustomerManualEdits {
+		return errManualCustomerEditsDisabled
+	}
+	return nil
+}
+
 func (s *server) allowManualCustomerEdit(w http.ResponseWriter, r *http.Request) bool {
-	if _, apiKey := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); apiKey {
+	if requestHasIntegrationAPIKey(r.Context()) {
 		return true
 	}
 	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "featureSettings"}}})
@@ -56,8 +82,8 @@ func (s *server) allowManualCustomerEdit(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
-	if !data.WorkspaceSettings.FeatureSettings.CustomerManualEdits {
-		writeError(w, http.StatusForbidden, "manual customer attribute edits are disabled")
+	if err := manualCustomerEditAllowed(r.Context(), &data); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
 		return false
 	}
 	return true

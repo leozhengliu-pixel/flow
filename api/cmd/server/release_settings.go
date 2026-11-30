@@ -48,9 +48,10 @@ func applyReleaseStatusAutomations(data *domain.Bootstrap, pipeline *domain.Rele
 	if !pipeline.Production {
 		return nil
 	}
+	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	for _, id := range release.IssueIDs {
 		issue, err := issueByID(data, id)
-		if err != nil || issue.ArchivedAt != nil || len(pipeline.TeamIDs) > 0 && !slices.Contains(pipeline.TeamIDs, issue.Team.ID) {
+		if err != nil || issue.ArchivedAt != nil || !issueInPipelineScope(scope, pipeline, issue) {
 			continue
 		}
 		stateID := ""
@@ -90,9 +91,10 @@ func issueOpen(issue *domain.Issue) bool {
 // release in the pipeline, which is created when none exists. Completed and
 // canceled issues stay.
 func rolloverOpenReleaseIssues(data *domain.Bootstrap, pipeline *domain.ReleasePipeline, release *domain.Release, now time.Time) {
+	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	open := []string{}
 	for _, id := range release.IssueIDs {
-		if issue, err := issueByID(data, id); err == nil && issueOpen(issue) {
+		if issue, err := issueByID(data, id); err == nil && issueOpen(issue) && issueInPipelineScope(scope, pipeline, issue) {
 			open = append(open, id)
 		}
 	}
@@ -200,7 +202,7 @@ func generateReleaseNotesOnCompletion(data *domain.Bootstrap, pipeline *domain.R
 		if err != nil || issue.ArchivedAt != nil || issue.State.Type != "completed" {
 			continue
 		}
-		if len(pipeline.TeamIDs) > 0 && !slices.Contains(pipeline.TeamIDs, issue.Team.ID) || len(pipeline.TeamIDs) == 0 && scope.TeamClosed(issue.Team.ID) {
+		if !issueInPipelineScope(scope, pipeline, issue) {
 			continue
 		}
 		lines = append(lines, "- "+strings.TrimSpace(issue.Identifier+" "+issue.Title))

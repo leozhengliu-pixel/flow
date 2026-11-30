@@ -165,7 +165,7 @@ func (s *server) getMCPCustomer(ctx context.Context, actor mcpActor, data domain
 // minted for integrations may still sync customers, as on the REST API).
 func mcpCustomerManualEditsAllowed(actor mcpActor, data domain.Bootstrap) error {
 	if actor.APIKey.ID == "" && !data.WorkspaceSettings.FeatureSettings.CustomerManualEdits {
-		return fmt.Errorf("manual customer attribute edits are disabled")
+		return errManualCustomerEditsDisabled
 	}
 	return nil
 }

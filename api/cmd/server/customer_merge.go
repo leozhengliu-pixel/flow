@@ -34,6 +34,9 @@ func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 	var merged domain.Customer
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "customer.merged", sourceID, input, func(data *domain.Bootstrap) error {
+		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
+			return err
+		}
 		sourceIndex := slices.IndexFunc(data.Customers, func(customer domain.Customer) bool { return customer.ID == sourceID })
 		targetIndex := slices.IndexFunc(data.Customers, func(customer domain.Customer) bool { return customer.ID == targetID })
 		if sourceIndex < 0 || targetIndex < 0 {
