@@ -1214,7 +1214,7 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.DeletedBy.ID != userID })
 	} else if len(scope.AdminClosed) > 0 {
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool {
-			return len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
+			return item.DeletedBy.ID != userID && len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
 				!slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.Content[teamID] })
 		})
 	}
@@ -2223,7 +2223,7 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 		for index := range data.Documents {
 			doc := &data.Documents[index]
 			if len(doc.TeamIDs) > 0 {
-				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
+				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !teamRows[id] })
 			}
 			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
 				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })

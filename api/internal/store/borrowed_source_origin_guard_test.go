@@ -58,7 +58,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_scan.go": "dd147c46e1bad9c304a87f9968b4944171159f97463b741d523d74dc9940d7ba",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go":                 "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
-		"auth.go":                                "a6be7b4609eb9539e0343c0dccc038f97ebdd20ef6a83846f485c004d20cebaa",
+		"auth.go":                                "e439f5684fff6a9ad414e43314142a471f951c386ed2db878f9284078d8d6139",
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
