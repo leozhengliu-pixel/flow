@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BootstrapProjection } from './api'
 import { parseAppRoute } from './app-routes'
-import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, planningBootstrapProjection } from './bootstrap-navigation'
+import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection, planningBootstrapProjection } from './bootstrap-navigation'
 
 const current = {
   workspace: { urlKey: 'acme' },
@@ -115,5 +115,18 @@ describe('bootstrapRefreshProjection', () => {
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: '' })).toBe('issue-detail')
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'project-list', loadedRequestKey: fullKey })).toBe('project-list')
     expect(bootstrapRefreshProjection({ ...base, loadedRequestKey: fullKey })).toBeUndefined()
+  })
+})
+
+describe('loadedProjectListProjection', () => {
+  it('identifies active project-list snapshots and clears once full bootstrap lands', () => {
+    const projectListKey = bootstrapRequestKey('viewer-1', 'acme', 'project-list')
+    expect(loadedProjectListProjection('viewer-1', 'acme', projectListKey)).toBe(true)
+    expect(loadedProjectListProjection('viewer-1', 'acme', `${projectListKey}:sync:projects`)).toBe(true)
+    expect(loadedProjectListProjection('viewer-1', 'acme', fullKey)).toBe(false)
+    expect(loadedProjectListProjection('viewer-1', 'acme', bootstrapRequestKey('viewer-1', 'acme', projectScope))).toBe(false)
+    expect(loadedProjectListProjection('viewer-1', 'other', projectListKey)).toBe(false)
+    expect(loadedProjectListProjection('viewer-2', 'acme', projectListKey)).toBe(false)
+    expect(loadedProjectListProjection('viewer-1', 'acme', '')).toBe(false)
   })
 })

@@ -32,6 +32,7 @@ import {
 } from "react";
 import { toast } from "@/lib/toast";
 import { confirmAction } from '@/components/ui/action-dialog-service';
+import { LoadingContainer } from '@/components/ui/loading-caret';
 import { TeamSettingsIcon, TeamArchiveIcon as ArchiveIcon } from '@/components/layout/team-menu-icons';
 import { isToday, isYesterday, isThisWeek, isSameWeek, subWeeks, isThisMonth, isSameMonth, subMonths, format } from 'date-fns';
 
@@ -106,6 +107,7 @@ type View = "overview" | "documents" | "loops" | "members";
 
 export function TeamOverviewPage({
   data,
+  membersPending = false,
   team,
   view,
   onNavigate,
@@ -115,6 +117,8 @@ export function TeamOverviewPage({
   onLoopsReload,
 }: {
   data: BootstrapData;
+  /** True while the workspace is still upgrading from a partial bootstrap projection (e.g. project-list) that omits the full member roster. */
+  membersPending?: boolean;
   team: Team;
   view: View;
   onNavigate: (path: string) => void;
@@ -784,6 +788,7 @@ export function TeamOverviewPage({
       ) : (
         <TeamMembersDirectory
           data={data}
+          membersPending={membersPending}
           onAdd={() => setMembersOpen(true)}
           onNavigate={onNavigate}
           onReload={onMembershipReload ?? onReload}
@@ -1543,20 +1548,65 @@ type TeamMemberDirectoryEntry = {
   invitation?: BootstrapData["invitations"][number];
 };
 
+/**
+ * The project-list bootstrap projection clears `members` and trims `teamMembers`
+ * to only the viewer for sidebar navigation. A full workspace bootstrap always
+ * includes at least the viewer in `members`.
+ */
+function isPartialMemberRoster(data: BootstrapData): boolean {
+  return Boolean(data.viewer?.id) &&
+    (data.members?.length ?? 0) === 0 &&
+    data.teamMembers.every((membership) => membership.userId === data.viewer.id);
+}
+
 function TeamMembersDirectory({
   data,
+  membersPending = false,
   onAdd,
   onNavigate,
   onReload,
   team,
 }: {
   data: BootstrapData;
+  membersPending?: boolean;
   onAdd: () => void;
   onNavigate: (path: string) => void;
   onReload: () => Promise<void>;
   team: Team;
 }) {
   const { t } = useI18n();
+  const partialRoster = isPartialMemberRoster(data);
+  const refreshScope = `${data.workspace.urlKey}:${data.viewer.id}`;
+  const onReloadRef = useRef(onReload);
+  useLayoutEffect(() => {
+    onReloadRef.current = onReload;
+  }, [onReload]);
+  const attemptedRefreshScope = useRef("");
+  const [refreshState, setRefreshState] = useState<{ scope: string; status: "loading" | "settled" }>({ scope: "", status: "settled" });
+  useEffect(() => {
+    if (!partialRoster || membersPending) {
+      if (!partialRoster && attemptedRefreshScope.current === refreshScope) {
+        attemptedRefreshScope.current = "";
+      }
+      return;
+    }
+    if (attemptedRefreshScope.current === refreshScope) return;
+    attemptedRefreshScope.current = refreshScope;
+    let cancelled = false;
+    setRefreshState({ scope: refreshScope, status: "loading" });
+    void Promise.resolve(onReloadRef.current())
+      .catch(() => undefined)
+      .finally(() => {
+        if (cancelled) return;
+        setRefreshState((current) =>
+          current.scope === refreshScope ? { scope: refreshScope, status: "settled" } : current,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [membersPending, partialRoster, refreshScope]);
+  const rosterLoading = Boolean(membersPending) || (partialRoster && !(refreshState.scope === refreshScope && refreshState.status === "settled"));
   const initialDisplay = useMemo(() => readTeamMemberDirectoryState(team.id), [team.id]);
   const [ordering, setOrdering] = useState<TeamMemberOrdering>(initialDisplay.ordering);
   const [descending, setDescending] = useState(initialDisplay.descending);
@@ -1650,10 +1700,10 @@ function TeamMembersDirectory({
   </header>;
   return <section className="team-members-directory" onKeyDownCapture={keyboardScroll} ref={directoryRef}>
     <div className="team-members-toolbar">
-      {canManage && <button className="team-members-add" onClick={onAdd}><PlusIcon/>{t("Add a member")}</button>}
+      {canManage && !rosterLoading && <button className="team-members-add" onClick={onAdd}><PlusIcon/>{t("Add a member")}</button>}
       <TeamMembersDisplayMenu columns={columns} descending={descending} hasSubteams={hasSubteams} onColumn={(column) => setColumns((current) => { const next = new Set(current); if (next.has(column)) next.delete(column); else next.add(column); return next; })} onDirection={() => setDescending((value) => !value)} onOrdering={setOrdering} onVisibility={(key) => setVisibility(current => ({ ...current, [key]: !current[key] }))} ordering={ordering} visibility={visibility}/>
     </div>
-    {members.length ? <VirtualColumnList ariaLabel={t("Team members")} className="team-members-columns" computeItemKey={(_index, entry) => entry.user.id} data={members} header={header} increaseViewportBy={{ top: 96, bottom: 288 }} scrollerClassName="team-members-list team-members-scroll" virtualize={members.length > 60} itemContent={(index, value) => {
+    {rosterLoading ? <LoadingContainer className="team-members-empty" label={t("Loading team members")} loading/> : members.length ? <VirtualColumnList ariaLabel={t("Team members")} className="team-members-columns" computeItemKey={(_index, entry) => entry.user.id} data={members} header={header} increaseViewportBy={{ top: 96, bottom: 288 }} scrollerClassName="team-members-list team-members-scroll" virtualize={members.length > 60} itemContent={(index, value) => {
         const profile = memberProfilePath(data.workspace.urlKey, memberProfileHandle(value.user));
         const invited = Boolean(value.invitation);
         const managed = value.membership.managed === true;

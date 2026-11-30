@@ -396,7 +396,7 @@ import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
-import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedPlanningDirectory, planningBootstrapProjection } from '@/lib/bootstrap-navigation'
+import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedPlanningDirectory, loadedProjectListProjection, planningBootstrapProjection } from '@/lib/bootstrap-navigation'
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
@@ -5905,6 +5905,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             route.kind === "team-members") && (
             <TeamOverviewPage
               data={data}
+              membersPending={loadedProjectListProjection(data.viewer.id, data.workspace.urlKey, loadedBootstrapRequestKey.current)}
               onLoopsReload={changed => reloadLoops(data.workspace.urlKey, data.viewer.id, changed)}
               team={data.teams.find(
                 (team) =>

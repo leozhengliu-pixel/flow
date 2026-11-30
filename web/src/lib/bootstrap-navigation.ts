@@ -38,6 +38,13 @@ export function loadedPlanningDirectory(viewerId?: string, workspaceKey?: string
   return Boolean(viewerId && workspaceKey && isPlanningProjection(completedWorkspaceScope(viewerId, workspaceKey, loadedRequestKey)))
 }
 
+/** True when the active workspace snapshot only holds the project-list bootstrap projection (viewer-only memberships, empty members). */
+export function loadedProjectListProjection(viewerId?: string, workspaceKey?: string, loadedRequestKey?: string): boolean {
+  if (!viewerId || !workspaceKey || !loadedRequestKey) return false
+  const key = bootstrapRequestKey(viewerId, workspaceKey, 'project-list')
+  return loadedRequestKey === key || loadedRequestKey.startsWith(`${key}:`)
+}
+
 /**
  * Issue detail and history load separately. Retaining a confirmed workspace
  * directory keeps planning data available for Back. A full directory also

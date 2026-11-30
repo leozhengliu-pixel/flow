@@ -32,8 +32,8 @@ import { TeamOverviewPage } from './team-overview-page'
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
 
-function renderPage(view: "overview" | "documents" | "loops" | "members", overrides: Partial<BootstrapData> = {}, onReload = vi.fn().mockResolvedValue(undefined), onNavigate = vi.fn()) {
-  const data = makeBootstrap({
+function makeTeamBootstrap(overrides: Partial<BootstrapData> = {}): BootstrapData {
+  return makeBootstrap({
     documents: [],
     favorites: [],
     members: [viewer, ...makeBootstrap().users.filter(user => user.id !== viewer.id)].map(user => ({ user, role: 'member' as const, status: 'active' as const, joinedAt: '' })),
@@ -44,6 +44,10 @@ function renderPage(view: "overview" | "documents" | "loops" | "members", overri
     },
     ...overrides,
   })
+}
+
+function renderPage(view: "overview" | "documents" | "loops" | "members", overrides: Partial<BootstrapData> = {}, onReload = vi.fn().mockResolvedValue(undefined), onNavigate = vi.fn()) {
+  const data = makeTeamBootstrap(overrides)
   return render(
     <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 48 }}>
       <TeamOverviewPage
@@ -566,5 +570,142 @@ describe('team overview', () => {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     expect(screen.getByRole('menuitem', { name: 'Leave team…' })).toBeVisible()
     expect(screen.queryByRole('menuitem', { name: 'Make team owner' })).not.toBeInTheDocument()
+  })
+
+  it('shows a loading state instead of a viewer-only roster while a delayed full bootstrap upgrades a project-list projection', () => {
+    const teammate = { ...viewer, id: 'user-2', name: 'teammate', displayName: 'Teammate', email: 'teammate@example.com' }
+    const partialData = makeTeamBootstrap({
+      issueCollectionPaged: true,
+      members: [],
+      invitations: [],
+      users: [viewer],
+      teamMembers: [{ teamId: 'team-1', userId: viewer.id, role: 'owner', joinedAt: '2026-08-01T00:00:00Z' }],
+    })
+    const fullData = makeTeamBootstrap({
+      issueCollectionPaged: false,
+      users: [viewer, teammate],
+      members: [
+        { user: viewer, role: 'owner', status: 'active', joinedAt: '' },
+        { user: teammate, role: 'member', status: 'active', joinedAt: '' },
+      ],
+      invitations: [],
+      teamMembers: [
+        { teamId: 'team-1', userId: viewer.id, role: 'owner', joinedAt: '2026-08-01T00:00:00Z' },
+        { teamId: 'team-1', userId: teammate.id, role: 'member', joinedAt: '2026-08-02T00:00:00Z' },
+      ],
+    })
+    const onReload = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 48 }}>
+        <TeamOverviewPage
+          data={partialData}
+          membersPending
+          onNavigate={vi.fn()}
+          onOpenSidebar={vi.fn()}
+          onReload={onReload}
+          team={partialData.teams[0]}
+          view="members"
+        />
+      </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>,
+    )
+
+    expect(screen.getByRole('status', { name: 'Loading team members' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Team members' })).not.toBeInTheDocument()
+    expect(onReload).not.toHaveBeenCalled()
+
+    rerender(
+      <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 48 }}>
+        <TeamOverviewPage
+          data={fullData}
+          membersPending={false}
+          onNavigate={vi.fn()}
+          onOpenSidebar={vi.fn()}
+          onReload={onReload}
+          team={fullData.teams[0]}
+          view="members"
+        />
+      </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>,
+    )
+
+    expect(screen.queryByRole('status', { name: 'Loading team members' })).not.toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Team members' })).toBeVisible()
+    expect(screen.getByText('Viewer', { selector: 'strong' })).toBeVisible()
+    expect(screen.getByText('Teammate', { selector: 'strong' })).toBeVisible()
+    expect(screen.getByText('Workspace owner')).toHaveClass('team-members-role-badge')
+  })
+
+  it('refreshes a partial project-list roster on mount and discards stale completions after a workspace switch', async () => {
+    const wsATeammate = { ...viewer, id: 'user-a2', name: 'alice', displayName: 'Alice Alpha', email: 'alice@alpha.test' }
+    const wsBTeammate = { ...viewer, id: 'user-b2', name: 'bob', displayName: 'Bob Beta', email: 'bob@beta.test' }
+    const wsAPartial = makeTeamBootstrap({
+      workspace: { ...makeBootstrap().workspace, id: 'ws-a', urlKey: 'alpha', name: 'Alpha' },
+      issueCollectionPaged: true,
+      members: [],
+      invitations: [],
+      users: [viewer],
+      teamMembers: [{ teamId: 'team-1', userId: viewer.id, role: 'owner', joinedAt: '' }],
+    })
+    const wsBPartial = makeTeamBootstrap({
+      workspace: { ...makeBootstrap().workspace, id: 'ws-b', urlKey: 'beta', name: 'Beta' },
+      issueCollectionPaged: true,
+      members: [],
+      invitations: [],
+      users: [viewer],
+      teamMembers: [{ teamId: 'team-1', userId: viewer.id, role: 'owner', joinedAt: '' }],
+    })
+    const wsBFull = makeTeamBootstrap({
+      workspace: { ...makeBootstrap().workspace, id: 'ws-b', urlKey: 'beta', name: 'Beta' },
+      issueCollectionPaged: false,
+      users: [viewer, wsBTeammate],
+      members: [
+        { user: viewer, role: 'owner', status: 'active', joinedAt: '' },
+        { user: wsBTeammate, role: 'member', status: 'active', joinedAt: '' },
+      ],
+      invitations: [],
+      teamMembers: [
+        { teamId: 'team-1', userId: viewer.id, role: 'owner', joinedAt: '' },
+        { teamId: 'team-1', userId: wsBTeammate.id, role: 'member', joinedAt: '' },
+      ],
+    })
+    let resolveAlpha!: () => void
+    let resolveBeta!: () => void
+    const reloadAlpha = vi.fn(() => new Promise<void>(resolve => { resolveAlpha = resolve }))
+    const reloadBeta = vi.fn(() => new Promise<void>(resolve => { resolveBeta = resolve }))
+    const wrap = (data: BootstrapData, onReload: () => Promise<void>) => (
+      <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 48 }}>
+        <TeamOverviewPage
+          data={data}
+          onNavigate={vi.fn()}
+          onOpenSidebar={vi.fn()}
+          onReload={onReload}
+          team={data.teams[0]}
+          view="members"
+        />
+      </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>
+    )
+
+    const { rerender } = render(wrap(wsAPartial, reloadAlpha))
+    expect(screen.getByRole('status', { name: 'Loading team members' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Team members' })).not.toBeInTheDocument()
+    await waitFor(() => expect(reloadAlpha).toHaveBeenCalledTimes(1))
+
+    // Switch to workspace Beta while Alpha's roster refresh is still in flight.
+    rerender(wrap(wsBPartial, reloadBeta))
+    await waitFor(() => expect(reloadBeta).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('status', { name: 'Loading team members' })).toBeInTheDocument()
+
+    // Alpha's stale refresh settles late and must NOT clear Beta's loading state or leak Alpha's roster.
+    resolveAlpha()
+    await Promise.resolve()
+    expect(screen.getByRole('status', { name: 'Loading team members' })).toBeInTheDocument()
+    expect(screen.queryByText(wsATeammate.displayName)).not.toBeInTheDocument()
+
+    // Beta's full bootstrap resolves and renders Beta's full roster.
+    resolveBeta()
+    rerender(wrap(wsBFull, reloadBeta))
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Team members' })).toBeVisible())
+    expect(screen.getByText('Viewer', { selector: 'strong' })).toBeVisible()
+    expect(screen.getByText('Bob Beta', { selector: 'strong' })).toBeVisible()
+    expect(screen.queryByText(wsATeammate.displayName)).not.toBeInTheDocument()
   })
 })
