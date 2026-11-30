@@ -2,11 +2,44 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 
 	"flow/api/internal/domain"
 )
+
+const maxEventPolicySourceBytes = 256 << 10
+
+// eventPolicySourcePayloadBytes measures only the narrow policy fields retained
+// by EventPolicySource (workspace ID/key, team access fields, and team policy
+// settings) rather than marshaling the full domain.Bootstrap/domain.TeamSettings
+// structs, which carry ~1 KiB of omitted zero-value fields per team.
+func eventPolicySourcePayloadBytes(data domain.Bootstrap) int {
+	size := len(data.Workspace.ID) + len(data.Workspace.URLKey) + 32
+	for _, team := range data.Teams {
+		size += len(team.ID) + len(team.Key) + len(team.ExternalSource) + 32
+		if team.ArchivedAt != nil {
+			size += 24
+		}
+		if team.RetiredAt != nil {
+			size += 24
+		}
+	}
+	for id, settings := range data.TeamSettings {
+		size += len(id) + len(settings.ParentTeamID) + len(settings.Access) +
+			len(settings.MembershipRestriction) + len(settings.SettingsPermission) +
+			len(settings.LabelPermission) + len(settings.MemberPermission) + 48
+	}
+	return size
+}
+
+func newEventPolicySource(s *SQLiteStore, workspace string, version EventSourceVersion, data domain.Bootstrap) (*EventPolicySource, error) {
+	payloadBytes := eventPolicySourcePayloadBytes(data)
+	if payloadBytes > maxEventPolicySourceBytes {
+		return nil, ErrEventSourceBudget
+	}
+	// The existing event-source cache charges Bytes for retained projections.
+	return &EventPolicySource{store: s, workspace: workspace, version: version, metadata: data, bytes: payloadBytes*3 + 1024}, nil
+}
 
 func (s *SQLiteStore) readBoundedEventPolicySource(ctx context.Context, workspace string, version EventSourceVersion) (*EventPolicySource, error) {
 	if err := ctx.Err(); err != nil {
@@ -45,15 +78,7 @@ func (s *SQLiteStore) readBoundedEventPolicySource(ctx context.Context, workspac
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > 256<<10 {
-		return nil, ErrEventSourceBudget
-	}
-	// The existing event-source cache charges Bytes for retained projections.
-	return &EventPolicySource{store: s, workspace: workspace, version: version, metadata: data, bytes: len(raw)*3 + 1024}, nil
+	return newEventPolicySource(s, workspace, version, data)
 }
 
 // Project the certified logical generation itself. A separately refreshed

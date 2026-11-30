@@ -150,6 +150,8 @@ func requestErrorCode(err error) string {
 		return "scratch_busy"
 	case errors.Is(err, store.ErrEventAccessStale):
 		return "event_access_stale"
+	case errors.Is(err, store.ErrEventSourceBudget):
+		return "event_source_budget"
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "unexpected_eof"
 	case errors.As(err, &handlerErr):

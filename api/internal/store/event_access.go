@@ -130,14 +130,7 @@ func (s *SQLiteStore) ReadEventPolicySource(ctx context.Context, workspace strin
 			return nil, err
 		}
 	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > 256<<10 {
-		return nil, ErrEventSourceBudget
-	}
-	return &EventPolicySource{store: s, workspace: workspace, version: version, metadata: data, bytes: len(raw)*3 + 1024}, nil
+	return newEventPolicySource(s, workspace, version, data)
 }
 
 func (a EventAccess) SourceVersion() EventSourceVersion { return a.version }

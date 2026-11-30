@@ -560,3 +560,108 @@ func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Setenv("FLOW_SYNC_V2", "on")
+	dbPath := t.TempDir() + "/sync-v2-large-org.db"
+	seedRepo, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = seedRepo.Close() })
+	f := setupPolicyDifferential(t, seedRepo)
+	workspace := f.data.Workspace.URLKey
+	if err := seedRepo.MutateWorkspace(t.Context(), workspace, "issue271.large_org", "", nil, func(data *domain.Bootstrap) error {
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		for i := 0; i < 450; i++ {
+			id := fmt.Sprintf("team_dir_%04d", i)
+			private := i == 0
+			access := "public"
+			if private {
+				access = "private"
+			}
+			data.Teams = append(data.Teams, domain.Team{
+				ID:             id,
+				Key:            fmt.Sprintf("DIR%04d", i),
+				Name:           fmt.Sprintf("Directory Team %04d", i),
+				ExternalSource: fmt.Sprintf("hr:org:node:%08d", i),
+				Private:        private,
+			})
+			data.TeamSettings[id] = domain.TeamSettings{
+				TeamID:                id,
+				Access:                access,
+				MembershipRestriction: "open",
+				SettingsPermission:    "allMembers",
+				LabelPermission:       "allMembers",
+				MemberPermission:      "allMembers",
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	boundedRepo, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer boundedRepo.Close()
+	if !boundedRepo.BoundedMetadataEnabled() {
+		t.Fatal("expected bounded metadata enabled on test store")
+	}
+	service := &server{store: boundedRepo, realtime: newRealtimeHub()}
+	r := f.literalRequest(f.data.Viewer, nil, nil)
+	r.URL.Path = "/api/sync/changes"
+	r.URL.RawQuery = "after=0&limit=1"
+	access, err := boundedRepo.ResolveEventAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatalf("ResolveEventAccess failed on 450-team workspace: %v", err)
+	}
+	journal := scaleJournalFunc(func(_ context.Context, wsID, after string, limit, maxBytes int) (store.CommittedPage, error) {
+		return store.CommittedPage{Next: "1", Head: "1", AuthzEpoch: access.AuthzEpoch}, nil
+	})
+	w := httptest.NewRecorder()
+	service.syncChangesWithJournal(w, r, journal)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for 450-team sync changes read, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// When a policy genuinely exceeds the bounded budget, Sync V2 returns 503
+	// with a structured budget code instead of a generic 500 / unknown error.
+	if got := requestErrorCode(store.ErrEventSourceBudget); got != "event_source_budget" {
+		t.Fatalf("requestErrorCode(ErrEventSourceBudget) = %q, want event_source_budget", got)
+	}
+	oversizedKey := strings.Repeat("required policy key ", 18000)
+	if err := seedRepo.MutateWorkspace(t.Context(), workspace, "issue271.oversized_policy", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams[0].Key = oversizedKey
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	boundedRepo2, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer boundedRepo2.Close()
+	service2 := &server{store: boundedRepo2, realtime: newRealtimeHub()}
+	w = httptest.NewRecorder()
+	service2.syncChangesWithJournal(w, r, journal)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for oversized event policy, got %d: %s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on policy budget 503")
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid JSON body: %v (%s)", err, w.Body.String())
+	}
+	if payload["code"] != "event_source_budget" || !strings.Contains(strings.ToLower(payload["error"]), "budget") {
+		t.Fatalf("response did not identify policy budget failure: %+v", payload)
+	}
+}

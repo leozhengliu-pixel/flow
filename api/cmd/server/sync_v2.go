@@ -263,9 +263,9 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 	var result syncV2ChangesResponse
 	for attempt := 1; ; attempt++ {
 		access, err := s.resolveSyncAccess(r)
-		if errors.Is(err, store.ErrEventAccessStale) {
-			// resolveSyncAccess already re-resolved against current
-			// authority; metadata kept moving, which is no denial.
+		if errors.Is(err, store.ErrEventAccessStale) || errors.Is(err, store.ErrEventSourceBudget) {
+			// resolveSyncAccess already re-resolved against current authority;
+			// a stale source or policy budget refusal is not an internal 500 or auth denial.
 			writeSyncChangesUnavailable(w, r, err)
 			return
 		}
@@ -492,6 +492,13 @@ func writeSyncChangesUnavailable(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	w.Header().Set("Retry-After", "2")
+	if errors.Is(err, store.ErrEventSourceBudget) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "Sync policy budget exceeded",
+			"code":  "event_source_budget",
+		})
+		return
+	}
 	writeError(w, http.StatusServiceUnavailable, "Changes are temporarily unavailable")
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -240,7 +241,7 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 				t.Fatalf("event source policy differs: legacy=%s bounded=%s", oldJSON, gotJSON)
 			}
 			if old.workspace != readWorkspace || got.workspace != readWorkspace || old.version != requested || got.version != requested ||
-				old.Bytes() != len(oldJSON)*3+1024 || got.Bytes() != old.Bytes() {
+				old.Bytes() != eventPolicySourcePayloadBytes(old.metadata)*3+1024 || got.Bytes() != old.Bytes() {
 				t.Fatal("event policy source namespace, supplied version or exact encoded byte charge changed")
 			}
 			closed := []string{"sw73-child"}
@@ -398,5 +399,81 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 	if !bytes.Equal(beforeRoot, afterRoot) || !reflect.DeepEqual(beforeRows, afterRows) ||
 		view.WorkspaceMetadataDecodes() != 0 || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("event source refusal changed canonical state, decoded full metadata or leaked work")
+	}
+}
+
+func TestEventPolicySourceSupportsLargeOrganizationDirectory(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	const totalExtraTeams = 500
+	if err := f.MutateWorkspace(t.Context(), workspace, "issue271.large_org_directory", "", nil, func(data *domain.Bootstrap) error {
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		for i := 0; i < totalExtraTeams; i++ {
+			id := fmt.Sprintf("team_org_%04d", i)
+			key := fmt.Sprintf("ORG%04d", i)
+			private := i%5 == 0
+			access := "public"
+			if private {
+				access = "private"
+			}
+			data.Teams = append(data.Teams, domain.Team{
+				ID:             id,
+				Key:            key,
+				Name:           fmt.Sprintf("Organization Team %04d", i),
+				ExternalSource: fmt.Sprintf("hr:org:node:%08d", i),
+				Private:        private,
+			})
+			data.TeamSettings[id] = domain.TeamSettings{
+				TeamID:                id,
+				Access:                access,
+				MembershipRestriction: "open",
+				SettingsPermission:    "allMembers",
+				LabelPermission:       "allMembers",
+				MemberPermission:      "allMembers",
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	installed, found := f.WorkspaceMetadataFields(workspace, "teams", "teamSettings")
+	if !found {
+		t.Fatal("workspace metadata missing")
+	}
+	projected := resourcePolicyMetadata(installed)
+	fullJSON, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fullJSON) <= 256<<10 {
+		t.Fatalf("expected full Bootstrap JSON for %d teams to exceed 256 KiB, got %d", totalExtraTeams, len(fullJSON))
+	}
+	version, err := f.RealtimeSourceVersion(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, workspaces: map[string]domain.Bootstrap{}, metadataResidency: newMetadataResidency()}
+	view.metadataResidency.requireCoverage = false
+	defer view.releaseMetadataLogicalSources()
+	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, repository := range []*SQLiteStore{f.SQLiteStore, view} {
+		source, err := repository.ReadEventPolicySource(t.Context(), workspace, version)
+		if err != nil || source == nil {
+			t.Fatalf("ReadEventPolicySource(bounded=%v) failed for large org directory: %v", repository.BoundedMetadataEnabled(), err)
+		}
+		if !source.HasTeam("team_org_0000") || !source.HasTeam("team_org_0499") {
+			t.Fatal("event policy source dropped teams from large org directory")
+		}
+		closed := source.DocumentClosedTeams(domain.Document{InheritedTeamIDs: []string{"team_org_0000", "team_org_0001"}})
+		if len(closed) != 1 || closed[0] != "team_org_0000" {
+			t.Fatalf("private team policy lost in large org directory: %v", closed)
+		}
 	}
 }
