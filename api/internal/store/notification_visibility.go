@@ -281,7 +281,10 @@ func (r *NotificationVisibilityRead) referenceVisible(kind, ref string) (bool, e
 			}
 			data := domain.Bootstrap{Workspace: p.metadata.Workspace, Viewer: p.metadata.Viewer, ViewerRole: p.metadata.ViewerRole, Teams: slices.Clone(p.metadata.Teams), TeamSettings: p.metadata.TeamSettings, Documents: []domain.Document{item}}
 			filterBootstrapTeams(&data, p.teams, p.metadata.ViewerRole == "guest")
-			visible = visible || len(data.Documents) > 0 && (slices.ContainsFunc(item.TeamIDs, selected) || p.key.Actor == "app" && len(item.TeamIDs) == 0 && slices.ContainsFunc(item.InheritedTeamIDs, selected))
+			if len(data.Documents) > 0 {
+				projected := data.Documents[0]
+				visible = visible || slices.ContainsFunc(projected.TeamIDs, selected) || p.key.Actor == "app" && len(projected.TeamIDs) == 0 && slices.ContainsFunc(projected.InheritedTeamIDs, selected)
+			}
 		case "cycle":
 			visible = visible || p.teamAllowed(header.Interface().(domain.Cycle).TeamID)
 		case "review":

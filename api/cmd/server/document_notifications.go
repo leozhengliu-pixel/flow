@@ -115,8 +115,11 @@ type cachedMemberDirectory struct {
 
 var memberDirectories sync.Map // workspace id -> cachedMemberDirectory
 
+type memberDirectoryFreshEpochKey struct{}
+
 func (s *server) documentMemberDirectory(r *http.Request) memberDirectory {
-	return s.workspaceMemberDirectory(r.Context(), workspaceKey(r))
+	ctx := context.WithValue(r.Context(), memberDirectoryFreshEpochKey{}, true)
+	return s.workspaceMemberDirectory(ctx, workspaceKey(r))
 }
 
 // workspaceMemberDirectory is documentMemberDirectory outside a request (for
@@ -147,13 +150,17 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		return directory
 	}
 	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
-	epoch, epochErr := s.store.AuthzEpoch(ctx, workspaceID)
-	if epochErr == nil && epoch != "" {
-		if cached, ok := memberDirectories.Load(key); ok {
-			entry := cached.(cachedMemberDirectory)
-			if entry.epoch == epoch && time.Since(entry.loadedAt) < memberDirectoryTTL {
-				return entry.directory
-			}
+	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
+	epoch := ""
+	if checkEpoch {
+		if current, err := s.store.AuthzEpoch(ctx, workspaceID); err == nil && current != "" {
+			epoch = current
+		}
+	}
+	if cached, ok := memberDirectories.Load(key); ok {
+		entry := cached.(cachedMemberDirectory)
+		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || epoch == "" || entry.epoch == epoch) {
+			return entry.directory
 		}
 	}
 	members, err := s.store.ListMembers(ctx, workspaceID)
@@ -165,11 +172,9 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		return directory
 	}
 	directory.loaded = true
-	if epochErr == nil && epoch != "" {
-		defer func() {
-			memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
-		}()
-	}
+	defer func() {
+		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
+	}()
 	for _, member := range members {
 		if member.Status != "" && member.Status != "active" {
 			continue
@@ -259,6 +264,49 @@ func documentAdminClosed(view domain.Bootstrap, document domain.Document) bool {
 		return !documentLinkScopeOpen(memberView, document)
 	}
 	return false
+}
+
+func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Document) string {
+	if workspaceAdminRole(data.ViewerRole) && documentAdminClosed(data, document) {
+		data.ViewerRole = "member"
+	}
+	return documentRole(s, data, document)
+}
+
+func redactRealtimeDocumentWith(teamAllowed func(string) bool, document domain.Document) (domain.Document, bool) {
+	redacted := false
+	if len(document.TeamIDs) > 0 {
+		filtered := slices.DeleteFunc(slices.Clone(document.TeamIDs), func(id string) bool { return !teamAllowed(id) })
+		if len(filtered) != len(document.TeamIDs) {
+			document.TeamIDs = filtered
+			redacted = true
+		}
+	}
+	if document.IssueTeamID != "" && !teamAllowed(document.IssueTeamID) {
+		document.IssueID = ""
+		document.IssueTeamID = ""
+		redacted = true
+	}
+	return document, redacted
+}
+
+func redactRealtimeDocument(r *http.Request, data domain.Bootstrap, document domain.Document) (domain.Document, bool) {
+	var allowedKeyTeams []string
+	hasSelectedKey := false
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+		hasSelectedKey = true
+		allowedKeyTeams = key.TeamIDs
+	}
+	isAdmin := workspaceAdminRole(data.ViewerRole)
+	return redactRealtimeDocumentWith(func(teamID string) bool {
+		if hasSelectedKey && !slices.Contains(allowedKeyTeams, teamID) {
+			return false
+		}
+		if isAdmin {
+			return true
+		}
+		return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
+	}, document)
 }
 
 type documentNotice struct {

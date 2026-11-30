@@ -274,14 +274,19 @@ func (s *server) pagedDocumentEvent(r *http.Request, data domain.Bootstrap, even
 		return anonymousRealtimeEvent(event), true
 	}
 	scopeChanged := s.realtime.scopeChanged(event)
-	if documentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document) {
+	if realtimeDocumentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document) {
 		if scopeChanged {
 			// It may have just left this viewer's reach: an anonymous signal, they reload.
 			return anonymousRealtimeEvent(event), true
 		}
 		return event, false
 	}
-	event.Payload = s.realtime.cachedPayload(event.ID+"|document", func() json.RawMessage {
+	document, redacted := redactRealtimeDocument(r, data, document)
+	cacheKey := event.ID + "|document"
+	if redacted {
+		cacheKey += "|" + strings.Join(document.TeamIDs, ",") + "|" + document.IssueID
+	}
+	event.Payload = s.realtime.cachedPayload(cacheKey, func() json.RawMessage {
 		extra := map[string]any{"documentId": document.ID}
 		if event.Type == "document.draft_published" {
 			extra["draftId"] = event.AggregateID
@@ -312,7 +317,7 @@ func (s *server) boundedLegacyDocumentPresenceAllowed(r *http.Request, documentI
 		return false, err
 	}
 	defer read.Close()
-	return read.Found && documentRole(s, data, read.Document) != "none" && !apiKeyDocumentOutsideScope(r, data, read.Document), nil
+	return read.Found && realtimeDocumentRole(s, data, read.Document) != "none" && !apiKeyDocumentOutsideScope(r, data, read.Document), nil
 }
 
 func boundedLegacyDocumentMetadataFailure(ctx context.Context, err error) error {
@@ -356,17 +361,19 @@ func (s *server) boundedPagedDocumentEvent(r *http.Request, data domain.Bootstra
 		return anonymousRealtimeEvent(event), true, nil
 	}
 	scopeChanged := s.realtime.scopeChanged(event)
-	if documentRole(s, data, read.Document) == "none" || apiKeyDocumentOutsideScope(r, data, read.Document) {
+	if realtimeDocumentRole(s, data, read.Document) == "none" || apiKeyDocumentOutsideScope(r, data, read.Document) {
 		if scopeChanged {
 			return anonymousRealtimeEvent(event), true, nil
 		}
 		return event, false, nil
 	}
+	redactedHeader, redacted := redactRealtimeDocument(r, data, read.Document)
 	build := func() (json.RawMessage, error) {
 		document, err := read.LoadDocument(r.Context())
 		if err != nil {
 			return nil, err
 		}
+		document, _ = redactRealtimeDocument(r, data, document)
 		extra := map[string]any{"documentId": document.ID}
 		if event.Type == "document.draft_published" {
 			extra["draftId"] = event.AggregateID
@@ -383,11 +390,15 @@ func (s *server) boundedPagedDocumentEvent(r *http.Request, data domain.Bootstra
 		document.Favorite = false
 		return realtimeEntityPayload(event, document, extra), nil
 	}
+	cacheKey := event.ID + "|document"
+	if redacted {
+		cacheKey += "|" + strings.Join(redactedHeader.TeamIDs, ",") + "|" + redactedHeader.IssueID
+	}
 	var payload json.RawMessage
 	if s.realtime == nil {
 		payload, err = build()
 	} else {
-		payload, err = s.realtime.payloads.loadResult(event.ID+"|document", build)
+		payload, err = s.realtime.payloads.loadResult(cacheKey, build)
 	}
 	if err != nil {
 		return event, false, err

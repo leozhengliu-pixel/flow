@@ -27,6 +27,13 @@ type DocumentDirectoryEntry struct {
 	Ordinal  int
 }
 
+type documentDirectoryProjection struct {
+	favorite   bool
+	teamIDs    []string
+	projectIDs []string
+	issueID    string
+}
+
 // DocumentDirectoryRead owns policy, headers and their immutable source.
 // Its caller owns final authority validation when lending a SQL snapshot.
 type DocumentDirectoryRead struct {
@@ -34,7 +41,7 @@ type DocumentDirectoryRead struct {
 	Entries   []DocumentDirectoryEntry
 	owner     *ResourceRead
 	nodes     []metadataLogicalNode
-	visible   map[int]bool
+	visible   map[int]documentDirectoryProjection
 	workspace string
 	stamp     copyStamp
 	epoch     string
@@ -230,8 +237,21 @@ func (r *DocumentDirectoryRead) header(ctx context.Context, node metadataLogical
 	return value, err
 }
 
-// Projection keeps document headers intact except Favorite. Match occurrences
-// within each ID bucket so a hidden duplicate cannot select another body.
+func stringSliceSubset(sub, full []string) bool {
+	if len(sub) > len(full) {
+		return false
+	}
+	for _, id := range sub {
+		if !slices.Contains(full, id) {
+			return false
+		}
+	}
+	return true
+}
+
+// Projection keeps document headers intact except Favorite and team/project/issue
+// reference redaction. Match occurrences within each ID bucket so a hidden
+// duplicate cannot select another body.
 func (r *DocumentDirectoryRead) projectedEntries(ctx context.Context) error {
 	if err := r.owner.reserve(ctx, uint64(len(r.Entries))*1024+4096); err != nil {
 		return err
@@ -241,18 +261,31 @@ func (r *DocumentDirectoryRead) projectedEntries(ctx context.Context) error {
 		byID[entry.Document.ID] = append(byID[entry.Document.ID], index)
 	}
 	entries := make([]DocumentDirectoryEntry, 0, len(r.Data.Documents))
-	r.visible = map[int]bool{}
+	r.visible = map[int]documentDirectoryProjection{}
 	for _, header := range r.Data.Documents {
 		found := false
 		for position, index := range byID[header.ID] {
 			before := r.Entries[index].Document
+			if !stringSliceSubset(header.TeamIDs, before.TeamIDs) ||
+				!stringSliceSubset(header.ProjectIDs, before.ProjectIDs) ||
+				(header.IssueID != "" && header.IssueID != before.IssueID) {
+				continue
+			}
 			before.Favorite = header.Favorite
+			before.TeamIDs = header.TeamIDs
+			before.ProjectIDs = header.ProjectIDs
+			before.IssueID = header.IssueID
 			if !reflect.DeepEqual(before, header) {
 				continue
 			}
 			entry := DocumentDirectoryEntry{header, r.Entries[index].Ordinal}
 			entries = append(entries, entry)
-			r.visible[entry.Ordinal] = header.Favorite
+			r.visible[entry.Ordinal] = documentDirectoryProjection{
+				favorite:   header.Favorite,
+				teamIDs:    header.TeamIDs,
+				projectIDs: header.ProjectIDs,
+				issueID:    header.IssueID,
+			}
 			byID[header.ID] = slices.Delete(byID[header.ID], position, position+1)
 			found = true
 			break
@@ -388,7 +421,7 @@ func (r *DocumentDirectoryValue) Close() {
 }
 
 func (r *DocumentDirectoryRead) Load(ctx context.Context, ordinal int) (_ *DocumentDirectoryValue, err error) {
-	favorite, ok := r.visible[ordinal]
+	proj, ok := r.visible[ordinal]
 	if !ok || ordinal < 0 || ordinal >= len(r.nodes) {
 		return nil, ErrMetadataRecordQuery
 	}
@@ -406,7 +439,10 @@ func (r *DocumentDirectoryRead) Load(ctx context.Context, ordinal int) (_ *Docum
 		return nil, err
 	}
 	value.Document = decoded.Interface().(domain.Document)
-	value.Document.Favorite = favorite
+	value.Document.Favorite = proj.favorite
+	value.Document.TeamIDs = proj.teamIDs
+	value.Document.ProjectIDs = proj.projectIDs
+	value.Document.IssueID = proj.issueID
 	err = value.revisions(ctx, r.workspace)
 	if errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, err

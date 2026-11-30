@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,8 +118,12 @@ func TestJiraLinksInstalledSourceHold(t *testing.T) {
 			request.Method, request.URL.Path = http.MethodGet, "/api/jira/links"
 			response := httptest.NewRecorder()
 			callPointSettingsHandler(service, response, request, (*server).listJiraLinks)
+			want := []domain.JiraLink{link}
+			if key != nil && apiKeyTeamRestrictionSelected(*key) && !slices.Contains(key.TeamIDs, f.public) {
+				want = []domain.JiraLink{}
+			}
 			var actual []domain.JiraLink
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil || !reflect.DeepEqual(actual, []domain.JiraLink{link}) {
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil || !reflect.DeepEqual(actual, want) {
 				t.Fatal("actual list lost exact installed body or changed credential projection", response.Code, response.Body.String())
 			}
 		})

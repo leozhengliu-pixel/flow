@@ -171,6 +171,13 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				if value.RevisionError != nil {
 					log.Printf("load document versions document=%s: %v", value.Document.ID, value.RevisionError)
 				}
+				view := policy
+				view.Documents = []domain.Document{value.Document}
+				filterBootstrapForAPIKey(&view, r)
+				if len(view.Documents) == 0 {
+					return nil
+				}
+				value.Document = view.Documents[0]
 				if !first {
 					if err := buffer.WriteByte(','); err != nil {
 						return err

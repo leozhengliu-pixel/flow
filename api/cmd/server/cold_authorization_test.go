@@ -905,9 +905,9 @@ func TestColdAuthenticationPermissionMatrix(t *testing.T) {
 											continue
 										}
 										documentFound = true
-										// The literal projection retains linked IDs for session/unrestricted credentials.
-										if slices.Contains(document.ProjectIDs, f.hiddenProject) != (credential.name != "selected-set") {
-											t.Fatal("document project references changed literal credential behavior")
+										// Hidden project references are stripped from visible documents across all credentials.
+										if slices.Contains(document.ProjectIDs, f.hiddenProject) {
+											t.Fatal("hidden document project reference escaped the viewer projection")
 										}
 									}
 									if !documentFound {

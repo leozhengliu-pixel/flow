@@ -533,11 +533,7 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 			if source.document == nil {
 				return nil
 			}
-			roleView := data
-			if workspaceAdminRole(roleView.ViewerRole) && documentAdminClosed(roleView, *source.document) {
-				roleView.ViewerRole = "member"
-			}
-			if documentRole(&server{}, roleView, *source.document) == "none" || documentOutsideTeamList(data, query.AllowedTeamIDs, query.AllowedTeamsAppKey, *source.document) {
+			if realtimeDocumentRole(&server{}, data, *source.document) == "none" || documentOutsideTeamList(data, query.AllowedTeamIDs, query.AllowedTeamsAppKey, *source.document) {
 				if strings.Contains(event.Type, "permission") || realtimeScopeChanged(event) {
 					projected = anonymousRealtimeEvent(event)
 					break
@@ -548,19 +544,11 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 				projected = bareRealtimeEvent(event, nil)
 				break
 			}
-			document := *source.document
-			document.Favorite = false
-			teamAllowed := func(teamID string) bool {
+			document, _ := redactRealtimeDocumentWith(func(teamID string) bool {
 				return (query.Access == nil || query.Access.Admin || slices.Contains(query.Access.VisibleTeamIDs, teamID)) &&
 					(query.AllowedTeamIDs == nil || slices.Contains(query.AllowedTeamIDs, teamID))
-			}
-			if len(document.TeamIDs) > 0 {
-				document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), func(id string) bool { return !teamAllowed(id) })
-			}
-			if document.IssueTeamID != "" && !teamAllowed(document.IssueTeamID) {
-				document.IssueID = ""
-				document.IssueTeamID = ""
-			}
+			}, *source.document)
+			document.Favorite = false
 			extra := map[string]any{"documentId": document.ID}
 			if event.Type == "document.draft_published" {
 				extra["draftId"] = event.AggregateID
