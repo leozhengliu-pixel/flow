@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { backlog, completed, makeBootstrap, makeIssue, started } from '@/test/fixtures'
+import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
+import { translateToChinese } from '@/i18n/translate'
+import { backlog, completed, label, makeBootstrap, makeIssue, started, teammate, viewer } from '@/test/fixtures'
 import { listIssueRecordGroups, listIssueRecords } from '@/lib/api'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
@@ -403,6 +405,71 @@ describe('nested sub-issues in server-backed lists', () => {
     await screen.findByRole('button', { name: 'Backlog item' })
     expect(screen.queryByText(missingId)).not.toBeInTheDocument()
     expect(screen.getByText('Status').closest('header')).toHaveTextContent('2')
+  })
+
+  describe.each(['list', 'board'] as const)('%s groups with incomplete catalogs', layout => {
+    const sharedLabel = { ...label, id: 'label_shared', name: 'Shared label' }
+    const sharedIssue = makeIssue({
+      team: { ...makeIssue().team, id: 'team_shared', name: 'Shared team' },
+      project: { id: 'project_shared', name: 'Shared project', color: '#5e6ad2' },
+      assignee: { ...viewer, id: 'usr_assignee', displayName: 'Shared assignee' },
+      creator: { ...teammate, id: 'usr_creator', displayName: 'Shared creator' },
+      labels: [sharedLabel], cycleId: 'cycle_shared', projectMilestoneId: 'milestone_shared',
+    })
+
+    it.each([
+      ['team', 'team_shared', 'Shared team'],
+      ['project', 'project_shared', 'Shared project'],
+      ['assignee', 'usr_assignee', 'Shared assignee'],
+      ['creator', 'usr_creator', 'Shared creator'],
+      ['label', sharedLabel.id, sharedLabel.name],
+      ['labels', sharedLabel.id, sharedLabel.name],
+      ['labelGroup', sharedLabel.id, sharedLabel.name],
+      ['cycle', 'cycle_shared', 'Cycle'],
+      ['milestone', 'milestone_shared', 'Milestone'],
+      ['customer', 'customer_shared', 'Customer'],
+    ])('names a %s group without its catalog entry', async (groupBy, value, name) => {
+      vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value, count: 1 }] })
+      vi.mocked(listIssueRecords).mockResolvedValue({ items: [sharedIssue], hasMore: false, total: 1 })
+      const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teams: [], projects: [], users: [viewer], labels: [], customers: [] })
+      const collapse = vi.fn(), create = vi.fn()
+      const query = { groupBy, labelGroupId: groupBy === 'labelGroup' ? sharedLabel.groupId : undefined }
+      render(<I18nProvider><PagedIssueList data={data} query={query} layout={layout} onGroupCollapsedChange={collapse} onCreateIssue={create} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+      const title = await screen.findByText(name)
+      const header = title.closest('header')!
+      expect(header).toHaveTextContent('1')
+      expect(screen.queryByText(value)).not.toBeInTheDocument()
+      expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupBy, groupValue: value }), expect.any(AbortSignal))
+      if (layout === 'list') {
+        fireEvent.click(within(header).getByRole('button', { name: 'Collapse group' }))
+        expect(collapse).toHaveBeenCalledWith(value, true)
+      } else {
+        expect(screen.getByRole('listitem', { name })).toContainElement(title)
+        fireEvent.click(within(header).getByRole('button', { name: 'Add new issue' }))
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: value, totalCount: 1 }))
+      }
+    })
+
+    it('looks for matching labels in other loaded pages and localizes the fallback for a pending page', async () => {
+      const missingId = 'label_not_loaded'
+      vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: label.id, count: 1 }, { value: sharedLabel.id, count: 3 }, { value: missingId, count: 2 }] })
+      vi.mocked(listIssueRecords).mockImplementation(async query => {
+        if (query?.groupValue !== label.id) return new Promise(() => undefined)
+        return { items: [{ ...sharedIssue, labels: [{ ...label, name: 'Older label name' }, sharedLabel] }], hasMore: false, total: 1 }
+      })
+      const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+      localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+      try {
+        render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'labels' }} layout={layout} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+        const catalogHeader = (await screen.findByText(label.name)).closest('header')!
+        expect(within(catalogHeader).getByText('Type')).toBeInTheDocument()
+        expect(screen.getByText(sharedLabel.name).closest('header')).toHaveTextContent('3')
+        expect(screen.getByText(translateToChinese('Label')).closest('header')).toHaveTextContent('2')
+        expect(screen.queryByText(missingId)).not.toBeInTheDocument()
+      } finally {
+        localStorage.removeItem(LOCALE_STORAGE_KEY)
+      }
+    })
   })
 })
 

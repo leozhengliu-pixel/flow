@@ -5,9 +5,13 @@ import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { syncClientFor, SyncResetRequired } from '@/lib/sync-client'
 import { loadResourceComments, loadResourceDocument, resourceTrashedDocument, resourceWindowEnabled } from '@/lib/resource-window-adapters'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import type { BootstrapData } from '@/types/flow'
+import type { BootstrapData, FlowDocument } from '@/types/flow'
 
 export type RouteDocumentState = 'loading' | 'missing' | undefined
+
+// A successful route read can return an empty body, just like a stripped workspace snapshot.
+const loadedRouteBodies = new WeakSet<FlowDocument>()
+export const hasLoadedRouteDocumentBody = (document: FlowDocument) => loadedRouteBodies.has(document)
 
 /**
  * A document link can name a document the loaded workspace data does not hold yet: one an Agent reply just wrote, or
@@ -55,11 +59,15 @@ export function useRouteDocument({ data, slugId, found, setData }: {
     const workspaceId = snapshot.workspace.id
     const controller = new AbortController()
     let active = true
-    const request = windows ? loadResourceDocument(snapshot, slug, controller.signal) : (client ? client.loadDocument(slug, controller.signal) : getDocument(slug)).then(document => ({ document, entry: undefined }))
+    const { signal } = controller
+    const request = windows
+      ? loadResourceDocument(snapshot, slug, signal)
+      : (client ? client.loadDocument(slug, signal) : getDocument(slug, signal, snapshot.workspace.urlKey)).then(document => ({ document, entry: undefined }))
     request.then(({ document, entry }) => {
       if (!active || client?.disposed) return
       // A deleted document is opened from the trash, which the workspace data lists; one this tab has not seen is not found.
       if (document.deletedAt && !entry) { setResult({ key: wanted, state: 'missing' }); return }
+      if (!client && typeof document.content === 'string') loadedRouteBodies.add(document)
       setData(current => {
         if (!current || current.workspace.id !== workspaceId || current.viewer.id !== viewerId || client && (client.disposed || syncClientFor(current) !== client)) return current
         if (entry) return { ...current, trash: [entry, ...current.trash.filter(item => item.id !== entry.id)] }

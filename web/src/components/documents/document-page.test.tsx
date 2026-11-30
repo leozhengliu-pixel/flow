@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
-import type { DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
+import type { BootstrapData, DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
   refreshResourcePreferences: vi.fn().mockResolvedValue(undefined),
@@ -12,6 +14,7 @@ const api = vi.hoisted(() => ({
   addSubscription: vi.fn(),
   removeFavorite: vi.fn(),
   removeSubscription: vi.fn(),
+  getDocument: vi.fn(),
   listDocumentPermissions: vi.fn(),
   replaceDocumentPermissions: vi.fn(),
   updateDocument: vi.fn(),
@@ -129,6 +132,27 @@ describe('DocumentPage header', () => {
     const fresh = { ...flowDocument, content: 'Server body' }
     rerender(<I18nProvider><DocumentPage {...props} document={fresh} bodyPending={false}/></I18nProvider>)
     expect(await screen.findByLabelText('Document content')).toHaveTextContent('Server body')
+  })
+
+  it.each(['Server body', ''])('shows an independently fetched body %j before bootstrap confirms the snapshot', async content => {
+    const snapshot = makeBootstrap({ documents: [], comments: {}, favorites: [], subscriptions: [] })
+    const onBack = vi.fn(), onReload = vi.fn()
+    api.getDocument.mockResolvedValue({ ...flowDocument, content })
+    function DocumentRoute({ bodyPending }: { bodyPending: boolean }) {
+      const [data, setData] = useState<BootstrapData | null>(snapshot)
+      const document = data?.documents[0]
+      useRouteDocument({ data, setData, slugId: flowDocument.slugId, found: Boolean(document) })
+      return data && document ? <DocumentPage data={data} document={document} bodyPending={bodyPending} onBack={onBack} onReload={onReload}/> : null
+    }
+    const { rerender } = render(<I18nProvider><DocumentRoute bodyPending/></I18nProvider>)
+    const body = await screen.findByLabelText('Read-only content')
+    expect(body.textContent).toBe(content)
+    expect(body).toHaveAttribute('data-readonly', 'true')
+    expect(screen.getByRole('textbox', { name: 'Document title' })).toHaveAttribute('readonly')
+    expect(screen.queryByText('Loading document')).not.toBeInTheDocument()
+    rerender(<I18nProvider><DocumentRoute bodyPending={false}/></I18nProvider>)
+    expect(await screen.findByLabelText('Document content')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Document title' })).not.toHaveAttribute('readonly')
   })
 
   it('has no Activity panel and, no docked agent rail or header chat button', () => {

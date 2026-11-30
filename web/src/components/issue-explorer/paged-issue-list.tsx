@@ -7,7 +7,7 @@ import { MyIssuesGroupHeader, MyIssuesRow, type MyIssuesGroupData, type MyIssues
 import { issueToExplorerRow } from './issue-explorer-model'
 import { nestedIssuePage, nestedPageLines } from './paged-issue-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
-import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate } from './issue-grouping'
+import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, PRIORITY_LABELS } from './issue-grouping'
 import { pagedGroupQuery, pagedStatusGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
@@ -284,28 +284,93 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }).catch(() => undefined)
       .finally(() => request.pending.delete(key))
   }, [cache, signature, updateGroups, setRevision])
-  const descriptor = useCallback((group: Group): MyIssuesGroupData => {
+  const loadedIssues = cache.records()
+  const descriptor = ({ value, count }: Group): MyIssuesGroupData => {
     const field = query.groupBy ?? 'status'
-    if (field === 'cases') {
-      const { rank: _rank, ...focus } = focusGroupDescriptor(group.value, { cycles: data.cycles })
-      return { ...focus, issues: [], totalCount: group.count }
+    const base = { id: value, issues: [], totalCount: count }
+    const groupTitle = (name: string | undefined, missing: string, empty = missing) => name
+      ? { label: name }
+      : { label: value ? missing : empty, translatableLabel: true }
+    // Nested pages and multi-label groups can include rows from other buckets. Match the entity ID.
+    function loadedMetadata<T>(select: (issue: Issue) => T | undefined): T | undefined {
+      if (!value) return
+      for (const issues of [cache.peek(value, 0)?.items ?? [], loadedIssues]) {
+        for (const issue of issues) {
+          const metadata = select(issue)
+          if (metadata !== undefined) return metadata
+        }
+      }
     }
-    if (field === 'labels' || field === 'labelGroup' || field === 'statusType') {
-      // The same header as the full list: "Group › Label", the label's colour, "No label", status type names.
-      const row = (field === 'statusType' ? { state: { id: '', name: '', type: group.value } } : { labels: group.value ? [{ id: group.value, name: '' }] : [] }) as unknown as MyIssuesRowData
-      const [{ rank: _rank, ...item }] = groupDescriptors(row, field === 'labels' ? 'label' : field, { data, labelGroupId: query.labelGroupId })
-      return { ...item, id: group.value, issues: [], totalCount: group.count }
+    switch (field) {
+      case 'cases': {
+        const { rank: _rank, ...focus } = focusGroupDescriptor(value, { cycles: data.cycles })
+        return { ...focus, ...base }
+      }
+      case 'statusType': {
+        const row = { state: { id: '', name: '', type: value } } as MyIssuesRowData
+        const [{ rank: _rank, ...item }] = groupDescriptors(row, field)
+        return { ...item, ...base }
+      }
+      case 'status': {
+        const catalogState = data.states.find(state => state.id === value)
+        const state = catalogState?.name ? catalogState : loadedMetadata(issue => issue.state?.id === value && issue.state.name ? issue.state : undefined)
+        return {
+          ...base, ...groupTitle(state?.name, 'Status', 'No status'),
+          state, stateType: state?.type, createContext: catalogState ? { stateId: value } : undefined,
+        }
+      }
+      case 'assignee':
+      case 'creator': {
+        const name = data.users.find(user => user.id === value)?.displayName || loadedMetadata(issue => {
+          const user = issue[field]
+          return user?.id === value && user.displayName ? user.displayName : undefined
+        })
+        return field === 'assignee'
+          ? { ...base, ...groupTitle(name, 'Assignee', 'No assignee'), createContext: { assigneeId: value } }
+          : { ...base, ...groupTitle(name, 'Creator') }
+      }
+      case 'project':
+      case 'team': {
+        const catalog = field === 'project' ? data.projects : data.teams
+        const name = catalog.find(item => item.id === value)?.name || loadedMetadata(issue => {
+          const item = issue[field]
+          return item?.id === value && item.name ? item.name : undefined
+        })
+        return field === 'project'
+          ? { ...base, ...groupTitle(name, 'Project', 'No project'), createContext: { projectId: value } }
+          : { ...base, ...groupTitle(name, 'Team', 'No team'), createContext: { teamId: value } }
+      }
+      case 'label':
+      case 'labels':
+      case 'labelGroup': {
+        const label = data.labels.find(item => item.id === value && item.name)
+          ?? loadedMetadata(issue => issue.labels?.find(item => item.id === value && item.name))
+        const labelPrefix = field === 'labels' && label?.groupId ? data.labelGroups?.find(item => item.id === label.groupId)?.name : undefined
+        return {
+          ...base, ...groupTitle(label?.name, 'Label', 'No label'),
+          labelPrefix, color: field === 'label' ? undefined : label?.color, createContext: { labelIds: value ? [value] : [] },
+        }
+      }
+      // Issue pages carry cycle and milestone IDs only. Customer names also come from a separate catalog.
+      case 'cycle': {
+        const cycle = data.cycles.find(item => item.id === value)
+        return { ...base, ...groupTitle(cycle?.name, 'Cycle', 'No cycle'), createContext: { cycleId: value } }
+      }
+      case 'milestone': {
+        const milestone = data.projects.flatMap(project => project.milestones ?? []).find(item => item.id === value)
+        return { ...base, ...groupTitle(milestone?.name, 'Milestone', 'No milestone') }
+      }
+      case 'customer': {
+        if (value === UNKNOWN_CUSTOMER_GROUP) return { ...base, label: 'Unknown customer', translatableLabel: true }
+        const customer = data.customers?.find(item => item.id === value)
+        return { ...base, ...groupTitle(customer?.name, 'Customer', 'No customer') }
+      }
+      case 'none': return { ...base, label: 'All issues', translatableLabel: true }
+      case 'priority': return { ...base, label: PRIORITY_LABELS[Number(value)] ?? 'No priority', translatableLabel: true, createContext: { priority: Number(value) as 0|1|2|3|4 } }
+      case 'estimate': return { ...base, ...groupTitle(value, 'No estimate') }
+      default: return { ...base, label: 'Issues', translatableLabel: true }
     }
-    const catalogState = field === 'status' ? data.states.find(state => state.id === group.value) : undefined
-    const loadedState = field === 'status' && !catalogState && group.value
-      ? (cache.get(group.value, 0)?.items.find(issue => issue.state?.id === group.value && issue.state?.name)?.state
-        ?? cache.records().find(issue => issue.state?.id === group.value && issue.state?.name)?.state)
-      : undefined
-    const state = catalogState ?? loadedState
-    const missingStatusLabel = field === 'status' && !state
-    const label = state?.name ?? (field === 'status' ? (group.value ? 'Status' : 'No status') : field === 'none' ? 'All issues' : field === 'priority' ? ['No priority', 'Urgent', 'High', 'Medium', 'Low'][Number(group.value)] : field === 'assignee' || field === 'creator' ? data.users.find(user => user.id === group.value)?.displayName : field === 'project' ? data.projects.find(project => project.id === group.value)?.name : field === 'team' ? data.teams.find(team => team.id === group.value)?.name : field === 'cycle' ? data.cycles.find(cycle => cycle.id === group.value)?.name : field === 'label' ? data.labels.find(label => label.id === group.value)?.name : field === 'milestone' ? data.projects.flatMap(project => project.milestones ?? []).find(milestone => milestone.id === group.value)?.name : field === 'customer' ? (group.value === UNKNOWN_CUSTOMER_GROUP ? 'Unknown customer' : group.value ? data.customers?.find(customer => customer.id === group.value)?.name ?? 'Unknown customer' : 'No customer') : undefined) ?? (group.value || `No ${field}`)
-    return { id: group.value, label, translatableLabel: missingStatusLabel || undefined, state, stateType: state?.type, issues: [], totalCount: group.count, createContext: catalogState ? { stateId: catalogState.id } : field === 'priority' ? { priority: Number(group.value) as 0|1|2|3|4 } : field === 'project' ? { projectId: group.value } : field === 'assignee' ? { assigneeId: group.value } : field === 'team' ? { teamId: group.value } : field === 'cycle' ? { cycleId: group.value } : field === 'label' ? { labelIds: group.value ? [group.value] : [] } : undefined }
-  }, [cache, data, query.groupBy, query.labelGroupId])
+  }
   const counts = groups.map(group => collapsedGroupIds?.has(group.value) || hiddenGroupIds.includes(group.value) ? 0 : group.loaded + (group.hasMore ? 1 : 0))
   const selectGroup = async (group: Group) => {
     const request = active.current
@@ -336,7 +401,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [identifierSamples, setIdentifierSamples] = useState<{ signature: string; samples: ReadonlyMap<string, string> }>({ signature, samples: EMPTY_IDENTIFIERS })
   let identifiers = identifierSamples.signature === signature ? identifierSamples.samples : EMPTY_IDENTIFIERS
   let grown: Map<string, string> | undefined
-  for (const issue of cache.records()) {
+  for (const issue of loadedIssues) {
     const template = issue.identifier.replace(/\d/g, '0')
     if ((grown ?? identifiers).has(template)) continue
     grown ??= new Map(identifiers)

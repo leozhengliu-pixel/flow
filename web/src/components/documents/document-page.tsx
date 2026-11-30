@@ -8,6 +8,7 @@ import { SelectionIssueProvider } from '@/components/editor/selection-issue-prov
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
+import { hasLoadedRouteDocumentBody } from '@/hooks/use-route-document'
 import { refreshResourcePreferences } from '@/lib/resource-preferences'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { toast } from '@/lib/toast'
@@ -71,7 +72,7 @@ export interface DocumentPageProps {
   onNavigate?: (path: string) => void
   /** Set when the document is in the trash: the page is read-only and offers "Restore document". */
   deletedEntry?: TrashEntry
-  /** The document came from a cached workspace snapshot, which keeps no body: the body waits for the server's copy. */
+  /** Bootstrap has yet to confirm the cached workspace snapshot. */
   bodyPending?: boolean
 }
 
@@ -117,7 +118,9 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const peopleScope = JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   const people = useResourcePeople(data.users, ownerOpen || subscribersOpen)
   const pending = useRef<number | undefined>(undefined)
-  const bodyLoaded = !bodyPending && (!resourceWindowEnabled('documents') || documentBodyLoaded(data, document))
+  const bodyLoaded = bodyPending
+    ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
+    : !resourceWindowEnabled('documents') || documentBodyLoaded(data, document)
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
   const [titleFocused, setTitleFocused] = useState(false)
 
@@ -144,8 +147,14 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
+  const comments = data.comments[document.id] ?? NO_COMMENTS
+  // Viewers and commenters read the document (the collaboration socket
+  // enforces the same); commenters can still start and answer threads.
+  const role = documentViewerRole(data, document)
+  const canEdit = !deleted && !bodyPending && bodyLoaded && canEditDocument(role)
+  const canComment = !deleted && !bodyPending && bodyLoaded && canCommentOnDocument(role)
   const schedule = (input: Parameters<typeof updateDocument>[1]) => {
-    if (!bodyLoaded) return
+    if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
     pending.current = window.setTimeout(() => {
@@ -153,12 +162,6 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     }, 600)
   }
 
-  const comments = data.comments[document.id] ?? NO_COMMENTS
-  // Viewers and commenters read the document (the collaboration socket
-  // enforces the same); commenters can still start and answer threads.
-  const role = documentViewerRole(data, document)
-  const canEdit = !deleted && bodyLoaded && canEditDocument(role)
-  const canComment = !deleted && bodyLoaded && canCommentOnDocument(role)
   const { resolved: resolvedThreads } = useInlineThreads(comments)
   const closeResolved = useCallback(() => setResolvedOpen(false), [])
   const startComment = (selection: { from: number; to: number; text: string }) => {
@@ -393,8 +396,8 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
       <div className="document-editor-shell" ref={setShell}>
         <DocumentAuthorLabels document={document} editor={liveEditor} enabled={authorNamesOpen} lastEditor={lastEditor} shell={shell} state={body.state}/>
         {!bodyLoaded || !shouldMountEditor ? editorPlaceholder : <DocumentContentProvider documentId={document.id} content={body.value} contentState={body.state} presence={presence}>
-          {deleted
-            ? <IssueDescriptionEditor ariaLabel={t('Document content')} className="document-editor" editorRef={setLiveEditor} key={`deleted:${document.id}`} loadingFallback={editorPlaceholder} placeholder="" readOnly state={body.state} users={data.users} value={body.value}/>
+          {deleted || bodyPending
+            ? <IssueDescriptionEditor ariaLabel={t('Document content')} className="document-editor" editorRef={setLiveEditor} key={`read-only:${document.id}`} loadingFallback={editorPlaceholder} placeholder="" readOnly state={body.state} users={data.users} value={body.value}/>
             : <CollaborativeEditor data={data} document={document} value={body.value} state={body.state} editorKey={`${document.id}:${document.collaborationId ?? ''}:${editorVersion}`} className="document-editor" presence={presence} onPresence={setPresence} showPresence={false}
               readOnly={!canEdit} editorRef={setLiveEditor} loadingFallback={editorPlaceholder}
               onPersistReady={persist => { persistEditorRef.current = persist }}
