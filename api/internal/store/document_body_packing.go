@@ -65,7 +65,7 @@ func (s *SQLiteStore) detectPackedDocuments(ctx context.Context) error {
 	}
 	if err == nil {
 		s.db.packedDocuments.Store(true)
-		if !s.db.acceptDocumentCheckpoints {
+		if !s.db.documentCheckpointsRequested || !s.db.documentCheckpointRollout.Load() {
 			if packed, err := s.hasDocumentUnpackRows(ctx); err != nil {
 				slog.Warn("could not check for packed document records. Before downgrading, stop Flow and run `flow-api documents check`")
 			} else if packed {

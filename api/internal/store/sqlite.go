@@ -537,6 +537,10 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close schema migration rows: %w", err)
 	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read schema migration rows: %w", err)
+	}
+	fresh := len(applied) == 0
 	migrations := []struct {
 		version int
 		name    string
@@ -587,8 +591,13 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: boundedMetadataStagingSchemaVersion, name: "transactional bounded metadata write staging", apply: s.createBoundedMetadataStagingSchema},
 		{version: boundedMetadataStagingChunksSchemaVersion, name: "bounded metadata write staging chunks", apply: s.createBoundedMetadataStagingChunksSchema},
 		{version: 32, name: "versioned issue mutation receipts", apply: s.addIssueMutationReceiptVersion},
+		// The release that installed migration 38 understands packed bodies.
+		// Record that history before this binary can install 38 itself.
+		{version: documentCheckpointRolloutSchemaVersion, name: "document checkpoint writer rollout", apply: func(ctx context.Context) error {
+			return s.createDocumentCheckpointRollout(ctx, fresh, applied[documentCheckpointRetrySchemaVersion])
+		}},
 		{version: documentCheckpointSchemaVersion, name: "durable document checkpoints", apply: s.createDocumentCheckpointSchema},
-		{version: 38, name: "document checkpoint retry deadlines", apply: s.addDocumentCheckpointRetryAt},
+		{version: documentCheckpointRetrySchemaVersion, name: "document checkpoint retry deadlines", apply: s.addDocumentCheckpointRetryAt},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}

@@ -546,7 +546,7 @@
       "additionalProperties": false,
       "properties": {
         "checkpoints": {
-          "type": "boolean"
+          "type": ["boolean", "null"]
         },
         "requestBodyMaxBytes": {
           "anyOf": [

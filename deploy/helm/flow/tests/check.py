@@ -401,6 +401,13 @@ for name in ("default",):
     if find(docs, "ConfigMap", "flow-config") or "FLOW_CONFIG_FILE" in flow_env(docs) or "checksum/config-file" in pod["metadata"]["annotations"] or any(v["name"] == "config-file" for v in pod["spec"]["volumes"]):
         fail(name, "no config file unless config.file, config.fileConfigMap or a file-only value is set")
 
+for name, expected in (("bundled-mysql", {}), ("bundled-postgres", {"checkpoints": False})):
+    docs = load(name)
+    file_map = find(docs, "ConfigMap", "flow-config")[0]
+    documents = yaml.safe_load(file_map["data"]["config.yaml"])["server"].get("documents", {})
+    if documents != expected or any("CHECKPOINT" in key for key in flow_env(docs)):
+        fail(name, f"checkpoint setting must preserve the YAML override or leave the driver default: {documents}")
+
 # File-only settings (no environment variable): storage.uploadMaxBytes and
 # documents.requestBodyMaxBytes are rendered into the chart's config file,
 # never into the environment.
@@ -435,7 +442,7 @@ cm_text = (rendered / "config-file-server.yaml").read_text()
 if cm_text.count("FLOW_AGENT_MODEL:") != 1 or cm_text.count("FLOW_LOG_LEVEL:") != 1:
     fail("config-file-server", "each variable appears once")
 file_values = yaml.safe_load(find(docs, "ConfigMap", "flow-config")[0]["data"]["config.yaml"])
-if file_values["server"]["log"]["level"] != "debug":
+if file_values["server"]["log"]["level"] != "debug" or file_values["server"]["documents"]["checkpoints"] is not False:
     fail("config-file-server", "the file keeps its server settings")
 # The documented example works as config.file.
 example_env = flow_env(load("example"))

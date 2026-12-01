@@ -39,6 +39,26 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 		Driver: "sqlite", Path: path, MaxOpenConns: 1, SearchIndexMaxChars: 20_000,
 		MaxStateBytes: 512 << 20, MaxTransactionBytes: 1 << 30,
 	}
+	sqlite, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlite.Close()
+	// Keep the installed schema through migration 38 and reopen as an upgrade.
+	previous, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := previous.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlite.Exec(`DROP TABLE document_checkpoint_rollout`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlite.Exec(`DELETE FROM schema_migrations WHERE version=39`); err != nil {
+		t.Fatal(err)
+	}
+
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +66,10 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 	defer func() { _ = repo.Close() }()
 	if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() || repo.DocumentCheckpointsAvailable() {
 		t.Fatal("test requires bounded metadata and journal coverage with checkpoints off")
+	}
+	var confirmed int
+	if err := sqlite.QueryRow(`SELECT confirmed FROM document_checkpoint_rollout WHERE id=1`).Scan(&confirmed); err != nil || confirmed != 0 {
+		t.Fatalf("upgraded database rollout confirmation = %d, error=%v", confirmed, err)
 	}
 	service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
 	handler := newHandler(service)
@@ -56,11 +80,6 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 	events, stop := service.realtime.subscribe(workspace)
 	defer stop()
 
-	sqlite, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlite.Close()
 	const sample = "document perf benchmark sample text "
 	base := strings.Repeat(sample, size/len(sample)+1)[:size-1]
 	doc := ygo.NewDoc()
@@ -150,14 +169,20 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 	if err := sqlite.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM document_checkpoints`).Scan(&checkpoints); err != nil || checkpoints != 0 {
 		t.Fatalf("full saves left %d checkpoint receipts, error=%v", checkpoints, err)
 	}
+	var packed bool
+	if err := sqlite.QueryRowContext(t.Context(), `SELECT json_type(CAST(data AS TEXT), '$._documentBody') IS 'object'
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, saved.ID).Scan(&packed); err != nil || !packed {
+		t.Fatalf("large full save did not pack the upgraded document, error=%v", err)
+	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err = store.OpenDatabase(config)
+	reopened, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := repo.BeginDocumentRead(t.Context(), workspace, "", nil, store.DocumentReadRequest{Ref: saved.ID, SkipProjects: true})
+	defer reopened.Close()
+	read, err := reopened.BeginDocumentRead(t.Context(), workspace, "", nil, store.DocumentReadRequest{Ref: saved.ID, SkipProjects: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +208,7 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 	if len(history[0].Offloaded) == 0 {
 		t.Fatal("cold read expanded the offloaded baseline")
 	}
-	if err := repo.LoadDocumentRevisionBodies(t.Context(), workspace, history); err != nil {
+	if err := reopened.LoadDocumentRevisionBodies(t.Context(), workspace, history); err != nil {
 		t.Fatal(err)
 	}
 	checkBody("baseline revision", history[0].Content, history[0].ContentState, history[0].ContentData, base+"0", firstState)

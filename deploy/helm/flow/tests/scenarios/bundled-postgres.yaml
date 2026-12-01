@@ -3,6 +3,8 @@
 replicaCount: 2
 database:
   driver: postgres
+documents:
+  checkpoints: false
 postgresql:
   enabled: true
   auth:

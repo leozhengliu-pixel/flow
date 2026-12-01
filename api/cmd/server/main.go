@@ -182,7 +182,7 @@ func main() {
 		os.Exit(runMetadataPrepareCommand(os.Args[2:]))
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "documents" {
-		os.Exit(runDocumentUnpackCommand(os.Args[2:]))
+		os.Exit(runDocumentsCommand(os.Args[2:]))
 	}
 	// MySQL record journal capture maintenance (status, resync, trigger
 	// removal after a switch to application capture).

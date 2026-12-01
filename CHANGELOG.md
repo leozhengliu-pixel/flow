@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Default document checkpoints to on for MySQL and PostgreSQL after writer rollout confirmation. SQLite stays off by default and retains large full-save packing when upgrading from migration 38. Set `server.documents.checkpoints: false` in YAML or `documents.checkpoints: false` in Helm to roll back, and drain pending receipts before unpacking for a binary downgrade. [Document checkpoints](docs/document-checkpoints.md)
 - Reduce idle scheduler CPU by reusing the OAuth client registry for webhooks, reading only Pulse scheduling member fields, and selecting chat workspaces by their replay cursors.
 - Run the bounded metadata rollback comparison on PostgreSQL and wait for each Loop output contract to commit before the next test request.
 - Fix duplicate releases in the response when linking an issue to a release retries after a concurrent database write.

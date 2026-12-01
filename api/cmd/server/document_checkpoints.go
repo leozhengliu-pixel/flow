@@ -711,6 +711,9 @@ func (s *server) runDocumentCheckpoints(ctx context.Context) {
 		case now := <-ticker.C:
 			s.documentSnapshots.releaseIdle(now)
 			s.documentValidator.releaseIdle(now)
+			if err := s.store.RefreshDocumentCheckpointRollout(ctx); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "could not check document checkpoint writer rollout", "error", err)
+			}
 			checkpoint, err := s.drainDocumentCheckpoint(ctx, now)
 			if s.telemetry != nil {
 				if deferred, countErr := s.store.CountDeferredDocumentCheckpoints(ctx); countErr == nil {

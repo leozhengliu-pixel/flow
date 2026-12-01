@@ -15,7 +15,8 @@ const packedFullDocumentMin = 8 << 20
 type largeFullDocumentSaveKey struct{}
 
 func (d *sqlDatabase) canPackFullDocument() bool {
-	return d != nil && d.dialect == "sqlite" && d.journalReady.Load() && d.searchMaxChars > 0
+	return d != nil && d.dialect == "sqlite" && d.journalReady.Load() && d.searchMaxChars > 0 &&
+		(d.documentCheckpointRollout.Load() || d.legacyDocumentPacking.Load())
 }
 
 func oversizedDocumentUpdate(eventType string, payload json.RawMessage) bool {

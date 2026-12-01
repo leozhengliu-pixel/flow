@@ -56,8 +56,8 @@ type DatabaseConfig struct {
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
 	// DocumentCheckpoints admits compact editor snapshots under the bounded
-	// record journal. It is configured only in server.documents.checkpoints.
-	DocumentCheckpoints bool
+	// record journal. Nil selects the database driver's default.
+	DocumentCheckpoints *bool
 	// Telemetry observes startup and store-owned background work when enabled.
 	Telemetry *telemetry.Recorder
 }
@@ -71,10 +71,13 @@ type sqlDatabase struct {
 	// realtime signal.
 	notified atomic.Pointer[func([]notificationSignal)]
 	// content offloads large metadata bodies (content_offload.go).
-	content                    *contentOffload
-	acceptDocumentCheckpoints  bool
-	recoverDocumentCheckpoints atomic.Bool
-	packedDocuments            atomic.Bool
+	content                      *contentOffload
+	documentCheckpointsRequested bool
+	documentCheckpointsDefaultOn bool
+	documentCheckpointRollout    atomic.Bool
+	legacyDocumentPacking        atomic.Bool
+	recoverDocumentCheckpoints   atomic.Bool
+	packedDocuments              atomic.Bool
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
@@ -467,7 +470,17 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	if maxTransactionBytes <= 0 {
 		maxTransactionBytes = 32 << 20
 	}
-	s := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes, content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0), acceptDocumentCheckpoints: config.DocumentCheckpoints}, dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword, maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture)}
+	checkpointsRequested := config.documentCheckpointsRequested()
+	s := &SQLiteStore{
+		db: &sqlDatabase{
+			DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes,
+			content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
+			documentCheckpointsRequested: checkpointsRequested,
+			documentCheckpointsDefaultOn: checkpointsRequested && config.DocumentCheckpoints == nil,
+		},
+		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
+		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
+	}
 	if bounded || prepare {
 		s.db.boundedCatalog.Store(true)
 	}
@@ -491,6 +504,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 		run  func(context.Context) error
 	}{
 		{"migrate", s.migrate},
+		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
 		{"detectRecordJournalCapture", s.detectRecordJournalCapture},
 		{"ensureIssueRecords", s.ensureIssueRecords},
 		{"ensureAttachmentIndex", s.ensureAttachmentIndex},

@@ -287,7 +287,7 @@ seccompProfile:
 {{- /* documents.requestBodyMaxBytes is rendered into the chart's config file, which config.fileConfigMap replaces. */ -}}
 {{- fail "documents.requestBodyMaxBytes cannot be combined with config.fileConfigMap.name: set server.documents.requestBodyMaxBytes in that file instead" -}}
 {{- end -}}
-{{- if and .fileConfigMap.name (default dict $v.documents).checkpoints -}}
+{{- if and .fileConfigMap.name (ne (default dict $v.documents).checkpoints nil) -}}
 {{- fail "documents.checkpoints cannot be combined with config.fileConfigMap.name: set server.documents.checkpoints in that file instead" -}}
 {{- end -}}
 {{- if and .fileConfigMap.name (default dict $v.telemetry).enabled -}}

@@ -1191,6 +1191,13 @@ func reserveOffloadRecordWork(ctx context.Context, owner *ResourceRead, field st
 	return owner.reserve(ctx, work)
 }
 
+func (d *sqlDatabase) canPackDocumentRecord() bool {
+	// Keep the prior opt-in and drain behavior during an upgrade. The new
+	// default arms recovery before it can start ordinary packing.
+	return d.recoverDocumentCheckpoints.Load() &&
+		(d.documentCheckpointRollout.Load() || d.legacyDocumentPacking.Load() && !d.documentCheckpointsDefaultOn)
+}
+
 // offloadRecord saves raw's offloadable bodies and returns the record as it
 // is stored. It runs inside the transaction that writes the record row.
 func offloadRecord(ctx context.Context, tx *sqlTx, workspace, field string, raw []byte) ([]byte, error) {
@@ -1201,7 +1208,7 @@ func offloadRecord(ctx context.Context, tx *sqlTx, workspace, field string, raw 
 		return raw, nil
 	}
 	var pack *documentBodyPacker
-	if field == "documents" && len(raw) >= packedDocumentMin && tx.database.searchMaxChars > 0 && tx.database.recoverDocumentCheckpoints.Load() {
+	if field == "documents" && len(raw) >= packedDocumentMin && tx.database.searchMaxChars > 0 && tx.database.canPackDocumentRecord() {
 		pack = &documentBodyPacker{
 			current: func(fields map[string]json.RawMessage) error {
 				return packDocumentRecord(ctx, tx, workspace, fields)

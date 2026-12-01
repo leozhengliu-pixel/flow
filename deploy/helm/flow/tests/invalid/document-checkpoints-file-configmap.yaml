@@ -1,0 +1,5 @@
+documents:
+  checkpoints: false
+config:
+  fileConfigMap:
+    name: external-flow-config

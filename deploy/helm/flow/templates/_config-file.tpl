@@ -84,11 +84,12 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}
 {{- end -}}
-{{- if (default dict .Values.documents).checkpoints -}}
+{{- $checkpoints := (default dict .Values.documents).checkpoints -}}
+{{- if ne $checkpoints nil -}}
 {{- $server := default dict $file.server -}}
 {{- $documents := default dict $server.documents -}}
 {{- if not (hasKey $documents "checkpoints") -}}
-{{- $_ := set $documents "checkpoints" true -}}
+{{- $_ := set $documents "checkpoints" $checkpoints -}}
 {{- end -}}
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}

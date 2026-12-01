@@ -315,16 +315,25 @@ func TestConfigFileUploadMaxBytes(t *testing.T) {
 
 func TestConfigFileDocumentRequestBodyMaxBytes(t *testing.T) {
 	// A file-only setting: it lands in Settings and sets no variable.
-	file := mustParse(t, "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n    checkpoints: true\n")
-	if !file.Settings.DocumentCheckpoints {
-		t.Fatal("documents.checkpoints was not parsed")
-	}
+	file := mustParse(t, "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n")
 	if file.Settings.DocumentRequestBodyMaxBytes != 128<<20 || len(file.Env) != 0 {
 		t.Fatalf("settings = %+v env = %v", file.Settings, file.Env)
 	}
 	for _, value := range []string{"1024", "64MB", "-5", "1073741825", `"134217728"`} {
 		if _, err := parse(t, "server:\n  documents:\n    requestBodyMaxBytes: "+value+"\n"); err == nil || !strings.Contains(err.Error(), "requestBodyMaxBytes") {
 			t.Fatalf("requestBodyMaxBytes %s accepted: %v", value, err)
+		}
+	}
+}
+
+func TestConfigFileDocumentCheckpoints(t *testing.T) {
+	if file := mustParse(t, "server:\n  documents: {}\n"); file.Settings.DocumentCheckpoints != nil {
+		t.Fatal("omitted checkpoints must preserve the database default")
+	}
+	for _, value := range []string{"true", "false"} {
+		file := mustParse(t, "server:\n  documents:\n    checkpoints: "+value+"\n")
+		if got := file.Settings.DocumentCheckpoints; got == nil || *got != (value == "true") || len(file.Env) != 0 {
+			t.Fatalf("checkpoints: %s was not parsed as a file-only override", value)
 		}
 	}
 }

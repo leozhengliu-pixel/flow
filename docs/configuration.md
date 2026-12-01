@@ -705,10 +705,14 @@ document must still fit the store's own limits (the metadata work budget and
 `FLOW_DATABASE_MAX_TRANSACTION_BYTES`), and a reverse proxy in front of Flow
 must accept bodies this large.
 
-Set `server.documents.checkpoints: true` in YAML or `documents.checkpoints:
-true` in Helm to enable incremental saves for large collaborative documents.
-The setting defaults to `false`. See [Document checkpoints](document-checkpoints.md)
-for database prerequisites and rollback.
+`server.documents.checkpoints` defaults to `true` on MySQL and PostgreSQL
+and `false` on SQLite when omitted. In Helm, leave `documents.checkpoints`
+at `null` for the database default. Set `true` to opt in or `false` on every
+writer for a flag rollback. With `config.fileConfigMap`, set it in that file.
+Existing databases wait for writer rollout confirmation before accepting
+checkpoints. SQLite databases upgrading from migration 38 retain large
+full-save packing with checkpoints off. See [Document checkpoints](document-checkpoints.md)
+for the rollout, prerequisites, and binary downgrade procedure.
 
 ### What stays out of the file
 

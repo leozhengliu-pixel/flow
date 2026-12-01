@@ -23,6 +23,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
+	// Rollout confirmation uses the same offline command entry point and a
+	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
 	// WAL search routing runs after an inherited reader check. It selects a
@@ -64,7 +66,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
 		"../../cmd/server/advanced_features.go":  "f848eee28f9fe64b6fef469573d872bf7c9e6598f62d1246308f55036e41e78d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "5e25c5439929f71cc07ba554bcb53c02222ebec820a9ac3c500f24574168f36f",
+		"../../cmd/server/main.go":               "eb21f348a82756256fab38e74ca5966ca11728b789fc8daae7b4f8e6f932035b",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -80,7 +82,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7b4a9cc9b3c23b30c847de1f54994280824d491314d090ead94624bf3b49079a",
 		"authz_epoch.go":                                      "6de890ae6a645e416fbbfb479dfcb165c68b78ccd384851c433f03c5a285e583",
 		"content_records.go":                                  "4adaf9f4d4e104f1f79030dec97bb0643829ed56f66c739bff7fad2c236d04bc",
-		"database.go":                                         "ca6defc7cd9d11478ad3c97a095a9510527226e311ab953ac39a066f842942e4",
+		"database.go":                                         "faaedafe5889d6e37a862b19a29587332dc62e7c9f8a3d103238c700b6147e6f",
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",

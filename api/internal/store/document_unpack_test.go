@@ -27,6 +27,7 @@ func TestScaleDocumentUnpackResumesAndPreservesHistory(t *testing.T) {
 	if config.Driver == "mysql" {
 		config.RecordJournalCapture = RecordJournalCaptureApplication
 	}
+	config.DocumentCheckpoints = new(false)
 	ctx := t.Context()
 	repo, err := OpenDatabase(config)
 	if err != nil {

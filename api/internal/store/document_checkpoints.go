@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -15,7 +16,13 @@ import (
 	jsoniter "github.com/json-iterator/go"
 )
 
-const documentCheckpointSchemaVersion = 37
+const (
+	documentCheckpointSchemaVersion      = 37
+	documentCheckpointRetrySchemaVersion = 38
+)
+
+const documentCheckpointPostgresCommit = `CASE WHEN current_setting('synchronous_commit') IN ('on','remote_apply')
+	THEN current_setting('synchronous_commit') ELSE set_config('synchronous_commit','on',true) END`
 
 const (
 	MaxDocumentCheckpointBytes       = 64 << 10
@@ -220,12 +227,12 @@ func (s *SQLiteStore) addDocumentCheckpointRetryAt(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) requireNoDocumentCheckpoints(ctx context.Context) error {
-	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM document_checkpoints LIMIT 1`).Scan(&exists)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	pending, err := s.hasDocumentCheckpoints(ctx)
+	if err != nil {
 		return err
 	}
-	if exists != 0 {
+	if pending {
+		warnPendingDocumentCheckpoints(ctx)
 		return errors.New("pending document checkpoints require bounded metadata and the record journal")
 	}
 	return nil
@@ -236,22 +243,36 @@ func (s *SQLiteStore) DocumentCheckpointRecoveryEnabled() bool {
 }
 
 func (s *SQLiteStore) DocumentCheckpointsAvailable() bool {
-	return s.db.acceptDocumentCheckpoints && s.DocumentCheckpointRecoveryEnabled()
+	return s.db.documentCheckpointRollout.Load() && s.db.documentCheckpointsRequested && s.DocumentCheckpointRecoveryEnabled()
 }
 
 func (s *SQLiteStore) configureDocumentCheckpointRecovery(ctx context.Context) error {
 	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() {
 		return s.requireNoDocumentCheckpoints(ctx)
 	}
-	if s.db.acceptDocumentCheckpoints {
+	if s.db.documentCheckpointsRequested && s.db.documentCheckpointRollout.Load() {
 		s.db.recoverDocumentCheckpoints.Store(true)
 		return nil
 	}
 	pending, err := s.hasDocumentCheckpoints(ctx)
-	if err == nil {
-		s.db.recoverDocumentCheckpoints.Store(pending)
+	if err != nil {
+		return err
 	}
-	return err
+	if pending {
+		warnPendingDocumentCheckpoints(ctx)
+	}
+	if s.db.documentCheckpointsRequested {
+		slog.InfoContext(ctx, "document checkpoint acceptance awaits writer rollout confirmation. After upgrading all writers, run `flow-api documents confirm-rollout`")
+	}
+	// With acceptance requested, arm recovery before serving so every
+	// upgraded replica can read and guard receipts as soon as a peer sees
+	// confirmation. The rollout marker still gates accepting new receipts.
+	s.db.recoverDocumentCheckpoints.Store(pending || s.db.documentCheckpointsRequested)
+	return nil
+}
+
+func warnPendingDocumentCheckpoints(ctx context.Context) {
+	slog.WarnContext(ctx, "document checkpoint acceptance is off and pending receipts remain. Keep bounded metadata and the record journal enabled to drain them before running `flow-api documents unpack`")
 }
 
 func (s *SQLiteStore) hasDocumentCheckpoints(ctx context.Context) (bool, error) {
@@ -265,7 +286,7 @@ func (s *SQLiteStore) hasDocumentCheckpoints(ctx context.Context) (bool, error) 
 // StopDocumentCheckpointRecoveryIfDrained retires the recovery-only mode after
 // a coordinated rollback. All writers must have acceptance disabled first.
 func (s *SQLiteStore) StopDocumentCheckpointRecoveryIfDrained(ctx context.Context) (bool, error) {
-	if s.db.acceptDocumentCheckpoints {
+	if s.db.documentCheckpointsRequested {
 		return false, nil
 	}
 	pending, err := s.hasDocumentCheckpoints(ctx)
@@ -310,7 +331,7 @@ func (d *sqlDatabase) beginDurableCheckpointTx(ctx context.Context, options *sql
 	return &sqlTx{Tx: tx, dialect: d.dialect, database: d, maxTransactionBytes: d.maxTransactionBytes, ctx: ctx}, reset, nil
 }
 
-func (s *SQLiteStore) beginDocumentCheckpointAppend(ctx context.Context) (*sqlTx, func(), error) {
+func (s *SQLiteStore) beginDocumentCheckpointWrite(ctx context.Context) (*sqlTx, func(), error) {
 	if s.dialect == "sqlite" {
 		return s.db.beginDurableCheckpointTx(ctx, s.recordTxOptions())
 	}
@@ -332,7 +353,7 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 		return checkpoint, ErrBoundedMetadataCoverage
 	}
 	workspace := read.Data.Workspace.URLKey
-	tx, closeConn, err := s.beginDocumentCheckpointAppend(ctx)
+	tx, closeConn, err := s.beginDocumentCheckpointWrite(ctx)
 	if err != nil {
 		return checkpoint, err
 	}
@@ -340,9 +361,7 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 	defer tx.Rollback()
 	if s.dialect == "postgres" {
 		var fsync string
-		if err := tx.QueryRowContext(ctx, `SELECT current_setting('fsync'),
-			CASE WHEN current_setting('synchronous_commit') IN ('on','remote_apply')
-				THEN current_setting('synchronous_commit') ELSE set_config('synchronous_commit','on',true) END`).
+		if err := tx.QueryRowContext(ctx, `SELECT current_setting('fsync'),`+documentCheckpointPostgresCommit).
 			Scan(&fsync, new(string)); err != nil {
 			return checkpoint, err
 		}
@@ -555,7 +574,7 @@ func (s *SQLiteStore) NextWorkspaceDocumentCheckpoint(ctx context.Context, works
 }
 
 func (s *SQLiteStore) ClearDocumentCheckpoint(ctx context.Context, checkpoint DocumentCheckpoint) error {
-	tx, release, err := s.beginDocumentCheckpointAppend(ctx)
+	tx, release, err := s.beginDocumentCheckpointWrite(ctx)
 	if err != nil {
 		return err
 	}

@@ -25,36 +25,29 @@ type DocumentUnpackReport struct {
 	ConvertedRecords   int  `json:"convertedRecords"`
 }
 
-// UnpackDocuments operates on the stopped database. The startup lock also
-// prevents a new API or a second conversion from starting during the pass.
-// Each committed row is already readable by the previous release.
-func UnpackDocuments(ctx context.Context, config DatabaseConfig, check bool, progress func(DocumentUnpackReport)) (DocumentUnpackReport, error) {
-	var report DocumentUnpackReport
-	if config.DocumentCheckpoints && !check {
-		return report, errors.New("disable document checkpoint acceptance before running `flow-api documents unpack`")
-	}
+func withDocumentMaintenanceDatabase(ctx context.Context, config DatabaseConfig, name string, action func(*SQLiteStore) error) error {
 	dialect := normalizeDatabaseDriver(config.Driver)
 	driver, dsn, sqlitePath, err := databaseConnection(config, dialect)
 	if err != nil {
-		return report, err
+		return err
 	}
 	if sqlitePath != "" {
 		path := sqliteFilePath(sqlitePath)
 		if path == "" {
-			return report, errors.New("document unpack requires a file-backed SQLite database")
+			return errors.New("document maintenance requires a file-backed SQLite database")
 		}
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			if err == nil {
-				err = errors.New("document unpack requires an existing SQLite database file")
+				err = errors.New("document maintenance requires an existing SQLite database file")
 			}
-			return report, err
+			return err
 		}
 	}
 	lock, err := openStartupLockBackend(ctx, dialect, driver, dsn, sqlitePath)
 	if err != nil {
-		return report, err
+		return err
 	}
-	err = withStartupLock(ctx, lock, startupLockOptions{name: "document unpack", timeout: config.MigrationLockTimeout}, func() error {
+	return withStartupLock(ctx, lock, startupLockOptions{name: name, timeout: config.MigrationLockTimeout}, func() error {
 		db, err := openDatabasePool(driver, dsn)
 		if err != nil {
 			return err
@@ -69,6 +62,19 @@ func UnpackDocuments(ctx context.Context, config DatabaseConfig, check bool, pro
 			db: &sqlDatabase{DB: db, dialect: dialect, maxTransactionBytes: limit}, dialect: dialect,
 			metadataResidency: newMetadataResidency(),
 		}
+		return action(s)
+	})
+}
+
+// UnpackDocuments operates on the stopped database. The startup lock also
+// prevents a new API or a second conversion from starting during the pass.
+// Each committed row is already readable by the previous release.
+func UnpackDocuments(ctx context.Context, config DatabaseConfig, check bool, progress func(DocumentUnpackReport)) (DocumentUnpackReport, error) {
+	var report DocumentUnpackReport
+	if config.documentCheckpointsRequested() && !check {
+		return report, errors.New("disable document checkpoint acceptance before running `flow-api documents unpack`")
+	}
+	err := withDocumentMaintenanceDatabase(ctx, config, "document unpack", func(s *SQLiteStore) error {
 		applied, err := s.migrationApplied(ctx, documentCheckpointSchemaVersion)
 		if err != nil || !applied {
 			return err
@@ -78,7 +84,7 @@ func UnpackDocuments(ctx context.Context, config DatabaseConfig, check bool, pro
 			return err
 		}
 		limits := documentUnpackLimits{chunk: documentUnpackChunkBytes}
-		if !check && dialect == "mysql" {
+		if !check && s.dialect == "mysql" {
 			if err := s.db.QueryRowContext(ctx, `SELECT @@SESSION.max_allowed_packet`).Scan(&limits.packet); err != nil {
 				return err
 			}
@@ -120,7 +126,15 @@ func UnpackDocuments(ctx context.Context, config DatabaseConfig, check bool, pro
 				}
 			}
 		}
-		return nil
+		if check {
+			return nil
+		}
+		// The next upgrade must wait for the downgraded writers to leave.
+		applied, err = s.migrationApplied(ctx, documentCheckpointRolloutSchemaVersion)
+		if err != nil || !applied {
+			return err
+		}
+		return s.setDocumentCheckpointRollout(ctx, 0)
 	})
 	return report, err
 }
@@ -217,27 +231,23 @@ func (row documentUnpackRow) source() (table, column, predicate string, args []a
 }
 
 func (s *SQLiteStore) unpackDocumentRow(ctx context.Context, row documentUnpackRow, check bool, limits documentUnpackLimits) (bool, error) {
-	options := s.recordTxOptions()
 	var tx *sqlTx
 	var err error
 	if check {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	} else if s.dialect == "sqlite" {
+	} else {
 		var release func()
-		tx, release, err = s.db.beginDurableCheckpointTx(ctx, options)
+		tx, release, err = s.beginDocumentCheckpointWrite(ctx)
 		if release != nil {
 			defer release()
 		}
-	} else {
-		tx, err = s.db.BeginTx(ctx, options)
 	}
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	if !check && s.dialect == "postgres" {
-		if _, err := tx.ExecContext(ctx, `SELECT CASE WHEN current_setting('synchronous_commit') IN ('on','remote_apply')
-			THEN current_setting('synchronous_commit') ELSE set_config('synchronous_commit','on',true) END`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT `+documentCheckpointPostgresCommit); err != nil {
 			return false, err
 		}
 	}

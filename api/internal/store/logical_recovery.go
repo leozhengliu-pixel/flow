@@ -527,7 +527,7 @@ func (r *metadataLogicalRecovery) stagedNode(key string, ordinal int64, kind ref
 
 func (r *metadataLogicalRecovery) streamCheckpointDocuments() bool {
 	return r.store.db.searchMaxChars > 0 &&
-		(r.store.db.acceptDocumentCheckpoints || r.store.DocumentCheckpointRecoveryEnabled())
+		(r.store.db.documentCheckpointsRequested && r.store.db.documentCheckpointRollout.Load() || r.store.DocumentCheckpointRecoveryEnabled())
 }
 
 func (r *metadataLogicalRecovery) streamDocumentRow(id string, size int64, blob bool) error {

@@ -73,7 +73,7 @@ type FileSettings struct {
 	// DocumentRequestBodyMaxBytes is server.documents.requestBodyMaxBytes
 	// (Config.DocumentRequestBodyMaxBytes).
 	DocumentRequestBodyMaxBytes int64
-	DocumentCheckpoints         bool
+	DocumentCheckpoints         *bool
 	telemetry                   fileTelemetry
 }
 
@@ -473,7 +473,7 @@ var fileSchema = map[string]*field{
 		"documents": section(map[string]*field{
 			// File only (FileSettings): no environment variable.
 			"requestBodyMaxBytes": fileInt(MinDocumentRequestBodyMaxBytes, min(MaxDocumentRequestBodyMaxBytes, maxPlatformInt), func(s *FileSettings, value int64) { s.DocumentRequestBodyMaxBytes = value }),
-			"checkpoints":         fileBool(func(s *FileSettings, value bool) { s.DocumentCheckpoints = value }),
+			"checkpoints":         fileBool(func(s *FileSettings, value bool) { s.DocumentCheckpoints = new(value) }),
 		}),
 		"storage": section(map[string]*field{
 			"driver":    envString("FLOW_STORAGE_DRIVER", "local", "s3"),

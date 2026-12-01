@@ -19,6 +19,8 @@ config:
       redis:
         prefix: flow-prod
         tls: true
+      documents:
+        checkpoints: false
       assets:
         fallbackUrls:
           - https://cdn.example.com/flow
@@ -34,3 +36,5 @@ config:
 integrations:
   chat:
     platform: feishu
+documents:
+  checkpoints: true

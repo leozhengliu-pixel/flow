@@ -53,7 +53,9 @@ func testDocumentPackedCheckpointFold(t *testing.T, webhook, inline bool) {
 	if !webhook && !inline && config.Driver != "sqlite" {
 		t.Skip("SQLite WAL measurement")
 	}
-	config.DocumentCheckpoints = !inline
+	if inline || config.Driver == "sqlite" {
+		config.DocumentCheckpoints = new(!inline)
+	}
 	config.SearchIndexMaxChars = 20_000
 	if inline {
 		config.MaxTransactionBytes = 128 << 20
@@ -98,7 +100,11 @@ func testDocumentPackedCheckpointFold(t *testing.T, webhook, inline bool) {
 		if err := repo.Close(); err != nil {
 			t.Fatal(err)
 		}
-		config.DocumentCheckpoints = true
+		if config.Driver == "sqlite" {
+			config.DocumentCheckpoints = new(true)
+		} else {
+			config.DocumentCheckpoints = nil
+		}
 		repo, err = store.OpenDatabase(config)
 		if err != nil {
 			t.Fatal(err)
@@ -252,7 +258,9 @@ type checkpointHTTPFixture struct {
 func newCheckpointHTTPFixture(t *testing.T) *checkpointHTTPFixture {
 	t.Helper()
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
-	config.DocumentCheckpoints = true
+	if config.Driver == "sqlite" {
+		config.DocumentCheckpoints = new(true)
+	}
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
@@ -550,7 +558,7 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 
 		// Recover through a fresh handler with acceptance disabled.
 		recoveryConfig := db.config
-		recoveryConfig.DocumentCheckpoints = false
+		recoveryConfig.DocumentCheckpoints = new(false)
 		recoveryStore, err := store.OpenDatabase(recoveryConfig)
 		if err != nil {
 			t.Fatal(err)
@@ -733,7 +741,9 @@ func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
 	// An edit can take the scoped writer when no resident image is available.
 	t.Cleanup(store.SetResidentWritesForTesting(false))
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
-	config.DocumentCheckpoints = true
+	if config.Driver == "sqlite" {
+		config.DocumentCheckpoints = new(true)
+	}
 	config.MaxTransactionBytes = 128 << 20
 	repo, err := store.OpenDatabase(config)
 	if err != nil {

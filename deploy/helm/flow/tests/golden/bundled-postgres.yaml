@@ -70,6 +70,26 @@ stringData:
   FLOW_S3_SECRET_ACCESS_KEY: "test-s3-secret"
 
 ---
+# Source: flow/templates/configmap-file.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-config
+  namespace: flow
+  labels:
+    helm.sh/chart: flow-0.1.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: flow
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: flow
+    app.kubernetes.io/instance: flow
+data:
+  config.yaml: |
+    server:
+      documents:
+        checkpoints: false
+
+---
 # Source: flow/templates/configmap.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -89,6 +109,8 @@ data:
   FLOW_STATIC_PATH: /app/web
   FLOW_ASSET_PREVIOUS_PATH: /app/web-previous
   FLOW_ASSET_PEERS: "flow-peers.flow.svc:8080"
+  # The YAML configuration file; variables marked "# config.file" carry its value.
+  FLOW_CONFIG_FILE: /etc/flow/config.yaml
   FLOW_LOG_LEVEL: "info"
   FLOW_LOG_FORMAT: "json"
   FLOW_DATABASE_DRIVER: "postgres"
@@ -228,8 +250,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: db88071a4bae1d1d76f05adbb4a1a785af74fd9757f21de5972ab7c16f8d8285
+        checksum/config: 63fc8651d362220d7f95ac1939e5d1132de266d0df3cf362429db88fef89f09e
         checksum/secret: 55b57d949fb7e4ce1572edb5c2363a2db1f4784cb97506773ec43608ffdc324a
+        checksum/config-file: 0ef62b6fc3a99cab19e8ee594654d04a077116f71e121a5bb66fa3837eeacc15
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.
@@ -302,12 +325,21 @@ spec:
               mountPath: /app/data
             - name: tmp
               mountPath: /tmp
+            - name: config-file
+              mountPath: /etc/flow
+              readOnly: true
       volumes:
         - name: data
           emptyDir: {}
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi
+        - name: config-file
+          configMap:
+            name: flow-config
+            items:
+              - key: config.yaml
+                path: config.yaml
 
 ---
 # Source: flow/templates/bundled/postgresql.yaml

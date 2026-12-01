@@ -18,10 +18,11 @@ func TestScaleDocumentCheckpointTransactions(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "checkpoint.db"),
-		FixtureProfile: "test", FixturePassword: "test-password", DocumentCheckpoints: true,
+		FixtureProfile: "test", FixturePassword: "test-password", DocumentCheckpoints: new(true),
 	}
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
 		config.Driver, config.URL, config.MaxOpenConns = driver, os.Getenv("FLOW_TEST_DATABASE_URL"), 4
+		config.DocumentCheckpoints = nil
 	}
 	t.Run(config.Driver, func(t *testing.T) {
 		testDocumentCheckpointTransactions(t, config)
@@ -51,7 +52,7 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 	}
 	if config.Driver == "sqlite" {
 		var sync int
-		tx, done, err := writer.beginDocumentCheckpointAppend(ctx)
+		tx, done, err := writer.beginDocumentCheckpointWrite(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +109,7 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	config.DocumentCheckpoints = false
+	config.DocumentCheckpoints = new(false)
 	if config.Driver == "sqlite" {
 		t.Setenv("FLOW_BOUNDED_METADATA", "off")
 		legacy, err := OpenDatabase(config)
@@ -121,7 +122,11 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 		}
 		t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	}
+	logs := captureSlog(t)
 	reopened := open()
+	if !strings.Contains(logs.String(), "level=WARN msg=\"document checkpoint acceptance is off and pending receipts remain") {
+		t.Fatal("disabled startup did not warn about pending receipts")
+	}
 	if reopened.DocumentCheckpointsAvailable() || !reopened.DocumentCheckpointRecoveryEnabled() {
 		t.Fatal("rollback must still recover committed checkpoints")
 	}
@@ -169,7 +174,7 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 	t.Run("FlagOffDoesNotProbeCheckpointLogAtCommit", func(t *testing.T) {
 		off := open()
 		if off.DocumentCheckpointRecoveryEnabled() {
-			t.Error("default-off store started recovery with an empty log")
+			t.Error("disabled store started recovery with an empty log")
 		}
 		var checkpointSQL bool
 		observed := WithSQLStatementObserver(ctx, func(query string) {

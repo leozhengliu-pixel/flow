@@ -20,10 +20,11 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "packed.db"),
 		FixtureProfile: "test", FixturePassword: "test-password",
-		DocumentCheckpoints: true, SearchIndexMaxChars: 1000,
+		DocumentCheckpoints: new(true), SearchIndexMaxChars: 1000,
 	}
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
 		config.Driver, config.URL, config.MaxOpenConns = driver, os.Getenv("FLOW_TEST_DATABASE_URL"), 4
+		config.DocumentCheckpoints = nil
 	}
 	ctx := t.Context()
 	open := func(config DatabaseConfig) *SQLiteStore {
@@ -119,9 +120,13 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 	})
 	t.Run("DetailAfterRestartWithLargerSearchCap", func(t *testing.T) {
 		newConfig := config
-		newConfig.DocumentCheckpoints = false
+		newConfig.DocumentCheckpoints = new(false)
 		newConfig.SearchIndexMaxChars = 2000
+		logs := captureSlog(t)
 		peer := open(newConfig)
+		if !strings.Contains(logs.String(), "level=WARN msg=\"database contains packed document records") {
+			t.Fatal("disabled startup did not warn about packed records")
+		}
 		read(t, peer)
 		var indexed string
 		err := peer.db.QueryRowContext(t.Context(), `SELECT content FROM metadata_search_documents WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&indexed)

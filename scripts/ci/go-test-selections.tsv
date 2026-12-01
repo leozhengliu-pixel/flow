@@ -1701,6 +1701,7 @@ dialect	./internal/store	TestScaleDirectSQLVersionsAndTombstones
 dialect	./internal/store	TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations
 dialect	./internal/store	TestScaleDirectoryDifferential
 dialect	./internal/store	TestScaleDirectoryUnreadyFallback
+dialect	./internal/store	TestScaleDocumentCheckpointRollout
 dialect	./internal/store	TestScaleDocumentCheckpointTransactions
 dialect	./internal/store	TestScaleDocumentDirectoryBodyGrowthAndFailure
 dialect	./internal/store	TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation

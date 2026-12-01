@@ -406,9 +406,11 @@ documents:
   # admits, at least 16 MiB. An ingress in front of Flow must accept request
   # bodies this large.
   requestBodyMaxBytes: ""
-  # Enable compact saves in the document editor with bounded metadata on.
-  # Renders as server.documents.checkpoints in config.yaml.
-  checkpoints: false
+  # Null leaves Flow's default: on for MySQL and PostgreSQL after writer
+  # rollout confirmation, off for SQLite. Set false on every writer for a
+  # flag rollback. A boolean renders as server.documents.checkpoints in
+  # config.yaml. With config.fileConfigMap, set it in that file instead.
+  checkpoints: null
 
 # Bundled single-instance databases for evaluation only. Use managed or
 # operator-run databases in production.

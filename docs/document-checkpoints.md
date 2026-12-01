@@ -1,6 +1,6 @@
 # Document checkpoints
 
-Enable `server.documents.checkpoints: true` in YAML or `documents.checkpoints: true` in Helm. Acceptance defaults to `false` and requires bounded metadata and the record journal. The incremental fold uses the existing search text cap (`server.database.searchIndexMaxChars`, default 20,000).
+When `server.documents.checkpoints` is unset, Flow enables checkpoints on MySQL and PostgreSQL and leaves them off on SQLite. Set an explicit `true` or `false` in YAML or in Helm's `documents.checkpoints` to override the database default. Acceptance requires writer rollout confirmation, bounded metadata, and the record journal. The incremental fold uses the existing search text cap (`server.database.searchIndexMaxChars`, default 20,000).
 
 For standalone documents with at least 262,144 UTF-16 code units of Markdown and an installed Yjs state, the editor tries a Markdown splice, a rich JSON splice, and a Yjs V1 update. It sends one save at a time and coalesces edits made in flight. In-app navigation flushes the queue. The editor also stores unsaved Yjs updates in IndexedDB, scoped to the viewer and collaboration generation, including with checkpoints off. It caps each backup at 8 MiB and 4,096 updates, reports a failed backup, and warns on unload while edits are pending. Oversized or unsupported patches, former-member mention checks, and clients using the original API use full saves.
 
@@ -12,15 +12,31 @@ The editor reads the authorized snapshot and can join collaboration with that in
 
 ## Rollout and rollback
 
-Upgrade all writers before enabling acceptance. Migration 37 creates the log table on SQLite, PostgreSQL, and MySQL. Migration 38 adds the retry deadline. Neither rewrites existing document rows. SQLite appends and folds use full synchronous mode. PostgreSQL requires `fsync` and synchronous commits. MySQL requires InnoDB commit-time flushing and binlog synchronization when enabled. Configure replication and promotion to retain acknowledged transactions. Continue sizing the work, request and transaction budgets for legacy full writes and restores.
+Fresh databases initialized by this release start with rollout confirmation. Existing databases wait for confirmation before accepting new checkpoints, even with an explicit `true`. Replicas continue to take full saves. Migrations 37 and 38 install the checkpoint log and retry deadline. Migration 39 records rollout confirmation and whether migration 38 was already installed. These migrations leave existing document rows intact.
 
-For a flag rollback, disable acceptance on every writer. Keep bounded metadata and the journal enabled until `SELECT COUNT(*) FROM document_checkpoints` returns zero. A drained, disabled server stops its worker and checkpoint commit probes. It can still read previously packed documents and warns at startup when packed records remain. Large full saves on SQLite with bounded metadata, journal coverage and a search text cap also produce packed records with checkpoint acceptance disabled.
+The release that installed migration 38 understands packed document bodies. On a database that already had migration 38, SQLite keeps packing large full saves with checkpoints off. MySQL and PostgreSQL installations that already set `checkpoints: true` retain full-save packing while checkpoint acceptance pauses if they keep that setting. Ordinary full-save packing waits for confirmation on MySQL and PostgreSQL with the setting unset, on upgrades from earlier schemas, and after `documents unpack`.
+
+SQLite deployments use one writer process per database file. Helm uses `Recreate` for SQLite by default. Stop the old process before starting its replacement when upgrading outside that strategy. The startup lock is released before serving requests.
+
+Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, run the following command once against that database.
+
+```sh
+flow-api documents confirm-rollout --config /etc/flow/config.yaml
+```
+
+In Helm deployments, run `/app/flow-api documents confirm-rollout` in an upgraded pod. It uses the pod's database settings and loads `FLOW_CONFIG_FILE` when present.
+
+The command records the operator's confirmation under the startup lock. Older binaries lack a writer registration protocol, so verifying the deployment is part of this step. Upgraded replicas with checkpoints requested have recovery ready before serving and pick up the confirmation while running. A SQLite server with checkpoints off picks up the confirmation on restart if its large full-save packing was waiting for confirmation.
+
+SQLite appends and folds use full synchronous mode. PostgreSQL requires `fsync` and synchronous commits. MySQL requires InnoDB commit-time flushing and binlog synchronization when enabled. Configure replication and promotion to retain acknowledged transactions. Continue sizing the work, request and transaction budgets for full writes and restores.
+
+For a flag rollback, set `server.documents.checkpoints: false` or `documents.checkpoints: false` on every writer. Keep bounded metadata and the journal enabled until `SELECT COUNT(*) FROM document_checkpoints` returns zero. A drained, disabled server stops its worker and checkpoint commit probes. It can still read packed documents and warns at startup about pending receipts or packed records. With bounded metadata, journal coverage and a search text cap, large full saves on SQLite can still pack records if the database upgraded from migration 38 or has rollout confirmation.
 
 ### Downgrade the Binary
 
 A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. There are two ways to downgrade.
 
-1. Stop Flow and restore a database backup made before the first packed document write, along with any associated object storage backup. The restored database contains edits through the backup time.
+1. Stop Flow and restore a database backup made before the first acknowledged checkpoint or packed document write, along with any associated object storage backup. The restored database contains edits through the backup time. If the backup includes migration 39, run `documents unpack` with the current binary and acceptance disabled to reset the rollout marker before starting the old release.
 2. To keep later edits, disable checkpoint acceptance on every writer and drain the acknowledged receipts with the current release. Stop all Flow replicas and writers, and take a backup. Run the following commands with the current binary and the same database configuration. Start the previous release after both commands exit `0`.
 
    ```sh
@@ -28,13 +44,13 @@ A release that predates packed bodies can return HTTP 200 with only the search p
    flow-api documents check --config /etc/flow/config.yaml
    ```
 
-`check` reports `pendingCheckpoints`, `packedRecords`, and `convertedRecords` as JSON. Exit `1` means receipts or packed records remain. `unpack` refuses to start with checkpoint acceptance enabled and leaves pending receipts for the current release to drain. Unpack reports progress on stderr and commits one record at a time. Rerun the same command after an interruption. An exit of `2` reports an error. The startup lock serializes the converter with startup and other conversions. Stop running writers before conversion because their startup lock has already been released.
+`check` reports `pendingCheckpoints`, `packedRecords`, and `convertedRecords` as JSON. Exit `1` means receipts or packed records remain. `unpack` requires the setting to resolve to `false` and leaves pending receipts for the current release to drain. Unpack reports progress on stderr and commits one record at a time. Successful unpack resets the rollout marker so a later upgrade waits for confirmation before accepting checkpoints or packing full saves. Rerun the same command after an interruption. An exit of `2` reports an error. The startup lock serializes the converter with startup and other conversions. Stop running writers before conversion because their startup lock has already been released.
 
 Unpack streams Markdown, rich JSON and Yjs into legacy inline records, including documents in the trash. It replaces packed revision references in documents and retained event preimages with legacy gzip bodies in the database. It preserves the current-revision alias and leaves existing legacy bodies in place. SQL assembles one legacy row at a time. Allow room for database staging and WAL or binlog growth. If the command reaches the transaction write budget, increase `server.database.maxTransactionBytes` for the maintenance run. On MySQL, `max_allowed_packet` must exceed the largest reconstructed inline row. Raise it as needed and reconnect before rerunning.
 
 On PostgreSQL, run unpack as the owner of `workspace_metadata_records`. Each document rewrite preserves the installed search index and temporarily pauses only the search trigger inside the same transaction. Journal capture stays active.
 
-The previous-binary test uses a fresh scratch database. Build `flow-api` from this branch and from `58d7d29af` into scratch paths, then run `go test ./cmd/server -run '^TestScaleDocumentUnpackPreviousBinary$' -count=1` from `api/` with `DOCUMENT_UNPACK_CURRENT_BINARY` and `DOCUMENT_UNPACK_PREVIOUS_BINARY` set to the absolute binary paths. Set `FLOW_TEST_DATABASE_DRIVER` and `FLOW_TEST_DATABASE_URL` to use a disposable MySQL or PostgreSQL database. The test uses a temporary SQLite file by default.
+The previous-binary tests use fresh scratch databases. Build `flow-api` from this branch and `58d7d29af` into scratch paths. From `api/`, run `go test ./cmd/server -run '^(TestScaleDocumentCheckpointMixedVersionRollout|TestScaleDocumentUnpackPreviousBinary)$' -count=1` with `DOCUMENT_UNPACK_CURRENT_BINARY` and `DOCUMENT_UNPACK_PREVIOUS_BINARY` set to the absolute binary paths. Set `FLOW_TEST_DATABASE_DRIVER` and `FLOW_TEST_DATABASE_URL` to use a disposable MySQL or PostgreSQL server. The tests use temporary SQLite files by default. The mixed-version test checks full saves with both binaries live, refusal to acknowledge a checkpoint during the rollout, and live acceptance once the old writer has stopped and the rollout is confirmed.
 
 ## Measurements
 

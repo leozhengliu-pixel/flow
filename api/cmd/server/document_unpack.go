@@ -13,18 +13,17 @@ import (
 	"flow/api/internal/store"
 )
 
-func runDocumentUnpackCommand(args []string) int {
+func runDocumentsCommand(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return documentUnpackCommand(ctx, args, os.Stdout, os.Stderr)
+	return documentsCommand(ctx, args, os.Stdout, os.Stderr)
 }
 
-func documentUnpackCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "check" && args[0] != "unpack" {
-		fmt.Fprintln(stderr, "usage: flow-api documents check|unpack [--config FILE]")
+func documentsCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "check" && args[0] != "unpack" && args[0] != "confirm-rollout" {
+		fmt.Fprintln(stderr, "usage: flow-api documents check|unpack|confirm-rollout [--config FILE]")
 		return 2
 	}
-	check := args[0] == "check"
 	if _, err := appconfig.LoadFileFromArgs(args[1:]); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -34,6 +33,15 @@ func documentUnpackCommand(ctx context.Context, args []string, stdout, stderr io
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if args[0] == "confirm-rollout" {
+		if err := store.ConfirmDocumentCheckpointRollout(ctx, configuration.Database); err != nil {
+			fmt.Fprintf(stderr, "document checkpoint rollout: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, "document checkpoint writer rollout confirmed")
+		return 0
+	}
+	check := args[0] == "check"
 	var progress func(store.DocumentUnpackReport)
 	if !check {
 		progress = func(report store.DocumentUnpackReport) {

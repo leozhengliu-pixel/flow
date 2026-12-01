@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,29 +35,18 @@ func TestScaleDocumentUnpackPreviousBinary(t *testing.T) {
 	if current == "" || previous == "" {
 		t.Skip("set both DOCUMENT_UNPACK binary paths to test a stopped database against the previous release")
 	}
-	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+	config := metadataPrepareDatabase(t)
 	dir := t.TempDir()
+	legacy := filepath.Join(dir, "legacy.yaml")
 	disabled := filepath.Join(dir, "disabled.yaml")
 	enabled := filepath.Join(dir, "enabled.yaml")
-	for file, accept := range map[string]bool{disabled: false, enabled: true} {
-		yaml := "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n"
-		if accept {
-			yaml += "    checkpoints: true\n"
-		}
+	for file, setting := range map[string]string{legacy: "", disabled: "false", enabled: "true"} {
+		yaml := documentBinaryTestYAML(setting)
 		if err := os.WriteFile(file, []byte(yaml), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for key, value := range map[string]string{
-		"FLOW_DATABASE_DRIVER": config.Driver, "FLOW_DATABASE_URL": config.URL, "FLOW_DATABASE_PATH": config.Path,
-		"FLOW_AUTH_DISABLED": "false", "FLOW_DEV_AUTH_TOKENS": "true",
-		"FLOW_BOUNDED_METADATA": "on", "FLOW_RECORD_HYDRATION": "on", "FLOW_RECORD_JOURNAL": "on",
-		"FLOW_METADATA_WORK_BYTES": "3221225472", "FLOW_WORKSPACE_STATE_MAX_BYTES": "536870912",
-		"FLOW_DATABASE_MAX_TRANSACTION_BYTES": "1073741824", "FLOW_DOCUMENT_RECORDS": "off",
-		"FLOW_STORAGE_DRIVER": "local", "FLOW_STORAGE_LOCAL_PATH": filepath.Join(dir, "uploads"),
-	} {
-		t.Setenv(key, value)
-	}
+	setDocumentBinaryTestEnvironment(t, config, dir)
 	command := func(action, file string, want int) (store.DocumentUnpackReport, string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), current, "documents", action, "--config", file)
@@ -105,7 +95,7 @@ func TestScaleDocumentUnpackPreviousBinary(t *testing.T) {
 
 	// Reproduce the old binary's HTTP 200 with incomplete content before
 	// running the converter on the same database.
-	base, stop, _ = startDocumentUnpackAPI(t, previous, dir, disabled)
+	base, stop, _ = startDocumentUnpackAPI(t, previous, dir, legacy)
 	old := documentUnpackRequest[documentUnpackBody](t, client, http.MethodGet,
 		base+fixtures[1].path+"?history=summary", workspace, nil, http.StatusOK)
 	if utf8.RuneCountInString(old.Content) != 20_000 || len(old.Data) != 0 || old.State != "" {
@@ -125,7 +115,7 @@ func TestScaleDocumentUnpackPreviousBinary(t *testing.T) {
 		}
 	}
 
-	base, stop, _ = startDocumentUnpackAPI(t, previous, dir, disabled)
+	base, stop, _ = startDocumentUnpackAPI(t, previous, dir, legacy)
 	defer stop()
 	for _, fixture := range fixtures {
 		body := documentUnpackRequest[documentUnpackBody](t, client, http.MethodGet,
@@ -141,6 +131,28 @@ func TestScaleDocumentUnpackPreviousBinary(t *testing.T) {
 				t.Fatalf("after downgrade %d bytes: revision %d lost a body field", fixture.size, i)
 			}
 		}
+	}
+}
+
+func documentBinaryTestYAML(checkpoints string) string {
+	yaml := "server:\n  documents:\n    requestBodyMaxBytes: 134217728\n"
+	if checkpoints != "" {
+		yaml += "    checkpoints: " + checkpoints + "\n"
+	}
+	return yaml
+}
+
+func setDocumentBinaryTestEnvironment(t *testing.T, config store.DatabaseConfig, dir string) {
+	t.Helper()
+	for key, value := range map[string]string{
+		"FLOW_DATABASE_DRIVER": config.Driver, "FLOW_DATABASE_URL": config.URL, "FLOW_DATABASE_PATH": config.Path,
+		"FLOW_AUTH_DISABLED": "false", "FLOW_DEV_AUTH_TOKENS": "true",
+		"FLOW_BOUNDED_METADATA": "on", "FLOW_RECORD_HYDRATION": "on", "FLOW_RECORD_JOURNAL": "on",
+		"FLOW_METADATA_WORK_BYTES": "3221225472", "FLOW_WORKSPACE_STATE_MAX_BYTES": "536870912",
+		"FLOW_DATABASE_MAX_TRANSACTION_BYTES": "1073741824", "FLOW_DOCUMENT_RECORDS": "off",
+		"FLOW_STORAGE_DRIVER": "local", "FLOW_STORAGE_LOCAL_PATH": filepath.Join(dir, "uploads"),
+	} {
+		t.Setenv(key, value)
 	}
 }
 
@@ -170,6 +182,29 @@ type documentUnpackRevision struct {
 
 func seedDocumentUnpackFixture(t *testing.T, client *http.Client, base, workspace string, size int) documentUnpackFixture {
 	t.Helper()
+	path, patch, original := createDocumentUnpackFixture(t, client, base, workspace, size)
+	receipt := documentUnpackRequest[publicapi.DocumentSnapshotReceipt](t, client, http.MethodPatch, base+path+"/checkpoint", workspace, patch, http.StatusAccepted)
+	if receipt.Receipt == "" {
+		t.Fatal("no acknowledged checkpoint")
+	}
+	body := documentUnpackRequest[documentUnpackBody](t, client, http.MethodGet, base+path, workspace, nil, http.StatusOK)
+	splice := patch.SnapshotDelta.Content
+	text := original.Content
+	if body.Content != text[:splice.Offset]+splice.Insert+text[splice.Offset:] || len(body.Data) == 0 || body.State == "" || len(body.History) != 2 {
+		t.Fatalf("fixture %d bytes did not fold intact", size)
+	}
+	fixture := documentUnpackFixture{size: size, path: path, current: body.digest()}
+	for _, revision := range body.History {
+		fixture.history = append(fixture.history, documentUnpackRevision{ID: revision.ID, body: revision.digest()})
+	}
+	if fixture.history[0].body == fixture.history[1].body || fixture.history[1].body != original.digest() {
+		t.Fatalf("fixture %d bytes lost its original restore point", size)
+	}
+	return fixture
+}
+
+func createDocumentUnpackFixture(t *testing.T, client *http.Client, base, workspace string, size int) (string, documentInput, documentUnpackBody) {
+	t.Helper()
 	const sample = "Flow document \u8ba1\u5212 paragraph words "
 	text := strings.Repeat(sample, size/len(sample)) + strings.Repeat("a", size%len(sample))
 	doc := ygo.NewDoc()
@@ -189,7 +224,8 @@ func seedDocumentUnpackFixture(t *testing.T, client *http.Client, base, workspac
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := documentUnpackBody{Content: text, Data: data, State: state}.digest()
+	original := documentUnpackBody{Content: text, Data: data, State: state}
+	digest := original.digest()
 	created := documentUnpackRequest[struct {
 		ID             string `json:"id"`
 		Version        int64  `json:"version"`
@@ -204,34 +240,18 @@ func seedDocumentUnpackFixture(t *testing.T, client *http.Client, base, workspac
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/documents/" + created.ID
-	receipt := documentUnpackRequest[publicapi.DocumentSnapshotReceipt](t, client, http.MethodPatch, base+path+"/checkpoint", workspace, documentInput{
+	return "/api/documents/" + created.ID, documentInput{
 		ExpectedVersion: &created.Version, ExpectedContentVersion: &created.ContentVersion,
 		SnapshotDelta: &domain.DocumentSnapshotDelta{
 			Content:     &domain.DocumentSplice{Offset: offset, Insert: insert},
 			Data:        &domain.DocumentSplice{Offset: bytes.Index(data, []byte("Flow")) + offset, Insert: insert},
-			DataBase:    hex.EncodeToString(original[1][:]),
+			DataBase:    hex.EncodeToString(digest[1][:]),
 			StateUpdate: base64.StdEncoding.EncodeToString(update),
 		},
-	}, http.StatusAccepted)
-	if receipt.Receipt == "" {
-		t.Fatal("no acknowledged checkpoint")
-	}
-	body := documentUnpackRequest[documentUnpackBody](t, client, http.MethodGet, base+path, workspace, nil, http.StatusOK)
-	if body.Content != text[:offset]+insert+text[offset:] || len(body.Data) == 0 || body.State == "" || len(body.History) != 2 {
-		t.Fatalf("fixture %d bytes did not fold intact", size)
-	}
-	fixture := documentUnpackFixture{size: size, path: path, current: body.digest()}
-	for _, revision := range body.History {
-		fixture.history = append(fixture.history, documentUnpackRevision{ID: revision.ID, body: revision.digest()})
-	}
-	if fixture.history[0].body == fixture.history[1].body || fixture.history[1].body != original {
-		t.Fatalf("fixture %d bytes lost its original restore point", size)
-	}
-	return fixture
+	}, original
 }
 
-func documentUnpackRequest[T any](t *testing.T, client *http.Client, method, target, workspace string, input any, want int) T {
+func documentUnpackRequest[T any](t *testing.T, client *http.Client, method, target, workspace string, input any, want int, retryWhileUnavailable ...int) T {
 	t.Helper()
 	var raw []byte
 	if input != nil {
@@ -254,8 +274,8 @@ func documentUnpackRequest[T any](t *testing.T, client *http.Client, method, tar
 		}
 		// Startup workers may advance the workspace stamp during validation.
 		// Retry the fixture with the same document version and delta.
-		if response.StatusCode == http.StatusConflict && method == http.MethodPatch &&
-			want == http.StatusAccepted && attempt < 3 {
+		conflict := response.StatusCode == http.StatusConflict && method == http.MethodPatch && want == http.StatusAccepted
+		if conflict && attempt < 3 || slices.Contains(retryWhileUnavailable, response.StatusCode) && attempt < 30 {
 			response.Body.Close()
 			time.Sleep(100 * time.Millisecond)
 			continue
