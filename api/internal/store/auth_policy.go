@@ -10,6 +10,11 @@ import (
 // provider bodies and collection size never enter the application working set.
 // A missing workspace returns sql.ErrNoRows.
 func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspace string, auth SessionAuthentication) (enforced, matched bool, err error) {
+	// Every signed-in request runs this check: a two-integer aggregate. It
+	// is admitted from the write reserve and runs on the session pool, so a
+	// budget full of metadata reads does not hold every request at sign-in
+	// (critical_reads.go).
+	ctx = s.db.withCriticalReads(withCriticalAdmission(ctx))
 	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return false, false, err

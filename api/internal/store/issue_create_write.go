@@ -76,7 +76,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	metadataWritten := false
 	traceStart(ctx, "issue_create")
 	apply := func(ctx context.Context, stopWorkRetry func()) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)

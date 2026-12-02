@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/store"
+)
+
+// budgetHoldContext admits a test's stand-in for concurrent work as a write,
+// which may hold the whole work budget (reads cannot use the write reserve).
+func budgetHoldContext(t *testing.T) context.Context {
+	t.Helper()
+	return store.WithWriteReserveForTesting(context.Background())
+}
+
+type writeAdmissionResponse struct {
+	status                int
+	retryAfter, timing    string
+	body                  string
+	elapsed               time.Duration
+	refusedStage, refused string
+}
+
+func writeAdmissionRequest(t *testing.T, client *http.Client, method, url, workspace string, input any) writeAdmissionResponse {
+	t.Helper()
+	var body io.Reader
+	if input != nil {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if workspace != "" {
+		req.Header.Set("X-Workspace-Key", workspace)
+	}
+	started := time.Now()
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	out := writeAdmissionResponse{status: res.StatusCode, retryAfter: res.Header.Get("Retry-After"),
+		timing: strings.Join(res.Header.Values("Server-Timing"), ", "), body: string(raw), elapsed: time.Since(started)}
+	for _, entry := range res.Header.Values("Server-Timing") {
+		if strings.HasPrefix(entry, "write-refused;desc=") {
+			desc := strings.Trim(strings.TrimPrefix(entry, "write-refused;desc="), `"`)
+			out.refusedStage, out.refused, _ = strings.Cut(desc, " ")
+		}
+	}
+	return out
+}
+
+// Reads that hold every byte of the metadata work budget they may take do not
+// refuse a person's small write: it is admitted from the write reserve at
+// once. When writes too hold the whole budget, the write is refused within its
+// retry wait with a retryable 503 naming the admission stage and the cause,
+// and nothing is written.
+func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peer := peers[0]
+	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	restore := store.SetMetadataWorkRetryWaitForTesting(300 * time.Millisecond)
+	defer restore()
+	create := func(title string) writeAdmissionResponse {
+		return writeAdmissionRequest(t, f.admin, http.MethodPost, peer.URL+"/api/documents", workspace, map[string]any{"title": title, "teamIds": []string{team}})
+	}
+	if got := create("Warm up"); got.status != http.StatusCreated {
+		t.Fatalf("an idle create = %d %s", got.status, got.body)
+	}
+
+	releaseReads, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReads()
+	if release, err := repo.HoldMetadataReadWorkForTesting(1); err == nil {
+		release()
+		t.Fatal("the reads did not saturate the budget")
+	}
+	got := create("While reads saturate the budget")
+	if got.status != http.StatusCreated || got.elapsed > 5*time.Second || got.refused != "" {
+		t.Fatalf("a small create while reads held the budget = %d after %s (refused %s/%s): %s", got.status, got.elapsed, got.refusedStage, got.refused, got.body)
+	}
+
+	// Writes hold the rest: nothing is left for this one.
+	releaseWrites, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWrites()
+	before := loadErrorsEventCount(t, repo, "document.created")
+	got = create("While writes hold the budget")
+	if got.status != http.StatusServiceUnavailable || got.retryAfter == "" || got.elapsed > 10*time.Second {
+		t.Fatalf("a create against a held budget = %d after %s, Retry-After %q: %s", got.status, got.elapsed, got.retryAfter, got.body)
+	}
+	if got.refused != "work_budget" || (got.refusedStage != "write.work_wait" && got.refusedStage != "metadata.work.admission") {
+		t.Fatalf("the refusal named %q/%q (Server-Timing %q)", got.refusedStage, got.refused, got.timing)
+	}
+	if after := loadErrorsEventCount(t, repo, "document.created"); after != before {
+		t.Fatalf("a refused create wrote %d documents", after-before)
+	}
+	releaseWrites()
+	releaseReads()
+	if got := create("After the work ended"); got.status != http.StatusCreated {
+		t.Fatalf("a create after the work ended = %d %s", got.status, got.body)
+	}
+}
+
+// A write that waits for the write lock past its admission deadline is
+// refused with a retryable 503 naming write.lock_wait.
+func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peer := peers[0]
+	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	restore := store.SetInteractiveWriteAdmissionBudgetForTesting(time.Second)
+	defer restore()
+	before := loadErrorsEventCount(t, repo, "document.created")
+	release := repo.HoldWriteLockForTesting()
+	defer release()
+	got := writeAdmissionRequest(t, f.admin, http.MethodPost, peer.URL+"/api/documents", workspace, map[string]any{"title": "Behind a held lock", "teamIds": []string{team}})
+	release()
+	if got.status != http.StatusServiceUnavailable || got.retryAfter == "" {
+		t.Fatalf("a create behind a held write lock = %d, Retry-After %q: %s", got.status, got.retryAfter, got.body)
+	}
+	if got.elapsed > 6*time.Second {
+		t.Fatalf("the refusal took %s", got.elapsed)
+	}
+	if after := loadErrorsEventCount(t, repo, "document.created"); after != before {
+		t.Fatalf("a refused create wrote %d documents", after-before)
+	}
+	if got.refusedStage != "write.lock_wait" || got.refused != "write_lock_busy" || !strings.Contains(got.timing, "write-lock;dur=") {
+		t.Fatalf("the refusal named %q/%q (Server-Timing %q)", got.refusedStage, got.refused, got.timing)
+	}
+}
+
+// A long background write (as a scheduled workflow run is) that holds the
+// write lock gives it back to a person's write at its next checkpoint: the
+// write is made promptly instead of after the background write.
+func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peer := peers[0]
+	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	locked := make(chan struct{})
+	type outcome struct {
+		yields int
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		yields, err := repo.RunBackgroundWriteForTesting(ctx, time.Minute, 50*time.Millisecond, locked)
+		done <- outcome{yields, err}
+	}()
+	select {
+	case <-locked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the background write never took the lock")
+	}
+	before := store.BackgroundWriteYieldsForTesting()
+	got := writeAdmissionRequest(t, f.admin, http.MethodPost, peer.URL+"/api/documents", workspace, map[string]any{"title": "Beside a background write", "teamIds": []string{team}})
+	if got.status != http.StatusCreated || got.elapsed > 5*time.Second {
+		t.Fatalf("a create beside a long background write = %d after %s: %s", got.status, got.elapsed, got.body)
+	}
+	if store.BackgroundWriteYieldsForTesting() == before {
+		t.Fatal("the create did not wait for the background write to yield")
+	}
+	cancel()
+	select {
+	case result := <-done:
+		if result.yields == 0 {
+			t.Fatalf("the background write never yielded (%v)", result.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the background write did not end")
+	}
+}
+
+// Session and account reads answer promptly while metadata reads and writes
+// hold the work budget, every metadata read and projection slot, and the
+// write lock.
+func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peer := peers[0]
+	repo := peer.service.store
+	releaseWork, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWork()
+	for _, gate := range []*metadataReadGate{peer.service.metadataGate, peer.service.projectionGate} {
+		for range cap(gate.slots) {
+			gate.slots <- struct{}{}
+		}
+		defer func() {
+			for range cap(gate.slots) {
+				<-gate.slots
+			}
+		}()
+	}
+	releaseLock := repo.HoldWriteLockForTesting()
+	defer releaseLock()
+	for _, path := range []string{"/api/auth/session", "/api/account/bootstrap"} {
+		got := writeAdmissionRequest(t, f.admin, http.MethodGet, peer.URL+path, "", nil)
+		if got.status != http.StatusOK || got.elapsed > 2*time.Second {
+			t.Fatalf("GET %s under metadata load = %d after %s: %s", path, got.status, got.elapsed, got.body)
+		}
+	}
+}

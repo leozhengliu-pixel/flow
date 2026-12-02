@@ -71,7 +71,9 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		// The callback edits a metadata clone; readers keep the committed
 		// snapshot while the transaction runs (see SQLiteStore.writeMu).
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)

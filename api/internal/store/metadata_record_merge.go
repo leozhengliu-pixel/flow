@@ -1475,7 +1475,9 @@ func (s *SQLiteStore) refreshMetadataRecords(ctx context.Context, workspace stri
 	}
 	// Read under writeMu (see ReloadWorkspace): a write here cannot install a
 	// newer record between the read and the install.
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	loaded := []storedRecords{}
 	for name, ids := range byField {

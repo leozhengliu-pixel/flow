@@ -631,7 +631,9 @@ var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is st
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	apply := func() error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		policy, found := s.storedWorkspace(workspace)
 		if !found {

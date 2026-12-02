@@ -34,7 +34,9 @@ func (s *SQLiteStore) mutateLoopContract(ctx context.Context, workspace string, 
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
 	apply := func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coldWrite != nil {
 			var err error

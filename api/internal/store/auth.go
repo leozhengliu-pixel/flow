@@ -550,6 +550,9 @@ func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (do
 }
 
 func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string) (domain.User, time.Time, error) {
+	// Session statements never queue behind metadata reads and writes for a
+	// connection (critical_reads.go).
+	ctx = s.db.withCriticalReads(ctx)
 	hash := tokenHash(token)
 	var userID, expiresRaw, lastSeenRaw string
 	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, hash).Scan(&userID, &expiresRaw, &lastSeenRaw)
@@ -982,6 +985,9 @@ func isWorkspaceAdminRole(role string) bool {
 }
 
 func (s *SQLiteStore) AccountForUser(ctx context.Context, userID string) (domain.AccountBootstrap, error) {
+	// Account statements never queue behind metadata reads and writes for a
+	// connection (critical_reads.go).
+	ctx = s.db.withCriticalReads(ctx)
 	result, err := s.OAuthAccountForUser(ctx, userID)
 	if err != nil {
 		return result, err

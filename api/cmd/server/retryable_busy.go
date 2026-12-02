@@ -29,6 +29,8 @@ func retryableBusy(err error) (time.Duration, bool) {
 		return store.ColdMetadataBusyRetryAfter, true
 	case errors.Is(err, coordination.ErrWorkspaceLockBusy):
 		return workspaceLockBusyRetryAfter, true
+	case errors.Is(err, store.ErrWriteLockBusy):
+		return store.WriteLockBusyRetryAfter, true
 	case errors.Is(err, store.ErrMetadataWorkBudget), errors.Is(err, context.DeadlineExceeded):
 		return busyDeadlineRetryAfter, true
 	case errors.Is(err, store.ErrEventAccessStale):
@@ -64,9 +66,18 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return true
 	}
+	noteWriteRefusal(w, err)
+	if errors.Is(err, store.ErrWriteLockBusy) {
+		// A write that waited its admission deadline for the write lock.
+		setRetryAfter(w, retryAfter)
+		writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
+		return true
+	}
 	(&metadataReadGate{}).busy(w, retryAfter)
 	return true
 }
+
+const writeLockBusyMessage = "The workspace is busy saving other changes; your change was not saved, retry in a moment"
 
 const metadataWorkRefusedMessage = "The server cannot take on this change right now; it was not saved"
 
@@ -93,6 +104,8 @@ func storeBusyRetryAfter(err error) time.Duration {
 		return store.ColdMetadataBusyRetryAfter
 	case errors.Is(err, coordination.ErrWorkspaceLockBusy):
 		return workspaceLockBusyRetryAfter
+	case errors.Is(err, store.ErrWriteLockBusy):
+		return store.WriteLockBusyRetryAfter
 	case store.MetadataWorkContended(err), errors.Is(err, store.ErrRecordSpoolContended), errors.Is(err, store.ErrDatabaseWriteBusy), errors.Is(err, store.ErrDatabaseUnavailable):
 		return busyDeadlineRetryAfter
 	case store.IsDatabaseConnectionError(err):
@@ -142,6 +155,8 @@ func requestErrorCode(err error) string {
 		return "cold_slot_busy"
 	case errors.Is(err, coordination.ErrWorkspaceLockBusy):
 		return "workspace_lock_busy"
+	case errors.Is(err, store.ErrWriteLockBusy):
+		return "write_lock_busy"
 	case errors.Is(err, store.ErrBoundedMetadataCoverage):
 		return "metadata_coverage"
 	case errors.Is(err, store.ErrMetadataWorkBudget):

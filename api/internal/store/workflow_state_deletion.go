@@ -31,7 +31,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			// records it changed, or reloaded), under the same write lock.
 			// (Nothing committed leaves the stored stamp, and so the installed
 			// generation, as they were: the publication is then a no-op.)
-			s.writeMu.Lock()
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
 			var base *coldPublishBase
 			defer func() {
 				s.publishColdLegacyWriteLocked(ctx, workspace, true, base)

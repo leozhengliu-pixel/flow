@@ -30,7 +30,9 @@ import (
 // the workspace the creation fails: a workspace a restart would refuse is
 // never served.
 func (s *SQLiteStore) createResidentWorkspace(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed) (domain.Bootstrap, error) {
-	s.lockWorkspaceWrites()
+	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+		return domain.Bootstrap{}, err
+	}
 	persisted := false
 	data, err := s.createWorkspaceLocked(ctx, name, urlKey, region, seed, &persisted)
 	s.mu.Unlock()

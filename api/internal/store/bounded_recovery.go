@@ -1022,7 +1022,9 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		}
 		trace := workspaceReloadTrace(ctx)
 		buildDone := time.Now()
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if trace != nil {
 			trace.FullAttempts++

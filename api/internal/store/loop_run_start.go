@@ -537,7 +537,9 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 			eventOwner.Close()
 			eventOwner = nil
 		}
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)

@@ -2,20 +2,23 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"runtime"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // Ordinary stores retain a zero-value local mutex. A private cold facade
 // delegates only mutation critical sections to its bounded owner.
 type coldWriteMutex struct {
-	local  sync.Mutex
+	// local is served by class (write_admission.go): interactive writes
+	// before background writers.
+	local  writeLockQueue
 	shared *coldWriteMutex
 	// A default COLD legacy write (coldLegacyMutation) brings the facade
 	// up to the parent's latest generation right after it takes the shared
@@ -33,6 +36,9 @@ type coldWriteMutex struct {
 	// The current holder of local and since when (writeLockHolds).
 	holder   writeLockHolder
 	acquired time.Time
+	// holderAdmission is the person's write holding this lock, if it took
+	// it with LockContext (writeLockHeld); only the holder touches it.
+	holderAdmission *WriteAdmission
 }
 
 // coldWriteRefreshAttempts bounds Lock's refreshes outside the shared lock;
@@ -40,11 +46,37 @@ type coldWriteMutex struct {
 const coldWriteRefreshAttempts = 2
 
 func (m *coldWriteMutex) Lock() {
+	_ = m.lock(context.Background(), writeLockNormal)
+}
+
+// LockContext takes the lock as ctx's writer class (writeLockClassFrom): an
+// interactive write is served before background writers and waits only until
+// its admission deadline (ErrWriteLockBusy); a background writer is served
+// after the others. Any wait ends with ctx's error when ctx ends. The wait is
+// recorded on the request (WriteAdmission) and as the write.lock_wait stage.
+func (m *coldWriteMutex) LockContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.lock(ctx, writeLockClassFrom(ctx)); err != nil {
+		return err
+	}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		// Its metadata work may now use the write reserve.
+		m.holderAdmission = admission
+		admission.locked.Store(true)
+	}
+	return nil
+}
+
+func (m *coldWriteMutex) lock(ctx context.Context, class writeLockClass) error {
 	if m.shared != nil {
 		for attempt := 0; ; attempt++ {
 			if !m.shared.TryLock() {
 				started := time.Now()
-				m.shared.Lock()
+				if err := m.shared.lockLocal(ctx, class, 3); err != nil {
+					return err
+				}
 				observeWriteLockWait(&coldWriterLockWaits, started)
 			}
 			if attempt < coldWriteRefreshAttempts && m.stale != nil && m.refresh != nil && m.stale() {
@@ -55,22 +87,57 @@ func (m *coldWriteMutex) Lock() {
 			break
 		}
 		m.locked()
-		return
+		return nil
 	}
-	if m.local.TryLock() {
-		m.held()
-		return
+	return m.lockLocal(ctx, class, 5)
+}
+
+// lockLocal takes local (m has no shared lock). skip drops the lock's own
+// frames from the recorded holder (heldBy).
+func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, skip int) error {
+	if m.local.tryLock() {
+		m.heldBy(skip)
+		return nil
 	}
 	started := time.Now()
-	m.local.Lock()
+	admission := WriteAdmissionFrom(ctx)
+	timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
+	var expired <-chan time.Time
+	if class == writeLockInteractive {
+		timer := time.NewTimer(time.Until(admission.Deadline()))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	err := m.local.lock(ctx.Done(), func() error { return context.Cause(ctx) }, expired, class)
+	waited := time.Since(started)
+	timing.EndKind(class.String())
+	admission.noteLockWait(waited)
+	if err != nil {
+		writeLockRefusals.Add(1)
+		if errors.Is(err, ErrWriteLockBusy) {
+			admission.Refuse(telemetry.WriteLockWait, "write_lock_busy")
+		}
+		return err
+	}
 	observeWriteLockWait(&writerLockWaits, started)
-	m.held()
+	m.heldBy(skip)
+	return nil
 }
+
+// writeLockRefusals counts write lock waits that ended without the lock.
+var writeLockRefusals atomic.Int64
 
 // held records the new holder of local (the caller holds it).
 func (m *coldWriteMutex) held() {
+	m.heldBy(4)
+}
+
+// heldBy records the holder from the frame skip levels above
+// runtime.Callers: the writer, or the COLD facade's lock that took the
+// shared lock for its writer (writeLockHolderName).
+func (m *coldWriteMutex) heldBy(skip int) {
 	m.holder = writeLockHolder{}
-	runtime.Callers(3, m.holder[:])
+	runtime.Callers(skip, m.holder[:])
 	m.acquired = time.Now()
 }
 
@@ -104,6 +171,10 @@ func (m *coldWriteMutex) locked() {
 }
 
 func (m *coldWriteMutex) Unlock() {
+	if admission := m.holderAdmission; admission != nil {
+		m.holderAdmission = nil
+		admission.locked.Store(false)
+	}
 	if m.shared != nil {
 		// The shared lock is returned even when publication panics.
 		defer m.shared.Unlock()
@@ -113,7 +184,7 @@ func (m *coldWriteMutex) Unlock() {
 		return
 	}
 	holder, acquired := m.holder, m.acquired
-	m.local.Unlock()
+	m.local.unlock()
 	noteWriteLockHold(&holder, acquired)
 }
 
@@ -125,7 +196,7 @@ func (m *coldWriteMutex) TryLock() bool {
 		m.locked()
 		return true
 	}
-	if !m.local.TryLock() {
+	if !m.local.tryLock() {
 		return false
 	}
 	m.held()

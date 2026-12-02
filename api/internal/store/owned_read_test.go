@@ -257,7 +257,7 @@ func TestOwnedSelectionBudgetErrors(t *testing.T) {
 	if view.metadataResidency.work.used != before || len(read.selections) != 0 {
 		t.Fatal("rejected intrinsic selection retained work or response")
 	}
-	_, release, err := view.tryAdmitAdditionalMetadataWork(t.Context(), view.metadataResidency.work.limit-before)
+	_, release, err := view.tryAdmitAdditionalMetadataWork(budgetHoldContext(t), view.metadataResidency.work.limit-before)
 	if err != nil {
 		t.Fatal(err)
 	}

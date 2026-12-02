@@ -43,7 +43,9 @@ func (s *SQLiteStore) refreshMetadataLifecycleConflict(ctx context.Context, work
 		if len(sessions) > MetadataRecordBatchMaxKeys {
 			return ErrMetadataPageBudget
 		}
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		ctx := metadataLogicalUnpinnedContext(ctx)
 		owner := &ResourceRead{store: s}

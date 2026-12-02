@@ -164,7 +164,7 @@ func TestNativeSCIMTeamRead(t *testing.T) {
 	view.metadataResidency.work.mu.Lock()
 	remaining := view.metadataResidency.work.limit - view.metadataResidency.work.used
 	view.metadataResidency.work.mu.Unlock()
-	_, held, err := view.admitMetadataWork(t.Context(), remaining)
+	_, held, err := view.admitMetadataWork(budgetHoldContext(t), remaining)
 	if err != nil {
 		t.Fatal(err)
 	}

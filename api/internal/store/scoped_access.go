@@ -190,10 +190,18 @@ func (s *SQLiteStore) MutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	return s.mutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, mutate, nil)
 }
 
-func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error), profileFactory metadataOrdinalProfileFactory) error {
+func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error), profileFactory metadataOrdinalProfileFactory) (err error) {
 	if !recordHydrationEnabled(s.dialect) {
 		return ErrBoundedMetadataCoverage
 	}
+	// Traced as a workspace mutation (slow-mutation log, stage telemetry)
+	// unless a caller already traces it.
+	if mutationTraceFrom(ctx) == nil {
+		var trace *mutationTrace
+		ctx, trace = startMutationTrace(ctx)
+		defer func() { trace.report(workspace, event, err) }()
+	}
+	traceStart(ctx, "scoped-records")
 	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
 	defer telemetry.BeginMutation(ctx, event).End()
 	ctx = s.ContextWithDatabaseFeatures(ctx)
@@ -263,11 +271,24 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		return err
 	}
 	defer finishTimestampInputs()
-	ctx, release, err := s.admitMetadataWork(ctx, reservation)
-	if err != nil {
-		return err
+	// A whole-policy reservation (a non-selection write, up to 192 MiB) is
+	// taken under the write lock, by the writer holding it, not before: held
+	// while the write queued for the lock, it kept that much of the budget
+	// from reads and from other writes for the whole queue wait. Nothing
+	// before the lock admits work on such a write. A reservation the budget
+	// has no room for fails the attempt as contention; it waits for room
+	// outside the lock and runs again (below).
+	lockedReservation := !selection && reservation >= 32<<20
+	release := func() {}
+	if !lockedReservation {
+		var admitted context.Context
+		admitted, release, err = s.admitMetadataWork(ctx, reservation)
+		if err != nil {
+			return err
+		}
+		ctx = admitted
 	}
-	defer release()
+	defer func() { release() }()
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -284,6 +305,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			releaseEvent()
 		}
 	}()
+	// written: an attempt committed (a work refusal after it is not rerun).
+	written := false
 	apply := func(ctx context.Context, prepared *residentScopedProjectEdit) error {
 		if releaseEvent != nil {
 			committed, realtime = domain.DomainEvent{}, nil
@@ -291,8 +314,20 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			releaseEvent = nil
 		}
 		scope := scope
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
+		traceLocked(ctx)
+		defer traceUnlocked(ctx)
+		if lockedReservation {
+			admitted, releaseReservation, err := s.tryAdmitAdditionalMetadataWork(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), reservation)
+			if err != nil {
+				return err
+			}
+			defer releaseReservation()
+			ctx = admitted
+		}
 		if s.coordinator != nil && selection && event == "project.updated" && s.metadataResidency.requireCoverage {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
@@ -390,7 +425,25 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		}
 		var viewInputs *ResourceRead
 		if viewWrite != nil {
-			if err := viewWrite.validateAccess(ctx, s, tx, workspace, workspaceID, actor.ID, baseStamp); err != nil {
+			err := viewWrite.validateAccess(ctx, s, tx, workspace, workspaceID, actor.ID, baseStamp)
+			if errors.Is(err, ErrResourceAccessChanged) && viewWrite.auth.Reauthorize != nil {
+				// Other writes changed the authorization while this one
+				// waited for the lock. Decide again under the lock, where it
+				// cannot change, rather than queue for the lock once more.
+				traceMark(ctx, "view-reauthorize")
+				fresh, reauthErr := viewWrite.auth.Reauthorize()
+				switch {
+				case reauthErr != nil:
+					err = reauthErr
+				case fresh == nil:
+					err = ErrAuthForbidden
+				default:
+					fresh.Reauthorize = nil // once per attempt
+					viewWrite.auth = fresh
+					err = viewWrite.validateAccess(ctx, s, tx, workspace, workspaceID, actor.ID, baseStamp)
+				}
+			}
+			if err != nil {
 				return err
 			}
 			viewInputs = &ResourceRead{store: s}
@@ -780,6 +833,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := tx.Commit(); err != nil {
 				return err
 			}
+			written = true
 			traceMark(ctx, "ordinal-commit")
 			err = publication.Install()
 			traceMark(ctx, "ordinal-install")
@@ -817,6 +871,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		written = true
 		finalStamp, ready := capture.result()
 		if !ready {
 			return ErrBoundedMetadataCoverage
@@ -856,7 +911,41 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	} else if profileFactory != nil && integrationDeliveryStreamEvent(ctx) != "" {
 		refresh = s.refreshIntegrationDeliveryConflict(ctx, workspace)
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	// An attempt the work budget refused for want of room (concurrent work
+	// held it) committed nothing: it runs again once the budget has room for
+	// it (work_retry.go), as the other writers' attempts do, instead of
+	// answering 503 at once.
+	workDeadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
+	for {
+		attemptCtx, demand := withMetadataWorkDemand(ctx)
+		err = s.scopedMutationAttempts(attemptCtx, workspace, event, selection, scope, actor, hasActor, refreshActor, callback, apply, refresh)
+		if written || !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, workDeadline) {
+			break
+		}
+		traceMark(ctx, "work-wait")
+	}
+	if errors.Is(err, ErrNoMutation) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(collector.pending) != 0 {
+		return fmt.Errorf("scoped mutation left uncommitted audit entries")
+	}
+	s.dropMetadataCache(ctx, workspace)
+	// Publication owns a separate reservation and may synchronously start
+	// another mutation after this operation has installed its source.
+	release()
+	s.publishMutation(ctx, workspace, committed, realtime)
+	return nil
+}
+
+// scopedMutationAttempts runs the scoped writer's attempts (apply) with
+// their conflict refresh.
+func (s *SQLiteStore) scopedMutationAttempts(ctx context.Context, workspace, event string, selection bool, scope MetadataRecordScope, actor domain.User, hasActor, refreshActor bool,
+	callback func(*domain.Bootstrap) (string, error), apply func(context.Context, *residentScopedProjectEdit) error, refresh func(error) error) error {
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		var prepared *residentScopedProjectEdit
 		if selection && event == "project.updated" && len(metadataAppendKinds(ctx)) == 0 && ctx.Value(metadataTimestampOperationKey{}) == nil {
 			var err error
@@ -877,21 +966,6 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		}
 		return apply(ctx, prepared)
 	}, refresh)
-	if errors.Is(err, ErrNoMutation) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if len(collector.pending) != 0 {
-		return fmt.Errorf("scoped mutation left uncommitted audit entries")
-	}
-	s.dropMetadataCache(ctx, workspace)
-	// Publication owns a separate reservation and may synchronously start
-	// another mutation after this operation has installed its source.
-	release()
-	s.publishMutation(ctx, workspace, committed, realtime)
-	return nil
 }
 
 type scopedMetadataWriteKey struct{}

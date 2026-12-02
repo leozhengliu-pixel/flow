@@ -67,6 +67,10 @@ bounded-activation	./cmd/server	TestScaleUnavailableJournalLogsOnce
 bounded-activation	./cmd/server	TestSyncChangesPulsePagesDifferential
 bounded-activation	./cmd/server	TestSyncChangesReprojectsAPageRacedByAWrite
 bounded-activation	./cmd/server	TestWeekendDigestTime
+bounded-activation	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
+bounded-activation	./cmd/server	TestWriteAdmissionLockWaitIsBounded
+bounded-activation	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
+bounded-activation	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestAPIKeyAndMCPSettingsRoutes
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
@@ -845,6 +849,10 @@ dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgeIdentityDifferential
 dialect	./cmd/server	TestWorkspaceRenameColdDifferential
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
+dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
+dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
+dialect	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
+dialect	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./internal/store	TestAPIKeyUseDifferential
 dialect	./internal/store	TestAccountCancellationAdmissionAndStageFailure
@@ -917,7 +925,9 @@ dialect	./internal/store	TestAuditSynchronousSinkMutation
 dialect	./internal/store	TestAuthTestFixtureCallset
 dialect	./internal/store	TestAuthTestFixtureDifferential
 dialect	./internal/store	TestAuthenticationProviderPolicy
+dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
+dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps
 dialect	./internal/store	TestBootstrapBodyProjectionDerivedForeignNonceLiteral
 dialect	./internal/store	TestBootstrapBodyProjectionIndependentLifetime
@@ -1416,6 +1426,10 @@ dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText
+dialect	./internal/store	TestMetadataWorkOversizeReadRunsAlone
+dialect	./internal/store	TestMetadataWorkReadsCannotExhaustWriteReserve
+dialect	./internal/store	TestMetadataWorkWaitingWriteGoesAheadOfReads
+dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLNativeJSONBoundary
@@ -2176,6 +2190,9 @@ dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
+dialect	./internal/store	TestWriteLockBackgroundWriterIsNotStarved
+dialect	./internal/store	TestWriteLockInteractiveWaitIsBounded
+dialect	./internal/store	TestWriteLockServesInteractiveBeforeBackground
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,12 +23,15 @@ func holdBudget(t *testing.T, source *store.SQLiteStore) func() {
 		}
 		holds = nil
 	}
+	// Concurrent writes as well as reads hold the budget: the write reserve
+	// is held too.
+	holdCtx := budgetHoldContext(t)
 	for size := 16 << 20; size >= 16<<10; {
-		hold, err := source.BeginMetadataJSONRead(context.Background())
+		hold, err := source.BeginMetadataJSONRead(holdCtx)
 		if err != nil {
 			break
 		}
-		if err := hold.ReserveEncodedCopies(context.Background(), size); err != nil {
+		if err := hold.ReserveEncodedCopies(holdCtx, size); err != nil {
 			hold.Close()
 			size /= 2
 			continue

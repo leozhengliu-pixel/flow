@@ -353,6 +353,33 @@ func (t Timing) End() {
 	}
 }
 
+// EndKind ends the timing with kind, a fixed label chosen by the caller
+// (never a request value).
+func (t Timing) EndKind(kind string) {
+	t.kind = kind
+	t.End()
+}
+
+// RecordWriteRefusal records that a write was refused while it was in stage
+// (one of the write admission stages, or another stage it waited in) for
+// cause (one of writeRefusalCauses; anything else is "other"). The slow
+// event names both.
+func RecordWriteRefusal(ctx context.Context, stage Stage, cause string) {
+	if r := fromContext(ctx); r != nil && stage < stageCount {
+		r.addStage(WriteRefused, time.Now(), 0, enum(cause, writeRefusalCauses), stage.String())
+	}
+}
+
+// StageNamed returns the stage with the exported name, if there is one.
+func StageNamed(name string) (Stage, bool) {
+	for i, candidate := range stageNames {
+		if candidate == name {
+			return Stage(i), true
+		}
+	}
+	return stageCount, false
+}
+
 func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, kind, detail string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

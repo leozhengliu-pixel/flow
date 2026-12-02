@@ -277,6 +277,70 @@ func TestBoundedSavedViewSQLiteCredentialChurn(t *testing.T) {
 	}
 }
 
+// A saved-view write whose authorization went stale while it waited for the
+// write lock is decided again under that lock (SavedViewAuthorization's
+// Reauthorize) instead of failing back to queue for the lock again; a
+// decision that no longer allows it refuses the write without running it.
+func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	actor := f.data.Viewer
+	ctx := ContextWithActor(t.Context(), actor)
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	authorize := func() *SavedViewAuthorization {
+		t.Helper()
+		access, err := view.ResolveAccess(ctx, workspace, actor.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewSavedViewAuthorization(access, "", nil)
+	}
+	roles, changes := []string{"admin", "member"}, 0
+	stale := func() *SavedViewAuthorization {
+		t.Helper()
+		proof := authorize()
+		// A role change advances the authorization epoch past the proof.
+		changes++
+		if _, err := f.db.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, roles[changes%2], workspaceID, actor.ID); err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	create := func(proof *SavedViewAuthorization, id string, allowed bool) error {
+		t.Helper()
+		return view.MutateSavedViewRecords(ctx, workspace, "view.created", "", domain.SavedViewMutationInput{}, proof, func(data *domain.Bootstrap) (string, error) {
+			if !allowed {
+				t.Error("saved view callback ran without a current decision")
+			}
+			data.SavedViews = append(data.SavedViews, domain.SavedView{ID: id, OwnerID: actor.ID, Scope: "personal"})
+			return id, nil
+		})
+	}
+	if err := create(stale(), "p3-stale-no-reauthorize", false); !errors.Is(err, ErrResourceAccessChanged) {
+		t.Fatalf("a stale proof without re-authorization returned %v", err)
+	}
+	proof, calls := stale(), 0
+	proof.Reauthorize = func() (*SavedViewAuthorization, error) {
+		calls++
+		return authorize(), nil
+	}
+	if err := create(proof, "p3-reauthorized", true); err != nil || calls != 1 {
+		t.Fatalf("a stale proof re-authorized under the lock returned %v after %d decisions", err, calls)
+	}
+	proof = stale()
+	proof.Reauthorize = func() (*SavedViewAuthorization, error) { return nil, nil }
+	if err := create(proof, "p3-no-longer-allowed", false); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("a re-authorization that refuses returned %v", err)
+	}
+}
+
 func TestBoundedSavedViewTypedShareHeaders(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")

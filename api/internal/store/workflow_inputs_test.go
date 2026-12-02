@@ -533,7 +533,7 @@ func TestWorkflowCallbackNativeOwnership(t *testing.T) {
 	if pressure <= 0 {
 		t.Fatal("native growth fixture does not create admission pressure")
 	}
-	_, releasePressure, err := view.tryAdmitAdditionalMetadataWork(t.Context(), pressure)
+	_, releasePressure, err := view.tryAdmitAdditionalMetadataWork(budgetHoldContext(t), pressure)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1193,7 +1193,9 @@ func newHandler(s *server) http.Handler {
 	s.registerPublicAPIRoutes(mux)
 	s.registerCodingRoutes(mux)
 
-	handler := s.withStaticFiles(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux)))))))
+	// A person's write is marked before authentication, whose authorization
+	// reads are part of its admission (write_admission.go).
+	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))))))))
 	securityConfig := appconfig.DefaultSecurityHeaders()
 	if s.securityHeaders != nil {
 		securityConfig = *s.securityHeaders

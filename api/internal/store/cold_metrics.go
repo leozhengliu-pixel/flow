@@ -38,7 +38,15 @@ func ColdMetricsSnapshot() map[string]int64 {
 	for _, count := range reasons {
 		fallbacks += count
 	}
+	mainPool, criticalPool := databasePoolStats()
 	snapshot := map[string]int64{
+		"writeLockRefusals":           writeLockRefusals.Load(),
+		"backgroundWriteYields":       backgroundWriteYieldCount.Load(),
+		"dbPoolWaits":                 mainPool.WaitCount,
+		"dbPoolWaitNanos":             int64(mainPool.WaitDuration),
+		"dbPoolInUse":                 int64(mainPool.InUse),
+		"criticalPoolWaits":           criticalPool.WaitCount,
+		"criticalPoolWaitNanos":       int64(criticalPool.WaitDuration),
 		"coldWriteSyncNanos":          coldWriteSyncNanos.Load(),
 		"coldWriteRefreshes":          coldWriteRefreshes.Load(),
 		"coldWriteRefreshNanos":       coldWriteRefreshNanos.Load(),
@@ -182,7 +190,8 @@ func coldMetricsDelta(prev, cur map[string]int64, interval time.Duration) []any 
 		d("coldFacadeDecodes") != 0 || d("coldViewReads") != 0 || d("coldViewFailures") != 0 ||
 		d("writerLockWaits") != 0 || d("coldWriterLockWaits") != 0 || d("coldWriteLockHolds") != 0 ||
 		d("reloadIncrementals") != 0 || d("reloadFulls") != 0 ||
-		d("residentImageBuilds") != 0 || d("residentImageOversizeSkips") != 0 || d("residentImageWaitFallbacks") != 0
+		d("residentImageBuilds") != 0 || d("residentImageOversizeSkips") != 0 || d("residentImageWaitFallbacks") != 0 ||
+		d("writeLockRefusals") != 0 || d("backgroundWriteYields") != 0 || d("dbPoolWaits") != 0 || d("criticalPoolWaits") != 0
 	if !changed {
 		return nil
 	}
@@ -208,6 +217,17 @@ func coldMetricsDelta(prev, cur map[string]int64, interval time.Duration) []any 
 		"coldLockWaits", d("coldWriterLockWaits"),
 		"coldLockWaitAvg", avg(d("coldWriterWaitNanos"), d("coldWriterLockWaits")),
 		"coldLockWaitMax", time.Duration(cur["coldWriterWaitMax"]),
+		// Interactive writes refused at their admission deadline in the write
+		// lock queue, and background writes that gave the lock back to them.
+		"lockRefusals", d("writeLockRefusals"),
+		"backgroundYields", d("backgroundWriteYields"),
+		// Waits for a database connection: the main pool, and the session
+		// and account pool (critical_reads.go).
+		"dbPoolWaits", d("dbPoolWaits"),
+		"dbPoolWaitAvg", avg(d("dbPoolWaitNanos"), d("dbPoolWaits")),
+		"dbPoolInUse", cur["dbPoolInUse"],
+		"criticalPoolWaits", d("criticalPoolWaits"),
+		"criticalPoolWaitAvg", avg(d("criticalPoolWaitNanos"), d("criticalPoolWaits")),
 		"coldWriteLockHolds", d("coldWriteLockHolds"),
 		"coldPublishIncremental", d("coldPublishIncrementals"),
 		"coldPublishIncrementalAvg", avg(d("coldPublishIncrementalNanos"), d("coldPublishIncrementals")),

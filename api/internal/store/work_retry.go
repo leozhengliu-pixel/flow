@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"flow/api/internal/telemetry"
 )
 
 // A bounded writer admits its work while it holds the write lock and a SQL
@@ -120,22 +122,50 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	if need <= 0 {
 		return false
 	}
+	priority := metadataWorkWrite(ctx)
+	write := WriteAdmissionFrom(ctx)
+	if write != nil && write.Deadline().Before(deadline) {
+		deadline = write.Deadline()
+	}
 	wait := time.Until(deadline)
 	if wait <= 0 {
+		write.Refuse(telemetry.WriteWorkWait, "work_budget")
 		return false
 	}
 	admission := budget.recorder.BeginAdmission(ctx)
 	defer func() { admission.End() }()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	budget.mu.Lock()
+	if need > budget.limit {
+		budget.mu.Unlock()
+		return false
+	}
+	// An interactive write holds the room it waits for back from new reads
+	// until it runs again.
+	unclaim := func() {}
+	if priority {
+		unclaim = budget.claimWriteNeed(need)
+	}
+	budget.mu.Unlock()
+	started := time.Now()
+	timing := telemetry.Begin(ctx, telemetry.WriteWorkWait)
+	outcome := "cancelled"
+	defer func() {
+		budget.mu.Lock()
+		unclaim()
+		budget.notifyLocked()
+		budget.mu.Unlock()
+		if priority {
+			timing.EndKind(outcome)
+			write.noteWorkWait(time.Since(started))
+		}
+	}()
 	for {
 		budget.mu.Lock()
-		if need > budget.limit {
+		if priority && need <= budget.limit-budget.used || !priority && budget.fits(need, false) {
 			budget.mu.Unlock()
-			return false
-		}
-		if need <= budget.limit-budget.used {
-			budget.mu.Unlock()
+			outcome = "admitted"
 			return true
 		}
 		changed := budget.changed
@@ -145,6 +175,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		case <-ctx.Done():
 			return false
 		case <-timer.C:
+			outcome = "refused"
+			if priority {
+				write.Refuse(telemetry.WriteWorkWait, "work_budget")
+			}
 			return false
 		case <-changed:
 		}
@@ -170,14 +204,59 @@ func (s *SQLiteStore) retryMetadataWriteWork(ctx context.Context, attempt func(c
 	}
 }
 
+// WithWriteReserveForTesting lets ctx's metadata work use the write reserve,
+// as the writer holding the write lock does: a test's stand-in for concurrent
+// writes can then hold the whole budget.
+func WithWriteReserveForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return withCriticalAdmission(ctx)
+}
+
 // HoldMetadataWorkForTesting admits bytes of metadata work, as concurrent
-// reads and writes would, until the returned release runs.
+// reads and writes would, until the returned release runs. It may hold the
+// whole budget, the write reserve included.
 func (s *SQLiteStore) HoldMetadataWorkForTesting(bytes int) (func(), error) {
+	if !testing.Testing() || s == nil || s.metadataResidency == nil {
+		return nil, ErrBoundedMetadataCoverage
+	}
+	ctx := WithWriteReserveForTesting(context.Background())
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, bytes)
+	return release, err
+}
+
+// HoldMetadataReadWorkForTesting admits bytes of metadata work as concurrent
+// reads would: never into the write reserve.
+func (s *SQLiteStore) HoldMetadataReadWorkForTesting(bytes int) (func(), error) {
 	if !testing.Testing() || s == nil || s.metadataResidency == nil {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	_, release, err := s.tryAdmitAdditionalMetadataWork(context.Background(), bytes)
 	return release, err
+}
+
+// MetadataWorkReadRoomForTesting reports how much more work a read could
+// admit right now.
+func (s *SQLiteStore) MetadataWorkReadRoomForTesting() int {
+	if !testing.Testing() || s == nil || s.metadataResidency == nil {
+		return 0
+	}
+	work := s.metadataResidency.work
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	return max(0, work.limit-work.used-work.reserve()-min(work.writeNeed, work.reserve()))
+}
+
+// MetadataWriteReserveForTesting reports the work budget's write reserve.
+func (s *SQLiteStore) MetadataWriteReserveForTesting() int {
+	if !testing.Testing() || s == nil || s.metadataResidency == nil {
+		return 0
+	}
+	work := s.metadataResidency.work
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	return work.reserve()
 }
 
 // MetadataWorkLimitForTesting reports the process work budget.

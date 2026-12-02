@@ -613,7 +613,9 @@ func (s *SQLiteStore) ScrubPersonCopies(ctx context.Context, workspaceKey, userI
 	}
 	changed := 0
 	apply := func() error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		var count int
 		var err error

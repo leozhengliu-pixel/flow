@@ -91,6 +91,9 @@ type sqlDatabase struct {
 	// sqliteReads serves standalone queries without waiting for the sole
 	// writer or taking a connection needed by a retained snapshot.
 	sqliteReads *sql.DB
+	// critical serves session and account statements on MySQL and
+	// PostgreSQL (critical_reads.go).
+	critical *sql.DB
 	// commitHooks lets tests pause a transaction around its commit
 	// (change_cursor_test.go); nil in production.
 	commitHooks         atomic.Pointer[commitHooks]
@@ -507,7 +510,11 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 			db.Close()
 			return nil, fmt.Errorf("configure sqlite: %w", err)
 		}
+	} else if err := s.db.openCriticalPool(sqlDriver, dsn, config.ConnMaxLifetime); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connect to %s database: %w", driver, err)
 	}
+	databasePools.Store(s.db, struct{}{})
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
 	notify := s.publishNotificationSignals
 	s.db.notified.Store(&notify)
@@ -783,6 +790,9 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 	}
 	observeSQLStatement(ctx, query)
 	defer telemetry.BeginSQL(ctx, query).End()
+	if pool := d.criticalPool(ctx); pool != nil {
+		return pool.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+	}
 	return d.DB.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 }
 
@@ -807,6 +817,9 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
 	if d.isSQLiteSearchRead(ctx) {
 		return d.snapshots
+	}
+	if pool := d.criticalPool(ctx); pool != nil {
+		return pool
 	}
 	if d.sqliteReads != nil {
 		const verb = "SELECT"

@@ -94,7 +94,7 @@ func TestScaleOwnedChildReadCloseAndBindings(t *testing.T) {
 		t.Fatal("child ignored cancellation", err)
 	}
 	held := view.metadataResidency.work.used
-	_, release, err := view.tryAdmitAdditionalMetadataWork(t.Context(), view.metadataResidency.work.limit-held)
+	_, release, err := view.tryAdmitAdditionalMetadataWork(budgetHoldContext(t), view.metadataResidency.work.limit-held)
 	if err != nil {
 		t.Fatal(err)
 	}

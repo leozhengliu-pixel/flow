@@ -14,6 +14,7 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // Default COLD routing (owner decision of 2026-11-14): HOT consumers are
@@ -259,9 +260,15 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 	}
 	defer q.waiting.Add(-1)
 	defer observeColdSlotWait(time.Now())
+	defer telemetry.Begin(ctx, telemetry.ColdSlotWait).End()
 	var expired <-chan time.Time
 	if request {
-		timer := time.NewTimer(time.Duration(q.timeout.Load()))
+		wait := time.Duration(q.timeout.Load())
+		if write := WriteAdmissionFrom(ctx); write != nil {
+			// A person's write also stops at its admission deadline.
+			wait = min(wait, max(0, time.Until(write.Deadline())))
+		}
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		expired = timer.C
 	}
@@ -275,6 +282,7 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 	case <-expired:
 		coldSlotRefusals.Add(1)
 		busy.refused.Store(true)
+		WriteAdmissionFrom(ctx).Refuse(telemetry.ColdSlotWait, "cold_slot_busy")
 		pattern := ""
 		if scope, ok := ColdScopeFromContext(ctx); ok {
 			pattern = scope.Pattern()

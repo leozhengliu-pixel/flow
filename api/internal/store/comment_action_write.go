@@ -336,7 +336,9 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 	metadataWritten := false
 	traceStart(ctx, "issue")
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)

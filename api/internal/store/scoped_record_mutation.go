@@ -46,7 +46,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		if scopedContent && eventType != "project.deleted" && !scaleResourceScopeOnly(contentScope) {
 			return errProjectRecordFallback
 		}
-		s.lockWorkspaceWrites()
+		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+			return err
+		}
 		defer s.unlockWorkspaceWrites()
 		if s.coordinator != nil {
 			if err := s.refreshWorkspaceCopyLocked(ctx, workspace); err != nil {

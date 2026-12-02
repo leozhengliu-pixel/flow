@@ -75,6 +75,14 @@ const (
 // hold no metadata either way. On gateAdmitted the caller releases the slot
 // (<-g.slots) when its request ends.
 func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (gateAdmission, time.Duration) {
+	return g.admitUntil(r, name, bounded, time.Time{})
+}
+
+// admitUntil is admit for a request that is not bounded but must stop
+// waiting at writeDeadline (a person's write: its admission deadline, see
+// store.WithInteractiveWrite); it is then refused like a bounded read. A zero
+// writeDeadline waits as admit does.
+func (g *metadataReadGate) admitUntil(r *http.Request, name string, bounded bool, writeDeadline time.Time) (gateAdmission, time.Duration) {
 	started := time.Now()
 	// queued counts waiting requests only; admitted ones hold a slot.
 	if queued := g.queued.Add(1); bounded && queued > g.maxQueue && len(g.slots) == cap(g.slots) {
@@ -90,6 +98,11 @@ func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (ga
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		expired = timer.C
+	} else if !writeDeadline.IsZero() {
+		wait = max(0, time.Until(writeDeadline))
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		expired = timer.C
 	}
 	select {
 	case g.slots <- struct{}{}:
@@ -102,6 +115,11 @@ func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (ga
 		g.queued.Add(-1)
 		g.rejected.Add(1)
 		log.Printf("%s gate: gave up after %s (%d slots busy, %d waiting)", name, wait, cap(g.slots), g.queued.Load())
+		if !bounded {
+			// A person's write reached its admission deadline in the queue.
+			store.WriteAdmissionFrom(r.Context()).Refuse(telemetry.Authorization, "projection_gate_busy")
+			return gateBusy, store.WriteLockBusyRetryAfter
+		}
 		return gateBusy, 5 * time.Second
 	}
 	if waited := time.Since(started); waited > time.Second {

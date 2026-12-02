@@ -120,7 +120,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		// changes, see issueUpdateMetadata) and progress refreshes copy the
 		// projects they change, so readers keep the committed snapshot while
 		// the transaction runs (see SQLiteStore.writeMu).
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if metadata, err = loadMetadata(); err != nil {
 			return err

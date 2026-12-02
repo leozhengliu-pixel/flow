@@ -103,12 +103,19 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 	ctx, _, w.callback = collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
 		return workflowID, mutate(data)
 	})
+	// A scheduled run is a background writer: it waits for the write lock
+	// behind people's writes and, holding it while they wait, gives it back
+	// before writing anything (yieldToInteractiveWrites) and runs again.
+	ctx = withBackgroundWriteYield(ctx)
 	apply := func(ctx context.Context) error {
 		w.closeEvent()
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
+		noteBackgroundWriteLocked(ctx)
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
 				return err
@@ -126,12 +133,19 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		w.closeEvent()
 		return s.workflowRunFullAttempt(ctx, w)
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+	for {
+		err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+			if s.coordinator != nil {
+				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+			}
+			return apply(ctx)
+		}, s.refreshWorkflowRunStreamConflict(ctx, workspace))
+		if !errors.Is(err, errBackgroundWriteYield) {
+			break
 		}
-		return apply(ctx)
-	}, s.refreshWorkflowRunStreamConflict(ctx, workspace))
+		// It wrote nothing; queue for the lock again behind the writers it
+		// let through.
+	}
 	if w.written {
 		s.dropMetadataCache(ctx, workspace)
 	}
@@ -198,6 +212,9 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	traceMark(ctx, "image")
+	if err := s.yieldToInteractiveWrites(ctx); err != nil {
+		return err
+	}
 	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, nil)
 	if err != nil {
 		return err
@@ -231,6 +248,10 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	}
 	defer counted.Release()
 	traceMark(ctx, "counts")
+	// Nothing is written before this point: yield to waiting people's writes.
+	if err := s.yieldToInteractiveWrites(ctx); err != nil {
+		return err
+	}
 	payloadRaw, previous, err := s.workflowRunEvent(ctx, w, before, counted)
 	if err != nil {
 		return err
@@ -390,6 +411,9 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		WorkspaceID: stamp.workspaceID, WorkspaceKey: workspace}); err != nil {
 		return err
 	}
+	// No checkpoint here: yielding after the metadata stage (seconds of work)
+	// to save a commit of milliseconds made a run redo that work up to
+	// backgroundWriteYields times, holding the lock far longer in all.
 	if err := tx.Commit(); err != nil {
 		return err
 	}

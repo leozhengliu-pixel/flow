@@ -459,7 +459,9 @@ func TestDocumentEventSourceDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer blocker.Close()
-			if err := blocker.ReserveEncodedCopies(t.Context(), 63<<20); err != nil {
+			// Reads leave the budget's write reserve free: the blocker leaves
+			// the same room to reads as before the reserve.
+			if err := blocker.ReserveEncodedCopies(t.Context(), 63<<20-f.probe.MetadataWriteReserveForTesting()/4); err != nil {
 				t.Fatal(err)
 			}
 			held := f.probe.MetadataWorkUsedForTesting()

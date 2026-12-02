@@ -76,19 +76,25 @@ func (g *metadataReadGate) holdProjections(next http.Handler) http.Handler {
 }
 
 // acquireProjection takes the request's slot before it builds a projection.
-// It is false when the request must not build one: a read the gate refused
-// (projectionRefused tells the caller to answer 503) or a client that left.
+// It is false when the request must not build one: a read the gate refused,
+// or a person's write that reached its admission deadline in the queue
+// (projectionRefused tells the caller to answer 503), or a client that left.
 // Requests outside an HTTP request scope (chat and MCP workflows) are not
 // gated here.
 func acquireProjection(r *http.Request) bool {
-	return acquireProjectionSlot(r, r.Method == http.MethodGet || r.Method == http.MethodHead)
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	var writeDeadline time.Time
+	if !read {
+		writeDeadline = store.WriteAdmissionFrom(r.Context()).Deadline()
+	}
+	return acquireProjectionSlot(r, read, writeDeadline)
 }
 
 // acquireProjectionWaiting is acquireProjection for a caller that cannot
 // answer 503 (it returns data, not a response): it waits for the slot, or
 // until the client leaves. False means the client left: build nothing.
 func acquireProjectionWaiting(r *http.Request) bool {
-	return acquireProjectionSlot(r, false)
+	return acquireProjectionSlot(r, false, time.Time{})
 }
 
 // releaseProjection returns a slot before the request ends. COLD writes
@@ -118,7 +124,7 @@ func (hold *projectionHold) release() {
 	<-hold.gate.slots
 }
 
-func acquireProjectionSlot(r *http.Request, bounded bool) bool {
+func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Time) bool {
 	if store.InColdFacade(r.Context()) ||
 		(store.InColdScope(r.Context()) && r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 		registeredColdRoute(r) {
@@ -137,11 +143,11 @@ func acquireProjectionSlot(r *http.Request, bounded bool) bool {
 	if hold.held {
 		return true
 	}
-	if hold.retryAfter > 0 && bounded {
+	if hold.retryAfter > 0 && (bounded || !writeDeadline.IsZero()) {
 		return false
 	}
 	started := time.Now()
-	admission, retryAfter := hold.gate.admit(r, "resource read", bounded)
+	admission, retryAfter := hold.gate.admitUntil(r, "resource read", bounded, writeDeadline)
 	switch admission {
 	case gateAdmitted:
 		free, retryAfter, ok := hold.gate.reserveProjection(r, started, bounded)

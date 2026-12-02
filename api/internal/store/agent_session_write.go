@@ -340,7 +340,9 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 	}()
 	written := false
 	apply := func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {

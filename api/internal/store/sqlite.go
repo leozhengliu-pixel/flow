@@ -111,6 +111,16 @@ func (s *SQLiteStore) lockWorkspaceWrites() {
 	s.mu.Lock()
 }
 
+// lockWorkspaceWritesContext is lockWorkspaceWrites for ctx's writer class: a
+// person's write waits only until its admission deadline (LockContext).
+func (s *SQLiteStore) lockWorkspaceWritesContext(ctx context.Context) error {
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	return nil
+}
+
 func (s *SQLiteStore) unlockWorkspaceWrites() {
 	s.mu.Unlock()
 	s.writeMu.Unlock()
@@ -124,7 +134,9 @@ func (s *SQLiteStore) unlockWorkspaceWrites() {
 // while holding the store lock deadlocked with it until a request timed out.
 // The caller ends the transaction and calls unlockWorkspaceWrites.
 func (s *SQLiteStore) lockWorkspaceWritesTx(ctx context.Context) (*sqlTx, error) {
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		s.writeMu.Unlock()
@@ -345,7 +357,9 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 			}
 		}
 		started := time.Now()
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		trace := workspaceReloadTrace(ctx)
 		if trace == nil {
@@ -1819,7 +1833,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
 		// transaction runs; readers keep reading the committed snapshot.
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coldWrite != nil {
 			var err error
@@ -2526,7 +2542,9 @@ func (s *SQLiteStore) createWorkspace(ctx context.Context, name, urlKey, region 
 	if s.metadataResidency != nil {
 		return s.createResidentWorkspace(ctx, name, urlKey, region, seed)
 	}
-	s.lockWorkspaceWrites()
+	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+		return domain.Bootstrap{}, err
+	}
 	defer s.unlockWorkspaceWrites()
 	return s.createWorkspaceLocked(ctx, name, urlKey, region, seed, nil)
 }
@@ -2664,7 +2682,9 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	// Writers are held off for the whole update; readers only while the
 	// transaction runs and the result is installed, not while a rename
 	// copies objects (workspace_rename.go).
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return domain.Bootstrap{}, err
+	}
 	defer s.writeMu.Unlock()
 	data, ok := s.storedWorkspace(workspaceKey)
 	if !ok {

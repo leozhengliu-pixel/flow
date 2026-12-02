@@ -55,8 +55,13 @@ func TestMetadataMemoryWorkConcurrency(t *testing.T) {
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "3221225472")
 	r := newMetadataResidency()
 	var releases []func()
-	for range 3 {
-		ctx, release, err := r.work.acquire(t.Context(), metadataWorkBytes())
+	for i := range 3 {
+		// Reads leave the write reserve free: the third operation is a write.
+		ctx := t.Context()
+		if i == 2 {
+			ctx = budgetHoldContext(t)
+		}
+		ctx, release, err := r.work.acquire(ctx, metadataWorkBytes())
 		if err != nil {
 			t.Fatal(err)
 		}

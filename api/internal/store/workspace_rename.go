@@ -972,7 +972,9 @@ func (s *SQLiteStore) adoptWorkspaceRows(ctx context.Context, workspaceID, oldKe
 	if !ok || data.Workspace.ID != workspaceID {
 		return 0, ErrBoundedMetadataCoverage
 	}
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return 0, err
+	}
 	defer s.writeMu.Unlock()
 	move, err := s.prepareWorkspaceKeyMove(ctx, data, oldKey, current, true, plans)
 	if err != nil {

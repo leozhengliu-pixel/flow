@@ -267,7 +267,9 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 		// as apiKeyUseMirror patches the legacy copy.
 		return s.publishBoundedAPIKeyUse(ctx, use)
 	}
-	s.lockWorkspaceWrites()
+	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+		return err
+	}
 	defer s.unlockWorkspaceWrites()
 	data, ok := s.workspaces[use.workspace]
 	if !ok {

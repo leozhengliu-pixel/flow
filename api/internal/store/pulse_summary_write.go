@@ -151,7 +151,9 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			releaseEvent = nil
 		}
 		event, realtime = domain.DomainEvent{}, nil
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
@@ -689,7 +691,9 @@ func (s *SQLiteStore) refreshPulseSummaryCursor(ctx context.Context, workspace s
 		if len(keys) != 1 || keys[0] != (metadataRecordKey{"settings", "pulseDeliveryCursors"}) {
 			return ErrMetadataRecordQuery
 		}
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		source, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {

@@ -122,6 +122,14 @@ func traceUnlocked(ctx context.Context) {
 	}
 }
 
+// holdsLock reports whether the traced mutation holds the write lock
+// (between traceLocked and traceUnlocked).
+func (t *mutationTrace) holdsLock() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.locked.IsZero()
+}
+
 func (t *mutationTrace) mark(stage string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

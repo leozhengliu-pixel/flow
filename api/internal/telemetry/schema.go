@@ -64,6 +64,17 @@ const (
 	BootstrapImageWait
 	BootstrapImageDecode
 	BootstrapProjection
+	// A write's admission: its waits for room in the metadata work budget
+	// (kind: admitted, refused or cancelled) and for the store's write lock
+	// (kind: interactive, background or normal, the writer's class), and,
+	// when it was refused, the refusal (kind: the cause; the slow event names
+	// the stage as flow.write.refused_stage).
+	WriteWorkWait
+	WriteLockWait
+	WriteRefused
+	// Waiting for the replica's COLD slot (a COLD route's write or legacy
+	// projection).
+	ColdSlotWait
 	stageCount
 )
 
@@ -75,7 +86,11 @@ var stageNames = [stageCount]string{
 	"directory.projection", "directory.select", "directory.authority", "directory.encode",
 	"metadata.read.queue", "bootstrap.read", "bootstrap.prepare", "response.first_byte", "response.first_byte_deadline",
 	"bootstrap.image.wait", "bootstrap.image.decode", "bootstrap.projection",
+	"write.work_wait", "write.lock_wait", "write.refused", "cold.slot_wait",
 }
+
+// writeRefusalCauses are the causes a write.refused stage may name.
+var writeRefusalCauses = []string{"work_budget", "write_lock_busy", "projection_gate_busy", "cold_slot_busy", "workspace_lock_busy", "scratch_busy", "database_busy", "deadline", "other"}
 
 // String is the stage's exported name.
 func (s Stage) String() string {

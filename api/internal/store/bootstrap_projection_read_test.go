@@ -631,8 +631,9 @@ func TestResidentBootstrapRetriesAfterWorkRelease(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 
-	// Allow the initial 2 MiB reserve but refuse the installed-source lease.
-	held := view.MetadataWorkLimitForTesting() - (2 << 20)
+	// Allow the initial 2 MiB reserve but refuse the installed-source lease
+	// (a read cannot use the budget's write reserve).
+	held := view.MetadataWorkReadRoomForTesting() - (2 << 20)
 	release, err := view.HoldMetadataWorkForTesting(held)
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,14 @@ import (
 type SavedViewAuthorization struct {
 	Access AccessContext
 	Ref    string
-	digest [sha256.Size]byte
+	// Reauthorize, when set, decides the request again and returns its new
+	// binding. A write whose binding went stale while it waited for the write
+	// lock calls it under that lock, where no other write can change the
+	// authorization, instead of failing and queueing for the lock again. It
+	// must only read (it runs while the write lock is held); a nil binding
+	// means the request is no longer allowed.
+	Reauthorize func() (*SavedViewAuthorization, error)
+	digest      [sha256.Size]byte
 }
 
 func NewSavedViewAuthorization(access AccessContext, ref string, candidates []domain.SavedView) *SavedViewAuthorization {
@@ -379,7 +386,9 @@ func (s *SQLiteStore) reloadSavedViewSource(ctx context.Context, workspace strin
 	if s.dialect == "sqlite" {
 		return s.ReloadWorkspace(ctx, workspace)
 	}
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	return s.reloadResidentWorkspace(ctx, workspace)
 }

@@ -49,12 +49,16 @@ func (d *sqlDatabase) stopRecordJournalMaintenance() {
 }
 
 func (d *sqlDatabase) closePools() error {
-	var snapshotErr, readErr error
+	var snapshotErr, readErr, criticalErr error
+	databasePools.Delete(d)
 	if d.snapshots != nil {
 		snapshotErr = d.snapshots.Close()
 	}
 	if d.sqliteReads != nil {
 		readErr = d.sqliteReads.Close()
 	}
-	return errors.Join(snapshotErr, readErr, d.DB.Close())
+	if d.critical != nil {
+		criticalErr = d.critical.Close()
+	}
+	return errors.Join(snapshotErr, readErr, criticalErr, d.DB.Close())
 }

@@ -238,6 +238,59 @@ pressure condition. A 503 without that header can be a request that exceeds a
 hard budget. Stream lifetimes appear in HTTP metrics and are excluded from
 slow-request events.
 
+### Write admission
+
+Every API request that is not a `GET`, `HEAD` or `OPTIONS` is treated as a
+person's write. Before it runs it may wait for a projection slot (resource
+authorization), for the replica's COLD slot (routes that run COLD), for room in
+the metadata work budget and for the store's write lock; these waits end 12
+seconds after the request arrived. Reads cannot use the share of the work
+budget kept for writes and for the sign-in check every request makes (an
+eighth of it, between 16 and 64 MiB): the writer holding the write lock may
+use all of it, writes still queued for the lock (their authorization, for
+example) all of it together less the room a writer refused under its lock has
+claimed, so queued writes never keep the lock holder waiting nor take the
+reads' share. A write the budget
+refused under its lock waits to run again ahead of new reads, holding back at
+most another reserve's worth of room from them. Writes to workspace records
+that need a whole-policy allowance (up to 192 MiB) take it once they hold the
+write lock, not while they queue for it. The write lock serves people's writes before background writers
+such as scheduled workflow runs (a background writer that has waited 10
+seconds or been passed over 16 times goes next). A background writer that has
+held the lock for 2.5 seconds while a person's write waits gives it back at
+its next checkpoint, after it builds its image and again after its callback,
+before it writes anything, up to three times, and runs again. It does not give
+the lock back once its metadata stage has run, because running that stage again
+costs more lock time than the commit it would save. A saved-view write whose authorization changed while it waited
+for the lock is decided again under the lock instead of failing back to queue
+again. A write still refused is answered 503 with `Retry-After` and nothing is
+written.
+
+A write reports its admission in these stages:
+
+| Stage | Kind | Meaning |
+| --- | --- | --- |
+| `write.work_wait` | `admitted`, `refused` or `cancelled` | Waiting for room in the metadata work budget, before its write lock or after an attempt the budget refused |
+| `write.lock_wait` | `interactive`, `background` or `normal` (the writer's class) | Waiting for the store's write lock |
+| `cold.slot_wait` | | Waiting for the replica's COLD slot (any COLD request) |
+| `write.refused` | the cause: `work_budget`, `write_lock_busy`, `projection_gate_busy`, `cold_slot_busy`, `workspace_lock_busy`, `scratch_busy`, `database_busy`, `deadline` or `other` | Recorded once when the write was answered 503 |
+
+The slow event of a refused write carries `flow.write.refused_stage` (the stage
+it was refused in, for example `write.lock_wait`, `write.work_wait`,
+`metadata.work.admission`, `cold.slot_wait` or `authorization`) and
+`flow.write.refused_cause`.
+The response carries `Server-Timing` entries `write-work` and `write-lock` with
+the waits, and on a refusal `write-refused;desc="<stage> <cause>"`, visible in
+the browser's developer tools; the server log has a matching `write refused`
+warning with the request ID, stage, cause and waits. The periodic
+`bounded metadata: cold path` line counts `lockRefusals` (writes refused at
+their deadline in the write lock queue) and `backgroundYields`, and reports
+database connection waits: `dbPoolWaits` and `dbPoolWaitAvg` for the main pool,
+`dbPoolInUse`, and `criticalPoolWaits` and `criticalPoolWaitAvg` for the small
+pool that serves session and account statements on MySQL and PostgreSQL, so
+`GET /api/auth/session` and `GET /api/account/bootstrap` never wait for a
+connection a metadata read or a write holds.
+
 ## Deployment example
 
 The Compose stack includes an OpenTelemetry Collector, VictoriaMetrics, Tempo

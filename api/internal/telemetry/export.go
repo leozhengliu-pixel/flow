@@ -600,6 +600,10 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 					child.Attributes = append(child.Attributes, strAttr("db.collection.name", stage.detail))
 				case External:
 					child.Attributes = append(child.Attributes, strAttr("server.address", stage.detail))
+				case WriteRefused:
+					if slices.Contains(stageNames[:], stage.detail) {
+						child.Attributes = append(child.Attributes, strAttr("flow.write.refused_stage", stage.detail))
+					}
 				}
 			}
 			spans = append(spans, child)
@@ -650,6 +654,15 @@ func (r *Recorder) logData(events []event) proto.Message {
 					if Stage(i) == FirstByteDeadline && slices.Contains(stageNames[:], stage.kind) {
 						// The step the request was in when it reached its bound.
 						record.Attributes = append(record.Attributes, strAttr("flow.first_byte.pending_stage", stage.kind))
+					}
+					if Stage(i) == WriteRefused {
+						// The admission stage that refused the write, and why.
+						if slices.Contains(stageNames[:], stage.detail) {
+							record.Attributes = append(record.Attributes, strAttr("flow.write.refused_stage", stage.detail))
+						}
+						if slices.Contains(writeRefusalCauses, stage.kind) {
+							record.Attributes = append(record.Attributes, strAttr("flow.write.refused_cause", stage.kind))
+						}
 					}
 				}
 			}

@@ -484,6 +484,8 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 				cause = "cold-queue"
 			case strings.Contains(message, "busy loading for other people"):
 				cause = "projection-gate"
+			case strings.Contains(message, "busy saving other changes"):
+				cause = "write-lock"
 			case strings.Contains(message, "Workspace is temporarily unavailable"):
 				cause = "workspace-freshness"
 			case strings.Contains(message, "Changes are temporarily unavailable"):
@@ -696,6 +698,31 @@ func TestLoadRigDrive(t *testing.T) {
 	defer cancel()
 	runCtx, stopRun := context.WithTimeout(ctx, warmup+duration)
 	defer stopRun()
+	// FLOW_LOADRIG_RATE (operations per second, optional) paces the virtual
+	// users to a fixed operation rate, for comparisons at equal throughput.
+	var paced chan struct{}
+	if raw := loadRigEnv("FLOW_LOADRIG_RATE", ""); raw != "" {
+		rate, err := strconv.ParseFloat(raw, 64)
+		if err != nil || rate <= 0 {
+			t.Fatalf("FLOW_LOADRIG_RATE %q must be a positive number", raw)
+		}
+		paced = make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(time.Duration(float64(time.Second) / rate))
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					select {
+					case paced <- struct{}{}:
+					default: // no user is ready: the slot passes
+					}
+				}
+			}
+		}()
+	}
 
 	metricsClient := &http.Client{Timeout: 5 * time.Second}
 	samples := []loadRigSample{}
@@ -786,6 +813,14 @@ func TestLoadRigDrive(t *testing.T) {
 				if op.write && !vu.member {
 					op = ops[1] // guests read an issue instead
 				}
+				if paced != nil {
+					// A fixed operation rate (FLOW_LOADRIG_RATE): wait for a slot.
+					select {
+					case <-paced:
+					case <-runCtx.Done():
+						return
+					}
+				}
 				op.run(ctx, d, vu)
 				if !scalePause(runCtx, time.Duration(float64(think)*(0.5+vu.random.Float64()))) {
 					return
@@ -870,7 +905,7 @@ func TestLoadRigDrive(t *testing.T) {
 	<-done
 
 	report := d.report(label, measured, vus, streams, bases, first, last, samples)
-	report["settings"] = map[string]any{"vus": vus, "durationSeconds": duration.Seconds(), "warmupSeconds": warmup.Seconds(), "thinkMs": think.Milliseconds(),
+	report["settings"] = map[string]any{"vus": vus, "rate": loadRigEnv("FLOW_LOADRIG_RATE", ""), "durationSeconds": duration.Seconds(), "warmupSeconds": warmup.Seconds(), "thinkMs": think.Milliseconds(),
 		"streams": streams, "agentEverySeconds": agentEvery.Seconds(), "agentMax": agentMax, "agentStarted": agentStarted.Load(), "mix": os.Getenv("FLOW_LOADRIG_MIX"),
 		"topology": os.Getenv("FLOW_LOADRIG_TOPOLOGY"), "flag": os.Getenv("FLOW_LOADRIG_FLAG"), "model": os.Getenv("FLOW_LOADRIG_MODEL"),
 		"scale": fixture.Scale, "issues": fixture.IssueCount}

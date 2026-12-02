@@ -163,6 +163,9 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	}
 	defer prepared.Close()
 	traceMark(ctx, "image")
+	if err := s.yieldToInteractiveWrites(ctx); err != nil {
+		return err
+	}
 	// The stored issues' largest Number, folded once in SQL: the createIssue
 	// fold and the full writer's sequence repair both use it.
 	var fold struct {
@@ -256,6 +259,10 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	}
 	defer counted.Release()
 	traceMark(ctx, "callback-image")
+	// Nothing is written before this point: yield to waiting people's writes.
+	if err := s.yieldToInteractiveWrites(ctx); err != nil {
+		return err
+	}
 	payloadRaw, previous, err := s.workflowRunEvent(ctx, w, source, counted)
 	if err != nil {
 		return err

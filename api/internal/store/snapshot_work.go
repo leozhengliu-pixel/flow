@@ -1,6 +1,10 @@
 package store
 
-import "context"
+import (
+	"context"
+
+	"flow/api/internal/telemetry"
+)
 
 // tryAdmitAdditionalMetadataWork reserves an independent child allowance without
 // waiting while a caller owns a SQL snapshot. The parent's allowance is neither
@@ -25,21 +29,20 @@ func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes 
 		return ctx, nil, ErrMetadataWorkBudget
 	}
 	demand := metadataWorkDemandFrom(ctx)
-	if bytes <= 0 || bytes > budget.limit-budget.used {
+	// An interactive write may use the write reserve (metadataWorkBudget).
+	fit, queued := budget.admits(bytes, metadataWorkClassFrom(ctx))
+	if bytes <= 0 || bytes > budget.limit || !fit {
 		if bytes > 0 && demand != nil && demand.fits(bytes, budget.limit) {
 			// The attempt would fit the budget: other work holds the room
 			// this admission needs.
 			demand.refuse(bytes)
 			admission.Refused(true)
+			WriteAdmissionFrom(ctx).Refuse(telemetry.WorkAdmission, "work_budget")
 			return ctx, nil, errMetadataWorkContended
 		}
 		admission.Refused(false)
 		return ctx, nil, ErrMetadataWorkBudget
 	}
-	lease := &metadataWorkLease{budget: budget, bytes: bytes, live: true}
-	demand.charge(bytes)
-	budget.used += bytes
-	budget.peak = max(budget.peak, budget.used)
-	admission.Charge(int64(bytes))
+	lease := budget.charge(ctx, demand, admission, bytes, queued)
 	return context.WithValue(ctx, metadataWorkLeaseKey{}, lease), lease.releaser(demand, admission), nil
 }

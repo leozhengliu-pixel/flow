@@ -17,7 +17,9 @@ func TestIssueEncodingOwnershipTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := &SQLiteStore{metadataResidency: newMetadataResidency()}
-	full, err := reserveIssueRecordEncoding(t.Context(), repo, issue, previous)
+	// Row encodings are admitted by writers, which may use the write reserve.
+	writeCtx := budgetHoldContext(t)
+	full, err := reserveIssueRecordEncoding(writeCtx, repo, issue, previous)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,25 +29,25 @@ func TestIssueEncodingOwnershipTransition(t *testing.T) {
 		t.Fatal("complete comparison envelope has no independent owner")
 	}
 	repo.metadataResidency.work.limit = envelope
-	columns, err := reserveIssueRecordEncoding(t.Context(), repo, issue, nil)
+	columns, err := reserveIssueRecordEncoding(writeCtx, repo, issue, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer columns()
 	initial := repo.MetadataWorkUsedForTesting()
 	repo.metadataResidency.work.limit = envelope - 1
-	_, err = reserveIssueRecordComparisonEncoding(t.Context(), repo, issue, previous)
+	_, err = reserveIssueRecordComparisonEncoding(writeCtx, repo, issue, previous)
 	if !errors.Is(err, ErrMetadataWorkBudget) || repo.MetadataWorkUsedForTesting() != initial {
 		t.Fatal("failed growth changed the existing column owner", err)
 	}
 	repo.metadataResidency.work.limit = envelope
-	cancelled, cancel := context.WithCancel(t.Context())
+	cancelled, cancel := context.WithCancel(writeCtx)
 	cancel()
 	_, err = reserveIssueRecordComparisonEncoding(cancelled, repo, issue, previous)
 	if !errors.Is(err, context.Canceled) || repo.MetadataWorkUsedForTesting() != initial {
 		t.Fatal("cancelled growth changed the existing column owner", err)
 	}
-	comparison, err := reserveIssueRecordComparisonEncoding(t.Context(), repo, issue, previous)
+	comparison, err := reserveIssueRecordComparisonEncoding(writeCtx, repo, issue, previous)
 	if err != nil {
 		t.Fatal("non-overlapping ownership refused the complete envelope", err)
 	}

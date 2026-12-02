@@ -344,7 +344,9 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 	var realtime json.RawMessage
 	written := false
 	apply := func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {

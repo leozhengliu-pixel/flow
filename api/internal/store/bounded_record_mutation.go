@@ -70,7 +70,9 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		}
 	}
 	apply := func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		actor, hasActor := actorFromContext(ctx)
 		actor = mutationInputActor(actor)

@@ -187,7 +187,9 @@ func (s *SQLiteStore) refreshConflictedMutationCopy(ctx context.Context, workspa
 		}
 		// A row conflict can expose a difference from SQL even at the same
 		// revision. Clear the stamp so the reload reads the canonical copy.
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		s.mu.Lock()
 		s.forgetCopyRevisionLocked(workspace)
 		s.mu.Unlock()
@@ -270,7 +272,9 @@ func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace
 }
 
 func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace string, data domain.Bootstrap, stamp copyStamp, historyChanged bool) error {
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	current, err := readMetadataStamp(ctx, s.db, workspace)
 	if err != nil {

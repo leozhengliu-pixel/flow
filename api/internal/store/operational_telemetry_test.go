@@ -100,7 +100,7 @@ func acquireBeforeTelemetry(b *metadataWorkBudget, ctx context.Context, bytes in
 	demand.charge(bytes)
 	b.used += bytes
 	b.peak = max(b.peak, b.used)
-	lease := &metadataWorkLease{b, bytes, true}
+	lease := &metadataWorkLease{budget: b, bytes: bytes, live: true}
 	b.mu.Unlock()
 	var once sync.Once
 	release := func() {

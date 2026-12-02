@@ -56,7 +56,9 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 	var realtime json.RawMessage
 	apply := func(ctx context.Context) error {
 		event, realtime = domain.DomainEvent{}, nil
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: %w", workspace, errors.New("not found"))

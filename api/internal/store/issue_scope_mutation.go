@@ -68,7 +68,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		// The callback works on a clone; readers keep the committed snapshot
 		// while the transaction runs (see SQLiteStore.writeMu).
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)

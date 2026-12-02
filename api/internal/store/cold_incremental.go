@@ -386,7 +386,11 @@ func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace s
 		(*hook)()
 	}
 	started = time.Now()
-	s.writeMu.Lock()
+	if s.writeMu.LockContext(ctx) != nil {
+		// A person's write past its admission deadline: its locked reload
+		// fallback answers the refusal.
+		return false, false
+	}
 	defer s.writeMu.Unlock()
 	if trace != nil {
 		trace.InstallWait += time.Since(started)

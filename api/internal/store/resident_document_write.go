@@ -639,7 +639,9 @@ func (e *residentDocumentEdit) generation(ctx context.Context) (*metadataLogical
 func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWriteOutcome) error {
 	s := e.store
 	apply := func(ctx context.Context) error {
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)

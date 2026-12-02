@@ -367,7 +367,9 @@ func (s *SQLiteStore) refreshConflictedLogicalMetadata(ctx context.Context, work
 			return err
 		}
 		defer release()
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		source, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {

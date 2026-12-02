@@ -63,7 +63,9 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 	var realtimePayload json.RawMessage
 	apply := func(ctx context.Context) error {
 		event, realtimePayload = domain.DomainEvent{}, nil
-		s.writeMu.Lock()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
