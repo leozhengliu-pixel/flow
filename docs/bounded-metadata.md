@@ -394,6 +394,11 @@ something changed since the previous line:
 | `lockWaits`, `lockWaitAvg`, `lockWaitMax` | Writers that waited on the store write lock. |
 | `coldLockWaits`, `coldLockWaitAvg`, `coldLockWaitMax` | The same for COLD facade writers. |
 | `coldWriteLockHolds` | COLD legacy writes that held the shared lock in the period. |
+| `decodeImageHits`, `decodeImageBuilds` | COLD decoded-image cache copies and image decodes in the period. |
+| `decodeImageOversizeSkips` | Reads that skipped building a workspace image already known not to fit the decoded-image budget. |
+| `residentImageHits`, `residentImageBuilds`, `residentImageRefusals` | The shared image of the paged bootstrap and resident writers: cache hits, builds, and builds refused as larger than the budget. |
+| `residentImageSharedBuilds`, `residentImageWaitFallbacks` | Reads that waited for another read's build, and reads that stopped waiting and read the bounded projection. |
+| `residentImageDecodeAvg`, `residentImageDecodeMax` | Shared image decode time: average in the period, maximum since start. |
 
 `FLOW_BOUNDED_METADATA_STATS_INTERVAL` sets the period (a Go duration such as
 `30s`, or whole seconds). The default is 60 s; `0` turns the summary off.

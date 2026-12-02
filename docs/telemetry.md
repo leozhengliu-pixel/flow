@@ -199,7 +199,33 @@ its slow event names the stage it was in as `flow.first_byte.pending_stage`
 (for example `authorization` or `bootstrap.read`). The server log has a matching
 `issue bootstrap reached its first-byte deadline` warning with the stage, and the
 503 carries a `Server-Timing: first-byte-deadline` entry with it, visible in the
-browser's developer tools. Repeated operations report their total duration
+browser's developer tools.
+
+The bootstrap first tries the workspace's shared decoded image and otherwise
+builds its response with the bounded projection; both answer the same bytes.
+Its stages `bootstrap.image.wait` (waiting for an image build; kind `built`
+when this request started it, `shared` when another request did),
+`bootstrap.image.decode` (that build's decode; kind: the collection with the
+most decoded bytes) and `bootstrap.projection` (building the response's
+metadata after the image decision; kind `resident` or `bounded`) record the
+durations. The slow event and the trace's root span also carry:
+
+| Attribute | Values |
+| --- | --- |
+| `flow.bootstrap.image.lookup` | `hit`, `miss`, `known_oversize` (the image is known not to fit; no build) or `disabled` (cache budget 0) |
+| `flow.bootstrap.image.build` | `built`, `shared` or `skipped` |
+| `flow.bootstrap.image.refusal` | Why the image did not serve: `oversize`, `disabled`, `cancelled` or `deadline` (the wait for a build ended); absent when it served |
+| `flow.bootstrap.served` | `resident` or `bounded` |
+| `flow.bootstrap.image.bytes`, `flow.bootstrap.image.budget_bytes` | The image's decoded bytes (measured, extrapolated when the build stopped at the budget, or estimated for a skip) and the decoded-image budget |
+| `flow.bootstrap.image.wait_us`, `flow.bootstrap.image.decode_us`, `flow.bootstrap.projection_us` | The three durations |
+| `flow.bootstrap.image.collections` | The three collections with the most decoded bytes, as `name=bytesB/decodeMs` (for example `projects=812345678B/14200ms`) |
+
+The values are fixed labels, sizes, durations and collection names; never
+workspace names or content. A wait for a build ends halfway to the 12-second
+bound (and after 2 seconds at most), and the request is then served by the
+bounded projection. The deadline's 503 adds a `Server-Timing: bootstrap-image`
+entry with the same values, and its server-log warning lists them too.
+Repeated operations report their total duration
 and count. The span shows the longest instance of each stage, with sanitized
 operation, table, or host labels where available. Stage times can overlap.
 Slow requests and HTTP 5xx responses qualify even at zero head sampling.

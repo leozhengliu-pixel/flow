@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"reflect"
@@ -238,6 +239,15 @@ func coldImageCurrent(ctx context.Context, image *coldDecodedImage, source *meta
 // values whose frames have the same origin. memo keeps the per-record memo
 // of large slice fields for the next generation.
 func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, previous *coldDecodedImage, fields []string, memo bool) (*coldDecodedImage, error) {
+	return buildColdDecodedImageObserved(ctx, source, previous, fields, memo, nil)
+}
+
+// buildColdDecodedImageObserved is buildColdDecodedImage reporting each
+// field's decoded bytes and decode time to observe (when set). A positive
+// observe.limit ends the build with errColdImageOverLimit as soon as the
+// fields decoded so far exceed it: their sum only grows, so the finished
+// image could not fit either, and the decode stops holding more memory.
+func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalSource, previous *coldDecodedImage, fields []string, memo bool, observe *coldImageBuildObserver) (*coldDecodedImage, error) {
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{"": source})
 	image := &coldDecodedImage{source: source, used: time.Now(), bootstrapWork: &residentBootstrapWork{}}
 	value := reflect.ValueOf(&image.data).Elem()
@@ -250,6 +260,7 @@ func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, p
 			return nil
 		}
 		key, keyed := coldFrameKeyOf(node)
+		started := time.Now()
 		var before *coldDecodedField
 		if previous != nil && index < len(previous.fields) {
 			before = &previous.fields[index]
@@ -259,7 +270,17 @@ func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, p
 			field = *before
 		} else {
 			seeds, _ := ctx.Value(coldDecodeSeedsKey{}).(coldDecodeSeeds)
-			decoded, elements, bytes, err := decodeColdField(ctx, node, before, memo, seeds[name])
+			fieldCtx := ctx
+			if observe != nil && observe.limit > 0 {
+				// A large collection stops at the budget record by record.
+				fieldCtx = context.WithValue(ctx, coldDecodeLimitKey{}, observe.limit-image.bytes)
+			}
+			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo, seeds[name])
+			if errors.Is(err, errColdImageOverLimit) && observe != nil {
+				observe.field(index, name, key, keyed, bytes, time.Since(started))
+				observe.bytes = image.bytes + bytes
+				return err
+			}
 			if err != nil {
 				return err
 			}
@@ -277,6 +298,13 @@ func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, p
 		image.bytes += field.bytes
 		image.fields[index] = field
 		value.Field(index).Set(field.value)
+		if observe != nil {
+			observe.field(index, name, key, keyed, field.bytes, time.Since(started))
+			if observe.limit > 0 && image.bytes > observe.limit {
+				observe.bytes = image.bytes
+				return errColdImageOverLimit
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -366,6 +394,10 @@ func decodedMapBytes(count int, slotBytes uintptr) uint64 {
 	return bootstrapNativeAllocation(slots*(uint64(slotBytes)+1)) + 128 + (slots/1024+1)*64
 }
 
+// coldDecodeLimitKey carries the decoded bytes a field may still take in a
+// build bounded by the cache budget (buildColdDecodedImageObserved).
+type coldDecodeLimitKey struct{}
+
 // coldDecodeSeeds are decoded values a writer hands to the image of the
 // generation it wrote (withColdDecodeSeeds): per field name, per ordinal,
 // exactly the value the writer encoded as that record's frame.
@@ -414,12 +446,17 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	}
 	elements := map[coldFrameKey]coldDecodedElement{}
 	values := []reflect.Value{}
-	var bytes int64
+	var bytes, consumed int64
+	limit, limited := ctx.Value(coldDecodeLimitKey{}).(int64)
 	appendValue := func(element coldDecodedElement) {
 		bytes += element.bytes
 		values = append(values, element.value)
 	}
 	err = node.Children(ctx, func(ordinal reflect.Value, child metadataLogicalNode) error {
+		if limited && bytes > limit {
+			return errColdImageOverLimit
+		}
+		consumed += child.size
 		key, keyed := coldFrameKeyOf(child)
 		if keyed && !child.generic {
 			if reused, found := previous[key]; found {
@@ -451,6 +488,17 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		appendValue(element)
 		return nil
 	})
+	if limited && err == nil && bytes > limit {
+		err = errColdImageOverLimit
+	}
+	if errors.Is(err, errColdImageOverLimit) {
+		// Stopped at the budget: what the whole field would decode to,
+		// extrapolated from the records decoded so far by frame bytes.
+		if consumed > 0 && node.size > consumed {
+			bytes = int64(float64(bytes) * float64(node.size) / float64(consumed))
+		}
+		return reflect.Value{}, nil, bytes, err
+	}
 	if err != nil {
 		return reflect.Value{}, nil, 0, err
 	}
@@ -563,6 +611,8 @@ func (r *metadataResidency) expireColdImages(idle time.Duration) {
 }
 
 func (r *metadataResidency) closeColdImages() {
+	// In-flight shared builds stop; their waiters read the source instead.
+	r.residentBuilds.close()
 	cache := &r.coldImages
 	cache.mu.Lock()
 	cache.closed = true

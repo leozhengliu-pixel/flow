@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // IssueBootstrapRead owns the HTTP paged bootstrap's projected headers and
@@ -238,6 +239,18 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 			return nil, err
 		}
 	}
+	// The response's metadata from here on: the path that serves the read
+	// and its own duration (issue #283 telemetry).
+	projectionStarted := time.Now()
+	served := "bounded"
+	if read.resident {
+		served = "resident"
+	}
+	defer func() {
+		elapsed := time.Since(projectionStarted)
+		telemetry.RecordKind(ctx, telemetry.BootstrapProjection, served, projectionStarted, elapsed)
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) { s.Served, s.Projection = served, elapsed })
+	}()
 	if !read.resident {
 		omitted := []string{
 			"projectUpdates", "initiativeUpdates", "providerJobs", "commentActions",

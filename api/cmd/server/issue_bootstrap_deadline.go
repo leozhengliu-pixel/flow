@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"flow/api/internal/store"
 	"flow/api/internal/telemetry"
 )
 
@@ -98,6 +99,7 @@ type firstByteGuard struct {
 	deadline time.Time
 	cancel   context.CancelCauseFunc
 	timer    *time.Timer
+	image    *telemetry.BootstrapImage
 
 	mu        sync.Mutex
 	pending   telemetry.Stage
@@ -124,6 +126,11 @@ func boundIssueBootstrapFirstByte(next http.Handler) http.Handler {
 			cancel: cancel, pending: telemetry.Authentication, since: time.Now(),
 		}
 		ctx = context.WithValue(ctx, firstByteGuardKey{}, guard)
+		// The resident image's use is recorded for telemetry and the 503's
+		// Server-Timing. A wait for an in-flight image build ends halfway to
+		// the bound, leaving the rest to the bounded projection.
+		ctx, guard.image = telemetry.WithBootstrapImage(ctx)
+		ctx = store.WithResidentImageWait(ctx, arrived.Add(issueBootstrapFirstByteBudget/2))
 		guard.ctx = ctx
 		guard.mu.Lock()
 		guard.timer = time.AfterFunc(time.Until(guard.deadline), guard.expire)
@@ -146,9 +153,14 @@ func (g *firstByteGuard) expire() {
 	now := time.Now()
 	telemetry.Record(g.ctx, pending, since, now.Sub(since))
 	telemetry.RecordDeadline(g.ctx, g.arrived, now.Sub(g.arrived), pending)
+	image := g.image.Sample()
 	requestLoggerFrom(g.ctx).Warn("issue bootstrap reached its first-byte deadline; answering 503",
 		"stage", pending.String(), "stage_ms", now.Sub(since).Milliseconds(),
-		"elapsed_ms", now.Sub(g.arrived).Milliseconds(), "budget_ms", issueBootstrapFirstByteBudget.Milliseconds())
+		"elapsed_ms", now.Sub(g.arrived).Milliseconds(), "budget_ms", issueBootstrapFirstByteBudget.Milliseconds(),
+		"image_lookup", image.Lookup, "image_build", image.Build, "image_refusal", image.Refusal,
+		"image_bytes", image.ImageBytes, "image_budget_bytes", image.BudgetBytes,
+		"image_wait_ms", image.Wait.Milliseconds(), "image_decode_ms", image.Decode.Milliseconds(),
+		"served", image.Served, "projection_ms", image.Projection.Milliseconds(), "image_collections", image.Collections)
 	g.cancel(errIssueBootstrapFirstByteDeadline)
 }
 
@@ -180,6 +192,9 @@ func (g *firstByteGuard) answerBusy() {
 	header.Del("Content-Encoding")
 	header.Del("Content-Type")
 	header.Add("Server-Timing", fmt.Sprintf("first-byte-deadline;desc=%q;dur=%.2f", pending.String(), float64(time.Since(g.arrived).Microseconds())/1000))
+	if timing := g.image.Sample().ServerTiming(); timing != "" {
+		header.Add("Server-Timing", timing)
+	}
 	header.Set("Retry-After", strconv.Itoa(int(issueBootstrapDeadlineRetryAfter/time.Second)))
 	writeError(g.ResponseWriter, http.StatusServiceUnavailable, "The workspace is taking too long to load; retry in a moment")
 }

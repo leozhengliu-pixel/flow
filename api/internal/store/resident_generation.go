@@ -1,15 +1,20 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // The resident decoded generation (bounded metadata on; design in
@@ -34,37 +39,61 @@ import (
 // Images are bounded by the cache's budget (FLOW_COLD_DECODE_CACHE_BYTES):
 // beyond it the least recently used workspaces are dropped, and a workspace
 // whose image does not fit is not served from it (residentImage reports
-// false and the caller reads the spool as before). A dropped image stays
-// alive only while a reader that took it still runs.
+// false and the caller reads the spool as before; the workspace keeps a
+// verdict so that later readers do not decode it again). A dropped image
+// stays alive only while a reader that took it still runs.
 
 // residentImageBuilds serializes image builds per workspace, so readers that
 // arrive together after a write build the new image once instead of each
 // decoding it.
+//
+// Shared readers (residentImage) never build in their own request. One
+// background build per generation (a flight) serves every reader of that
+// generation; a reader waits for it only within its bound
+// (residentImageWaitUntil) and otherwise reads its source, which answers the
+// same bytes. A build whose image does not fit the budget stops as soon as
+// the fields decoded so far exceed it and leaves a verdict for the workspace:
+// later readers of that generation and budget skip the build entirely
+// (knownOversize). Without the verdict, every read of a workspace whose image
+// did not fit decoded the whole image again under the build lock, which no
+// request deadline covered.
 type residentImageBuilds struct {
-	mu    sync.Mutex
-	locks map[string]*residentImageBuild
+	mu       sync.Mutex
+	locks    map[string]*residentImageBuild
+	flights  map[*metadataLogicalSource]*residentImageFlight
+	verdicts map[string]*residentImageVerdict
+	// base is the flights' context, cancelled when the cache closes.
+	base   context.Context
+	cancel context.CancelFunc
+	closed bool
 }
 
 type residentImageBuild struct {
-	mu      sync.Mutex
+	// slot holds one token while a build runs.
+	slot    chan struct{}
 	waiters int
 }
 
 func (b *residentImageBuilds) lock(workspace string) func() {
+	unlock, _ := b.lockContext(context.Background(), workspace)
+	return unlock
+}
+
+// lockContext takes workspace's build lock, or gives up with ctx's error
+// when ctx ends first.
+func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string) (func(), error) {
 	b.mu.Lock()
 	if b.locks == nil {
 		b.locks = map[string]*residentImageBuild{}
 	}
 	build := b.locks[workspace]
 	if build == nil {
-		build = &residentImageBuild{}
+		build = &residentImageBuild{slot: make(chan struct{}, 1)}
 		b.locks[workspace] = build
 	}
 	build.waiters++
 	b.mu.Unlock()
-	build.mu.Lock()
-	return func() {
-		build.mu.Unlock()
+	leave := func() {
 		b.mu.Lock()
 		build.waiters--
 		if build.waiters == 0 {
@@ -72,35 +101,445 @@ func (b *residentImageBuilds) lock(workspace string) func() {
 		}
 		b.mu.Unlock()
 	}
+	select {
+	case build.slot <- struct{}{}:
+		return func() {
+			<-build.slot
+			leave()
+		}, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
 }
 
-// Resident image counters (load measurement and tests).
+func (b *residentImageBuilds) close() {
+	b.mu.Lock()
+	b.closed = true
+	b.verdicts = nil
+	cancel := b.cancel
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// residentImageVerdict records that a workspace's image did not fit budget:
+// what each field decoded to, by the frame it decoded. A build stopped at the
+// budget records only the fields it reached.
+type residentImageVerdict struct {
+	budget int64
+	bytes  int64
+	fields []residentFieldCost
+}
+
+type residentFieldCost struct {
+	key      coldFrameKey
+	keyed    bool
+	recorded bool
+	bytes    int64
+}
+
+func (b *residentImageBuilds) recordVerdict(workspace string, budget, bytes int64, fields []residentFieldCost) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	if b.verdicts == nil {
+		b.verdicts = map[string]*residentImageVerdict{}
+	}
+	b.verdicts[workspace] = &residentImageVerdict{budget: budget, bytes: bytes, fields: fields}
+}
+
+func (b *residentImageBuilds) clearVerdict(workspace string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.verdicts, workspace)
+}
+
+// knownOversize reports whether workspace's verdict says the image of source
+// does not fit budget, and the estimated image bytes. A verdict holds only
+// for the budget it was measured against. A field whose frame is unchanged
+// costs what it cost; a changed field is scaled by its new frame size, and a
+// generation with a changed field counts as oversize only beyond a 10%
+// margin. Anything else builds again and records a new verdict, or fits.
+func (b *residentImageBuilds) knownOversize(ctx context.Context, workspace string, source *metadataLogicalSource, budget int64) (bool, int64, error) {
+	b.mu.Lock()
+	verdict := b.verdicts[workspace]
+	b.mu.Unlock()
+	if verdict == nil || verdict.budget != budget || source == nil {
+		return false, 0, nil
+	}
+	estimate, changed, index := 0.0, false, 0
+	err := source.VisitFields(ctx, func(_ string, node metadataLogicalNode) error {
+		defer func() { index++ }()
+		if index >= len(verdict.fields) || !verdict.fields[index].recorded {
+			return nil
+		}
+		cost := verdict.fields[index]
+		key, keyed := coldFrameKeyOf(node)
+		switch {
+		case keyed && cost.keyed && key == cost.key:
+			estimate += float64(cost.bytes)
+		case keyed && cost.keyed && cost.key.size > 0:
+			changed = true
+			estimate += float64(cost.bytes) * float64(key.size) / float64(cost.key.size)
+		default:
+			changed = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	limit := float64(budget)
+	if changed {
+		limit *= 1.1
+	}
+	return estimate > limit, int64(estimate), nil
+}
+
+// coldImageBuildObserver collects a build's per-field cost (decoded bytes by
+// frame, and decode time). A positive limit stops the build beyond it.
+type coldImageBuildObserver struct {
+	limit  int64
+	bytes  int64
+	fields []residentFieldCost
+	names  []string
+	nanos  []time.Duration
+}
+
+var errColdImageOverLimit = errors.New("decoded workspace image exceeds the cache budget")
+
+func (o *coldImageBuildObserver) field(index int, name string, key coldFrameKey, keyed bool, bytes int64, elapsed time.Duration) {
+	for len(o.fields) <= index {
+		o.fields = append(o.fields, residentFieldCost{})
+		o.names = append(o.names, "")
+		o.nanos = append(o.nanos, 0)
+	}
+	o.fields[index] = residentFieldCost{key: key, keyed: keyed, recorded: true, bytes: bytes}
+	o.names[index], o.nanos[index] = name, elapsed
+}
+
+// collections names the n collections that hold most of the decoded bytes,
+// each with its bytes and decode time: "projectUpdates=1048576B/1200ms".
+// Collection names are the bootstrap's JSON field names (no content).
+func (o *coldImageBuildObserver) collections(n int) (string, string) {
+	order := make([]int, 0, len(o.fields))
+	for index, cost := range o.fields {
+		if cost.recorded && (cost.bytes > 0 || o.nanos[index] > 0) {
+			order = append(order, index)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if o.fields[a].bytes != o.fields[b].bytes {
+			return cmp.Compare(o.fields[b].bytes, o.fields[a].bytes)
+		}
+		return cmp.Compare(o.nanos[b], o.nanos[a])
+	})
+	parts := make([]string, 0, n)
+	for _, index := range order[:min(n, len(order))] {
+		parts = append(parts, fmt.Sprintf("%s=%dB/%dms", o.names[index], o.fields[index].bytes, o.nanos[index].Milliseconds()))
+	}
+	top := ""
+	if len(order) > 0 {
+		top = o.names[order[0]]
+	}
+	return strings.Join(parts, ","), top
+}
+
+// residentImageFlight is one generation's background image build.
+type residentImageFlight struct {
+	done    chan struct{}
+	outcome residentImageOutcome // written before done closes
+}
+
+type residentImageOutcome struct {
+	// image: the image, which fits the budget (shared, read-only).
+	image *coldDecodedImage
+	// oversize: the image does not fit; bytes is what was measured (a
+	// lower bound when the build stopped at the budget) or estimated.
+	oversize    bool
+	bytes       int64
+	decode      time.Duration
+	collections string
+	dominant    string
+	err         error
+}
+
+// Resident image counters (load measurement, tests and the COLD summary).
 var (
-	residentImageHits     atomic.Int64
-	residentImageBuilt    atomic.Int64
-	residentImageRefusals atomic.Int64
+	residentImageHits          atomic.Int64
+	residentImageBuilt         atomic.Int64
+	residentImageRefusals      atomic.Int64
+	residentImageOversizeSkips atomic.Int64
+	residentImageWaitFallbacks atomic.Int64
+	residentImageSharedBuilds  atomic.Int64
+	residentImageDecodeNanos   atomic.Int64
+	residentImageDecodeMax     atomic.Int64
 )
 
 // ResidentImageStatsForTesting reports the resident image counters.
 func ResidentImageStatsForTesting() map[string]int64 {
-	return map[string]int64{"hits": residentImageHits.Load(), "builds": residentImageBuilt.Load(), "refusals": residentImageRefusals.Load()}
+	return map[string]int64{
+		"hits": residentImageHits.Load(), "builds": residentImageBuilt.Load(), "refusals": residentImageRefusals.Load(),
+		"oversizeSkips": residentImageOversizeSkips.Load(), "waitFallbacks": residentImageWaitFallbacks.Load(),
+		"sharedBuilds": residentImageSharedBuilds.Load(),
+	}
+}
+
+// residentImageWaitCap bounds a shared reader's wait for an in-flight
+// build; the reader then reads its source. Tests shorten it.
+var residentImageWaitCap = 2 * time.Second
+
+type residentImageWaitKey struct{}
+
+// WithResidentImageWait ends the waits of shared readers under ctx for an
+// in-flight image build at until (for example well before a request's
+// response deadline). They then read the source instead.
+func WithResidentImageWait(ctx context.Context, until time.Time) context.Context {
+	return context.WithValue(ctx, residentImageWaitKey{}, until)
+}
+
+// residentImageWaitUntil is the end of a shared reader's wait that starts at
+// now: residentImageWaitCap, at most half of what is left of ctx's deadline,
+// and at most WithResidentImageWait's bound.
+func residentImageWaitUntil(ctx context.Context, now time.Time) time.Time {
+	until := now.Add(residentImageWaitCap)
+	if deadline, ok := ctx.Deadline(); ok {
+		if half := now.Add(deadline.Sub(now) / 2); half.Before(until) {
+			until = half
+		}
+	}
+	if bound, ok := ctx.Value(residentImageWaitKey{}).(time.Time); ok && bound.Before(until) {
+		until = bound
+	}
+	return until
+}
+
+func traceResidentImage(ctx context.Context, update func(*telemetry.BootstrapImageSample)) {
+	telemetry.BootstrapImageFrom(ctx).Set(update)
 }
 
 // residentImage returns the shared decoded image of workspace's generation
 // source, which the caller has retained and keeps retained while it uses the
-// image. ok is false when the cache is off or the image does not fit its
-// budget; the caller then reads source itself. The image is read-only.
+// image. ok is false when the cache is off, the image does not fit its
+// budget, or its build did not finish within the caller's wait; the caller
+// then reads source itself. The image is read-only.
 func (r *metadataResidency) residentImage(ctx context.Context, workspace string, source *metadataLogicalSource) (_ *coldDecodedImage, ok bool, err error) {
-	image, shared, err := r.residentImageBuild(ctx, workspace, source)
-	if err != nil || !shared {
+	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	return image, true, nil
+	budget := coldDecodeCacheBudget()
+	if budget <= 0 || source == nil {
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+			s.Lookup, s.Build, s.Refusal, s.BudgetBytes = "disabled", "skipped", "disabled", max(budget, 0)
+		})
+		return nil, false, nil
+	}
+	image, err := r.currentResidentImage(ctx, workspace, source)
+	if err != nil {
+		return nil, false, err
+	}
+	if image != nil {
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+			s.Lookup, s.Build, s.Refusal, s.ImageBytes, s.BudgetBytes = "hit", "skipped", "", image.bytes, budget
+		})
+		return image, true, nil
+	}
+	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, workspace, source, budget)
+	if err != nil {
+		return nil, false, err
+	}
+	if oversize {
+		residentImageOversizeSkips.Add(1)
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+			s.Lookup, s.Build, s.Refusal, s.ImageBytes, s.BudgetBytes = "known_oversize", "skipped", "oversize", estimate, budget
+		})
+		return nil, false, nil
+	}
+	flight, started := r.residentFlight(workspace, source)
+	if flight == nil {
+		// The cache is closing or the source was released.
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+			s.Lookup, s.Build, s.Refusal, s.BudgetBytes = "miss", "skipped", "cancelled", budget
+		})
+		return nil, false, nil
+	}
+	role := "shared"
+	if started {
+		role = "built"
+	} else {
+		residentImageSharedBuilds.Add(1)
+	}
+	waitStarted := time.Now()
+	timer := time.NewTimer(time.Until(residentImageWaitUntil(ctx, waitStarted)))
+	defer timer.Stop()
+	refusal := ""
+	select {
+	case <-flight.done:
+	case <-ctx.Done():
+		refusal = "cancelled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			refusal = "deadline"
+		}
+	case <-timer.C:
+		residentImageWaitFallbacks.Add(1)
+		refusal = "deadline"
+	}
+	waited := time.Since(waitStarted)
+	telemetry.RecordKind(ctx, telemetry.BootstrapImageWait, role, waitStarted, waited)
+	if refusal != "" {
+		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+			s.Lookup, s.Build, s.Refusal, s.BudgetBytes, s.Wait = "miss", role, refusal, budget, waited
+		})
+		if refusal == "cancelled" || ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		return nil, false, nil
+	}
+	out := flight.outcome
+	if out.decode > 0 {
+		telemetry.RecordKind(ctx, telemetry.BootstrapImageDecode, out.dominant, waitStarted, out.decode)
+	}
+	traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
+		s.Lookup, s.Build, s.BudgetBytes, s.Wait = "miss", role, budget, waited
+		s.ImageBytes, s.Decode, s.Collections = out.bytes, out.decode, out.collections
+		switch {
+		case out.image != nil:
+			s.Refusal = ""
+		case out.oversize:
+			s.Refusal = "oversize"
+		case out.err != nil:
+			s.Refusal = "cancelled"
+		default:
+			s.Refusal = "disabled"
+		}
+	})
+	switch {
+	case out.image != nil:
+		return out.image, true, nil
+	case out.err != nil && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, context.DeadlineExceeded) && !errors.Is(out.err, errMetadataLogicalClosed):
+		return nil, false, out.err
+	}
+	return nil, false, ctx.Err()
 }
 
-// residentImageBuild is residentImage, also returning an image that was
-// built but is larger than the budget (shared false; the caller owns it).
-// image is nil when the cache is off.
+// residentFlight returns source's in-flight build, starting one (started)
+// when none runs. It is nil when the cache is closed or source released.
+func (r *metadataResidency) residentFlight(workspace string, source *metadataLogicalSource) (_ *residentImageFlight, started bool) {
+	b := &r.residentBuilds
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, false
+	}
+	if flight := b.flights[source]; flight != nil {
+		return flight, false
+	}
+	if err := source.Retain(); err != nil {
+		return nil, false
+	}
+	if b.base == nil {
+		b.base, b.cancel = context.WithCancel(context.Background())
+	}
+	if b.flights == nil {
+		b.flights = map[*metadataLogicalSource]*residentImageFlight{}
+	}
+	flight := &residentImageFlight{done: make(chan struct{})}
+	b.flights[source] = flight
+	go r.runResidentFlight(b.base, workspace, source, flight)
+	return flight, true
+}
+
+// runResidentFlight builds source's image once for every reader of it. It
+// owns a reference to source.
+func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace string, source *metadataLogicalSource, flight *residentImageFlight) {
+	b := &r.residentBuilds
+	out := &flight.outcome
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			*out = residentImageOutcome{err: fmt.Errorf("resident image build: %v", recovered)}
+		}
+		source.Release()
+		b.mu.Lock()
+		if b.flights[source] == flight {
+			delete(b.flights, source)
+		}
+		b.mu.Unlock()
+		close(flight.done)
+	}()
+	unlock, err := b.lockContext(ctx, workspace)
+	if err != nil {
+		out.err = err
+		return
+	}
+	defer unlock()
+	budget := coldDecodeCacheBudget()
+	if budget <= 0 {
+		return
+	}
+	// Another build may have finished while this one waited.
+	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
+		out.err = err
+		if image != nil {
+			out.image, out.bytes = image, image.bytes
+		}
+		return
+	}
+	if oversize, estimate, err := b.knownOversize(ctx, workspace, source, budget); err != nil || oversize {
+		out.oversize, out.bytes, out.err = oversize, estimate, err
+		return
+	}
+	cache := &r.coldImages
+	cache.mu.Lock()
+	previous := cache.images[workspace]
+	cache.mu.Unlock()
+	observe := &coldImageBuildObserver{limit: budget}
+	started := time.Now()
+	image, err := buildColdDecodedImageObserved(ctx, source, previous, nil, true, observe)
+	out.decode = time.Since(started)
+	out.collections, out.dominant = observe.collections(3)
+	recordResidentImageDecode(out.decode)
+	if err == nil && image.bytes > budget || errors.Is(err, errColdImageOverLimit) {
+		bytes := observe.bytes
+		if err == nil {
+			bytes = image.bytes
+		} else {
+			coldDecodeImageBuilds.Add(1)
+		}
+		residentImageBuilt.Add(1)
+		residentImageRefusals.Add(1)
+		b.recordVerdict(workspace, budget, bytes, observe.fields)
+		out.oversize, out.bytes = true, bytes
+		return
+	}
+	if err != nil {
+		out.err = err
+		return
+	}
+	residentImageBuilt.Add(1)
+	r.storeColdImage(workspace, image, budget)
+	b.clearVerdict(workspace)
+	out.image, out.bytes = image, image.bytes
+}
+
+func recordResidentImageDecode(elapsed time.Duration) {
+	residentImageDecodeNanos.Add(int64(elapsed))
+	for {
+		longest := residentImageDecodeMax.Load()
+		if int64(elapsed) <= longest || residentImageDecodeMax.CompareAndSwap(longest, int64(elapsed)) {
+			return
+		}
+	}
+}
+
+// residentImageBuild builds the whole image of source in the caller (a COLD
+// reader that needs it whatever its size), also returning an image that is
+// larger than the budget (shared false; the caller owns it). image is nil
+// when the cache is off. It shares the shared readers' build lock, waiting
+// for it only while ctx lasts.
 func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace string, source *metadataLogicalSource) (image *coldDecodedImage, shared bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -112,7 +551,10 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
 		return image, image != nil, err
 	}
-	unlock := r.residentBuilds.lock(workspace)
+	unlock, err := r.residentBuilds.lockContext(ctx, workspace)
+	if err != nil {
+		return nil, false, err
+	}
 	defer unlock()
 	// Another reader may have built it while this one waited.
 	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
@@ -122,16 +564,21 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	cache.mu.Lock()
 	previous := cache.images[workspace]
 	cache.mu.Unlock()
-	image, err = buildColdDecodedImage(ctx, source, previous, nil, true)
+	observe := &coldImageBuildObserver{}
+	started := time.Now()
+	image, err = buildColdDecodedImageObserved(ctx, source, previous, nil, true, observe)
+	recordResidentImageDecode(time.Since(started))
 	if err != nil {
 		return nil, false, err
 	}
 	residentImageBuilt.Add(1)
 	if image.bytes > budget {
 		residentImageRefusals.Add(1)
+		r.residentBuilds.recordVerdict(workspace, budget, image.bytes, observe.fields)
 		return image, false, ctx.Err()
 	}
 	r.storeColdImage(workspace, image, budget)
+	r.residentBuilds.clearVerdict(workspace)
 	return image, true, ctx.Err()
 }
 
@@ -285,6 +732,15 @@ func (s *SQLiteStore) ResidentImageCheckForTesting(ctx context.Context, workspac
 		}
 	}
 	return true, nil
+}
+
+// HoldResidentImageBuildForTesting takes workspace's image build lock, so a
+// build that starts stalls until the returned release.
+func (s *SQLiteStore) HoldResidentImageBuildForTesting(ctx context.Context, workspace string) (func(), error) {
+	if !testing.Testing() || s.metadataResidency == nil {
+		return nil, ErrBoundedMetadataCoverage
+	}
+	return s.metadataResidency.residentBuilds.lockContext(ctx, workspace)
 }
 
 // ResidentImageForTesting returns the cached decoded image of workspace's

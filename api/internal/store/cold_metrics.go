@@ -95,6 +95,14 @@ func ColdMetricsSnapshot() map[string]int64 {
 		"coldDecodeEvictions":         coldDecodeEvictions.Load(),
 		"coldDecodeCopyNanos":         coldDecodeCopyNanos.Load(),
 		"coldDecodeCachedBytes":       coldDecodeCachedBytes.Load(),
+		"residentImageHits":           residentImageHits.Load(),
+		"residentImageBuilds":         residentImageBuilt.Load(),
+		"residentImageRefusals":       residentImageRefusals.Load(),
+		"residentImageOversizeSkips":  residentImageOversizeSkips.Load(),
+		"residentImageWaitFallbacks":  residentImageWaitFallbacks.Load(),
+		"residentImageSharedBuilds":   residentImageSharedBuilds.Load(),
+		"residentImageDecodeNanos":    residentImageDecodeNanos.Load(),
+		"residentImageDecodeMaxNanos": residentImageDecodeMax.Load(),
 	}
 	for reason, count := range reasons {
 		snapshot["coldPublishFallback "+reason] = count
@@ -173,7 +181,8 @@ func coldMetricsDelta(prev, cur map[string]int64, interval time.Duration) []any 
 	changed := d("coldSlotWaits") != 0 || d("coldSlotRefusals") != 0 || d("legacyViewRefusals") != 0 ||
 		d("coldFacadeDecodes") != 0 || d("coldViewReads") != 0 || d("coldViewFailures") != 0 ||
 		d("writerLockWaits") != 0 || d("coldWriterLockWaits") != 0 || d("coldWriteLockHolds") != 0 ||
-		d("reloadIncrementals") != 0 || d("reloadFulls") != 0
+		d("reloadIncrementals") != 0 || d("reloadFulls") != 0 ||
+		d("residentImageBuilds") != 0 || d("residentImageOversizeSkips") != 0 || d("residentImageWaitFallbacks") != 0
 	if !changed {
 		return nil
 	}
@@ -211,6 +220,19 @@ func coldMetricsDelta(prev, cur map[string]int64, interval time.Duration) []any 
 		"reloadFullAvg", avg(d("reloadFullNanos"), d("reloadFulls")),
 		"decodeImageHits", d("coldDecodeImageHits"),
 		"decodeImageBuilds", d("coldDecodeImageBuilds"),
+		// The paged bootstrap's shared image (resident_generation.go):
+		// residentImageHits are its cache hits (decodeImageHits counts only
+		// COLD facade copies), oversize skips are reads that did not build
+		// an image known not to fit, wait fallbacks are reads that stopped
+		// waiting for a build and read their source.
+		"decodeImageOversizeSkips", d("residentImageOversizeSkips"),
+		"residentImageHits", d("residentImageHits"),
+		"residentImageBuilds", d("residentImageBuilds"),
+		"residentImageRefusals", d("residentImageRefusals"),
+		"residentImageSharedBuilds", d("residentImageSharedBuilds"),
+		"residentImageWaitFallbacks", d("residentImageWaitFallbacks"),
+		"residentImageDecodeAvg", avg(d("residentImageDecodeNanos"), d("residentImageBuilds")),
+		"residentImageDecodeMax", time.Duration(cur["residentImageDecodeMaxNanos"]),
 		"decodeRecordsReused", d("coldDecodeElementReuses"),
 		"decodeRecordsDecoded", d("coldDecodeElementDecodes"),
 		"decodeCopyAvg", avg(d("coldDecodeCopyNanos"), d("coldDecodeImageHits")+d("coldDecodeImageBuilds")),

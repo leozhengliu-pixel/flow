@@ -553,6 +553,7 @@ type traceRecord struct {
 	root              [8]byte
 	stages            [stageCount]stageSample
 	failed, tail, job bool
+	bootstrapImage    BootstrapImageSample
 }
 
 var scope = &common.InstrumentationScope{Name: "flow.telemetry", Version: "1"}
@@ -576,6 +577,7 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 		if t.failed {
 			root.Status = &tracev1.Status{Code: tracev1.Status_STATUS_CODE_ERROR}
 		}
+		root.Attributes = append(root.Attributes, t.bootstrapImage.attrs()...)
 		spans = append(spans, root)
 		for i, stage := range t.stages {
 			if stage.count == 0 {
@@ -651,6 +653,7 @@ func (r *Recorder) logData(events []event) proto.Message {
 					}
 				}
 			}
+			record.Attributes = append(record.Attributes, t.bootstrapImage.attrs()...)
 		case highWater, previousProcess:
 			if e.kind == highWater {
 				record.TimeUnixNano = nano(e.diagnostic.At)

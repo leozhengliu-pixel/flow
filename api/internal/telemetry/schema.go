@@ -57,6 +57,13 @@ const (
 	BootstrapPrepare
 	FirstByte
 	FirstByteDeadline
+	// The paged bootstrap's resident image: waiting for its build (kind:
+	// built, shared or skipped), the build's decode (kind: the collection
+	// with the most decoded bytes) and building the response's metadata
+	// after the image decision (kind: resident or bounded).
+	BootstrapImageWait
+	BootstrapImageDecode
+	BootstrapProjection
 	stageCount
 )
 
@@ -67,6 +74,7 @@ var stageNames = [stageCount]string{
 	"metadata.work.admission", "realtime.fanout", "document.save", "mcp.tool", "external.call", "background.job",
 	"directory.projection", "directory.select", "directory.authority", "directory.encode",
 	"metadata.read.queue", "bootstrap.read", "bootstrap.prepare", "response.first_byte", "response.first_byte_deadline",
+	"bootstrap.image.wait", "bootstrap.image.decode", "bootstrap.projection",
 }
 
 // String is the stage's exported name.

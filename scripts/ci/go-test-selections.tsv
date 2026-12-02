@@ -11,6 +11,7 @@ bounded-activation	./cmd/server	TestDocumentUpdatePermissionDifferential
 bounded-activation	./cmd/server	TestIssueBootstrapBoundedRefusals
 bounded-activation	./cmd/server	TestIssueBootstrapFirstByteBound
 bounded-activation	./cmd/server	TestIssueBootstrapLegacyBoundaries
+bounded-activation	./cmd/server	TestIssueBootstrapOversizeResidentImage
 bounded-activation	./cmd/server	TestIssueBootstrapRegisteredRoutes
 bounded-activation	./cmd/server	TestPeerServerAcceptsInvitationToAWorkspaceCreatedOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerServesChangesMadeOnAnotherServer
@@ -263,6 +264,7 @@ dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapFirstByteBound
 dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
+dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
@@ -1564,6 +1566,9 @@ dialect	./internal/store	TestResidentBoundsPhysicalKeyAliasesFailClosed
 dialect	./internal/store	TestResidentBoundsRootTextBytes
 dialect	./internal/store	TestResidentImageReaders
 dialect	./internal/store	TestResidentImageReadersDetect
+dialect	./internal/store	TestResidentImageOversizeVerdict
+dialect	./internal/store	TestResidentImageProjectHistoryOversize
+dialect	./internal/store	TestResidentImageSharedBuild
 dialect	./internal/store	TestResidentPolicyOrderCanonical
 dialect	./internal/store	TestResidentPolicyOrderInlinePrefix
 dialect	./internal/store	TestResidentScannerMixedStorageOracle

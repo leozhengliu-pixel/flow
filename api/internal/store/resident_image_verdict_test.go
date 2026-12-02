@@ -1,0 +1,307 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
+)
+
+// residentVerdictFixture seeds 32 projects with updates (issue #283's
+// fixture): the paged bootstrap discards the updates, but the full image
+// decodes them, so it exceeds a small cache budget.
+func residentVerdictFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
+	bootstrapProjectionReadSetup(t)
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
+		for i := range 32 {
+			id := fmt.Sprintf("verdict-project-%02d", i)
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Verdict project " + strconv.Itoa(i)})
+		}
+		residentVerdictUpdates(data)
+	})
+	return f, view, workspace
+}
+
+func residentVerdictUpdates(data *domain.Bootstrap) {
+	if data.ProjectUpdates == nil {
+		data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+	}
+	for i := range 32 {
+		id := fmt.Sprintf("verdict-project-%02d", i)
+		for j := range 4 {
+			data.ProjectUpdates[id] = append(data.ProjectUpdates[id], domain.ProjectUpdate{
+				ID: fmt.Sprintf("%s-update-%d", id, j), ProjectID: id, Health: "onTrack",
+				Body: strings.Repeat("u", 8<<10), CreatedAt: time.Unix(1700000000, 0).UTC(),
+			})
+		}
+	}
+}
+
+func residentVerdictWrite(t *testing.T, view *SQLiteStore, workspace string, mutate func(*domain.Bootstrap)) {
+	t.Helper()
+	// The COLD legacy writer installs each write as a new generation.
+	if err := view.MutateWorkspace(WithColdWork(t.Context(), "resident-verdict-test"), workspace, "test.resident_verdict", "", nil, func(data *domain.Bootstrap) error {
+		mutate(data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type residentVerdictRead struct {
+	resident bool
+	sample   telemetry.BootstrapImageSample
+	err      error
+	elapsed  time.Duration
+}
+
+func residentVerdictBootstrap(ctx context.Context, view *SQLiteStore, workspace, user string) residentVerdictRead {
+	ctx, trace := telemetry.WithBootstrapImage(WithResidentBootstrap(ctx))
+	started := time.Now()
+	read, err := view.BeginIssueBootstrapRead(ctx, workspace, user, nil)
+	result := residentVerdictRead{err: err, elapsed: time.Since(started), sample: trace.Sample()}
+	if err == nil {
+		result.resident = read.Resident()
+		read.Close()
+	}
+	return result
+}
+
+func residentVerdictDelta(before map[string]int64) map[string]int64 {
+	after := ResidentImageStatsForTesting()
+	delta := map[string]int64{}
+	for key, value := range after {
+		delta[key] = value - before[key]
+	}
+	return delta
+}
+
+// A workspace whose decoded image exceeds the cache budget is built (and
+// refused) once per generation and budget; later reads go straight to the
+// bounded projection. A generation that no longer exceeds it, or another
+// budget, builds again; a disabled cache never builds.
+func TestResidentImageOversizeVerdict(t *testing.T) {
+	f, view, workspace := residentVerdictFixture(t)
+	user := f.data.Viewer.ID
+	small := strconv.Itoa(512 << 10)
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", small)
+	read := func(label string) (residentVerdictRead, map[string]int64) {
+		t.Helper()
+		before := ResidentImageStatsForTesting()
+		got := residentVerdictBootstrap(t.Context(), view, workspace, user)
+		if got.err != nil {
+			t.Fatalf("%s: bootstrap failed: %v", label, got.err)
+		}
+		if used := view.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("%s: bootstrap retained %d bytes of work", label, used)
+		}
+		t.Logf("%s: %s, %s", label, got.elapsed, got.sample.ServerTiming())
+		return got, residentVerdictDelta(before)
+	}
+
+	got, delta := read("first oversize read")
+	if got.resident || delta["builds"] != 1 || delta["refusals"] != 1 || delta["oversizeSkips"] != 0 {
+		t.Fatalf("first oversize read: resident=%v %v, want one build and one refusal", got.resident, delta)
+	}
+	s := got.sample
+	if s.Lookup != "miss" || s.Build != "built" || s.Refusal != "oversize" || s.Served != "bounded" ||
+		s.ImageBytes <= 512<<10 || s.BudgetBytes != 512<<10 || s.Decode <= 0 || !strings.Contains(s.Collections, "projectUpdates=") {
+		t.Fatalf("first oversize read telemetry: %+v", s)
+	}
+
+	got, delta = read("second oversize read")
+	if got.resident || delta["builds"] != 0 || delta["oversizeSkips"] != 1 {
+		t.Fatalf("second oversize read: resident=%v %v, want no build", got.resident, delta)
+	}
+	if s := got.sample; s.Lookup != "known_oversize" || s.Build != "skipped" || s.Refusal != "oversize" || s.Served != "bounded" || s.ImageBytes <= 512<<10 {
+		t.Fatalf("oversize skip telemetry: %+v", s)
+	}
+
+	// A small write keeps the verdict: the unchanged collections alone
+	// still exceed the budget.
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) { data.Projects[0].Name = "Renamed verdict project" })
+	got, delta = read("read after a small write")
+	if got.resident || delta["builds"] != 0 || delta["oversizeSkips"] != 1 {
+		t.Fatalf("read after a small write: resident=%v %v, want the verdict kept", got.resident, delta)
+	}
+
+	// A generation without the updates resets it: it builds and fits.
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) { data.ProjectUpdates = map[string][]domain.ProjectUpdate{} })
+	got, delta = read("read after the updates are removed")
+	if !got.resident || delta["builds"] != 1 || delta["oversizeSkips"] != 0 {
+		t.Fatalf("read after the updates are removed: resident=%v %v, want a build that fits", got.resident, delta)
+	}
+	if s := got.sample; s.Lookup != "miss" || s.Build != "built" || s.Refusal != "" || s.Served != "resident" || s.ImageBytes > 512<<10 {
+		t.Fatalf("fitting build telemetry: %+v", s)
+	}
+
+	// Oversize again, then a budget large enough: the verdict of the
+	// smaller budget does not apply; the image is built, cached and hit.
+	residentVerdictWrite(t, view, workspace, residentVerdictUpdates)
+	if got, delta = read("oversize again"); got.resident || delta["builds"] != 1 || delta["refusals"] != 1 {
+		t.Fatalf("oversize again: resident=%v %v", got.resident, delta)
+	}
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(32<<20))
+	if got, delta = read("larger budget"); !got.resident || delta["builds"] != 1 || delta["refusals"] != 0 {
+		t.Fatalf("larger budget: resident=%v %v, want a build that is cached", got.resident, delta)
+	}
+	got, delta = read("cached")
+	if !got.resident || delta["builds"] != 0 || delta["hits"] < 1 {
+		t.Fatalf("cached: resident=%v %v, want a hit", got.resident, delta)
+	}
+	if s := got.sample; s.Lookup != "hit" || s.Build != "skipped" || s.Served != "resident" || s.ImageBytes <= 512<<10 || s.BudgetBytes != 32<<20 {
+		t.Fatalf("hit telemetry: %+v", s)
+	}
+
+	// A disabled cache goes straight to the projection.
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
+	got, delta = read("disabled")
+	if got.resident || delta["builds"] != 0 {
+		t.Fatalf("disabled: resident=%v %v", got.resident, delta)
+	}
+	if s := got.sample; s.Lookup != "disabled" || s.Refusal != "disabled" || s.Served != "bounded" {
+		t.Fatalf("disabled telemetry: %+v", s)
+	}
+}
+
+// Parallel bootstraps of one generation share one build. A reader whose
+// wait for an in-flight build ends (its deadline, its wait bound) reads the
+// bounded projection at once; a cancelled reader returns promptly.
+func TestResidentImageSharedBuild(t *testing.T) {
+	f, view, workspace := residentVerdictFixture(t)
+	user := f.data.Viewer.ID
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))
+	previousCap := residentImageWaitCap
+	residentImageWaitCap = time.Minute
+	t.Cleanup(func() { residentImageWaitCap = previousCap })
+
+	// Every reader joins the build that the held lock stalls.
+	builds := &view.metadataResidency.residentBuilds
+	unlock, err := builds.lockContext(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := ResidentImageStatsForTesting()
+	const readers = 8
+	results := make(chan residentVerdictRead, readers)
+	var wait sync.WaitGroup
+	for range readers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			results <- residentVerdictBootstrap(t.Context(), view, workspace, user)
+		}()
+	}
+
+	// While the build is stalled: a deadline-bound reader and a reader
+	// with a wait bound fall back to the projection well before their
+	// deadline; a cancelled reader returns its cancellation.
+	time.Sleep(50 * time.Millisecond)
+	bounded, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	got := residentVerdictBootstrap(bounded, view, workspace, user)
+	cancel()
+	if got.err != nil || got.resident || got.elapsed > 1500*time.Millisecond {
+		t.Fatalf("deadline-bound reader: %v resident=%v after %s", got.err, got.resident, got.elapsed)
+	}
+	if s := got.sample; s.Lookup != "miss" || s.Build != "shared" || s.Refusal != "deadline" || s.Served != "bounded" || s.Wait <= 0 {
+		t.Fatalf("deadline fallback telemetry: %+v", s)
+	}
+	got = residentVerdictBootstrap(WithResidentImageWait(t.Context(), time.Now().Add(100*time.Millisecond)), view, workspace, user)
+	if got.err != nil || got.resident || got.elapsed > time.Second || got.sample.Refusal != "deadline" {
+		t.Fatalf("wait-bound reader: %v resident=%v after %s: %+v", got.err, got.resident, got.elapsed, got.sample)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	got = residentVerdictBootstrap(cancelled, view, workspace, user)
+	if !errors.Is(got.err, context.Canceled) || got.elapsed > time.Second {
+		t.Fatalf("cancelled reader: %v after %s", got.err, got.elapsed)
+	}
+	if delta := residentVerdictDelta(before); delta["builds"] != 0 || delta["waitFallbacks"] < 2 {
+		t.Fatalf("stalled build: %v", delta)
+	}
+
+	unlock()
+	wait.Wait()
+	close(results)
+	for result := range results {
+		if result.err != nil || result.resident {
+			t.Fatalf("parallel reader: %v resident=%v", result.err, result.resident)
+		}
+	}
+	delta := residentVerdictDelta(before)
+	if delta["builds"] != 1 || delta["refusals"] != 1 || delta["sharedBuilds"] < readers {
+		t.Fatalf("parallel readers of one generation: %v, want one shared build", delta)
+	}
+	if got := residentVerdictBootstrap(t.Context(), view, workspace, user); got.err != nil || got.sample.Lookup != "known_oversize" {
+		t.Fatalf("after the shared build: %v %+v", got.err, got.sample)
+	}
+	if used := view.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("bootstraps retained %d bytes of work", used)
+	}
+}
+
+// Project progress history (issue #283's field case: five history arrays per
+// project dominate the projects collection) stops the build part-way through
+// the collection, names it as the dominant collection, and keeps the
+// workspace on the bounded projection across project writes.
+func TestResidentImageProjectHistoryOversize(t *testing.T) {
+	f, view, workspace := residentVerdictFixture(t)
+	user := f.data.Viewer.ID
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
+		data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		for i := range data.Projects {
+			for week := range 300 {
+				point := domain.ProjectProgressHistoryPoint{Date: time.Unix(1700000000, 0).AddDate(0, 0, -7*week).UTC(), Value: float64(week), ScopeCount: week}
+				data.Projects[i].IssueCountHistory = append(data.Projects[i].IssueCountHistory, point)
+				data.Projects[i].ScopeHistory = append(data.Projects[i].ScopeHistory, point)
+				data.Projects[i].ProgressHistory = append(data.Projects[i].ProgressHistory, point)
+			}
+		}
+	})
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))
+	before := ResidentImageStatsForTesting()
+	decoded := coldDecodeElementDecode.Load()
+	got := residentVerdictBootstrap(t.Context(), view, workspace, user)
+	if got.err != nil || got.resident {
+		t.Fatalf("history read: %v resident=%v", got.err, got.resident)
+	}
+	if records := coldDecodeElementDecode.Load() - decoded; records >= 32 {
+		t.Fatalf("the build decoded %d of 32 project records instead of stopping at the budget", records)
+	}
+	if s := got.sample; s.Refusal != "oversize" || !strings.HasPrefix(s.Collections, "projects=") || s.ImageBytes <= 1<<20 {
+		t.Fatalf("history read telemetry: %+v", s)
+	}
+	if delta := residentVerdictDelta(before); delta["builds"] != 1 || delta["refusals"] != 1 {
+		t.Fatalf("history workspace: %v, want one stopped build", delta)
+	}
+	for _, label := range []string{"same generation", "after a project write"} {
+		if label != "same generation" {
+			// (The COLD legacy writer itself decodes the whole image it
+			// edits; only the reads are counted.)
+			residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) { data.Projects[3].Name = "Renamed history project" })
+		}
+		before := ResidentImageStatsForTesting()
+		got := residentVerdictBootstrap(t.Context(), view, workspace, user)
+		if got.err != nil || got.resident || got.sample.Lookup != "known_oversize" {
+			t.Fatalf("%s: %v resident=%v %+v", label, got.err, got.resident, got.sample)
+		}
+		if delta := residentVerdictDelta(before); delta["builds"] != 0 || delta["oversizeSkips"] != 1 {
+			t.Fatalf("%s: %v, want a skip", label, delta)
+		}
+	}
+}

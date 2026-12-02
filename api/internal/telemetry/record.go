@@ -24,6 +24,8 @@ type request struct {
 	mu            sync.Mutex
 	finished      bool
 	stages        [stageCount]stageSample
+	// bootstrapImage: the paged bootstrap's resident image use, if any.
+	bootstrapImage *BootstrapImage
 }
 
 type stageSample struct {
@@ -125,9 +127,10 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 		return
 	}
 	stages := r.stages
+	image := r.bootstrapImage
 	r.mu.Unlock()
 
-	record := traceRecord{labels: labels, start: r.start, end: end, stages: stages, failed: failed}
+	record := traceRecord{labels: labels, start: r.start, end: end, stages: stages, failed: failed, bootstrapImage: image.Sample()}
 	if slow || failed {
 		record.tail = true
 	}
