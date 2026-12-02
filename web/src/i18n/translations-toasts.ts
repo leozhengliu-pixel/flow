@@ -21,4 +21,9 @@ export const toastsZhCN: Record<string, string> = {
   "The workspace could not be loaded, so the change was not sent.": "无法加载工作区，因此更改未发送。",
   "The workspace is still being confirmed, so the change was not sent. Try again in a moment.": "工作区仍在确认中，因此更改未发送。请稍后重试。",
   "Cancelled while waiting for the workspace. The change was not sent.": "已在等待工作区时取消，更改未发送。",
+  // Leaving a document while its latest edit is still being saved.
+  "Leaving this page once your changes are saved.": "更改保存后将离开此页面。",
+  "Could not save your changes": "无法保存你的更改",
+  "You are still on this page. Your edit is kept here.": "你仍停留在此页面，你的编辑已保留在这里。",
+  "Stay on page": "留在此页面",
 }

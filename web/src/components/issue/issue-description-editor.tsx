@@ -50,6 +50,7 @@ import { InlineCommentMark } from './editor/inline-comment-mark'
 import { MentionMenu } from './editor/mention-menu'
 import { HeadingActions } from './editor/heading-actions'
 import { useI18n } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { handleBlockShortcut, handleEditorSubmit } from './editor/editor-keyboard'
 import { EmptyLineHint } from './editor/empty-line-hint'
 import { TrailingParagraph } from './editor/trailing-paragraph'
@@ -780,22 +781,47 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   </div>
 }
 
+const NAVIGATION_SAVE_TOAST = 'document-navigation-save'
+
+/**
+ * Holds a navigation away from a document with unsaved edits until the latest edit is acknowledged, and says so:
+ * a "Saving…" notice appears as soon as the click is held. A failed save offers Retry or Stay on page; the
+ * navigation never proceeds while an edit is unacknowledged.
+ */
 function DocumentNavigationSave({ unsaved, persist }: { unsaved: ReturnType<typeof createFlagStore>; persist: () => Promise<void> }) {
+  const { t } = useI18n()
   const blocker = useBlocker(({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && unsaved.get())
   const save = useStableCallback(persist)
+  const [attempt, setAttempt] = useState(0)
+  const translate = useStableCallback(t)
   useEffect(() => {
     if (blocker.state !== 'blocked') return
     let canceled = false
+    toast.loading(translate('Saving…'), { id: NAVIGATION_SAVE_TOAST, description: translate('Leaving this page once your changes are saved.'), closeButton: false, dismissible: false })
     const flush = async () => {
       // Another edit can arrive during the save, before its debounce fires.
       while (!canceled && unsaved.get()) await save()
     }
     void flush().then(
-      () => { if (!canceled) blocker.proceed() },
-      () => { if (!canceled) blocker.reset() },
+      () => { if (!canceled) { toast.dismiss(NAVIGATION_SAVE_TOAST); blocker.proceed() } },
+      () => {
+        if (canceled) return
+        let handled = false
+        const settle = (action: () => void) => () => { if (handled) return; handled = true; action() }
+        toast.error(translate('Could not save your changes'), {
+          id: NAVIGATION_SAVE_TOAST,
+          description: translate('You are still on this page. Your edit is kept here.'),
+          duration: Number.POSITIVE_INFINITY,
+          button: { label: translate('Retry'), onClick: settle(() => setAttempt(count => count + 1)) },
+          action: { label: translate('Stay on page'), onClick: settle(() => blocker.reset()) },
+          onDismiss: settle(() => blocker.reset()),
+        })
+      },
     )
     return () => { canceled = true }
-  }, [blocker, save, unsaved])
+  }, [blocker, save, unsaved, translate, attempt])
+  // The notice belongs to a held navigation only.
+  useEffect(() => { if (blocker.state !== 'blocked') toast.dismiss(NAVIGATION_SAVE_TOAST) }, [blocker.state])
   return null
 }
 
