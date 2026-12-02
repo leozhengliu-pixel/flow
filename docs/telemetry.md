@@ -185,7 +185,11 @@ times and follow its trace ID to Tempo, or use the same ID in an OTLP-backed
 Jaeger deployment. In traces look at authentication, authorization and body
 reads, installed metadata reads/selects/hydration, mutation lock/load/apply/
 persist/commit, DB begin and SQL, work admission, fan-out, document save,
-MCP, and external request spans. Repeated operations report their total duration
+MCP, and external request spans. Bounded directory connections such as
+`GET /api/issue-labels` also report `directory.projection` (building the
+viewer's visibility policy), `directory.select` (choosing the page),
+`directory.authority` (live authority checks) and `directory.encode` (writing
+the page). Repeated operations report their total duration
 and count. The span shows the longest instance of each stage, with sanitized
 operation, table, or host labels where available. Stage times can overlap.
 Slow requests and HTTP 5xx responses qualify even at zero head sampling.

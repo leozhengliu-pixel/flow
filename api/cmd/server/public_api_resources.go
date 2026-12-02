@@ -14,6 +14,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // Lightweight public REST reads (the reference app's teams, users, workflowStates,
@@ -811,7 +812,9 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			return nil
 		}
 	}
+	projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 	read, err := s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
+	projection.End()
 	if err != nil {
 		if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
@@ -1015,6 +1018,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		}
 		return nil
 	}
+	selection := telemetry.Begin(ctx, telemetry.DirectorySelect)
 	if kind == "documents" && query != "" {
 		for _, match := range search {
 			value, loadErr := read.LoadHeader(ctx, match.token)
@@ -1028,9 +1032,25 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 				break
 			}
 		}
+	} else if kind == "labels" {
+		// Labels select from the keys their policy pass already read. Only a
+		// filter, which may name a label's name or color, reads the header of
+		// a candidate that passed the coarse filter.
+		err = read.VisitLabelKeys(ctx, func(value *store.ResourceDirectoryValue) error {
+			if filter == nil || !coarse(value) {
+				return selectValue(value, "", nil)
+			}
+			header, err := read.LoadHeader(ctx, value.Token)
+			if err != nil {
+				return err
+			}
+			defer header.Close()
+			return selectValue(header, "", nil)
+		})
 	} else {
 		err = read.Visit(ctx, func(value *store.ResourceDirectoryValue) error { return selectValue(value, "", nil) })
 	}
+	selection.End()
 	if err != nil {
 		return err
 	}
@@ -1067,6 +1087,12 @@ func resourceConnectionItem(kind string, value *store.ResourceDirectoryValue, or
 }
 
 func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request, read *store.ResourceDirectoryRead, kind string, winners []resourceConnectionSelection, info pageInfo) error {
+	defer telemetry.Begin(r.Context(), telemetry.DirectoryEncode).End()
+	// A label page checks live authority once before its first item and once
+	// after its last instead of before every item: its items all come from
+	// the read's one pinned source, so the page is still bound to the
+	// authority the read began with, at a cost independent of its size.
+	pageAuthority := kind == "labels"
 	release, err := legacyStreamLease(r.Context(), 256<<10)
 	if err != nil {
 		return err
@@ -1081,12 +1107,21 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 	encodingContext := hydratedSigningContext(r.Context(), spool)
 	buffer := bufio.NewWriterSize(spool, 32<<10)
 	err = func() error {
+		if pageAuthority && len(winners) > 0 {
+			if err := read.Validate(r.Context()); err != nil {
+				return err
+			}
+		}
 		if _, err := buffer.WriteString(`{"nodes":[`); err != nil {
 			return err
 		}
 		for index, winner := range winners {
 			if err := func() error {
-				value, err := read.Load(r.Context(), winner.token)
+				load := read.Load
+				if pageAuthority {
+					load = read.LoadPageItem
+				}
+				value, err := load(r.Context(), winner.token)
 				if err != nil {
 					return err
 				}

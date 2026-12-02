@@ -562,6 +562,8 @@ dialect	./cmd/server	TestScaleIssueBootstrapAccessChangedDuringRead
 dialect	./cmd/server	TestScaleIssueBootstrapLargeProjectHistory
 dialect	./cmd/server	TestScaleIssueCollaborationJoinDifferential
 dialect	./cmd/server	TestScaleIssueEditorDescriptionStateReadsCRDT
+dialect	./cmd/server	TestScaleIssueLabelConnectionDifferential
+dialect	./cmd/server	TestScaleIssueLabelConnectionWorkBudget
 dialect	./cmd/server	TestScaleIssueUpdateConcurrentSameIssue
 dialect	./cmd/server	TestScaleIssueUpdateFieldsDifferential
 dialect	./cmd/server	TestScaleIssueUpdateInlineCollections

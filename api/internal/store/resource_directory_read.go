@@ -7,8 +7,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // ResourceDirectoryToken identifies an occurrence rather than a resource ID.
@@ -38,11 +42,23 @@ type ResourceDirectoryRead struct {
 	principal bool
 	trusted   bool
 	key       *domain.APIKey
+	// labelKeys holds, per label ordinal, the selection fields the label
+	// policy does not carry. The policy pass reads them from the same header,
+	// so the label directory selects candidates without a second traversal.
+	labelKeys []resourceDirectoryLabelKey
+}
+
+// resourceDirectoryLabelKey is one label's selection header beyond its policy
+// fields: what the label connection's coarse filter and sort key read.
+type resourceDirectoryLabelKey struct {
+	ResourceType string
+	CreatedAt    time.Time
+	ArchivedAt   *time.Time
 }
 
 func (r *ResourceDirectoryRead) Close() {
 	if r != nil {
-		r.Data, r.nodes, r.indices = domain.Bootstrap{}, nil, nil
+		r.Data, r.nodes, r.indices, r.labelKeys = domain.Bootstrap{}, nil, nil, nil
 		r.owner.Close()
 	}
 }
@@ -164,13 +180,23 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 	document := &DocumentRead{Data: r.Data, owner: r.owner}
 	if userID != "" && handed == nil {
 		document.Data = r.Data
-		if err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID); err != nil {
+		project := s.projectDocumentRecordMetadata
+		if kind == "labels" {
+			// The label directory's closure is team visibility and the label,
+			// group, project and initiative policy: no member, invitation,
+			// favorite or other workspace collection reaches its output.
+			project = s.projectLabelDirectoryMetadata
+			err = document.labelDirectoryProjectionWork(snapshot, r.stamp.workspaceID, userID)
+		} else {
+			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
+		}
+		if err != nil {
 			return nil, err
 		}
 		memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
 		func() {
 			defer closeMemo()
-			r.Data, err = s.projectDocumentRecordMetadata(memoContext, r.workspace, userID, key, r.Data)
+			r.Data, err = project(memoContext, r.workspace, userID, key, r.Data)
 		}()
 		if err != nil {
 			return nil, err
@@ -213,7 +239,13 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 
 func (r *ResourceDirectoryRead) nativePolicy(ctx context.Context) error {
 	document := &DocumentRead{owner: r.owner}
-	for _, field := range append([]string{"workspace", "viewer", "favorites", "initiativeRelations"}, documentReadPolicyFields...) {
+	fields := []string{"workspace", "viewer", "favorites", "initiativeRelations"}
+	if r.kind == "labels" {
+		// Favorites and initiative relations only set favorite flags and
+		// initiative parents, neither of which reaches a label.
+		fields = []string{"workspace", "viewer"}
+	}
+	for _, field := range append(fields, documentReadPolicyFields...) {
 		if err := document.documentNativeField(ctx, field, true); err != nil {
 			return err
 		}
@@ -232,14 +264,41 @@ var resourceDirectoryPolicy = map[string][]string{
 	"documents":   {"ID", "SlugID", "TeamIDs", "ProjectIDs", "InheritedTeamIDs", "IssueID", "IssueTeamID", "Permissions", "Favorite"},
 }
 
+// resourceDirectoryLabelPolicy narrows the label directory's closure: project
+// and initiative visibility plus the label counts they contribute, and each
+// label's selection keys. Every other policy field only reaches another
+// directory's output.
+var resourceDirectoryLabelPolicy = map[string][]string{
+	"projects":    {"ID", "TeamIDs", "LabelIDs", "ArchivedAt"},
+	"initiatives": {"ID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs", "LabelIDs"},
+	"labels":      {"ID", "Scope", "GroupID", "IssueCount", "ResourceType", "CreatedAt", "ArchivedAt"},
+	"labelGroups": {"ID", "Scope"},
+}
+
+// resourceDirectoryLabelWindowBytes bounds the records the label policy pass
+// reads in one copy; a larger record (a project with a long description) is
+// read field by field, skipping the fields the policy does not select.
+const resourceDirectoryLabelWindowBytes = 64 << 10
+
 func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	count := 0
 	for _, kind := range []string{"projects", "initiatives", "labels", "labelGroups", "documents"} {
 		if kind == "documents" && r.kind != "documents" {
 			continue
 		}
+		fields := resourceDirectoryPolicy[kind]
+		if r.kind == "labels" {
+			fields = resourceDirectoryLabelPolicy[kind]
+		}
 		err := r.owner.visitNative(ctx, kind, func(index int, node metadataLogicalNode) error {
-			value, err := (&DocumentDirectoryRead{owner: r.owner}).header(ctx, node, resourceDirectoryPolicy[kind])
+			read := node
+			if r.kind == "labels" && node.size <= resourceDirectoryLabelWindowBytes {
+				// A header reads every field's frame header twice: from one
+				// copy of a small record instead of one cache lookup each.
+				// The window is dropped with this visit; nodes keep none.
+				read = node.windowed()
+			}
+			value, err := (&DocumentDirectoryRead{owner: r.owner}).header(ctx, read, fields)
 			if err != nil {
 				return err
 			}
@@ -261,6 +320,14 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 			case "labels":
 				item := value.Interface().(domain.IssueLabel)
 				item.Name = tag
+				if r.kind == "labels" {
+					// Keep the projection's input to the policy fields.
+					if err := r.owner.reserve(ctx, uint64(len(item.ResourceType))*8+128); err != nil {
+						return err
+					}
+					r.labelKeys = append(r.labelKeys, resourceDirectoryLabelKey{ResourceType: item.ResourceType, CreatedAt: item.CreatedAt, ArchivedAt: item.ArchivedAt})
+					item.ResourceType, item.CreatedAt, item.ArchivedAt = "", time.Time{}, nil
+				}
 				r.Data.Labels = append(r.Data.Labels, item)
 			case "labelGroups":
 				r.Data.LabelGroups = append(r.Data.LabelGroups, value.Interface().(domain.LabelGroup))
@@ -305,6 +372,7 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 	if r.trusted {
 		return ctx.Err()
 	}
+	defer telemetry.Begin(ctx, telemetry.DirectoryAuthority).End()
 	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
 }
 
@@ -502,6 +570,55 @@ func (r *ResourceDirectoryRead) LoadHeader(ctx context.Context, token ResourceDi
 	return r.load(ctx, token, false)
 }
 
+// LoadPageItem is Load without its per-item authority check, for a page
+// whose caller validates once before its first item and once after its last
+// (ValidatePage). Every item comes from the read's one pinned source, so the
+// two checks bound the whole page to the authority the read began with.
+func (r *ResourceDirectoryRead) LoadPageItem(ctx context.Context, token ResourceDirectoryToken) (*ResourceDirectoryValue, error) {
+	if r == nil || r.kind != "labels" {
+		return nil, ErrMetadataRecordQuery
+	}
+	return r.load(ctx, token, true)
+}
+
+// VisitLabelKeys visits the authorized labels in Visit's order with the
+// fields Visit's label headers carry except Name and Color, which stay
+// empty: ID, Scope, ResourceType, CreatedAt and ArchivedAt from the policy
+// pass's header, GroupID and IssueCount from the projection. It reads no
+// source bytes; a caller that needs Name or Color loads that candidate's
+// header (LoadHeader).
+func (r *ResourceDirectoryRead) VisitLabelKeys(ctx context.Context, visit func(*ResourceDirectoryValue) error) error {
+	if r == nil || r.owner == nil || r.owner.source == nil {
+		return errMetadataLogicalClosed
+	}
+	if r.kind != "labels" || len(r.labelKeys) != len(r.nodes["labels"]) {
+		return ErrMetadataRecordQuery
+	}
+	if err := r.prepare(); err != nil {
+		return err
+	}
+	for _, item := range r.Data.Labels {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ordinal, err := r.ordinal("labels", item.Name, item.ID)
+		if err != nil {
+			return err
+		}
+		keys := r.labelKeys[ordinal]
+		value := &ResourceDirectoryValue{Token: ResourceDirectoryToken{Ordinal: ordinal, Child: -1}, Label: domain.IssueLabel{
+			ID: item.ID, Scope: item.Scope, GroupID: item.GroupID, IssueCount: item.IssueCount,
+			ResourceType: keys.ResourceType, CreatedAt: keys.CreatedAt, ArchivedAt: keys.ArchivedAt,
+		}}
+		err = visit(value)
+		value.Label = domain.IssueLabel{}
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 // SearchDocument loads one candidate body under an independent owner, leaving
 // its stripped histories and attachments unread during ranking.
 func (r *ResourceDirectoryRead) SearchDocument(ctx context.Context, token ResourceDirectoryToken) (*ResourceDirectoryValue, error) {
@@ -535,10 +652,24 @@ func (r *ResourceDirectoryRead) SearchDocument(ctx context.Context, token Resour
 	return value, nil
 }
 
+// resourceDirectoryLoads counts the records directory reads load from their
+// sources after the policy pass (headers and output nodes).
+var resourceDirectoryLoads atomic.Int64
+
+// ResourceDirectoryLoadsForTesting reports how many records directory reads
+// have loaded from their sources after their policy pass.
+func ResourceDirectoryLoadsForTesting() int64 {
+	if !testing.Testing() {
+		return 0
+	}
+	return resourceDirectoryLoads.Load()
+}
+
 func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirectoryToken, output bool) (_ *ResourceDirectoryValue, err error) {
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return nil, errMetadataLogicalClosed
 	}
+	resourceDirectoryLoads.Add(1)
 	kind := r.kind
 	if kind == "projectMilestones" {
 		kind = "projects"

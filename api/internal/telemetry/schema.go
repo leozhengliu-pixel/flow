@@ -40,6 +40,13 @@ const (
 	MCP
 	External
 	Job
+	// A bounded directory read: building its visibility policy, choosing the
+	// page's candidates, checking the page against live authority and
+	// encoding the page.
+	DirectoryProjection
+	DirectorySelect
+	DirectoryAuthority
+	DirectoryEncode
 	stageCount
 )
 
@@ -48,6 +55,7 @@ var stageNames = [stageCount]string{
 	"metadata.hydrate", "metadata.install", "mutation", "mutation.lock_wait", "mutation.load",
 	"mutation.apply", "mutation.persist", "mutation.commit", "db.commit", "db.statement", "db.begin",
 	"metadata.work.admission", "realtime.fanout", "document.save", "mcp.tool", "external.call", "background.job",
+	"directory.projection", "directory.select", "directory.authority", "directory.encode",
 }
 
 type WorkKind uint8
