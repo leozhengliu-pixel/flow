@@ -290,6 +290,27 @@ func TestScalePulseSummaryWriterDifferential(t *testing.T) {
 		if err != nil || len(effects) != firstEffects || firstEffects != 5 {
 			t.Fatal("repeat tick published or failed", bounded, err, firstEffects, len(effects))
 		}
+		cursorOnly := candidates[3]
+		cursorOnly.End = cursorOnly.End.AddDate(0, 0, 1)
+		head, err := repo.WorkspaceChangeHead(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bounded {
+			err = repo.CommitPulseSummaries(t.Context(), workspace, []PulseSummaryCandidate{cursorOnly}, scalePulseSummaryPrepare)
+		} else {
+			err = scalePulseSummaryLegacy(t.Context(), repo, workspace, []PulseSummaryCandidate{cursorOnly}, scalePulseSummaryPrepare)
+		}
+		if err != nil {
+			t.Fatal("cursor advance failed", err)
+		}
+		if after, err := repo.WorkspaceChangeHead(t.Context(), workspace); err != nil || after != head || len(effects) != firstEffects {
+			t.Fatalf("cursor-only tick %s changed head %d -> %d or published effects %d -> %d: %v", mode, head, after, firstEffects, len(effects), err)
+		}
+		var cursors map[string]time.Time
+		if err := json.Unmarshal(scalePulseSummaryCursor(t, repo, workspace), &cursors); err != nil || !cursors[cursorOnly.UserID].Equal(cursorOnly.End) {
+			t.Fatalf("cursor-only tick %s stored %v, want %v: %v", mode, cursors[cursorOnly.UserID], cursorOnly.End, err)
+		}
 		var states []NotificationState
 		for _, candidate := range candidates {
 			state, err := f.NotificationState(t.Context(), workspace, candidate.UserID)
@@ -428,21 +449,28 @@ func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
 	for _, view := range []*SQLiteStore{first, peer} {
 		view.SetWebhookSink(func(string, domain.DomainEvent) { published++ })
 	}
+	commits := 0
+	hooks := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if tx.metadataWritten {
+			commits++
+		}
+	}})
+	defer f.db.commitHooks.Store(hooks)
 	limit := first.metadataResidency.work.limit
 	first.metadataResidency.work.limit = 64 << 20
 	if err := first.CommitPulseSummaries(t.Context(), workspace, candidates, scalePulseSummaryPrepare); !errors.Is(err, ErrMetadataWorkBudget) {
 		t.Fatal("native cursor preimage was not independently admitted", err)
 	}
 	first.metadataResidency.work.limit = limit
-	if published != 0 || !bytes.Equal(before, scalePulseSummaryCursor(t, f.SQLiteStore, workspace)) || first.metadataResidency.work.used != 0 {
+	if commits != 0 || published != 0 || !bytes.Equal(before, scalePulseSummaryCursor(t, f.SQLiteStore, workspace)) || first.metadataResidency.work.used != 0 {
 		t.Fatal("native cursor quota failure changed state or leaked work")
 	}
 	if err := first.CommitPulseSummaries(t.Context(), workspace, candidates, scalePulseSummaryPrepare); err != nil {
 		t.Fatal("1000-recipient large cursor transaction failed", err)
 	}
 	after := scalePulseSummaryCursor(t, f.SQLiteStore, workspace)
-	if len(after) <= len(before) || published != 1 {
-		t.Fatal("large cursor did not advance as one batch", len(before), len(after), published)
+	if len(after) <= len(before) || commits != 1 || published != 0 {
+		t.Fatalf("large cursor bytes %d -> %d, commits=%d, events=%d; want one silent batch", len(before), len(after), commits, published)
 	}
 	limit = peer.metadataResidency.work.limit
 	peer.metadataResidency.work.limit = 100 << 20
@@ -450,11 +478,11 @@ func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
 		t.Fatal("canonical cursor preimage was not independently admitted", err)
 	}
 	peer.metadataResidency.work.limit = limit
-	if published != 1 || !bytes.Equal(after, scalePulseSummaryCursor(t, f.SQLiteStore, workspace)) || peer.metadataResidency.work.used != 0 {
+	if commits != 1 || published != 0 || !bytes.Equal(after, scalePulseSummaryCursor(t, f.SQLiteStore, workspace)) || peer.metadataResidency.work.used != 0 {
 		t.Fatal("canonical cursor quota failure changed state or leaked work")
 	}
-	if err := peer.CommitPulseSummaries(t.Context(), workspace, candidates, scalePulseSummaryPrepare); err != nil || published != 1 {
-		t.Fatal("stale peer duplicated cursor batch instead of refreshing and skipping", err, published)
+	if err := peer.CommitPulseSummaries(t.Context(), workspace, candidates, scalePulseSummaryPrepare); err != nil || commits != 1 || published != 0 {
+		t.Fatal("stale peer duplicated cursor batch", err, commits, published)
 	}
 	if !bytes.Equal(after, scalePulseSummaryCursor(t, f.SQLiteStore, workspace)) {
 		t.Fatal("peer no-op changed cursor bytes")

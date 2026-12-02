@@ -2065,9 +2065,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	return nil
 }
 
-// publishMutation fans a committed mutation out to the hot cache, webhooks
+// publishMutation fans a committed event out to the hot cache, webhooks
 // and realtime subscribers.
 func (s *SQLiteStore) publishMutation(ctx context.Context, workspaceKey string, event domain.DomainEvent, realtimePayload json.RawMessage) {
+	if event.ID == "" {
+		return
+	}
 	defer telemetry.Begin(ctx, telemetry.Realtime).End()
 	s.invalidateHotCache(ctx, workspaceKey, event.Type, event.AggregateID)
 	if sink := s.webhook(); sink != nil {
@@ -2339,7 +2342,8 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // persistWorkspaceTx writes the metadata document, the non-nil record
 // collections and the domain event inside tx. A nil collection is left as
 // stored. With before (the stored metadata state) the metadata document is
-// written as a delta and raw is unused.
+// written as a delta and raw is unused. A cursor-only Pulse tick clears its
+// event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
 	inputData := *target
 	data := compactImportInputs(inputData)
@@ -2379,8 +2383,10 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
-		// One tick can add a summary for every member: write them in batches.
-		if err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries); err != nil {
+		if len(notifications) == 0 && len(deliveries) == 0 {
+			*event = domain.DomainEvent{}
+			event = nil
+		} else if err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries); err != nil {
 			return err
 		}
 		notifications, deliveries = nil, nil

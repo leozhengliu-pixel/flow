@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Skip workspace reloads when the Pulse scheduler advances a delivery cursor for an empty batch, keeping timelines and issue navigation responsive.
 - Pin production and egress images to the Go toolchain required by `api/go.mod`, and fall back to legacy metadata with an error metric when an unsupported runtime is encountered. Earlier images could not start with bounded metadata enabled because they were built with Go 1.27 while the bounded map accounting required Go 1.26.
 - Keep project issue totals accurate after a reaction or recurrence timing edit on a reloaded workspace. Full issue writes also reuse progress history checks for unchanged projects, avoiding repeated reads of their stored histories.
 - Include the measured runtime of the document save budget test when balancing SQLite API test shards so the bulk triage reorder comparison has time to finish.
