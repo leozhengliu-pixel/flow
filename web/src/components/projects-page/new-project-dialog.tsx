@@ -24,6 +24,8 @@ import { AgentPointerIcon } from '@/components/agent/agent-icons'
 import './projects-page.css'
 import '@/components/ui/create-pill.css'
 import { GridLoader } from '@/components/ui/grid-loader'
+import { useSnapshotWriteWait } from '@/hooks/use-snapshot-write-wait'
+import { cancelSnapshotWrites } from '@/lib/snapshot-write-gate'
 
 export type NewProjectDraft = {
   templateId?: string
@@ -134,6 +136,9 @@ export function NewProjectDialog({
   const labelSignature = labels.map(label => label.id).join('|')
   const [draft, setDraft] = useState<NewProjectDraft>(() => emptyDraft(resolvedDefaultStatus, defaultTeamId))
   const [submitting, setSubmitting] = useState(false)
+  // A submit held until the cached workspace is confirmed has not been sent: it says so and can be cancelled.
+  const heldWrites = useSnapshotWriteWait().waiting.length
+  const awaitingWorkspace = submitting && heldWrites > 0
   const [error, setError] = useState<string | null>(null)
   const [nameError, setNameError] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
@@ -267,8 +272,9 @@ export function NewProjectDialog({
         />
       </div>
       <footer className="lp-new-project__footer">
-        <button disabled={submitting} onClick={requestClose} type="button">Cancel</button>
-        <button className="is-primary" disabled={submitting} type="submit">{submitting ? <GridLoader className="lp-new-project__spinner" size={12} /> : null}{submitting ? 'Creating…' : 'Create project'}</button>
+        {awaitingWorkspace ? <span className="lp-new-project__wait" role="status">{t('The workspace is still being confirmed. The project has not been sent yet.')}</span> : null}
+        <button disabled={submitting && !awaitingWorkspace} onClick={awaitingWorkspace ? cancelSnapshotWrites : requestClose} type="button">{t('Cancel')}</button>
+        <button className="is-primary" disabled={submitting} type="submit">{submitting ? <GridLoader className="lp-new-project__spinner" size={12} /> : null}{awaitingWorkspace ? t('Waiting for workspace…') : submitting ? 'Creating…' : 'Create project'}</button>
       </footer>
     </form>
     <ProjectCreationAgent agentSkills={agentSkills} draft={draft} hidden={!agentOpen} onApplyDraft={patch => setDraft(current => mergeAgentDraft(current, patch, statuses, { dependencies, initiatives, labels, leads, members, teams }))} onClose={requestClose} onHide={() => setAgentOpen(false)} workspaceName={workspaceName ?? teamLabel} />

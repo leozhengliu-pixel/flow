@@ -1,0 +1,135 @@
+import { expect, type APIRequestContext, type Page, type Request, type Route } from '@playwright/test'
+import { test } from './workspace-fixture'
+
+// A workspace painted from its cached copy holds writes until a fresh bootstrap confirms it. Here the first
+// bootstrap fails (503, so the cached view stays and the load is retried) and the retry hangs: a create action
+// must say it is waiting and has not been sent, and must reach the server exactly once after the confirmation.
+
+type Boot = { viewer: { id: string }; teams: Array<{ id: string; key: string }> }
+
+// The dev server compiles route chunks on first use.
+const LOAD = 30_000
+
+async function workspaceBoot(request: APIRequestContext, workspaceKey: string) {
+  const response = await request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': workspaceKey } })
+  expect(response.status()).toBe(200)
+  return response.json() as Promise<Boot>
+}
+
+/** Waits until the app has cached the workspace, then makes the next bootstrap fail and the one after it hang. */
+async function cacheThenStallBootstrap(page: Page, workspaceKey: string, viewerId: string) {
+  const cacheKey = `flow:navigation:${viewerId}:${workspaceKey}`
+  await expect.poll(async () => page.evaluate(key => Boolean(localStorage.getItem(key)), cacheKey), { timeout: 15_000 }).toBe(true)
+  let release!: () => void
+  const released = new Promise<void>(resolve => { release = resolve })
+  const held: Route[] = []
+  let failed = false
+  await page.route(url => url.pathname === '/api/bootstrap', async (route, request) => {
+    if (request.headers()['x-workspace-key'] !== workspaceKey) return route.continue()
+    if (!failed) {
+      failed = true
+      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) })
+    }
+    held.push(route)
+    await released
+    await route.continue().catch(() => undefined)
+  })
+  return { release, held: () => held.length, failedOnce: () => failed }
+}
+
+function countPosts(page: Page, path: string) {
+  const posts: Request[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === path) posts.push(request)
+  })
+  return posts
+}
+
+test.describe('writes held for a cached workspace', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('New document waits visibly, then posts once when the workspace is confirmed', async ({ page, request, workspaceKey }) => {
+    const boot = await workspaceBoot(request, workspaceKey)
+    const team = boot.teams[0]
+    await page.goto(`/${workspaceKey}/team/${team.key}/documents`)
+    const newDocument = page.getByRole('button', { name: 'New document', exact: true })
+    await expect(newDocument).toBeVisible({ timeout: LOAD })
+    const bootstrap = await cacheThenStallBootstrap(page, workspaceKey, boot.viewer.id)
+    const posts = countPosts(page, '/api/documents')
+
+    await page.reload()
+    await expect(newDocument).toBeVisible({ timeout: LOAD })
+    await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    expect(bootstrap.failedOnce()).toBe(true)
+    await newDocument.click()
+
+    const notice = page.locator('[data-flow-toast]').filter({ hasText: 'Waiting for the workspace to be confirmed' })
+    await expect(notice).toBeVisible()
+    await expect(notice).toContainText('has not been sent yet')
+    await expect(notice.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+    await page.waitForTimeout(500)
+    expect(posts).toHaveLength(0)
+
+    bootstrap.release()
+    await expect(page).toHaveURL(/\/document\//, { timeout: 10_000 })
+    await expect(notice).toBeHidden()
+    await page.waitForTimeout(500)
+    expect(posts).toHaveLength(1)
+  })
+
+  test('Create project waits visibly, then posts once when the workspace is confirmed', async ({ page, request, workspaceKey }) => {
+    const boot = await workspaceBoot(request, workspaceKey)
+    await page.goto(`/${workspaceKey}/projects/all`)
+    const newProject = page.getByRole('button', { name: 'New project', exact: true }).first()
+    await expect(newProject).toBeVisible({ timeout: LOAD })
+    const bootstrap = await cacheThenStallBootstrap(page, workspaceKey, boot.viewer.id)
+    const posts = countPosts(page, '/api/projects')
+
+    await page.reload()
+    await expect(newProject).toBeVisible({ timeout: LOAD })
+    await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    await newProject.click()
+    const dialog = page.getByRole('dialog', { name: 'Create project', exact: true })
+    await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill('Held project')
+    await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
+
+    await expect(dialog.getByRole('status').filter({ hasText: 'The project has not been sent yet.' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Waiting for workspace…', exact: true })).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled()
+    await expect(page.locator('[data-flow-toast]').filter({ hasText: 'Waiting for the workspace to be confirmed' })).toBeVisible()
+    await page.waitForTimeout(500)
+    expect(posts).toHaveLength(0)
+
+    bootstrap.release()
+    await expect(dialog).toBeHidden({ timeout: 10_000 })
+    await expect(page.locator('[data-flow-toast]').filter({ hasText: 'Waiting for the workspace to be confirmed' })).toBeHidden()
+    await page.waitForTimeout(500)
+    expect(posts).toHaveLength(1)
+    expect(posts[0].postDataJSON()).toMatchObject({ name: 'Held project' })
+  })
+
+  test('Cancel stops a held create without sending it', async ({ page, request, workspaceKey }) => {
+    const boot = await workspaceBoot(request, workspaceKey)
+    await page.goto(`/${workspaceKey}/projects/all`)
+    const newProject = page.getByRole('button', { name: 'New project', exact: true }).first()
+    await expect(newProject).toBeVisible({ timeout: LOAD })
+    const bootstrap = await cacheThenStallBootstrap(page, workspaceKey, boot.viewer.id)
+    const posts = countPosts(page, '/api/projects')
+
+    await page.reload()
+    await expect(newProject).toBeVisible({ timeout: LOAD })
+    await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    await newProject.click()
+    const dialog = page.getByRole('dialog', { name: 'Create project', exact: true })
+    await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill('Cancelled project')
+    await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
+    await expect(dialog.getByRole('status').filter({ hasText: 'The project has not been sent yet.' })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+    await expect(dialog.getByRole('alert')).toContainText('The change was not sent.')
+    await expect(dialog.getByRole('button', { name: 'Create project', exact: true })).toBeEnabled()
+    bootstrap.release()
+    await page.waitForTimeout(1000)
+    expect(posts).toHaveLength(0)
+  })
+})

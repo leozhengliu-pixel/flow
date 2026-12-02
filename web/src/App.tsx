@@ -180,7 +180,7 @@ import {
   rememberWorkspace,
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
-import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites } from '@/lib/snapshot-write-gate';
+import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry } from '@/lib/snapshot-write-gate';
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
 import { rememberUploadLimit } from '@/lib/upload-limit';
@@ -1215,7 +1215,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           // Unreachable, busy or failing server: only a refusal drops a cached view. It stays on screen with its
           // writes held, and the load is tried again with backoff until the server answers.
           bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          retryTimer = setTimeout(() => setBootstrapRetry(value => value + 1), count < 2 ? 400 : startupRetryDelay(count - 2));
+          // Held writes stay bounded (each fails as retryable after its own wait); the person can also ask for
+          // the next attempt now instead of waiting out the backoff.
+          const retry = () => {
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = undefined;
+            setSnapshotConfirmationRetry(undefined);
+            setBootstrapRetry(value => value + 1);
+          };
+          retryTimer = setTimeout(retry, count < 2 ? 400 : startupRetryDelay(count - 2));
+          setSnapshotConfirmationRetry(retry);
           return;
         }
         if (count < 2) {
@@ -1226,7 +1235,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         bootstrapFailures.current = { key: '', count: 0 };
         setError(true);
       });
-    return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
+    return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
   }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, fetchRouteBootstrap, localIssueRoute, syncSurface, syncFallback, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {

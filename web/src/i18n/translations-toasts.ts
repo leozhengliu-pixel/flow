@@ -11,4 +11,14 @@ export const toastsZhCN: Record<string, string> = {
   "Could not create issue": "无法创建事项",
   "Copied, but the issue status could not be updated": "已复制，但无法更新事项状态",
   "Notifications": "通知",
+  // Changes held until a workspace shown from its cached copy is confirmed.
+  "Waiting for the workspace to be confirmed": "正在等待确认工作区",
+  "Your change has not been sent yet.": "你的更改尚未发送。",
+  "{count} changes have not been sent yet.": "{count} 项更改尚未发送。",
+  "Retry now": "立即重试",
+  "Waiting for workspace…": "正在等待工作区…",
+  "The workspace is still being confirmed. The project has not been sent yet.": "工作区仍在确认中，项目尚未发送。",
+  "The workspace could not be loaded, so the change was not sent.": "无法加载工作区，因此更改未发送。",
+  "The workspace is still being confirmed, so the change was not sent. Try again in a moment.": "工作区仍在确认中，因此更改未发送。请稍后重试。",
+  "Cancelled while waiting for the workspace. The change was not sent.": "已在等待工作区时取消，更改未发送。",
 }

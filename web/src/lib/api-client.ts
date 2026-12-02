@@ -99,8 +99,9 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   const headers = new Headers(init.headers)
   if (workspaceKey && !headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', workspaceKey)
   headers.set('X-Client-ID', realtimeClientId())
-  // A write for a workspace shown from an unconfirmed local snapshot waits for the fresh bootstrap.
-  const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'))
+  // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
+  // bootstrap, and is sent once when it confirms the workspace.
+  const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), init.signal)
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')

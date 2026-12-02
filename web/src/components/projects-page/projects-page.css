@@ -1554,6 +1554,7 @@
 .lp-new-project__footer button { background: var(--theme-control-hover); border: .5px solid transparent; border-radius: 9999px; color: var(--theme-text-primary); font-size: 12px; font-weight: 500; height: 28px; padding: 0 10px; }
 .lp-new-project__footer button.is-primary { background: #5e6ad2; box-shadow: 0 .5px 1px 1px rgb(0 0 0 / 30%); color: white; min-width: 102px; }
 .lp-new-project__footer button:disabled { opacity: .6; }
+.lp-new-project__wait { color: var(--theme-text-secondary); font-size: 12px; line-height: 16px; margin-right: auto; }
 .lp-new-project__spinner { margin-right: 6px; vertical-align: -2px; }
 .lp-new-project__toast { align-items: center; background: var(--theme-control); border: .5px solid var(--theme-border-strong); border-radius: 8px; bottom: 52px; box-shadow: 0 5px 18px rgb(0 0 0 / 35%); display: flex; gap: 10px; padding: 12px; position: fixed; right: 24px; width: 383px; z-index: 250; }
 .lp-new-project__toast > span { align-items: center; background: #8d3f3e; border-radius: 50%; color: white; display: flex; flex: none; height: 24px; justify-content: center; width: 24px; }

@@ -12,6 +12,7 @@ import { I18nProvider } from './i18n/i18n'
 import { prepareInitialLocale } from './i18n/locale'
 import { renderMermaidPreview } from './components/issue/editor/mermaid-preview'
 import { ThemedToaster } from './components/ui/themed-toaster'
+import { SnapshotWriteWaitNotice } from './components/ui/snapshot-write-wait-notice'
 import { ActionDialogHost } from './components/ui/action-dialogs'
 import { DueDateDialogHost } from './components/issue/due-date-dialog'
 import { LightboxEditorProvider } from './components/editor/lightbox-editor-provider'
@@ -38,6 +39,7 @@ export async function mountApp(prepared?: LocalStartup) {
       <TooltipProvider><App prepared={initial} /></TooltipProvider>
       <TitleTooltipBridge />
       <ThemedToaster />
+      <SnapshotWriteWaitNotice />
       <ActionDialogHost />
       <DueDateDialogHost />
     </LightboxEditorProvider>
