@@ -53,13 +53,12 @@ func TestProjectProgressRebuildReadsLabelDeltaActivity(t *testing.T) {
 	if got := activities[issue.ID]; len(got) != 1 || got[0].Metadata["stateBeforeId"] != issue.State.ID {
 		t.Fatal("replayed transitions", got)
 	}
-	data, ok := f.BootstrapFor(workspace)
-	if !ok {
-		t.Fatal("workspace missing")
+	read, err := f.BeginProjectProgressRead(t.Context(), workspace, "", nil, "p21-project", ProjectProgressWindow{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, project := range data.Projects {
-		if project.ID == "p21-project" && len(project.ProgressHistory) == 0 {
-			t.Fatal("project progress was not rebuilt")
-		}
+	defer read.Close()
+	if len(read.History.ProgressHistory) != 1 {
+		t.Fatal("project progress was not rebuilt")
 	}
 }

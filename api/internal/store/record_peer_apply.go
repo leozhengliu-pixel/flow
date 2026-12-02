@@ -36,6 +36,7 @@ func (s *SQLiteStore) ApplyCommittedPage(ctx context.Context, workspaceID string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if candidate != nil {
+		OmitBootstrapProjectProgress(candidate)
 		s.workspaces[workspace] = *candidate
 		s.setCopyRevisionLocked(workspace, stamp)
 	}
@@ -74,6 +75,9 @@ func (s *SQLiteStore) ShadowCommittedPage(ctx context.Context, workspaceID strin
 		return false, err
 	}
 	s.mu.RLock()
+	if candidate != nil {
+		OmitBootstrapProjectProgress(candidate)
+	}
 	equal := candidate == nil || reflect.DeepEqual(*candidate, s.workspaces[workspace])
 	s.mu.RUnlock()
 	// Establish the compatibility snapshot as the next incremental baseline.

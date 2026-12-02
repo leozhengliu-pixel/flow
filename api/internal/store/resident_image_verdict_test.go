@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -255,53 +257,79 @@ func TestResidentImageSharedBuild(t *testing.T) {
 	}
 }
 
-// Project progress history (issue #283's field case: five history arrays per
-// project dominate the projects collection) stops the build part-way through
-// the collection, names it as the dominant collection, and keeps the
-// workspace on the bounded projection across project writes.
+// History-heavy projects fit the same decoded image budget as their headers.
 func TestResidentImageProjectHistoryOversize(t *testing.T) {
 	f, view, workspace := residentVerdictFixture(t)
 	user := f.data.Viewer.ID
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))
 	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
 		data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+	})
+	body := func() string {
+		t.Helper()
+		ctx := WithResidentBootstrap(t.Context())
+		read, err := view.BeginIssueBootstrapRead(ctx, workspace, user, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		raw, err := json.Marshal(read.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	baseline := residentVerdictBootstrap(t.Context(), view, workspace, user)
+	if baseline.err != nil || !baseline.resident || baseline.sample.ImageBytes == 0 {
+		t.Fatalf("baseline image: %v resident=%v %+v", baseline.err, baseline.resident, baseline.sample)
+	}
+	shortBody := body()
+	var historyBytes int64
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
 		for i := range data.Projects {
+			var series progressSeries
 			for week := range 300 {
-				point := domain.ProjectProgressHistoryPoint{Date: time.Unix(1700000000, 0).AddDate(0, 0, -7*week).UTC(), Value: float64(week), ScopeCount: week}
-				data.Projects[i].IssueCountHistory = append(data.Projects[i].IssueCountHistory, point)
-				data.Projects[i].ScopeHistory = append(data.Projects[i].ScopeHistory, point)
-				data.Projects[i].ProgressHistory = append(data.Projects[i].ProgressHistory, point)
+				series.append(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 7*week), progressTotals{scope: week})
+			}
+			series.store(&data.Projects[i])
+			for _, points := range [][]domain.ProjectProgressHistoryPoint{series.issueCount, series.scope, series.completed, series.started, series.progress} {
+				historyBytes += decodedValueBytes(reflect.ValueOf(points))
 			}
 		}
 	})
-	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))
-	before := ResidentImageStatsForTesting()
-	decoded := coldDecodeElementDecode.Load()
 	got := residentVerdictBootstrap(t.Context(), view, workspace, user)
-	if got.err != nil || got.resident {
-		t.Fatalf("history read: %v resident=%v", got.err, got.resident)
+	if got.err != nil || !got.resident || got.sample.ImageBytes != baseline.sample.ImageBytes {
+		t.Fatalf("history read: %v resident=%v %+v, baseline %+v", got.err, got.resident, got.sample, baseline.sample)
 	}
-	if records := coldDecodeElementDecode.Load() - decoded; records >= 32 {
-		t.Fatalf("the build decoded %d of 32 project records instead of stopping at the budget", records)
+	if longBody := body(); shortBody != longBody {
+		t.Fatalf("adding only history changed bootstrap bytes: %d -> %d", len(shortBody), len(longBody))
 	}
-	if s := got.sample; s.Refusal != "oversize" || !strings.HasPrefix(s.Collections, "projects=") || s.ImageBytes <= 1<<20 {
-		t.Fatalf("history read telemetry: %+v", s)
-	}
-	if delta := residentVerdictDelta(before); delta["builds"] != 1 || delta["refusals"] != 1 {
-		t.Fatalf("history workspace: %v, want one stopped build", delta)
-	}
-	for _, label := range []string{"same generation", "after a project write"} {
-		if label != "same generation" {
-			// (The COLD legacy writer itself decodes the whole image it
-			// edits; only the reads are counted.)
-			residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) { data.Projects[3].Name = "Renamed history project" })
+	t.Logf("resident bootstrap without and with long stored history: %d bytes each", len(shortBody))
+	t.Logf("resident image bytes with short/long histories: %d/%d, excluded array backing bytes: %d", baseline.sample.ImageBytes, got.sample.ImageBytes, historyBytes)
+	readHistory := func() domain.ProjectProgressHistory {
+		t.Helper()
+		read, err := view.BeginProjectProgressRead(t.Context(), workspace, user, nil, "verdict-project-03", ProjectProgressWindow{Limit: ProjectProgressMaxPage})
+		if err != nil {
+			t.Fatal(err)
 		}
-		before := ResidentImageStatsForTesting()
-		got := residentVerdictBootstrap(t.Context(), view, workspace, user)
-		if got.err != nil || got.resident || got.sample.Lookup != "known_oversize" {
-			t.Fatalf("%s: %v resident=%v %+v", label, got.err, got.resident, got.sample)
+		defer read.Close()
+		if peak := view.MetadataWorkUsedForTesting(); peak < 1 || peak > 4<<20 {
+			t.Fatalf("history output work %d exceeds expected bound", peak)
 		}
-		if delta := residentVerdictDelta(before); delta["builds"] != 0 || delta["oversizeSkips"] != 1 {
-			t.Fatalf("%s: %v, want a skip", label, delta)
+		return read.History
+	}
+	before := readHistory()
+	if len(before.ProgressHistory) != ProjectProgressMaxPage || before.Before == "" {
+		t.Fatal("history read did not return a bounded page")
+	}
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
+		for i := range data.Projects {
+			if data.Projects[i].ID == "verdict-project-03" {
+				data.Projects[i].Name = "Renamed history project"
+			}
 		}
+	})
+	if !reflect.DeepEqual(readHistory(), before) || view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("cold project write lost history or retained history read work")
 	}
 }

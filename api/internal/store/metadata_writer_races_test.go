@@ -390,10 +390,10 @@ func TestFullMutationProgressCountsIssuesCreatedOnAnotherServer(t *testing.T) {
 			if err := first.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND project_id=?`, workspace, projectID).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
-			if got := progressScope(storedProject(t, first, workspace, projectID)); got != count {
+			history := storedProgress(t, first, workspace, projectID)
+			if got := progressScope(history); got != count {
 				t.Fatalf("project progress counts %d issues after %d attempts, the project has %d", got, calls.Load(), count)
 			}
-			history := storedProject(t, first, workspace, projectID).ProgressHistory
 			if done := history[len(history)-1].CompletedIssueCount; done != 1 {
 				t.Fatalf("project progress counts %d completed issues, want 1", done)
 			}

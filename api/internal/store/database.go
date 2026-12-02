@@ -58,14 +58,17 @@ type DatabaseConfig struct {
 	// DocumentCheckpoints admits compact editor snapshots under the bounded
 	// record journal. Nil selects the database driver's default.
 	DocumentCheckpoints *bool
+	// ProjectProgressCompaction enables the compact progress writer and backfill.
+	ProjectProgressCompaction bool
 	// Telemetry observes startup and store-owned background work when enabled.
 	Telemetry *telemetry.Recorder
 }
 
 type sqlDatabase struct {
 	*sql.DB
-	dialect             string
-	maxTransactionBytes int
+	dialect                   string
+	maxTransactionBytes       int
+	projectProgressCompaction bool
 	// notified receives the notifications a committed transaction created
 	// (or brought back as unread news), for the notification.created
 	// realtime signal.
@@ -477,6 +480,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 			content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
 			documentCheckpointsRequested: checkpointsRequested,
 			documentCheckpointsDefaultOn: checkpointsRequested && config.DocumentCheckpoints == nil,
+			projectProgressCompaction:    config.ProjectProgressCompaction,
 		},
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -221,16 +222,29 @@ func replaceLastProgressPoint(ctx context.Context, project *domain.Project, grid
 		started:    slices.Clone(project.InProgressScopeHistory[:keep]),
 		progress:   slices.Clone(project.ProgressHistory[:keep]),
 	}
-	// Incremental adjustments add and subtract estimates; keep the sums free
-	// of floating point residue.
-	for _, estimate := range []*float64{&totals.scopeEstimate, &totals.startedEstimate, &totals.completedEstimate} {
-		*estimate = math.Round(*estimate*1e9) / 1e9
-	}
-	series.append(grid[keep], totals)
+	series.append(grid[keep], roundedProgressTotals(totals))
 	if work := issueProgressWorkFrom(ctx); work != nil && work.weeklyPrefix != nil {
 		work.weeklyPrefix[project.ID] = true
 	}
 	return series.store(project)
+}
+
+func roundedProgressTotals(totals progressTotals) progressTotals {
+	// Adding and subtracting estimates can leave floating point residue.
+	for _, estimate := range []*float64{&totals.scopeEstimate, &totals.startedEstimate, &totals.completedEstimate} {
+		*estimate = math.Round(*estimate*1e9) / 1e9
+	}
+	return totals
+}
+
+func progressCompactionEnabled(reader progressReader) bool {
+	switch db := reader.(type) {
+	case *sqlDatabase:
+		return db.projectProgressCompaction
+	case *sqlTx:
+		return db.database != nil && db.database.projectProgressCompaction
+	}
+	return false
 }
 
 // rebuildProjectProgress recomputes one project's history from its records.
@@ -247,7 +261,7 @@ func rebuildProjectProgress(ctx context.Context, reader progressReader, workspac
 	if err != nil {
 		return false, err
 	}
-	return refreshProjectProgress(project, issues, states, activities, data.TeamSettings, now), nil
+	return refreshProjectProgressForm(project, issues, states, activities, data.TeamSettings, now, progressCompactionEnabled(reader)), nil
 }
 
 type progressContribution struct {
@@ -379,9 +393,12 @@ func updateProjectProgress(ctx context.Context, reader progressReader, workspace
 		return clearProjectProgressHistories(project), nil
 	}
 	if work := issueProgressWorkFrom(ctx); work != nil {
-		if err := work.admitGrid(ctx, start, now); err != nil {
+		if err := work.admitGrid(ctx, start, now, progressCompactionEnabled(reader) || project.ProgressHistoryCompact); err != nil {
 			return false, err
 		}
+	}
+	if project.ProgressHistoryCompact || progressCompactionEnabled(reader) {
+		return updateCompactProjectProgress(ctx, reader, workspace, data, project, before, after, states, start, now)
 	}
 	grid := progressGrid(start, now)
 	last := grid[len(grid)-1]
@@ -409,6 +426,54 @@ func updateProjectProgress(ctx context.Context, reader progressReader, workspace
 		return replaceLastProgressPoint(ctx, project, grid, progressTotalsAt(states, nil, issues, last, data.TeamSettings)), nil
 	}
 	return rebuildProjectProgress(ctx, reader, workspace, data, project, states, now)
+}
+
+func updateCompactProjectProgress(ctx context.Context, reader progressReader, workspace string, data *domain.Bootstrap, project *domain.Project, before, after []domain.Issue, states map[string]domain.WorkflowState, start, now time.Time) (bool, error) {
+	end := utcDay(now)
+	if start.After(end) {
+		end = start
+	}
+	points := project.ProgressHistory
+	if len(points) == 0 || !points[0].Date.Equal(start) || points[len(points)-1].Date.After(end) {
+		return rebuildProjectProgress(ctx, reader, workspace, data, project, states, now)
+	}
+	last := points[len(points)-1]
+	grid := compactProgressDates(start, end)
+	oldGrid := grid
+	if project.ProgressHistoryCompact && !last.Date.Equal(end) {
+		oldGrid = compactProgressDates(start, last.Date)
+	}
+	for _, date := range grid[:len(grid)-1] {
+		if date.After(last.Date) || project.ProgressHistoryCompact && !slices.ContainsFunc(oldGrid, date.Equal) {
+			return rebuildProjectProgress(ctx, reader, workspace, data, project, states, now)
+		}
+	}
+	var totals progressTotals
+	if last.Date.Equal(end) {
+		totals = totalsFromProgressPoint(last)
+		for _, issue := range before {
+			if !utcDay(issue.CreatedAt).After(end) {
+				totals.add(issue.State.Type, issueEstimate(issue, unestimatedPoints(data.TeamSettings, issue.Team.ID)), -1)
+			}
+		}
+		for _, issue := range after {
+			if !utcDay(issue.CreatedAt).After(end) {
+				totals.add(issue.State.Type, issueEstimate(issue, unestimatedPoints(data.TeamSettings, issue.Team.ID)), 1)
+			}
+		}
+	} else {
+		issues, err := projectProgressIssues(ctx, reader, workspace, project.ID, states)
+		if err != nil {
+			return false, err
+		}
+		totals = progressTotalsAt(states, nil, issues, end, data.TeamSettings)
+	}
+	return storeCompactProgress(project, grid, func(date time.Time) domain.ProjectProgressHistoryPoint {
+		if date.Equal(end) {
+			return progressPoint(end, roundedProgressTotals(totals))
+		}
+		return progressSampleAt(points, date)
+	}), nil
 }
 
 // persistIssueMetadata writes the metadata a bounded issue write changes:
@@ -455,7 +520,7 @@ func (s *SQLiteStore) persistIssueMetadata(ctx context.Context, tx *sqlTx, works
 // progressChangedProjects lists the projects whose progress history a full
 // mutation's issues change (what refreshProjectProgressHistories would
 // rewrite), without changing data.
-func progressChangedProjects(data domain.Bootstrap, now time.Time) []string {
+func progressChangedProjects(data domain.Bootstrap, now time.Time, compact ...bool) []string {
 	issuesByProject := make(map[string][]progressIssue, len(data.Projects))
 	for _, issue := range data.Issues {
 		if issue.Project != nil {
@@ -465,12 +530,182 @@ func progressChangedProjects(data domain.Bootstrap, now time.Time) []string {
 	states := progressStates(data)
 	ids := []string{}
 	for _, project := range data.Projects {
-		if refreshProjectProgress(&project, issuesByProject[project.ID], states, data.Activities, data.TeamSettings, now) {
+		if refreshProjectProgressForm(&project, issuesByProject[project.ID], states, data.Activities, data.TeamSettings, now, len(compact) > 0 && compact[0]) {
 			ids = append(ids, project.ID)
 		}
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+// A projected workspace has no histories to compare against. Track the inputs
+// of its projects before running the callback. Canonical history is read only
+// for affected projects, under the same record locks as the rebuild.
+type projectProgressInputs struct {
+	starts map[string]string
+	issues map[string]projectProgressIssueInput
+}
+
+type projectProgressIssueInput struct {
+	project, state string
+	progressContribution
+}
+
+func captureProjectProgressInputs(data domain.Bootstrap) projectProgressInputs {
+	inputs := projectProgressInputs{starts: make(map[string]string, len(data.Projects)), issues: map[string]projectProgressIssueInput{}}
+	for _, project := range data.Projects {
+		inputs.starts[project.ID] = optionalValue(project.StartDate)
+	}
+	for _, issue := range data.Issues {
+		if issue.Project != nil {
+			inputs.issues[issue.ID] = projectProgressIssueInput{issue.Project.ID, issue.State.ID, issueProgressContribution(issue, data.TeamSettings)}
+		}
+	}
+	return inputs
+}
+
+func (before projectProgressInputs) changedProjects(data domain.Bootstrap, imported bool) []string {
+	after := captureProjectProgressInputs(data)
+	changed := map[string]bool{}
+	for id, start := range after.starts {
+		if old, exists := before.starts[id]; imported || !exists || start != old {
+			changed[id] = true
+		}
+	}
+	for id, issue := range before.issues {
+		if issue != after.issues[id] {
+			changed[issue.project] = true
+		}
+	}
+	for id, issue := range after.issues {
+		if issue != before.issues[id] {
+			changed[issue.project] = true
+		}
+	}
+	return sortedKeys(changed)
+}
+
+// Inline project collections lack canonical rows. A legacy delta that writes
+// that collection must carry forward the history of each original occurrence.
+func (s *SQLiteStore) rebaseInlineProjectHistories(ctx context.Context, tx *sqlTx, workspace string, before, after *domain.Bootstrap) error {
+	if len(before.Projects) == 0 || len(after.Projects) == 0 {
+		return nil
+	}
+	inline, err := metadataFieldStoredInline(ctx, tx, s.dialect, workspace, "projects")
+	if err != nil || !inline {
+		return err
+	}
+	var size int64
+	owner := &ResourceRead{store: s}
+	defer owner.Close()
+	if err := tx.QueryRowContext(ctx, `SELECT `+owner.byteLength("data")+` FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&size); err != nil {
+		return err
+	}
+	if size > maxProjectProgressRewriteBytes {
+		return ErrMetadataWorkBudget
+	}
+	if err := owner.reserve(ctx, uint64(size)*4); err != nil {
+		return err
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+		return err
+	}
+	var stored struct{ Projects []domain.Project }
+	if err := unmarshalMetadataRecord(raw, &stored); err != nil {
+		return err
+	}
+	before.Projects, after.Projects = slices.Clone(before.Projects), slices.Clone(after.Projects)
+	storedMatches := matchInlineProjects(before.Projects, stored.Projects)
+	nextMatches := matchInlineProjects(before.Projects, after.Projects)
+	for index, canonical := range storedMatches {
+		if following, ok := nextMatches[index]; ok && sameProjectProgressHistories(before.Projects[index], after.Projects[following]) {
+			copyProjectProgressHistories(&after.Projects[following], stored.Projects[canonical])
+		}
+		copyProjectProgressHistories(&before.Projects[index], stored.Projects[canonical])
+	}
+	return nil
+}
+
+// The forced full writer is a test oracle. Give it canonical history inputs
+// so replacing the whole metadata document still exercises the old path.
+func (s *SQLiteStore) fullProjectRecords(ctx context.Context, workspace string) ([]domain.Project, error) {
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	inline, err := metadataFieldStoredInline(ctx, tx, s.dialect, workspace, "projects")
+	if err != nil {
+		return nil, err
+	}
+	if inline {
+		var root struct{ Projects []domain.Project }
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := unmarshalMetadataRecord(raw, &root); err != nil {
+			return nil, err
+		}
+		return root.Projects, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key`, workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var projects []domain.Project
+	for rows.Next() {
+		var raw []byte
+		var project domain.Project
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := unmarshalMetadataRecord(raw, &project); err != nil {
+			return nil, err
+		}
+		projects = append(projects, project)
+	}
+	return projects, rows.Err()
+}
+
+// Match the unchanged headers first, so a reorder or deletion of a duplicate
+// ID carries the right occurrence's history. Remaining edits use ID order.
+func matchInlineProjects(before, after []domain.Project) map[int]int {
+	byID := make(map[string][]int, len(after))
+	for i, project := range after {
+		byID[project.ID] = append(byID[project.ID], i)
+	}
+	matches := make(map[int]int, len(before))
+	used := make([]bool, len(after))
+	for _, exact := range []bool{true, false} {
+		for i, project := range before {
+			if _, found := matches[i]; found {
+				continue
+			}
+			clearProjectProgressHistories(&project)
+			for _, j := range byID[project.ID] {
+				if used[j] {
+					continue
+				}
+				candidate := after[j]
+				clearProjectProgressHistories(&candidate)
+				if exact && !reflect.DeepEqual(project, candidate) {
+					continue
+				}
+				matches[i], used[j] = j, true
+				break
+			}
+		}
+	}
+	return matches
+}
+
+func sameProjectProgressHistories(a, b domain.Project) bool {
+	return a.ProgressHistoryCompact == b.ProgressHistoryCompact && slices.Equal(a.ProgressHistory, b.ProgressHistory) &&
+		slices.Equal(a.IssueCountHistory, b.IssueCountHistory) && slices.Equal(a.ScopeHistory, b.ScopeHistory) &&
+		slices.Equal(a.CompletedScopeHistory, b.CompletedScopeHistory) && slices.Equal(a.InProgressScopeHistory, b.InProgressScopeHistory)
 }
 
 // rebuildProgressTx computes the progress of a full mutation's projects
@@ -488,9 +723,8 @@ func (s *SQLiteStore) rebuildProgressTx(ctx context.Context, tx *sqlTx, workspac
 	states := progressStates(*data)
 	now := time.Now().UTC()
 	data.Projects = slices.Clone(data.Projects)
-	for _, id := range projects {
-		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
-		if index < 0 {
+	for index := range data.Projects {
+		if _, found := slices.BinarySearch(projects, data.Projects[index].ID); !found {
 			continue
 		}
 		if _, err := rebuildProjectProgress(ctx, tx, workspace, data, &data.Projects[index], states, now); err != nil {
@@ -521,40 +755,43 @@ func (s *SQLiteStore) backfillWorkspaceProjectProgress(ctx context.Context, work
 	if s.BoundedMetadataEnabled() {
 		return ErrBoundedMetadataCoverage
 	}
-	now := time.Now().UTC()
-	{
-		s.lockWorkspaceWrites()
-		data, ok := s.workspaces[workspace]
-		if !ok || !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return len(project.ProgressHistory) == 0 }) {
-			s.unlockWorkspaceWrites()
-			return nil
-		}
-		before := data
-		data.Projects = slices.Clone(data.Projects)
-		states := progressStates(data)
-		changed := false
-		var err error
-		for index := range data.Projects {
-			if len(data.Projects[index].ProgressHistory) > 0 {
-				continue
-			}
-			var rebuilt bool
-			if rebuilt, err = rebuildProjectProgress(ctx, s.db, workspace, &data, &data.Projects[index], states, now); err != nil {
-				break
-			}
-			changed = rebuilt || changed
-		}
-		if err == nil && changed {
-			// Only projects changed: write them as a metadata delta rather
-			// than re-encoding and comparing every metadata record.
-			if err = s.persistWorkspaceFrom(ctx, workspace, &before, data, nil); err == nil {
-				s.setWorkspaceLocked(workspace, data)
+	ids, err := s.pendingProjectProgressIDs(ctx, workspace)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	data, ok := s.storedWorkspace(workspace)
+	if !ok {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	before := data
+	if _, _, err := s.rebaseMetadata(ctx, tx, workspace, &before, &data, nil, map[string][]string{"projects": ids}); err != nil {
+		return err
+	}
+	states, now := progressStates(data), time.Now().UTC()
+	data.Projects = slices.Clone(data.Projects)
+	for index := range data.Projects {
+		project := &data.Projects[index]
+		if _, pending := slices.BinarySearch(ids, project.ID); pending && len(project.ProgressHistory) == 0 {
+			if _, err := rebuildProjectProgress(ctx, tx, workspace, &data, project, states, now); err != nil {
+				return err
 			}
 		}
-		s.unlockWorkspaceWrites()
-		if err != nil {
-			return err
-		}
+	}
+	if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspace, before, &data); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if tx.metadataWritten {
+		s.dropMetadataCache(ctx, workspace)
 	}
 	return nil
 }

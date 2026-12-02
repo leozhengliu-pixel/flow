@@ -5,7 +5,7 @@ import { useCurrentTime } from '@/hooks/use-current-time'
 import { Component, useId, useMemo, useState, type DragEvent, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Line, type LineCustomSvgLayerProps, type SliceTooltipProps } from '@nivo/line'
+import { ResponsiveLine, type LineCustomSvgLayerProps, type SliceTooltipProps } from '@nivo/line'
 import { ArrowRight, Blocks, ChevronRight, MoreHorizontal, OctagonMinus, Plus, X, Send, MessageSquare } from 'lucide-react'
 import { format, formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
@@ -34,7 +34,8 @@ import { FlowTooltip, TooltipProvider } from '@/components/ui/tooltip'
 import { projectShortcutLabels, useProjectPickerOpen, type ProjectPickerRequest } from './project-detail-shortcuts'
 import { formatProjectPropertyDate, initiativeStatusLabel, inviteProjectMember } from './project-detail-helpers'
 import { MilestoneMenuIcon, ProjectMilestoneMenu } from './project-milestone-menu'
-import { buildProgressData, shouldShowProgressGraph, type PersistedProgressHistory, type ProgressSeries } from './project-progress-data'
+import { buildProgressData, canShowProgressGraph, shouldShowProgressGraph, type PersistedProgressHistory, type ProgressSeries } from './project-progress-data'
+import { useProjectProgressHistory } from './use-project-progress-history'
 import { IntegrationBrandIcon } from '@/components/settings/integration-brand-icon'
 import { useChatPlatform } from '@/lib/chat-platform'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
@@ -115,6 +116,10 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   const events = useMemo(() => projectEvents(project, projectUpdates, viewer), [project, projectUpdates, viewer])
   const scopeCount = issueSummary?.total ?? projectIssues.length
   const showSummarySections = tab !== 'activity'
+  const historyWorkspace = showSummarySections && progressOpen && scopeCount > 0 && canShowProgressGraph(project) ? data?.workspace.urlKey : undefined
+  const lastIssueEdit = useMemo(() => projectIssues.reduce((latest, issue) => issue.updatedAt > latest ? issue.updatedAt : latest, ''), [projectIssues])
+  const historyRevision = JSON.stringify([project.updatedAt, project.teamIds, data?.viewerRole, scopeCount, started, completed, lastIssueEdit])
+  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision)
   const reorderMilestone = (sourceId: string, targetId: string, edge: 'before'|'after') => {
     const ids = (project.milestones ?? []).map(item => item.id)
     const withoutSource = ids.filter(id => id !== sourceId)
@@ -147,7 +152,9 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
     {showSummarySections && scopeCount > 0 && <SidebarSection onToggle={() => setProgressOpen(value => !value)} open={progressOpen} title="Progress">
       <div className="project-details-sidebar__progress">
         <div className="project-details-sidebar__stats"><span><i className="is-scope"/>Scope<strong>{scopeCount}</strong></span><span><i className="is-started"/>Started<strong>{started}</strong></span><span><i className="is-completed"/>Completed<strong>{completed}</strong></span></div>
-        {shouldShowProgressGraph(project) && <ProgressChart issues={projectIssues} progress={project.progress} start={project.startDate} target={project.targetDate} persistedHistory={project}/>}
+        {progressHistory.loading && <p role="status">{t('Loading progress history…')}</p>}
+        {progressHistory.error && <p role="status">{t('Could not load progress history')}</p>}
+        {shouldShowProgressGraph(project, progressHistory.history) && <ProgressChart issues={projectIssues} progress={project.progress} start={project.startDate} target={project.targetDate} persistedHistory={progressHistory.history}/>}
         <div aria-label="Progress grouping" className="project-details-sidebar__segments" role="tablist"><button aria-selected={progressTab === 'assignees'} onClick={() => setProgressTab('assignees')} role="tab" type="button">Assignees</button><button aria-selected={progressTab === 'labels'} onClick={() => setProgressTab('labels')} role="tab" type="button">Labels</button></div>
         <div className="project-details-sidebar__breakdown">{progressTab === 'assignees' ? assignees.map(user =>
           <ProgressBreakdownRow totals={issueSummary?.assignees[user.id] ?? localTotals.assignees.get(user.id) ?? EMPTY_TOTALS} icon={<Avatar id={user.id} name={user.displayName}/>} key={user.id} label={user.displayName} onOpen={() => onOpenIssueFilter('assignee', user.id, user.displayName)}/>
@@ -595,11 +602,11 @@ function ProgressChart({ issues, persistedHistory, progress, start, target }: { 
   const Forecast = (props: LineCustomSvgLayerProps<ProgressSeries>) => <ProgressForecastLayer {...props} chartId={chartId} completed={chart.forecast.completed} currentDate={chart.currentDate} endDate={chart.endDate} optimisticDate={chart.forecast.optimisticDate} pessimisticDate={chart.forecast.pessimisticDate} startDate={chart.startDate} targetDate={chart.targetDate} total={chart.forecast.total}/>
 
   return <div className="project-details-sidebar__chart">
-    <Line<ProgressSeries>
+    <ResponsiveLine<ProgressSeries>
       animate={false}
       ariaLabel={`${Math.round(progress * 100)}% project progress`}
       areaOpacity={1}
-      axisBottom={{ tickPadding: 3, tickSize: 6, tickValues: [chart.startDate, chart.targetDate, chart.endDate].filter((date, index, dates) => dates.findIndex(item => item.getTime() === date.getTime()) === index), renderTick: ProgressAxisTick }}
+      axisBottom={{ tickPadding: 3, tickSize: 6, tickValues: [chart.startDate, chart.targetDate, chart.endDate].filter((date, index, dates) => dates.findIndex(item => item.getTime() === date.getTime()) === index), renderTick: tick => <ProgressAxisTick {...tick} endDate={chart.endDate}/> }}
       axisLeft={null}
       colors={['var(--progress-scope-line)', 'var(--progress-started)', 'var(--progress-completed)', 'var(--progress-completed)']}
       curve="monotoneX"
@@ -621,10 +628,8 @@ function ProgressChart({ issues, persistedHistory, progress, start, target }: { 
       sliceTooltip={ProgressSliceTooltip}
       theme={{ axis: { ticks: { line: { stroke: 'var(--pd-label)', strokeWidth: 1 }, text: { fill: 'var(--pd-label)', fontSize: 12 } } }, tooltip: { container: { background: 'transparent', boxShadow: 'none', padding: 0 } } }}
       useMesh={false}
-      width={359}
       xScale={{ type: 'time', format: 'native', precision: 'day', min: chart.startDate, max: chart.endDate }}
       yScale={{ type: 'linear', stacked: false, min: 0, max: chart.yMax }}
-      height={200}
     />
   </div>
 }
@@ -674,10 +679,10 @@ function ProgressForecastLayer({ chartId, completed, currentDate, endDate, optim
   </g>
 }
 
-function ProgressAxisTick({ lineX, lineY, textY, tickIndex, tickValues, value, x, y }: { lineX: number; lineY: number; textY: number; tickIndex: number; tickValues?: unknown[]; value: Date | string | number; x: number; y: number }) {
+function ProgressAxisTick({ lineX, lineY, textY, tickIndex, endDate, value, x, y }: { lineX: number; lineY: number; textY: number; tickIndex: number; endDate: Date; value: Date | string | number; x: number; y: number }) {
   const date = value instanceof Date ? value : new Date(value)
   const isStart = tickIndex === 0
-  const isEnd = tickValues ? tickIndex === tickValues.length - 1 : false
+  const isEnd = date.getTime() === endDate.getTime()
   return <g transform={`translate(${x},${y})`}><line className="project-details-sidebar__axis-tick-line" x1="0" x2={lineX} y1="1.5" y2={lineY}/><text className="project-details-sidebar__axis-tick-label" dominantBaseline="text-before-edge" textAnchor={isStart ? 'start' : isEnd ? 'end' : 'middle'} transform={`translate(${isStart ? 2 : isEnd ? -2 : 0},${textY})`}>{format(date, 'MMM d')}</text></g>
 }
 

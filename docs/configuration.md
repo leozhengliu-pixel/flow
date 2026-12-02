@@ -714,6 +714,12 @@ checkpoints. SQLite databases upgrading from migration 38 retain large
 full-save packing with checkpoints off. See [Document checkpoints](document-checkpoints.md)
 for the rollout, prerequisites, and binary downgrade procedure.
 
+Set `server.projects.compactProgressHistory: true` in YAML or
+`projects.compactProgressHistory: true` in Helm to enable compact writes and
+online conversion of existing project histories. It defaults to `false`.
+See [Project progress history](project-progress-history.md) for the retention
+rules and downgrade procedure.
+
 ### What stays out of the file
 
 | Setting | Where it stays | Why |

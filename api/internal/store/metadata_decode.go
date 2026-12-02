@@ -38,7 +38,7 @@ func (s *SQLiteStore) decodeWorkspaceMetadata(ctx context.Context, workspace str
 			return data, err
 		}
 	}
-	if err := unmarshalMetadataRecord(raw, &data); err != nil {
+	if err := decodeMetadataRoot(raw, &data, !scoped); err != nil {
 		return data, err
 	}
 	var header struct {
@@ -225,7 +225,8 @@ func (s *SQLiteStore) loadMetadataRecordRows(ctx context.Context, workspace stri
 	// Read in primary-key order and sort in memory: ordering by
 	// collection_order on the server sorts every record with its data
 	// (seconds at ~200k records on MySQL).
-	rows, err := reader.QueryContext(ctx, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key`, workspace)
+	value := `CASE WHEN field='projects' THEN ` + projectRecordWithoutProgressSQL(s.dialect) + ` ELSE data END`
+	rows, err := reader.QueryContext(ctx, `SELECT field,record_key,collection_order,`+value+` FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key`, workspace)
 	if err != nil {
 		return nil, err
 	}

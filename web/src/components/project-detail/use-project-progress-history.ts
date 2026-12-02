@@ -1,0 +1,60 @@
+import { useEffect, useState } from 'react'
+import { fetchProjectProgressHistory } from '@/lib/api'
+import { LoaderResultCache } from '@/lib/loader-result-cache'
+import type { ProjectProgressHistory } from '@/types/flow'
+
+const cache = new LoaderResultCache<ProjectProgressHistory>(30_000, 32)
+
+type HistoryResult = { key: string; refresh: number } & ({ history: ProjectProgressHistory } | { error: true })
+
+async function loadHistory(workspace: string, project: string, from: string, signal: AbortSignal) {
+  const pages: ProjectProgressHistory[] = []
+  let before: string | undefined
+  do {
+    const page = await fetchProjectProgressHistory(workspace, project, from, before, signal)
+    if (page.before && before && page.before >= before) throw new Error('Invalid progress history cursor')
+    pages.push(page)
+    before = page.before
+  } while (before)
+  pages.reverse()
+  return {
+    issueCountHistory: pages.flatMap(page => page.issueCountHistory),
+    scopeHistory: pages.flatMap(page => page.scopeHistory),
+    completedScopeHistory: pages.flatMap(page => page.completedScopeHistory),
+    inProgressScopeHistory: pages.flatMap(page => page.inProgressScopeHistory),
+    progressHistory: pages.flatMap(page => page.progressHistory),
+  }
+}
+
+export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string) {
+  const key = workspace && start ? JSON.stringify([workspace, viewer, project, start, revision]) : undefined
+  const [result, setResult] = useState<HistoryResult>()
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    if (!workspace || !key) return
+    const invalidate = (event: Event) => {
+      if ((event as CustomEvent<{ workspaceKey?: string }>).detail?.workspaceKey !== workspace) return
+      cache.expire(key)
+      setRefresh(value => value + 1)
+    }
+    window.addEventListener('flow-issue-query-invalidated', invalidate)
+    return () => window.removeEventListener('flow-issue-query-invalidated', invalidate)
+  }, [key, workspace])
+  useEffect(() => {
+    if (!workspace || !key || !start) return
+    const cached = cache.get(key)
+    const controller = new AbortController()
+    const request = cached ? Promise.resolve(cached) : loadHistory(workspace, project, start, controller.signal)
+    void request.then(history => {
+      if (controller.signal.aborted) return
+      if (!cached) cache.set(key, history)
+      setResult({ key, refresh, history })
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ key, refresh, error: true })
+    })
+    return () => controller.abort()
+  }, [key, project, refresh, start, workspace])
+  if (!key) return { loading: false }
+  if (result?.key !== key || result.refresh !== refresh) return { loading: true }
+  return 'history' in result ? { loading: false, history: result.history } : { loading: false, error: true }
+}

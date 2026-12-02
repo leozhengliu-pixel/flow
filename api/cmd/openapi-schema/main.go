@@ -303,12 +303,16 @@ func baseTypeName(t reflect.Type) string {
 func applyTags(property schema, tag reflect.StructTag) schema {
 	enum, hasEnum := tag.Lookup("enum")
 	constant, hasConst := tag.Lookup("const")
-	if !hasEnum && !hasConst {
+	deprecated := tag.Get("deprecated") == "true"
+	if !hasEnum && !hasConst && !deprecated {
 		return property
 	}
 	copied := schema{}
 	for key, value := range property {
 		copied[key] = value
+	}
+	if deprecated {
+		copied["deprecated"] = true
 	}
 	// A pointer field is nullable: the enum applies to its non-null value.
 	if hasEnum {
@@ -351,7 +355,7 @@ func (g *generator) collectFields(t reflect.Type, properties schema, required *[
 			continue
 		}
 		tag := field.Tag.Get("json")
-		if tag == "-" {
+		if tag == "-" || field.Tag.Get("openapi") == "-" {
 			continue
 		}
 		name, options, _ := strings.Cut(tag, ",")

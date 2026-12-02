@@ -42,6 +42,7 @@ auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
 content_offload.go:migrateOffloadedRecord
 document_unpack.go:unpackDocumentRow
+project_progress_maintenance.go:rewriteProjectProgress
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks

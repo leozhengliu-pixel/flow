@@ -21,7 +21,7 @@ import (
 var legacyProjectProgressFields = map[string]bool{
 	"IssueCount": true, "Progress": true, "IssueCountHistory": true,
 	"ScopeHistory": true, "CompletedScopeHistory": true,
-	"InProgressScopeHistory": true, "ProgressHistory": true,
+	"InProgressScopeHistory": true, "ProgressHistory": true, "ProgressHistoryCompact": true,
 }
 
 const legacyProjectDirectBytes = 256 << 10

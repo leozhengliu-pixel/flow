@@ -59,11 +59,13 @@ import type {
   Organization,
   Project,
   ProjectConnection,
+  ProjectDetail,
   ProjectMilestone,
   ProjectMilestoneConnection,
   ProjectMilestoneMutationInput,
   ProjectMilestoneReorderInput,
   ProjectMutationInput,
+  ProjectProgressHistory,
   ProjectRecordPage,
   ProjectUpdate,
   ProjectUpdateCreateInput,
@@ -842,6 +844,24 @@ export interface PostProjectsIdMilestonesReorderRequest {
   body: ProjectMilestoneReorderInput
 }
 
+/** Query parameters of `GET /api/projects/{id}/progress-history`. */
+export interface GetProjectsIdProgressHistoryQuery {
+  /** First UTC date to include (YYYY-MM-DD). */
+  from?: string
+  /** Last UTC date to include (YYYY-MM-DD). */
+  to?: string
+  /** UTC date of the exclusive upper bound (YYYY-MM-DD). */
+  before?: string
+  /** Maximum samples per series. Default and maximum 256. */
+  limit?: number
+}
+
+/** Arguments of `getProjectsIdProgressHistory`. */
+export interface GetProjectsIdProgressHistoryRequest {
+  path: { id: string }
+  query?: GetProjectsIdProgressHistoryQuery
+}
+
 /** Arguments of `getProjectsIdUpdates`. */
 export interface GetProjectsIdUpdatesRequest {
   path: { id: string }
@@ -1273,6 +1293,7 @@ export const operations = {
   deleteProjectsIdMilestonesMilestoneId: { method: "DELETE", path: "/api/projects/{id}/milestones/{milestoneId}", operationId: "delete_projects_id_milestones_milestoneId", successStatuses: [204] },
   patchProjectsIdMilestonesMilestoneId: { method: "PATCH", path: "/api/projects/{id}/milestones/{milestoneId}", operationId: "patch_projects_id_milestones_milestoneId", successStatuses: [200] },
   postProjectsIdMilestonesReorder: { method: "POST", path: "/api/projects/{id}/milestones/reorder", operationId: "post_projects_id_milestones_reorder", successStatuses: [200] },
+  getProjectsIdProgressHistory: { method: "GET", path: "/api/projects/{id}/progress-history", operationId: "get_projects_id_progress_history", successStatuses: [200] },
   getProjectsIdUpdates: { method: "GET", path: "/api/projects/{id}/updates", operationId: "get_projects_id_updates", successStatuses: [200] },
   postProjectsIdUpdates: { method: "POST", path: "/api/projects/{id}/updates", operationId: "post_projects_id_updates", successStatuses: [201] },
   deleteProjectsIdUpdatesUpdateId: { method: "DELETE", path: "/api/projects/{id}/updates/{updateId}", operationId: "delete_projects_id_updates_updateId", successStatuses: [204] },
@@ -1972,9 +1993,9 @@ export class FlowApi {
   /**
    * `GET /api/projects/{id}`
    * Get a project
-   * By id or slugId, with its milestones, comments and history.
+   * By id or slugId, with its milestones, comments and description revisions. Deprecated progress history properties are empty. Read them from the progress history endpoint.
    */
-  getProjectsId(request: GetProjectsIdRequest, options?: RequestOptions): Promise<Project> {
+  getProjectsId(request: GetProjectsIdRequest, options?: RequestOptions): Promise<ProjectDetail> {
     return this.transport.request({ method: "GET", path: "/api/projects/{id}", pathParams: request.path, ...options })
   }
 
@@ -2020,6 +2041,15 @@ export class FlowApi {
    */
   postProjectsIdMilestonesReorder(request: PostProjectsIdMilestonesReorderRequest, options?: RequestOptions): Promise<ProjectMilestone[]> {
     return this.transport.request({ method: "POST", path: "/api/projects/{id}/milestones/reorder", pathParams: request.path, body: request.body, ...options })
+  }
+
+  /**
+   * `GET /api/projects/{id}/progress-history`
+   * Get project progress history
+   * By project ID. Returns the newest matching samples in ascending date order. Reuse the returned before date to page backwards. A team-restricted credential receives empty series for a project that spans teams outside its grant.
+   */
+  getProjectsIdProgressHistory(request: GetProjectsIdProgressHistoryRequest, options?: RequestOptions): Promise<ProjectProgressHistory> {
+    return this.transport.request({ method: "GET", path: "/api/projects/{id}/progress-history", pathParams: request.path, query: request?.query, ...options })
   }
 
   /**

@@ -169,7 +169,13 @@ var Operations = []Operation{
 	{Method: "GET", Path: "/api/workflow-states/{id}", Tag: "workflow-states", Summary: "Get a workflow state", Response: domain.WorkflowState{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/issue-labels/{id}", Tag: "labels", Summary: "Get an issue label", Response: domain.IssueLabel{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/cycles/{id}", Tag: "cycles", Summary: "Get a cycle", Response: domain.Cycle{}, Scopes: readScopes},
-	{Method: "GET", Path: "/api/projects/{id}", Tag: "projects", Summary: "Get a project", Description: "By id or slugId, with its milestones, comments and history.", Response: domain.Project{}, Scopes: readScopes},
+	{Method: "GET", Path: "/api/projects/{id}", Tag: "projects", Summary: "Get a project", Description: "By id or slugId, with its milestones, comments and description revisions. Deprecated progress history properties are empty. Read them from the progress history endpoint.", Response: ProjectDetail{}, Scopes: readScopes},
+	{Method: "GET", Path: "/api/projects/{id}/progress-history", Tag: "projects", Summary: "Get project progress history", Description: "By project ID. Returns the newest matching samples in ascending date order. Reuse the returned before date to page backwards. A team-restricted credential receives empty series for a project that spans teams outside its grant.", Params: []Param{
+		{Name: "from", Description: "First UTC date to include (YYYY-MM-DD)."},
+		{Name: "to", Description: "Last UTC date to include (YYYY-MM-DD)."},
+		{Name: "before", Description: "UTC date of the exclusive upper bound (YYYY-MM-DD)."},
+		{Name: "limit", Type: "integer", Description: "Maximum samples per series. Default and maximum 256."},
+	}, Response: domain.ProjectProgressHistory{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/initiatives/{id}", Tag: "initiatives", Summary: "Get an initiative", Description: "By id or slugId.", Response: domain.Initiative{}, Scopes: []string{"read", "initiative:read"}},
 	{Method: "GET", Path: "/api/customers/{id}", Tag: "customers", Summary: "Get a customer", Response: domain.Customer{}, Scopes: []string{"read", "customer:read"}},
 

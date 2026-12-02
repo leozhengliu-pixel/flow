@@ -83,11 +83,7 @@ func ProjectListProjection(project domain.Project) domain.Project {
 	project.Comments = nil
 	project.CommentAttachments = nil
 	project.DescriptionRevisions = nil
-	project.IssueCountHistory = nil
-	project.ScopeHistory = nil
-	project.CompletedScopeHistory = nil
-	project.InProgressScopeHistory = nil
-	project.ProgressHistory = nil
+	clearProjectProgressHistories(&project)
 	project.UpdateSchedule = nil
 	project.Milestones = slices.Clone(project.Milestones)
 	for index := range project.Milestones {

@@ -513,7 +513,7 @@ func lightweightProject(project domain.Project) domain.Project {
 	project.Comments = nil
 	project.CommentAttachments = nil
 	project.DescriptionRevisions = nil
-	project.IssueCountHistory, project.ScopeHistory, project.CompletedScopeHistory, project.InProgressScopeHistory, project.ProgressHistory = nil, nil, nil, nil, nil
+	store.OmitProjectProgress(&project)
 	for index := range project.Milestones {
 		project.Milestones[index].DescriptionRevisions = nil
 	}

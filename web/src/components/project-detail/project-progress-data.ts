@@ -1,6 +1,6 @@
 import { addDays, differenceInCalendarDays, startOfDay } from 'date-fns'
 
-import type { Issue, Project, ProjectProgressHistoryPoint } from '@/types/flow'
+import type { Issue, Project, ProjectProgressHistory, ProjectProgressHistoryPoint } from '@/types/flow'
 
 export type ProgressSeries = { id: 'Scope' | 'Started' | 'Completed' | 'Target'; data: { x: Date; y: number }[] }
 
@@ -11,19 +11,16 @@ export type ProgressForecast = {
   total: number
 }
 
-export type PersistedProgressHistory = {
-  completedScopeHistory?: ProjectProgressHistoryPoint[]
-  inProgressScopeHistory?: ProjectProgressHistoryPoint[]
-  issueCountHistory?: ProjectProgressHistoryPoint[]
-  progressHistory?: ProjectProgressHistoryPoint[]
-  scopeHistory?: ProjectProgressHistoryPoint[]
+export type PersistedProgressHistory = Partial<ProjectProgressHistory>
+
+export function canShowProgressGraph(project: Pick<Project, 'startDate'> & Partial<Pick<Project, 'status'>>) {
+  return Boolean(project.startDate) && project.status?.type !== 'planned'
 }
 
-export function shouldShowProgressGraph(project: Pick<Project, 'startDate' | 'scopeHistory' | 'completedScopeHistory'> & Partial<Pick<Project, 'status'>>) {
-  if (!project.startDate) return false
-  if (project.status?.type === 'planned') return false
-  const scope = project.scopeHistory ?? []
-  const completed = project.completedScopeHistory ?? []
+export function shouldShowProgressGraph(project: Pick<Project, 'startDate'> & Partial<Pick<Project, 'status'>>, history?: PersistedProgressHistory) {
+  if (!canShowProgressGraph(project)) return false
+  const scope = history?.scopeHistory ?? []
+  const completed = history?.completedScopeHistory ?? []
   return scope.length > 0 && scope.length === completed.length && scope.some(point => point.value > 0)
 }
 

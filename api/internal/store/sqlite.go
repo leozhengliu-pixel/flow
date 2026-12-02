@@ -792,6 +792,7 @@ func (s *SQLiteStore) loadOrSeed(ctx context.Context) error {
 		externalIssues := data.Issues == nil
 		normalizeStoredMetadata(&data)
 		if !externalIssues {
+			// Legacy inline issue migration keeps its original history format.
 			historyChanged[key] = refreshProjectProgressHistories(&data, time.Now().UTC())
 		}
 		domain.RebuildTeamDirectory(&data)
@@ -821,6 +822,8 @@ func (s *SQLiteStore) loadOrSeed(ctx context.Context) error {
 				if err := s.persistWorkspace(ctx, key, data, nil); err != nil {
 					return err
 				}
+				OmitBootstrapProjectProgress(&data)
+				s.workspaces[key] = data
 			}
 		}
 		return nil
@@ -832,7 +835,7 @@ func (s *SQLiteStore) loadOrSeed(ctx context.Context) error {
 		if strings.EqualFold(s.fixtureProfile, "test") {
 			data := localSQLiteFixture()
 			normalize(&data)
-			refreshProjectProgressHistories(&data, time.Now().UTC())
+			refreshProjectProgressHistories(&data, time.Now().UTC(), s.db.projectProgressCompaction)
 			domain.RebuildTeamDirectory(&data)
 			s.setWorkspaceLocked(data.Workspace.URLKey, data)
 			s.lastWorkspaceKey = data.Workspace.URLKey
@@ -1858,6 +1861,17 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			traceStart(ctx, "full")
 		}
 		stored := current
+		if fullMutationsForced.Load() {
+			projects, err := s.fullProjectRecords(ctx, workspaceKey)
+			if err != nil {
+				return err
+			}
+			stored.Projects = slices.Clone(stored.Projects)
+			for index, canonical := range matchInlineProjects(stored.Projects, projects) {
+				copyProjectProgressHistories(&stored.Projects[index], projects[canonical])
+			}
+			current = stored
+		}
 		fields, fieldScoped := metadataFieldsFromContext(ctx)
 		fieldScoped = fieldScoped && metadataOnly
 		if fieldScoped {
@@ -1935,6 +1949,10 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
 		}
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
+		var progressInputs projectProgressInputs
+		if !metadataOnly && progressEvent(eventType) && !fullMutationsForced.Load() {
+			progressInputs = captureProjectProgressInputs(next)
+		}
 		var labelTx *sqlTx
 		var labelAutomations labelAutomationProjection
 		if labelAutomationScope(ctx) != nil {
@@ -1970,12 +1988,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		if !metadataOnly && progressEvent(eventType) {
 			if fullMutationsForced.Load() {
-				refreshProjectProgressHistories(&next, time.Now().UTC())
+				refreshProjectProgressHistories(&next, time.Now().UTC(), s.db.projectProgressCompaction)
 			} else {
 				// Progress is computed in the write transaction from the
 				// committed issue rows (persistWorkspaceTx); here only the
 				// projects it changes are found.
-				base.progressProjects = progressChangedProjects(next, time.Now().UTC())
+				base.progressProjects = progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
 			}
 		}
 		if !metadataOnly {
@@ -2140,6 +2158,10 @@ func nativeAggregateEntity(data domain.Bootstrap, aggregateID string) any {
 	entity, found := aggregateEntityByID(data, aggregateID)
 	if !found {
 		entity = findAggregateValue(reflect.ValueOf(data), aggregateID)
+	}
+	if project, ok := entity.(domain.Project); ok {
+		OmitProjectProgress(&project)
+		return project
 	}
 	return entity
 }

@@ -78,11 +78,21 @@ func runTrashRoundTrip(t *testing.T) {
 	projectDoc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Project doc", "projectIds": []string{project.ID}}, http.StatusCreated)
 	initiative := requestJSON[domain.Initiative](t, handler, http.MethodPost, "/api/initiatives", map[string]any{"name": "Trash initiative", "projectIds": []string{project.ID}}, http.StatusCreated)
 
+	historyPath := "/api/projects/" + project.ID + "/progress-history"
+	history := requestJSON[domain.ProjectProgressHistory](t, handler, http.MethodGet, historyPath, nil, http.StatusOK)
+	if len(history.ScopeHistory) == 0 || history.ScopeHistory[len(history.ScopeHistory)-1].ScopeCount != 2 {
+		t.Fatalf("unexpected project history before deletion: %+v", history.ScopeHistory)
+	}
 	requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project.ID, nil, http.StatusNoContent)
+	requestJSON[any](t, handler, http.MethodGet, historyPath, nil, http.StatusNotFound)
 	if issue := issueByID(inMilestone.ID); issue.Project != nil || issue.ProjectMilestoneID != nil || issue.ArchivedAt == nil {
 		t.Fatalf("deleted project's issue not archived and unlinked: %#v %#v %v", issue.Project, issue.ProjectMilestoneID, issue.ArchivedAt)
 	}
 	restoreEntry("project", project.ID)
+	restoredHistory := requestJSON[domain.ProjectProgressHistory](t, handler, http.MethodGet, historyPath, nil, http.StatusOK)
+	if !slices.Equal(restoredHistory.ProgressHistory, history.ProgressHistory) {
+		t.Fatal("restoring the project changed its progress history")
+	}
 	if issue := issueByID(inMilestone.ID); issue.Project == nil || issue.Project.ID != project.ID || issue.ProjectMilestoneID == nil || *issue.ProjectMilestoneID != milestone.ID {
 		t.Fatalf("restored project lost its milestone issue: %#v %#v", issue.Project, issue.ProjectMilestoneID)
 	}

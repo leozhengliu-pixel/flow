@@ -1110,11 +1110,21 @@ type Project struct {
 	CreatedAt            time.Time                    `json:"createdAt"`
 	UpdatedAt            time.Time                    `json:"updatedAt"`
 
-	IssueCountHistory      []ProjectProgressHistoryPoint `json:"issueCountHistory,omitempty"`
-	ScopeHistory           []ProjectProgressHistoryPoint `json:"scopeHistory,omitempty"`
-	CompletedScopeHistory  []ProjectProgressHistoryPoint `json:"completedScopeHistory,omitempty"`
-	InProgressScopeHistory []ProjectProgressHistoryPoint `json:"inProgressScopeHistory,omitempty"`
-	ProgressHistory        []ProjectProgressHistoryPoint `json:"progressHistory,omitempty"`
+	IssueCountHistory      []ProjectProgressHistoryPoint `json:"issueCountHistory,omitempty" deprecated:"true"`
+	ScopeHistory           []ProjectProgressHistoryPoint `json:"scopeHistory,omitempty" deprecated:"true"`
+	CompletedScopeHistory  []ProjectProgressHistoryPoint `json:"completedScopeHistory,omitempty" deprecated:"true"`
+	InProgressScopeHistory []ProjectProgressHistoryPoint `json:"inProgressScopeHistory,omitempty" deprecated:"true"`
+	ProgressHistory        []ProjectProgressHistoryPoint `json:"progressHistory,omitempty" deprecated:"true"`
+	ProgressHistoryCompact bool                          `json:"_flowProgressCompact,omitempty" openapi:"-"`
+}
+
+type ProjectProgressHistory struct {
+	IssueCountHistory      []ProjectProgressHistoryPoint `json:"issueCountHistory"`
+	ScopeHistory           []ProjectProgressHistoryPoint `json:"scopeHistory"`
+	CompletedScopeHistory  []ProjectProgressHistoryPoint `json:"completedScopeHistory"`
+	InProgressScopeHistory []ProjectProgressHistoryPoint `json:"inProgressScopeHistory"`
+	ProgressHistory        []ProjectProgressHistoryPoint `json:"progressHistory"`
+	Before                 string                        `json:"before,omitempty"`
 }
 
 type ProjectDescriptionRevision struct {

@@ -74,6 +74,7 @@ type FileSettings struct {
 	// (Config.DocumentRequestBodyMaxBytes).
 	DocumentRequestBodyMaxBytes int64
 	DocumentCheckpoints         *bool
+	ProjectProgressCompaction   bool
 	telemetry                   fileTelemetry
 }
 
@@ -474,6 +475,9 @@ var fileSchema = map[string]*field{
 			// File only (FileSettings): no environment variable.
 			"requestBodyMaxBytes": fileInt(MinDocumentRequestBodyMaxBytes, min(MaxDocumentRequestBodyMaxBytes, maxPlatformInt), func(s *FileSettings, value int64) { s.DocumentRequestBodyMaxBytes = value }),
 			"checkpoints":         fileBool(func(s *FileSettings, value bool) { s.DocumentCheckpoints = new(value) }),
+		}),
+		"projects": section(map[string]*field{
+			"compactProgressHistory": fileBool(func(s *FileSettings, value bool) { s.ProjectProgressCompaction = value }),
 		}),
 		"storage": section(map[string]*field{
 			"driver":    envString("FLOW_STORAGE_DRIVER", "local", "s3"),

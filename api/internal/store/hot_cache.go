@@ -45,14 +45,14 @@ func (s *SQLiteStore) projectQueryGenKey(workspace string) string {
 
 func (s *SQLiteStore) metadataReadyKey(workspace string) string {
 	if cache := s.hotCache(); cache != nil {
-		return cache.CacheKey(workspace, "mrok", "")
+		return cache.CacheKey(workspace, "mr2ok", "")
 	}
 	return ""
 }
 
 func (s *SQLiteStore) metadataFieldKey(workspace, field string) string {
 	if cache := s.hotCache(); cache != nil {
-		return cache.CacheKey(workspace, "mr", field)
+		return cache.CacheKey(workspace, "mr2", field)
 	}
 	return ""
 }
@@ -435,7 +435,7 @@ func (s *SQLiteStore) metadataRecordsFromCache(ctx context.Context, workspace st
 
 func (s *SQLiteStore) metadataFieldsListKey(workspace string) string {
 	if cache := s.hotCache(); cache != nil {
-		return cache.CacheKey(workspace, "mrfields", "")
+		return cache.CacheKey(workspace, "mr2fields", "")
 	}
 	return ""
 }
@@ -527,7 +527,7 @@ const metadataFillClaimTTL = time.Minute
 
 // metadataFillKey is the claim of the metadata cache fill at stamp.
 func (s *SQLiteStore) metadataFillKey(workspace string, stamp metadataCacheStamp) string {
-	return s.hotCache().CacheKey(workspace, "mfill", stamp.String())
+	return s.hotCache().CacheKey(workspace, "mr2fill", stamp.String())
 }
 
 func (s *SQLiteStore) invalidateDeletedTeamCache(ctx context.Context, workspace string, issues, projects bool) {

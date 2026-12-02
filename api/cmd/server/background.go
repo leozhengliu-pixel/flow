@@ -41,6 +41,9 @@ func (s *server) startBackgroundWorkers() {
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		s.goWorker(s.runDocumentCheckpoints)
 	}
+	if s.store.ProjectProgressCompactionEnabled() {
+		s.goWorker(s.runProjectProgressCompaction)
+	}
 }
 
 func (s *server) backgroundWork() *serverBackground {

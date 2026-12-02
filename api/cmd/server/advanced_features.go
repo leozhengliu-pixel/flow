@@ -3379,6 +3379,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			store.OmitProjectProgress(&value.Project)
 			// A project deleted before slugs carried a stable suffix gets one.
 			value.Project.SlugID, value.Project.PreviousSlugIDs, _ = domain.StableSlug(value.Project.ID, value.Project.Name, value.Project.SlugID, value.Project.PreviousSlugIDs)
 			data.Projects = append([]domain.Project{value.Project}, data.Projects...)

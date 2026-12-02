@@ -345,6 +345,8 @@ func (n metadataLogicalNode) materialize(ctx context.Context, depth int, wire bo
 			}
 		}
 	case reflect.Struct, reflect.Array:
+		omitProgress, _ := ctx.Value(withoutProjectProgressKey{}).(bool)
+		omitProgress = omitProgress && n.typ == reflect.TypeFor[domain.Project]()
 		length := n.typ.NumField
 		t := func(i int) reflect.Type { return n.typ.Field(i).Type }
 		at := v.Field
@@ -357,6 +359,9 @@ func (n metadataLogicalNode) materialize(ctx context.Context, depth int, wire bo
 			node, err := c.child(t(i))
 			if err != nil {
 				return v, err
+			}
+			if omitProgress && slices.Contains(legacyProgressHistoryFields, n.typ.Field(i).Name) {
+				continue
 			}
 			owned, err := node.materialize(ctx, depth+1, wire)
 			if err != nil {

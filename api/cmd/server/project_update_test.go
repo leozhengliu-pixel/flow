@@ -167,6 +167,20 @@ func scaleProjectUpdateInstalled(t *testing.T, repo *store.SQLiteStore, workspac
 			}
 			result[name] = json.RawMessage(output.String())
 		}
+		var projects []domain.Project
+		if err := json.Unmarshal(result["projects"], &projects); err != nil {
+			t.Fatal(err)
+		}
+		// The installed logical source still serves storage writers. Compare
+		// its header projection and verify the stored history separately.
+		for i := range projects {
+			store.OmitProjectProgress(&projects[i])
+		}
+		projectHeaders, err := json.Marshal(projects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result["projects"] = projectHeaders
 		return result
 	}
 	data, found := repo.WorkspaceMetadataFields(workspace, names...)
@@ -568,15 +582,12 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 			}
 			switch test.name {
 			case "start-date", "start-date-clear":
-				var projects []domain.Project
-				if err := json.Unmarshal(installed["projects"], &projects); err != nil {
+				read, err := source.BeginProjectProgressRead(t.Context(), workspace, principal.ID, credential, projectID, store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
+				if err != nil {
 					t.Fatal(err)
 				}
-				index := slices.IndexFunc(projects, func(p domain.Project) bool { return p.ID == projectID })
-				if index < 0 {
-					t.Fatal("updated project missing from installed metadata")
-				}
-				history := projects[index].IssueCountHistory
+				history := read.History.IssueCountHistory
+				read.Close()
 				if len(history) == 0 || history[len(history)-1].ScopeCount != 1 {
 					t.Errorf("%s project history did not include the linked issue", mode)
 				}

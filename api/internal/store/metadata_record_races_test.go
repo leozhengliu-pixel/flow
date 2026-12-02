@@ -33,7 +33,7 @@ func raceProject(t *testing.T, repo *SQLiteStore, workspace string) string {
 		project := data.Projects[0]
 		project.ID, project.SlugID, project.Name = id, id, "Race "+id
 		project.StartDate = nil
-		project.IssueCountHistory, project.ScopeHistory, project.CompletedScopeHistory, project.InProgressScopeHistory, project.ProgressHistory = nil, nil, nil, nil, nil
+		OmitProjectProgress(&project)
 		data.Projects = append(data.Projects, project)
 		return nil
 	})
@@ -54,11 +54,21 @@ func storedProject(t *testing.T, repo *SQLiteStore, workspace, id string) domain
 	return data.Projects[index]
 }
 
-func progressScope(project domain.Project) int {
-	if len(project.ProgressHistory) == 0 {
+func storedProgress(t *testing.T, repo *SQLiteStore, workspace, id string) []domain.ProjectProgressHistoryPoint {
+	t.Helper()
+	read, err := repo.BeginProjectProgressRead(t.Context(), workspace, "", nil, id, ProjectProgressWindow{Limit: ProjectProgressMaxPage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	return read.History.ProgressHistory
+}
+
+func progressScope(history []domain.ProjectProgressHistoryPoint) int {
+	if len(history) == 0 {
 		return -1
 	}
-	return project.ProgressHistory[len(project.ProgressHistory)-1].ScopeCount
+	return history[len(history)-1].ScopeCount
 }
 
 func projectIssue(template domain.Issue, project domain.Project) domain.Issue {
@@ -106,7 +116,7 @@ func TestIssueCreationsOnTwoServersBothCountInProjectProgress(t *testing.T) {
 			reloadPeers(t, first)
 			createPeerIssue(t, second, workspace, "race-progress-b-"+raceStamp(), projectIssue(template, project))
 			createPeerIssue(t, first, workspace, "race-progress-c-"+raceStamp(), projectIssue(template, project))
-			if got := progressScope(storedProject(t, first, workspace, projectID)); got != 3 {
+			if got := progressScope(storedProgress(t, first, workspace, projectID)); got != 3 {
 				t.Fatalf("project progress counts %d issues, want 3", got)
 			}
 		})
@@ -146,8 +156,8 @@ func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 			}
 			createPeerIssue(t, second, workspace, "race-edit-b-"+raceStamp(), projectIssue(template, project))
 			stored := storedProject(t, first, workspace, projectID)
-			if stored.Name != "Renamed on the first server" || progressScope(stored) != 2 {
-				t.Fatalf("after rename then issue: name %q, progress %d; want the rename and 2", stored.Name, progressScope(stored))
+			if scope := progressScope(storedProgress(t, first, workspace, projectID)); stored.Name != "Renamed on the first server" || scope != 2 {
+				t.Fatalf("after rename then issue: name %q, progress %d; want the rename and 2", stored.Name, scope)
 			}
 
 			// The rename loads the project, the issue commits, then the rename writes.
@@ -159,8 +169,8 @@ func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 				t.Fatal(err)
 			}
 			stored = storedProject(t, first, workspace, projectID)
-			if stored.Name != "Renamed again" || progressScope(stored) != 3 {
-				t.Fatalf("after issue during rename: name %q, progress %d; want the rename and 3", stored.Name, progressScope(stored))
+			if scope := progressScope(storedProgress(t, first, workspace, projectID)); stored.Name != "Renamed again" || scope != 3 {
+				t.Fatalf("after issue during rename: name %q, progress %d; want the rename and 3", stored.Name, scope)
 			}
 		})
 	}
@@ -397,6 +407,7 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 			var wg sync.WaitGroup
 			errs := make(chan error, 64)
 			repos := []*SQLiteStore{first, second}
+			createCtx := WithIssueRecordMutations(scaleResourceOutputContext(t))
 			for worker := range 2 {
 				wg.Add(1)
 				go func() {
@@ -405,7 +416,8 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 					for round := range rounds {
 						issue := projectIssue(template, stored[(worker+round)%2])
 						issue.ID = fmt.Sprintf("race-concurrent-%d-%d-%s", worker, round, raceStamp())
-						err := repo.MutateWorkspaceWithAggregate(WithIssueRecordMutations(WithColdWork(context.Background(), "workspace fixture")), workspace, "issue.created", map[string]any{}, func(data *domain.Bootstrap) (string, error) {
+						input := domain.IssueCreateInput{TeamID: issue.Team.ID, ProjectID: &issue.Project.ID, Title: issue.Title, Description: issue.Description}
+						err := repo.MutateWorkspaceWithAggregate(createCtx, workspace, "issue.created", input, func(data *domain.Bootstrap) (string, error) {
 							created := issue
 							created.Identifier, created.Number, created.Version = "PEER-"+created.ID, data.NextIssueNumber, 1
 							created.ParentID, created.SubIssueIDs, created.ArchivedAt = nil, []string{}, nil
@@ -455,7 +467,7 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 				if err := first.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND project_id=?`, workspace, id).Scan(&count); err != nil {
 					t.Fatal(err)
 				}
-				if got := progressScope(storedProject(t, first, workspace, id)); got != count {
+				if got := progressScope(storedProgress(t, first, workspace, id)); got != count {
 					t.Errorf("project %s progress counts %d issues, the project has %d", id, got, count)
 				}
 			}

@@ -936,9 +936,9 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if ref, patch := teamSettingsPatchRef(r); patch && !s.authDisabled {
 		return s.authorizeTeamSettingsPatch(w, r, ref)
 	}
-	// Document detail applies document visibility and credential scope in its
-	// handler. Its workspace membership was checked above.
-	allowed := s.authDisabled || documentPointRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
+	// These point reads apply resource visibility in the same snapshot as
+	// their payload, after the workspace checks above.
+	allowed := s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	if writeAuthorizationBodyError(w, r) {
 		return false
 	}

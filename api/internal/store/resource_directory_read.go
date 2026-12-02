@@ -696,7 +696,7 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	if output {
 		switch kind {
 		case "projects":
-			fields = directoryOutputFields(reflect.TypeFor[domain.Project](), "Comments", "CommentAttachments", "DescriptionRevisions", "IssueCountHistory", "ScopeHistory", "CompletedScopeHistory", "InProgressScopeHistory", "ProgressHistory", "Milestones")
+			fields = directoryOutputFields(reflect.TypeFor[domain.Project](), append(slices.Clone(legacyProgressHistoryFields), "Comments", "CommentAttachments", "DescriptionRevisions", "Milestones")...)
 		case "initiatives":
 			fields = directoryOutputFields(reflect.TypeFor[domain.Initiative](), "Comments", "DescriptionHistory")
 		case "labels":

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,13 +11,13 @@ import (
 )
 
 func progressEvent(eventType string) bool {
-	return strings.HasPrefix(eventType, "issue.") || strings.HasPrefix(eventType, "import.") || eventType == "project.created" || eventType == "project.updated" || eventType == "project.deleted"
+	return strings.HasPrefix(eventType, "issue.") || strings.HasPrefix(eventType, "import.") || eventType == "project.created" || eventType == "project.updated" || eventType == "project.deleted" || eventType == "trash.restored"
 }
 
 // refreshProjectProgressHistories rebuilds the compact weekly history used by
 // project progress charts. The workspace snapshot is the durable store, so a
 // restart retains the same series instead of recomputing it in the browser.
-func refreshProjectProgressHistories(data *domain.Bootstrap, now time.Time) bool {
+func refreshProjectProgressHistories(data *domain.Bootstrap, now time.Time, compact ...bool) bool {
 	issuesByProject := make(map[string][]progressIssue, len(data.Projects))
 	for _, issue := range data.Issues {
 		if issue.Project != nil {
@@ -26,7 +27,7 @@ func refreshProjectProgressHistories(data *domain.Bootstrap, now time.Time) bool
 	states := progressStates(*data)
 	changed := false
 	for index := range data.Projects {
-		changed = refreshProjectProgress(&data.Projects[index], issuesByProject[data.Projects[index].ID], states, data.Activities, data.TeamSettings, now) || changed
+		changed = refreshProjectProgressForm(&data.Projects[index], issuesByProject[data.Projects[index].ID], states, data.Activities, data.TeamSettings, now, len(compact) > 0 && compact[0]) || changed
 	}
 	return changed
 }
@@ -47,6 +48,10 @@ func progressIssueOf(issue domain.Issue) progressIssue {
 // refreshProjectProgress rebuilds one project's weekly history from its
 // issues and reports whether it changed.
 func refreshProjectProgress(project *domain.Project, issues []progressIssue, states map[string]domain.WorkflowState, activities map[string][]domain.ActivityEvent, teamSettings map[string]domain.TeamSettings, now time.Time) bool {
+	return refreshProjectProgressForm(project, issues, states, activities, teamSettings, now, false)
+}
+
+func refreshProjectProgressForm(project *domain.Project, issues []progressIssue, states map[string]domain.WorkflowState, activities map[string][]domain.ActivityEvent, teamSettings map[string]domain.TeamSettings, now time.Time, compact bool) bool {
 	start := progressStartDate(project, issues)
 	if start.IsZero() {
 		return clearProjectProgressHistories(project)
@@ -54,6 +59,12 @@ func refreshProjectProgress(project *domain.Project, issues []progressIssue, sta
 	end := utcDay(now)
 	if end.Before(start) {
 		end = start
+	}
+	if compact || project.ProgressHistoryCompact {
+		grid := compactProgressDates(start, end)
+		return storeCompactProgress(project, grid, func(date time.Time) domain.ProjectProgressHistoryPoint {
+			return progressPoint(date, progressTotalsAt(states, activities, issues, date, teamSettings))
+		})
 	}
 	var series progressSeries
 	for _, date := range weeklyProgressDates(start, end) {
@@ -97,16 +108,25 @@ type progressSeries struct {
 }
 
 func (series *progressSeries) append(date time.Time, totals progressTotals) {
-	series.issueCount = append(series.issueCount, domain.ProjectProgressHistoryPoint{Date: date, Value: float64(totals.scope), ScopeEstimate: totals.scopeEstimate, ScopeCount: totals.scope})
-	series.scope = append(series.scope, domain.ProjectProgressHistoryPoint{Date: date, Value: totals.scopeEstimate, ScopeEstimate: totals.scopeEstimate, ScopeCount: totals.scope})
-	series.completed = append(series.completed, domain.ProjectProgressHistoryPoint{Date: date, Value: totals.completedEstimate, CompletedIssueCount: totals.completed, CompletedEstimate: totals.completedEstimate})
-	series.started = append(series.started, domain.ProjectProgressHistoryPoint{Date: date, Value: totals.startedEstimate, StartedIssueCount: totals.started, StartedEstimate: totals.startedEstimate})
-	series.progress = append(series.progress, domain.ProjectProgressHistoryPoint{Date: date, Value: totals.completedEstimate + totals.startedEstimate*.25, BacklogEstimate: float64(totals.backlog), UnstartedEstimate: float64(totals.unstarted), StartedEstimate: totals.startedEstimate, CompletedEstimate: totals.completedEstimate, ScopeEstimate: totals.scopeEstimate, ScopeCount: totals.scope, CompletedIssueCount: totals.completed, StartedIssueCount: totals.started})
+	series.appendPoint(progressPoint(date, totals))
+}
+
+func progressPoint(date time.Time, totals progressTotals) domain.ProjectProgressHistoryPoint {
+	return domain.ProjectProgressHistoryPoint{Date: date, Value: totals.completedEstimate + totals.startedEstimate*.25, BacklogEstimate: float64(totals.backlog), UnstartedEstimate: float64(totals.unstarted), StartedEstimate: totals.startedEstimate, CompletedEstimate: totals.completedEstimate, ScopeEstimate: totals.scopeEstimate, ScopeCount: totals.scope, CompletedIssueCount: totals.completed, StartedIssueCount: totals.started}
+}
+
+func (series *progressSeries) appendPoint(point domain.ProjectProgressHistoryPoint) {
+	date := point.Date
+	series.issueCount = append(series.issueCount, domain.ProjectProgressHistoryPoint{Date: date, Value: float64(point.ScopeCount), ScopeEstimate: point.ScopeEstimate, ScopeCount: point.ScopeCount})
+	series.scope = append(series.scope, domain.ProjectProgressHistoryPoint{Date: date, Value: point.ScopeEstimate, ScopeEstimate: point.ScopeEstimate, ScopeCount: point.ScopeCount})
+	series.completed = append(series.completed, domain.ProjectProgressHistoryPoint{Date: date, Value: point.CompletedEstimate, CompletedIssueCount: point.CompletedIssueCount, CompletedEstimate: point.CompletedEstimate})
+	series.started = append(series.started, domain.ProjectProgressHistoryPoint{Date: date, Value: point.StartedEstimate, StartedIssueCount: point.StartedIssueCount, StartedEstimate: point.StartedEstimate})
+	series.progress = append(series.progress, point)
 }
 
 // store writes the series onto the project and reports whether it changed.
 func (series progressSeries) store(project *domain.Project) bool {
-	if slices.Equal(project.IssueCountHistory, series.issueCount) && slices.Equal(project.ScopeHistory, series.scope) && slices.Equal(project.CompletedScopeHistory, series.completed) && slices.Equal(project.InProgressScopeHistory, series.started) && slices.Equal(project.ProgressHistory, series.progress) {
+	if !project.ProgressHistoryCompact && slices.Equal(project.IssueCountHistory, series.issueCount) && slices.Equal(project.ScopeHistory, series.scope) && slices.Equal(project.CompletedScopeHistory, series.completed) && slices.Equal(project.InProgressScopeHistory, series.started) && slices.Equal(project.ProgressHistory, series.progress) {
 		return false
 	}
 	project.IssueCountHistory = series.issueCount
@@ -114,6 +134,7 @@ func (series progressSeries) store(project *domain.Project) bool {
 	project.CompletedScopeHistory = series.completed
 	project.InProgressScopeHistory = series.started
 	project.ProgressHistory = series.progress
+	project.ProgressHistoryCompact = false
 	return true
 }
 
@@ -227,7 +248,7 @@ func historicalIssueEstimate(events []domain.ActivityEvent, current *float64, da
 }
 
 func clearProjectProgressHistories(project *domain.Project) bool {
-	if len(project.IssueCountHistory) == 0 && len(project.ScopeHistory) == 0 && len(project.CompletedScopeHistory) == 0 && len(project.InProgressScopeHistory) == 0 && len(project.ProgressHistory) == 0 {
+	if !project.ProgressHistoryCompact && len(project.IssueCountHistory) == 0 && len(project.ScopeHistory) == 0 && len(project.CompletedScopeHistory) == 0 && len(project.InProgressScopeHistory) == 0 && len(project.ProgressHistory) == 0 {
 		return false
 	}
 	project.IssueCountHistory = nil
@@ -235,7 +256,44 @@ func clearProjectProgressHistories(project *domain.Project) bool {
 	project.CompletedScopeHistory = nil
 	project.InProgressScopeHistory = nil
 	project.ProgressHistory = nil
+	project.ProgressHistoryCompact = false
 	return true
+}
+
+func copyProjectProgressHistories(target *domain.Project, source domain.Project) {
+	target.IssueCountHistory = source.IssueCountHistory
+	target.ScopeHistory = source.ScopeHistory
+	target.CompletedScopeHistory = source.CompletedScopeHistory
+	target.InProgressScopeHistory = source.InProgressScopeHistory
+	target.ProgressHistory = source.ProgressHistory
+	target.ProgressHistoryCompact = source.ProgressHistoryCompact
+}
+
+type withoutProjectProgressKey struct{}
+
+func withoutProjectProgress(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutProjectProgressKey{}, true)
+}
+
+// OmitProjectProgress removes the stored series without changing the summary.
+func OmitProjectProgress(project *domain.Project) {
+	clearProjectProgressHistories(project)
+}
+
+// OmitBootstrapProjectProgress detaches the project headers only when the
+// input still carries histories (for example, a caller-owned snapshot).
+func OmitBootstrapProjectProgress(data *domain.Bootstrap) {
+	for index := range data.Projects {
+		project := data.Projects[index]
+		if clearProjectProgressHistories(&project) {
+			data.Projects = slices.Clone(data.Projects)
+			data.Projects[index] = project
+			for i := index + 1; i < len(data.Projects); i++ {
+				clearProjectProgressHistories(&data.Projects[i])
+			}
+			return
+		}
+	}
 }
 
 func utcDay(value time.Time) time.Time {

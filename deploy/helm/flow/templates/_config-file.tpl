@@ -94,6 +94,16 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}
 {{- end -}}
+{{- $compactProgress := (default dict .Values.projects).compactProgressHistory -}}
+{{- if ne $compactProgress nil -}}
+{{- $server := default dict $file.server -}}
+{{- $projects := default dict $server.projects -}}
+{{- if not (hasKey $projects "compactProgressHistory") -}}
+{{- $_ := set $projects "compactProgressHistory" $compactProgress -}}
+{{- end -}}
+{{- $_ := set $server "projects" $projects -}}
+{{- $_ := set $file "server" $server -}}
+{{- end -}}
 {{- if not .Values.config.fileConfigMap.name -}}
 {{- with .Values.telemetry -}}
 {{- $server := default dict $file.server -}}

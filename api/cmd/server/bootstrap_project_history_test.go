@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,21 @@ const (
 	scaleBootstrapHistoryPoints   = 40
 )
 
+func scaleBootstrapHistory(index int) domain.ProjectProgressHistory {
+	stamp := time.Date(2026, time.November, 19, 9, 10, 11, 0, time.UTC)
+	series := func(offset float64) []domain.ProjectProgressHistoryPoint {
+		points := make([]domain.ProjectProgressHistoryPoint, scaleBootstrapHistoryPoints)
+		for week := range points {
+			points[week] = domain.ProjectProgressHistoryPoint{
+				Date: stamp.AddDate(0, 0, 7*(week-scaleBootstrapHistoryPoints)), Value: offset + float64(week)/7, ScopeEstimate: float64(index + week),
+				ScopeCount: index + week, CompletedIssueCount: week, StartedIssueCount: week % 3, AddedEstimateToday: float64(week % 5),
+			}
+		}
+		return points
+	}
+	return domain.ProjectProgressHistory{IssueCountHistory: series(1), ScopeHistory: series(2), CompletedScopeHistory: series(3), InProgressScopeHistory: series(4), ProgressHistory: series(5)}
+}
+
 func scaleBootstrapHistorySeed(t *testing.T, repo *store.SQLiteStore) issueBootstrapRoutesFixture {
 	t.Helper()
 	f := issueBootstrapRoutesSeed(t, repo)
@@ -37,16 +53,7 @@ func scaleBootstrapHistorySeed(t *testing.T, repo *store.SQLiteStore) issueBoots
 		}
 		owner := data.Viewer
 		for index := range scaleBootstrapHistoryProjects {
-			history := func(offset float64) []domain.ProjectProgressHistoryPoint {
-				points := make([]domain.ProjectProgressHistoryPoint, scaleBootstrapHistoryPoints)
-				for day := range points {
-					points[day] = domain.ProjectProgressHistoryPoint{
-						Date: stamp.AddDate(0, 0, -day), Value: offset + float64(day)/7, ScopeEstimate: float64(index + day),
-						ScopeCount: index + day, CompletedIssueCount: day, StartedIssueCount: day % 3, AddedEstimateToday: float64(day % 5),
-					}
-				}
-				return points
-			}
+			history := scaleBootstrapHistory(index)
 			team := f.public
 			if index%3 == 0 {
 				team = private
@@ -59,8 +66,8 @@ func scaleBootstrapHistorySeed(t *testing.T, repo *store.SQLiteStore) issueBoots
 				Comments: []domain.Comment{{
 					ID: id + "-comment", Body: "History comment /uploads/history-comment.png", User: owner, CreatedAt: stamp, Version: 1,
 				}},
-				IssueCountHistory: history(1), ScopeHistory: history(2), CompletedScopeHistory: history(3),
-				InProgressScopeHistory: history(4), ProgressHistory: history(5),
+				IssueCountHistory: history.IssueCountHistory, ScopeHistory: history.ScopeHistory, CompletedScopeHistory: history.CompletedScopeHistory,
+				InProgressScopeHistory: history.InProgressScopeHistory, ProgressHistory: history.ProgressHistory,
 				Creator: &owner, Lead: &owner, CreatedAt: stamp, UpdatedAt: stamp,
 			})
 		}
@@ -118,7 +125,7 @@ func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 				{name: "inherited-selected", user: f.principals[4].user, key: &domain.APIKey{ID: "history-selected", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}},
 				{name: "development", user: f.data.Viewer, development: true},
 			}
-			histories := 0
+			var fullBody string
 			for _, test := range cases {
 				for _, projection := range []string{"", "project-list", "issue-detail"} {
 					test.workspace, test.projection = workspace, projection
@@ -127,7 +134,14 @@ func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 						if legacy.Status != http.StatusOK {
 							t.Fatal("flag-off bootstrap failed", legacy.Status, legacy.Body)
 						}
-						histories = max(histories, strings.Count(legacy.Body, `"scopeCount"`))
+						for _, field := range []string{"issueCountHistory", "scopeHistory", "completedScopeHistory", "inProgressScopeHistory", "progressHistory"} {
+							if strings.Contains(legacy.Body, `"`+field+`":`) {
+								t.Fatalf("bootstrap contains %s", field)
+							}
+						}
+						if test.development && projection == "" {
+							fullBody = legacy.Body
+						}
 						decodes := view.WorkspaceMetadataDecodes()
 						view.MetadataWorkPeakForTesting()
 						bounded := scaleBootstrapHistoryServe(t, f, view, test)
@@ -147,10 +161,31 @@ func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 					})
 				}
 			}
-			// The admin projections carry every project's histories.
-			if want := scaleBootstrapHistoryProjects * 4 / 3 * scaleBootstrapHistoryPoints; histories < want {
-				t.Fatal("the fixture's histories were not served", histories, want)
+			addedBytes := 0
+			for index := range scaleBootstrapHistoryProjects {
+				history := scaleBootstrapHistory(index)
+				encoded, err := json.Marshal(history)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Replace the history object's braces with a joining comma.
+				addedBytes += len(encoded) - 1
+				if index == 1 {
+					read, err := view.BeginProjectProgressRead(t.Context(), workspace, "", nil, "history-project-001", store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
+					if err != nil {
+						t.Fatal(err)
+					}
+					actual, err := json.Marshal(read.History)
+					read.Close()
+					if err != nil || string(actual) != string(encoded) {
+						t.Fatal("history endpoint differs from the original project arrays")
+					}
+				}
 			}
+			if addedBytes < 1<<20 || fullBody == "" {
+				t.Fatal("scale fixture did not generate enough history")
+			}
+			t.Logf("first-page bootstrap with prior project fields: %d -> %d bytes (%d bytes removed)", len(fullBody)+addedBytes, len(fullBody), addedBytes)
 		})
 	}
 }

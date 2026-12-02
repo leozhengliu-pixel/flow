@@ -412,6 +412,11 @@ documents:
   # config.yaml. With config.fileConfigMap, set it in that file instead.
   checkpoints: null
 
+projects:
+  # Set true after all writers support the compact progress format. Null
+  # leaves the server default off. External config maps set this in YAML.
+  compactProgressHistory: null
+
 # Bundled single-instance databases for evaluation only. Use managed or
 # operator-run databases in production.
 postgresql:

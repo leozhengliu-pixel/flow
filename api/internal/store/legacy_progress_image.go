@@ -23,7 +23,7 @@ type legacyProgressImage struct {
 
 var legacyProgressProjectFields = []string{
 	"ID", "StartDate", "IssueCountHistory", "ScopeHistory",
-	"CompletedScopeHistory", "InProgressScopeHistory", "ProgressHistory",
+	"CompletedScopeHistory", "InProgressScopeHistory", "ProgressHistory", "ProgressHistoryCompact",
 }
 
 var legacyProgressHistoryFields = legacyProgressProjectFields[2:]
@@ -77,7 +77,7 @@ func (s *SQLiteStore) prepareLegacyProgressImage(ctx context.Context, source *me
 		if err := group.grid(ctx, project, issues, now); err != nil {
 			return err
 		}
-		if !refreshProjectProgress(&project, issues, group.progress.states, activities, group.inputs.data.TeamSettings, now) {
+		if !refreshProjectProgressForm(&project, issues, group.progress.states, activities, group.inputs.data.TeamSettings, now, s.db.projectProgressCompaction) {
 			return ctx.Err()
 		}
 		_, err = p.stage.exec(ctx, int64(len(project.ID)+512), `INSERT INTO legacy_progress_ids(id) VALUES(?) ON CONFLICT(id) DO NOTHING`, project.ID)
@@ -409,7 +409,7 @@ func (g *legacyProgressGroup) grid(ctx context.Context, project domain.Project, 
 	if start.IsZero() {
 		return ctx.Err()
 	}
-	return g.progress.admitGrid(ctx, start, now)
+	return g.progress.admitGrid(ctx, start, now, g.inputs.store.db.projectProgressCompaction || project.ProgressHistoryCompact)
 }
 
 func (g *legacyProgressGroup) loadState(ctx context.Context, id string) error {
@@ -510,7 +510,7 @@ func (g *legacyProgressGroup) rebuildSQL(ctx context.Context, tx *sqlTx, workspa
 	if err := g.grid(ctx, *project, issues, now); err != nil {
 		return false, err
 	}
-	changed := refreshProjectProgress(project, issues, g.progress.states, activities, g.inputs.data.TeamSettings, now)
+	changed := refreshProjectProgressForm(project, issues, g.progress.states, activities, g.inputs.data.TeamSettings, now, progressCompactionEnabled(tx))
 	return changed, ctx.Err()
 }
 

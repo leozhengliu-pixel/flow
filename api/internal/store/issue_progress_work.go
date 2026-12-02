@@ -211,7 +211,7 @@ func (w *issueProgressWork) historicalStates(ctx context.Context, activities map
 	return w.loadStates(ctx, ids)
 }
 
-func (w *issueProgressWork) admitGrid(ctx context.Context, start, now time.Time) error {
+func (w *issueProgressWork) admitGrid(ctx context.Context, start, now time.Time, compact ...bool) error {
 	end := utcDay(now)
 	if end.Before(start) {
 		end = start
@@ -221,6 +221,9 @@ func (w *issueProgressWork) admitGrid(ctx context.Context, start, now time.Time)
 		return ErrMetadataWorkBudget
 	}
 	points := uint64(days)/7 + 2
+	if len(compact) > 0 && compact[0] {
+		points = min(points, maxCompactProgressPoints)
+	}
 	pointBytes := uint64(reflect.TypeFor[domain.ProjectProgressHistoryPoint]().Size())
 	// Five output series, previous/current copies and growth while rebuilding.
 	perPoint := pointBytes*5*4 + uint64(reflect.TypeFor[time.Time]().Size())*4

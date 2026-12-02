@@ -22,6 +22,8 @@ export const initiativeProjectPagesZhCN: Record<string, string> = {
   "Expand milestones section": "展开里程碑部分",
   "Collapse progress section": "收起进度部分",
   "Expand progress section": "展开进度部分",
+  "Loading progress history…": "正在加载进度历史…",
+  "Could not load progress history": "无法加载进度历史",
   "Collapse activity section": "收起动态部分",
   "Expand activity section": "展开动态部分",
   "Could not update project notifications": "无法更新项目通知",

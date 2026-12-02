@@ -214,6 +214,11 @@ type bootstrapBodyProjectionOptions struct {
 }
 
 func (p *bootstrapBodyProjection) omits(path bootstrapBodyPath) bool {
+	for _, field := range legacyProgressHistoryFields {
+		if path.matches([]string{"Projects", "*", field}, true) {
+			return true
+		}
+	}
 	return p.stripUpdateSnapshots &&
 		(path.matches([]string{"ProjectUpdates", "{}", "*", "Snapshot"}, true) ||
 			path.matches([]string{"InitiativeUpdates", "{}", "*", "Snapshot"}, true))

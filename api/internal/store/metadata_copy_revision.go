@@ -132,6 +132,7 @@ func (s *SQLiteStore) forgetCopyRevisionLocked(workspace string) {
 // setWorkspaceLocked installs a copy whose revision is not known. The caller
 // holds mu.
 func (s *SQLiteStore) setWorkspaceLocked(workspace string, data domain.Bootstrap) {
+	OmitBootstrapProjectProgress(&data)
 	s.workspaces[workspace] = data
 	s.forgetCopyRevisionLocked(workspace)
 }
@@ -253,7 +254,7 @@ func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace
 		}
 		// Record-backed snapshots carry no issues. Their history is maintained
 		// by the issue writers.
-		historyChanged := repairHistory && data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC())
+		historyChanged := repairHistory && data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC(), s.db.projectProgressCompaction)
 		if err := s.installReloadedWorkspace(ctx, workspace, data, stamp, historyChanged); !errors.Is(err, errMutationCopyStale) {
 			return err
 		}
@@ -400,6 +401,7 @@ func (s *SQLiteStore) installWrittenWorkspace(workspace string, data domain.Boot
 // holding mu.
 func (s *SQLiteStore) installWrittenWorkspaceLocked(workspace string, data domain.Bootstrap, write *metadataWrite) {
 	current, ok := s.copyRevisionLocked(workspace)
+	OmitBootstrapProjectProgress(&data)
 	s.workspaces[workspace] = data
 	// A default COLD legacy writer without a prepared publication (any
 	// writer but the full metadata writer) publishes through the parent's

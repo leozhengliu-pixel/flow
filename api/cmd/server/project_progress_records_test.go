@@ -43,6 +43,19 @@ func projectFromStore(t *testing.T, repository *store.SQLiteStore, id string) do
 	return domain.Project{}
 }
 
+func projectWithHistory(t *testing.T, repository *store.SQLiteStore, id string) domain.Project {
+	t.Helper()
+	project := projectFromStore(t, repository, id)
+	read, err := repository.BeginProjectProgressRead(t.Context(), "test-workspace", "", nil, id, store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	project.ScopeHistory = read.History.ScopeHistory
+	project.CompletedScopeHistory = read.History.CompletedScopeHistory
+	return project
+}
+
 // Issue records live outside the workspace snapshot, so the record-backed
 // issue paths (/api/issue-records, used by paged clients and by rerouted
 // legacy /api/issues writes) must keep the touched project's progress history
@@ -55,12 +68,12 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 	defer repository.Close()
 	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	project := requestJSON[domain.Project](t, handler, http.MethodPost, "/api/projects", map[string]any{"name": "Graph", "teamIds": []string{"team_test"}, "statusId": "ps_progress"}, http.StatusCreated)
-	if len(projectFromStore(t, repository, project.ID).ScopeHistory) != 0 {
+	if len(projectWithHistory(t, repository, project.ID).ScopeHistory) != 0 {
 		t.Fatal("a project without issues should not have a history yet")
 	}
 	first := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issue-records", map[string]any{"title": "Scope one", "teamId": "team_test", "projectId": project.ID}, http.StatusCreated)
 	requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Scope two", "teamId": "team_test", "projectId": project.ID, "estimate": 3}, http.StatusCreated)
-	stored := projectFromStore(t, repository, project.ID)
+	stored := projectWithHistory(t, repository, project.ID)
 	if len(stored.ScopeHistory) == 0 || stored.ScopeHistory[len(stored.ScopeHistory)-1].ScopeCount != 2 {
 		t.Fatalf("issue creation did not build the project history: %+v", stored.ScopeHistory)
 	}
@@ -68,7 +81,7 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 	// Setting a start date rebuilds the weekly grid from that date.
 	start := time.Now().UTC().AddDate(0, 0, -15).Format("2006-01-02")
 	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"startDate": start}, http.StatusOK)
-	stored = projectFromStore(t, repository, project.ID)
+	stored = projectWithHistory(t, repository, project.ID)
 	if len(stored.ScopeHistory) != 4 || len(stored.CompletedScopeHistory) != 4 || stored.ScopeHistory[0].Date.Format("2006-01-02") != start {
 		t.Fatalf("start date did not rebuild the weekly history: %+v", stored.ScopeHistory)
 	}
@@ -87,14 +100,14 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 		}
 	}
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issue-records/"+first.ID, map[string]any{"stateId": done}, http.StatusOK)
-	stored = projectFromStore(t, repository, project.ID)
+	stored = projectWithHistory(t, repository, project.ID)
 	completed := stored.CompletedScopeHistory[len(stored.CompletedScopeHistory)-1]
 	if completed.CompletedIssueCount != 1 || completed.Value != 1 || stored.CompletedScopeHistory[0].Value != 0 {
 		t.Fatalf("completing an issue gave completed history %+v", stored.CompletedScopeHistory)
 	}
 	// Moving the other issue out of the project removes it from today's scope.
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+first.ID, map[string]any{"projectId": ""}, http.StatusOK)
-	stored = projectFromStore(t, repository, project.ID)
+	stored = projectWithHistory(t, repository, project.ID)
 	if last := stored.ScopeHistory[len(stored.ScopeHistory)-1]; last.ScopeCount != 1 || last.Value != 3 {
 		t.Fatalf("scope after moving an issue out = %+v", last)
 	}
@@ -132,7 +145,7 @@ func TestStartupBackfillsMissingProjectProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	stored := projectFromStore(t, repository, project.ID)
+	stored := projectWithHistory(t, repository, project.ID)
 	if len(stored.ScopeHistory) != 3 || !progressGraphVisible(stored) {
 		t.Fatalf("startup did not backfill the project history: %+v", stored.ScopeHistory)
 	}

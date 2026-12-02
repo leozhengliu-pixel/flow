@@ -73,8 +73,13 @@ func (s *SQLiteStore) resourceReadRecords(ctx context.Context, p *resourceAccess
 	if kind != "projects" && kind != "initiatives" {
 		return data, sql.ErrNoRows
 	}
+	value := "data"
+	if kind == "projects" {
+		value = projectRecordWithoutProgressSQL(s.dialect)
+	}
+	query := `SELECT ` + value + ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND ` + s.metadataRecordKeyEquals("record_key", "?")
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+s.metadataRecordKeyEquals("record_key", "?"), p.workspace, kind, strings.TrimSpace(ref)).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, query, p.workspace, kind, strings.TrimSpace(ref)).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return data, err
 	}
@@ -148,7 +153,7 @@ func (s *SQLiteStore) resourceReadRecords(ctx context.Context, p *resourceAccess
 	}
 	data = domain.Bootstrap{}
 	for _, id := range ids {
-		if err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+s.metadataRecordKeyEquals("record_key", "?"), p.workspace, kind, id).Scan(&raw); err != nil {
+		if err := s.db.QueryRowContext(ctx, query, p.workspace, kind, id).Scan(&raw); err != nil {
 			return data, err
 		}
 		if err := add(raw); err != nil {

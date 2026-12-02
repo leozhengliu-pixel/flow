@@ -103,11 +103,14 @@ describe('project progress data', () => {
   })
 
   it('hides the graph until a started project has aligned non-empty history', () => {
+    const scheduled = { startDate: format(startOfDay(new Date()), 'yyyy-MM-dd') }
+    const scopeHistory = [{ date: new Date().toISOString(), value: 2 }]
+    const completedScopeHistory = [{ date: new Date().toISOString(), value: 0 }]
     expect(shouldShowProgressGraph({})).toBe(false)
-    expect(shouldShowProgressGraph({ startDate: format(startOfDay(new Date()), 'yyyy-MM-dd'), scopeHistory: [], completedScopeHistory: [] })).toBe(false)
-    expect(shouldShowProgressGraph({ startDate: format(startOfDay(new Date()), 'yyyy-MM-dd'), scopeHistory: [{ date: new Date().toISOString(), value: 2 }], completedScopeHistory: [] })).toBe(false)
-    expect(shouldShowProgressGraph({ startDate: format(startOfDay(new Date()), 'yyyy-MM-dd'), scopeHistory: [{ date: new Date().toISOString(), value: 2 }], completedScopeHistory: [{ date: new Date().toISOString(), value: 0 }] })).toBe(true)
-    expect(shouldShowProgressGraph({ startDate: format(startOfDay(new Date()), 'yyyy-MM-dd'), scopeHistory: [{ date: new Date().toISOString(), value: 2 }], completedScopeHistory: [{ date: new Date().toISOString(), value: 0 }], status: { id: 'planned', name: 'Planned', color: '#888', type: 'planned' } })).toBe(false)
+    expect(shouldShowProgressGraph(scheduled)).toBe(false)
+    expect(shouldShowProgressGraph(scheduled, { scopeHistory, completedScopeHistory: [] })).toBe(false)
+    expect(shouldShowProgressGraph(scheduled, { scopeHistory, completedScopeHistory })).toBe(true)
+    expect(shouldShowProgressGraph({ ...scheduled, status: { id: 'planned', name: 'Planned', color: '#888', type: 'planned' } }, { scopeHistory, completedScopeHistory })).toBe(false)
   })
 })
 

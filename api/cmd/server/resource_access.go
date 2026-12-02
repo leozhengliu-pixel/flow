@@ -138,6 +138,8 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 	}
 	if item == nil {
 		writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
+	} else if project, ok := item.(domain.Project); ok {
+		writeProjectDetail(w, project)
 	} else {
 		writeJSON(w, http.StatusOK, item)
 	}

@@ -66,7 +66,7 @@ func (s *SQLiteStore) decodeColdMetadataRead(ctx context.Context, sources map[st
 		}
 		return ctx.Err()
 	}
-	ctx = coldMetadataGenericDecodeContext(ctx, sources)
+	ctx = withoutProjectProgress(coldMetadataGenericDecodeContext(ctx, sources))
 	for workspace, source := range sources {
 		var data domain.Bootstrap
 		value := reflect.ValueOf(&data).Elem()

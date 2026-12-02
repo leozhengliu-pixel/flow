@@ -107,8 +107,28 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 			longProjectIssue = issue
 		}
 	}
-	var stored domain.Project
-	call(http.MethodGet, "/api/projects/"+projects[0].ID, nil, http.StatusOK, &stored)
+	history := func() domain.ProjectProgressHistory {
+		t.Helper()
+		var result domain.ProjectProgressHistory
+		path := "/api/projects/" + projects[0].ID + "/progress-history"
+		for cursor := ""; ; {
+			var page domain.ProjectProgressHistory
+			call(http.MethodGet, path+"?before="+cursor, nil, http.StatusOK, &page)
+			result.IssueCountHistory = append(page.IssueCountHistory, result.IssueCountHistory...)
+			result.ScopeHistory = append(page.ScopeHistory, result.ScopeHistory...)
+			result.CompletedScopeHistory = append(page.CompletedScopeHistory, result.CompletedScopeHistory...)
+			result.InProgressScopeHistory = append(page.InProgressScopeHistory, result.InProgressScopeHistory...)
+			result.ProgressHistory = append(page.ProgressHistory, result.ProgressHistory...)
+			if page.Before == "" {
+				return result
+			}
+			if cursor != "" && page.Before >= cursor {
+				t.Fatal("history cursor did not advance")
+			}
+			cursor = page.Before
+		}
+	}
+	stored := history()
 	if len(stored.ProgressHistory) < 1000 {
 		t.Fatalf("the long project keeps %d progress history points", len(stored.ProgressHistory))
 	}
@@ -124,8 +144,7 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 	if edited.Title != "Renamed issue" || edited.Project == nil || edited.Project.ID != projects[0].ID {
 		t.Fatal("edit changed the issue's project or did not save the title")
 	}
-	var unchanged domain.Project
-	call(http.MethodGet, "/api/projects/"+projects[0].ID, nil, http.StatusOK, &unchanged)
+	unchanged := history()
 	for _, pair := range [][2][]domain.ProjectProgressHistoryPoint{
 		{stored.IssueCountHistory, unchanged.IssueCountHistory}, {stored.ScopeHistory, unchanged.ScopeHistory},
 		{stored.CompletedScopeHistory, unchanged.CompletedScopeHistory}, {stored.InProgressScopeHistory, unchanged.InProgressScopeHistory},
@@ -136,8 +155,7 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 		}
 	}
 	call(http.MethodPatch, issueURL, map[string]any{"projectId": ""}, http.StatusOK, &edited)
-	var moved domain.Project
-	call(http.MethodGet, "/api/projects/"+projects[0].ID, nil, http.StatusOK, &moved)
+	moved := history()
 	last := len(stored.ScopeHistory) - 1
 	if len(moved.ScopeHistory) != len(stored.ScopeHistory) ||
 		!slices.Equal(moved.ScopeHistory[:last], stored.ScopeHistory[:last]) ||

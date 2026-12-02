@@ -11,6 +11,17 @@ import (
 	"flow/api/internal/domain"
 )
 
+// ProjectDetail keeps the deprecated detail properties present for the
+// transition release. Workspace bootstrap and directory records omit them.
+type ProjectDetail struct {
+	domain.Project
+	IssueCountHistory      []domain.ProjectProgressHistoryPoint `json:"issueCountHistory" deprecated:"true"`
+	ScopeHistory           []domain.ProjectProgressHistoryPoint `json:"scopeHistory" deprecated:"true"`
+	CompletedScopeHistory  []domain.ProjectProgressHistoryPoint `json:"completedScopeHistory" deprecated:"true"`
+	InProgressScopeHistory []domain.ProjectProgressHistoryPoint `json:"inProgressScopeHistory" deprecated:"true"`
+	ProgressHistory        []domain.ProjectProgressHistoryPoint `json:"progressHistory" deprecated:"true"`
+}
+
 // PageInfo describes the position of a connection page.
 type PageInfo struct {
 	// HasNextPage is true when more nodes follow the last returned node.

@@ -782,7 +782,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 		if err != nil {
 			return nil, err
 		}
-		if err := work.admitGrid(ctx, start, now); err != nil {
+		if err := work.admitGrid(ctx, start, now, progressCompactionEnabled(tx) || project.ProgressHistoryCompact); err != nil {
 			return nil, err
 		}
 		if _, err := rebuildProjectProgress(ctx, tx, workspace, &data, project, work.states, now); err != nil {
@@ -804,7 +804,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 			}
 			value := reflect.ValueOf(project).FieldByName(name)
 			var patch metadataAggregateNode = metadataAggregateNativeNode{value}
-			if work.weeklyPrefix[project.ID] && value.Len() != 0 {
+			if work.weeklyPrefix[project.ID] && value.Kind() == reflect.Slice && value.Len() != 0 {
 				patch = scopedIssueProgressTail{original, value.Len() - 1, value.Index(value.Len() - 1)}
 			}
 			keep[name] = patch

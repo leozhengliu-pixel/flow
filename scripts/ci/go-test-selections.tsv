@@ -16,6 +16,7 @@ bounded-activation	./cmd/server	TestIssueBootstrapRegisteredRoutes
 bounded-activation	./cmd/server	TestPeerServerAcceptsInvitationToAWorkspaceCreatedOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerServesChangesMadeOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerSubscribesMemberWhoJoinedOnAnotherServer
+bounded-activation	./cmd/server	TestProjectProgressHistoryAuthorization
 bounded-activation	./cmd/server	TestRealtimePeerReplayKeepsGapDuringRedisReconnect
 bounded-activation	./cmd/server	TestRealtimeReplayAndPeerEventsFollowReadAccess
 bounded-activation	./cmd/server	TestReleaseSlugNormalization
@@ -350,6 +351,7 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectListDifferential
+dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectRecordAuthorizationDifferential
 dialect	./cmd/server	TestProjectTemplateLegacyLargeBaseline
 dialect	./cmd/server	TestProjectTemplateListDifferential
@@ -1488,7 +1490,13 @@ dialect	./internal/store	TestProjectDisplayFieldsClosed
 dialect	./internal/store	TestProjectDisplayLegacyDifferential
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
 dialect	./internal/store	TestProjectProgressBodyWorkBound
+dialect	./internal/store	TestProjectProgressCompactDifferential
+dialect	./internal/store	TestProjectProgressCompactWriter
+dialect	./internal/store	TestProjectProgressCompactionMaintenance
+dialect	./internal/store	TestProjectProgressInlineHistoryRebase
 dialect	./internal/store	TestProjectProgressLegacyDifferential
+dialect	./internal/store	TestProjectProgressMixedStorage
+dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
 dialect	./internal/store	TestProjectSearchProjection
@@ -2168,6 +2176,7 @@ dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestProjectProgressCompactionMaintenance
 mysql-capture	./internal/store	TestRecordCaptureAnalysesEveryWriterLiteral
 mysql-capture	./internal/store	TestRecordCaptureConcurrentWritersInCursorOrder
 mysql-capture	./internal/store	TestRecordCaptureDynamicStatements

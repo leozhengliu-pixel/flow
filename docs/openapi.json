@@ -23761,7 +23761,7 @@
         "x-flow-source": "main.go"
       },
       "get": {
-        "description": "By id or slugId, with its milestones, comments and history.",
+        "description": "By id or slugId, with its milestones, comments and description revisions. Deprecated progress history properties are empty. Read them from the progress history endpoint.",
         "operationId": "get_projects_id",
         "parameters": [
           {
@@ -23778,7 +23778,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Project"
+                  "$ref": "#/components/schemas/ProjectDetail"
                 }
               }
             },
@@ -24648,6 +24648,126 @@
         ],
         "x-flow-typed": true,
         "x-flow-source": "main.go"
+      }
+    },
+    "/api/projects/{id}/progress-history": {
+      "get": {
+        "description": "By project ID. Returns the newest matching samples in ascending date order. Reuse the returned before date to page backwards. A team-restricted credential receives empty series for a project that spans teams outside its grant.",
+        "operationId": "get_projects_id_progress_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "First UTC date to include (YYYY-MM-DD).",
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last UTC date to include (YYYY-MM-DD).",
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "UTC date of the exclusive upper bound (YYYY-MM-DD).",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum samples per series. Default and maximum 256.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectProgressHistory"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "X-Complexity": {
+                "$ref": "#/components/headers/X-Complexity"
+              },
+              "X-RateLimit-Complexity-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Limit"
+              },
+              "X-RateLimit-Complexity-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Remaining"
+              },
+              "X-RateLimit-Complexity-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Reset"
+              },
+              "X-RateLimit-Requests-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Limit"
+              },
+              "X-RateLimit-Requests-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Remaining"
+              },
+              "X-RateLimit-Requests-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Reset"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerApiKey": []
+          },
+          {
+            "oauth2": [
+              "read"
+            ]
+          }
+        ],
+        "summary": "Get project progress history",
+        "tags": [
+          "projects"
+        ],
+        "x-flow-typed": true,
+        "x-flow-source": "public_api_routes.go"
       }
     },
     "/api/projects/{id}/relations": {
@@ -46572,6 +46692,7 @@
             "type": "array"
           },
           "completedScopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
             },
@@ -46625,6 +46746,7 @@
             "type": "string"
           },
           "inProgressScopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
             },
@@ -46640,6 +46762,7 @@
             "type": "integer"
           },
           "issueCountHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
             },
@@ -46696,6 +46819,7 @@
             "type": "number"
           },
           "progressHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
             },
@@ -46708,6 +46832,7 @@
             "type": "array"
           },
           "scopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
             },
@@ -46889,6 +47014,282 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "ProjectDetail": {
+        "description": "ProjectDetail keeps the deprecated detail properties present for the transition release. Workspace bootstrap and directory records omit them.",
+        "properties": {
+          "archivedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "botActor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActorBot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "creation through an application or Flow's agent"
+          },
+          "color": {
+            "type": "string"
+          },
+          "commentAttachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "type": "array"
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/Comment"
+            },
+            "type": "array"
+          },
+          "completedScopeHistory": {
+            "deprecated": true,
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "creator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/User"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "creatorId": {
+            "type": "string"
+          },
+          "customers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dependencyIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "descriptionRevisions": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDescriptionRevision"
+            },
+            "type": "array"
+          },
+          "health": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inProgressScopeHistory": {
+            "deprecated": true,
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "initiatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issueCount": {
+            "type": "integer"
+          },
+          "issueCountHistory": {
+            "deprecated": true,
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "labelIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lead": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/User"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memberIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "milestones": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMilestone"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "number"
+          },
+          "previousSlugIds": {
+            "description": "earlier slugs (before a rename, or the legacy name-only slug); links using them still resolve",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "priorityLabel": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "progressHistory": {
+            "deprecated": true,
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectResource"
+            },
+            "type": "array"
+          },
+          "scopeHistory": {
+            "deprecated": true,
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "slackChannelId": {
+            "type": "string"
+          },
+          "slackChannelName": {
+            "type": "string"
+          },
+          "slugId": {
+            "description": "URL slug `<name-slug>-<12 hex>`; the hex suffix stays when the name changes",
+            "type": "string"
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startDateResolution": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProjectStatus"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "targetDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetDateResolution": {
+            "type": "string"
+          },
+          "teamIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updateCadence": {
+            "type": "string"
+          },
+          "updateSchedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectUpdateSchedule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "color",
+          "comments",
+          "completedScopeHistory",
+          "createdAt",
+          "customers",
+          "dependencyIds",
+          "description",
+          "descriptionRevisions",
+          "health",
+          "id",
+          "inProgressScopeHistory",
+          "initiatives",
+          "issueCount",
+          "issueCountHistory",
+          "labelIds",
+          "memberIds",
+          "milestones",
+          "name",
+          "position",
+          "priority",
+          "priorityLabel",
+          "progress",
+          "progressHistory",
+          "resources",
+          "scopeHistory",
+          "slugId",
+          "status",
+          "summary",
+          "teamIds",
+          "updateCadence",
+          "updatedAt"
         ],
         "type": "object"
       },
@@ -47384,6 +47785,7 @@
             "type": "array"
           },
           "completedScopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPointPartial"
             },
@@ -47437,6 +47839,7 @@
             "type": "string"
           },
           "inProgressScopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPointPartial"
             },
@@ -47452,6 +47855,7 @@
             "type": "integer"
           },
           "issueCountHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPointPartial"
             },
@@ -47508,6 +47912,7 @@
             "type": "number"
           },
           "progressHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPointPartial"
             },
@@ -47520,6 +47925,7 @@
             "type": "array"
           },
           "scopeHistory": {
+            "deprecated": true,
             "items": {
               "$ref": "#/components/schemas/ProjectProgressHistoryPointPartial"
             },
@@ -47585,6 +47991,51 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "ProjectProgressHistory": {
+        "properties": {
+          "before": {
+            "type": "string"
+          },
+          "completedScopeHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "inProgressScopeHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "issueCountHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "progressHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          },
+          "scopeHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectProgressHistoryPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "completedScopeHistory",
+          "inProgressScopeHistory",
+          "issueCountHistory",
+          "progressHistory",
+          "scopeHistory"
         ],
         "type": "object"
       },

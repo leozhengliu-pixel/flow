@@ -673,6 +673,11 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 	var conflicts []metadataRecordKey
 	for _, name := range names {
 		field := fields[name]
+		if name == "projects" {
+			if err := s.rebaseInlineProjectHistories(ctx, tx, workspace, before, after); err != nil {
+				return nil, false, err
+			}
+		}
 		beforeValue, afterValue := beforeRoot.Field(field.index), afterRoot.Field(field.index)
 		if updateMetadataField(field.name) {
 			if refs == nil {

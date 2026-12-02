@@ -860,13 +860,16 @@ export interface Project {
   slackChannelName?: string;
   archivedAt?: string;
   issueCount: number;
-  issueCountHistory?: ProjectProgressHistoryPoint[];
-  scopeHistory?: ProjectProgressHistoryPoint[];
-  completedScopeHistory?: ProjectProgressHistoryPoint[];
-  inProgressScopeHistory?: ProjectProgressHistoryPoint[];
-  progressHistory?: ProjectProgressHistoryPoint[];
   createdAt: string;
   updatedAt: string;
+}
+export interface ProjectProgressHistory {
+  issueCountHistory: ProjectProgressHistoryPoint[];
+  scopeHistory: ProjectProgressHistoryPoint[];
+  completedScopeHistory: ProjectProgressHistoryPoint[];
+  inProgressScopeHistory: ProjectProgressHistoryPoint[];
+  progressHistory: ProjectProgressHistoryPoint[];
+  before?: string;
 }
 export interface ProjectProgressHistoryPoint {
   date: string;

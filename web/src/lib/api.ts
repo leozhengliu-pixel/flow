@@ -4639,6 +4639,12 @@ export function fetchPulseCapabilities(signal?: AbortSignal): Promise<import("@/
 export function listProjectUpdates(projectId: string, signal?: AbortSignal, workspaceKey?: string): Promise<ProjectUpdate[]> {
   return request(`/api/projects/${encodeURIComponent(projectId)}/updates`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) });
 }
+
+export function fetchProjectProgressHistory(workspaceKey: string, projectId: string, from: string, before: string | undefined, signal: AbortSignal): Promise<import('@/types/flow').ProjectProgressHistory> {
+  const query = new URLSearchParams({ from });
+  if (before) query.set('before', before);
+  return request(`/api/projects/${encodeURIComponent(projectId)}/progress-history?${query}`, { signal, headers: { 'X-Workspace-Key': workspaceKey } });
+}
 /** One initiative's updates, newest first, with comments and reactions (paged workspaces). */
 export function listInitiativeUpdates(initiativeId: string, signal?: AbortSignal): Promise<InitiativeUpdate[]> {
   return request(`/api/initiatives/${encodeURIComponent(initiativeId)}/updates`, { signal });

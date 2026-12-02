@@ -2125,6 +2125,7 @@ export interface Project {
   color: string
   commentAttachments?: Attachment[]
   comments: Comment[]
+  /** @deprecated */
   completedScopeHistory?: ProjectProgressHistoryPoint[]
   createdAt: string
   creator?: User | null
@@ -2136,9 +2137,11 @@ export interface Project {
   health: string
   icon?: string
   id: string
+  /** @deprecated */
   inProgressScopeHistory?: ProjectProgressHistoryPoint[]
   initiatives: string[]
   issueCount: number
+  /** @deprecated */
   issueCountHistory?: ProjectProgressHistoryPoint[]
   labelIds: string[]
   lead?: User | null
@@ -2151,8 +2154,10 @@ export interface Project {
   priority: number
   priorityLabel: string
   progress: number
+  /** @deprecated */
   progressHistory?: ProjectProgressHistoryPoint[]
   resources: ProjectResource[]
+  /** @deprecated */
   scopeHistory?: ProjectProgressHistoryPoint[]
   slackChannelId?: string
   slackChannelName?: string
@@ -2197,6 +2202,64 @@ export interface ProjectDescriptionRevisionPartial {
   description?: string
   id: string
   projectId?: string
+}
+
+/** ProjectDetail keeps the deprecated detail properties present for the transition release. Workspace bootstrap and directory records omit them. */
+export interface ProjectDetail {
+  archivedAt?: string | null
+  /** creation through an application or Flow's agent */
+  botActor?: ActorBot | null
+  color: string
+  commentAttachments?: Attachment[]
+  comments: Comment[]
+  /** @deprecated */
+  completedScopeHistory: ProjectProgressHistoryPoint[]
+  createdAt: string
+  creator?: User | null
+  creatorId?: string
+  customers: string[]
+  dependencyIds: string[]
+  description: string
+  descriptionRevisions: ProjectDescriptionRevision[]
+  health: string
+  icon?: string
+  id: string
+  /** @deprecated */
+  inProgressScopeHistory: ProjectProgressHistoryPoint[]
+  initiatives: string[]
+  issueCount: number
+  /** @deprecated */
+  issueCountHistory: ProjectProgressHistoryPoint[]
+  labelIds: string[]
+  lead?: User | null
+  memberIds: string[]
+  milestones: ProjectMilestone[]
+  name: string
+  position: number
+  /** earlier slugs (before a rename, or the legacy name-only slug); links using them still resolve */
+  previousSlugIds?: string[]
+  priority: number
+  priorityLabel: string
+  progress: number
+  /** @deprecated */
+  progressHistory: ProjectProgressHistoryPoint[]
+  resources: ProjectResource[]
+  /** @deprecated */
+  scopeHistory: ProjectProgressHistoryPoint[]
+  slackChannelId?: string
+  slackChannelName?: string
+  /** URL slug `<name-slug>-<12 hex>`; the hex suffix stays when the name changes */
+  slugId: string
+  startDate?: string | null
+  startDateResolution?: string
+  status: ProjectStatus
+  summary: string
+  targetDate?: string | null
+  targetDateResolution?: string
+  teamIds: string[]
+  updateCadence: string
+  updateSchedule?: ProjectUpdateSchedule | null
+  updatedAt: string
 }
 
 export interface ProjectMilestone {
@@ -2324,6 +2387,7 @@ export interface ProjectPartial {
   color?: string
   commentAttachments?: AttachmentPartial[]
   comments?: CommentPartial[]
+  /** @deprecated */
   completedScopeHistory?: ProjectProgressHistoryPointPartial[]
   createdAt?: string
   creator?: UserPartial | null
@@ -2335,9 +2399,11 @@ export interface ProjectPartial {
   health?: string
   icon?: string
   id: string
+  /** @deprecated */
   inProgressScopeHistory?: ProjectProgressHistoryPointPartial[]
   initiatives?: string[]
   issueCount?: number
+  /** @deprecated */
   issueCountHistory?: ProjectProgressHistoryPointPartial[]
   labelIds?: string[]
   lead?: UserPartial | null
@@ -2350,8 +2416,10 @@ export interface ProjectPartial {
   priority?: number
   priorityLabel?: string
   progress?: number
+  /** @deprecated */
   progressHistory?: ProjectProgressHistoryPointPartial[]
   resources?: ProjectResourcePartial[]
+  /** @deprecated */
   scopeHistory?: ProjectProgressHistoryPointPartial[]
   slackChannelId?: string
   slackChannelName?: string
@@ -2367,6 +2435,15 @@ export interface ProjectPartial {
   updateCadence?: string
   updateSchedule?: ProjectUpdateSchedulePartial | null
   updatedAt?: string
+}
+
+export interface ProjectProgressHistory {
+  before?: string
+  completedScopeHistory: ProjectProgressHistoryPoint[]
+  inProgressScopeHistory: ProjectProgressHistoryPoint[]
+  issueCountHistory: ProjectProgressHistoryPoint[]
+  progressHistory: ProjectProgressHistoryPoint[]
+  scopeHistory: ProjectProgressHistoryPoint[]
 }
 
 export interface ProjectProgressHistoryPoint {

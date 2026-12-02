@@ -120,6 +120,19 @@ accepts an id or an identifier such as `ENG-123`.
 the matching list (a record you cannot see is a `NOT_FOUND`). Archived records
 are returned.
 
+`GET /api/projects/{id}/progress-history` takes the canonical project ID and
+uses project visibility and the credential's team grant. For a project spanning
+teams outside a selected-team API key's grant, all five series are empty.
+The optional `from` and `to` parameters are inclusive UTC dates (`YYYY-MM-DD`).
+Each response contains up to `limit` samples per series (default and maximum
+256), newest page first with samples in ascending date order. When `before`
+is returned, pass it back with the same date range to fetch the preceding page.
+
+Workspace bootstrap responses omit `issueCountHistory`, `scopeHistory`,
+`completedScopeHistory`, `inProgressScopeHistory`, and `progressHistory`.
+Project detail keeps the five deprecated properties as empty arrays for one
+release. Use the history endpoint for the populated series.
+
 Comments on issues and documents are read from an index and are ordered by
 `createdAt` only; they do not accept `filter`.
 

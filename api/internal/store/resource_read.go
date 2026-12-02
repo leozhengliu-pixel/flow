@@ -188,6 +188,15 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 }
 
 func (r *ResourceRead) projectNode(ctx context.Context, node metadataLogicalNode, names ...string) (reflect.Value, error) {
+	return r.projectNodeMode(ctx, node, false, names...)
+}
+
+func (r *ResourceRead) projectDetailNode(ctx context.Context, node metadataLogicalNode) (reflect.Value, error) {
+	fields := directoryOutputFields(reflect.TypeFor[domain.Project](), legacyProgressHistoryFields...)
+	return r.projectNodeMode(ctx, node, true, fields...)
+}
+
+func (r *ResourceRead) projectNodeMode(ctx context.Context, node metadataLogicalNode, wire bool, names ...string) (reflect.Value, error) {
 	cost := uint64(2048)
 	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		if slices.Contains(names, key.String()) {
@@ -209,7 +218,13 @@ func (r *ResourceRead) projectNode(ctx context.Context, node metadataLogicalNode
 		if !slices.Contains(names, key.String()) {
 			return nil
 		}
-		field, err := child.Value(ctx, int(cost))
+		var field reflect.Value
+		var err error
+		if wire {
+			field, err = child.WireValue(ctx, int(cost))
+		} else {
+			field, err = child.Value(ctx, int(cost))
+		}
 		if err == nil {
 			value.FieldByName(key.String()).Set(field)
 		}
@@ -565,7 +580,11 @@ func (r *ResourceRead) installed(ctx context.Context, p *resourceAccessPolicy, k
 			full = false
 		}
 		if full {
-			value, err = r.residentRecord(ctx, kind, choice.ordinal, choice.node, true)
+			if kind == "projects" {
+				value, err = r.projectDetailNode(ctx, choice.node)
+			} else {
+				value, err = r.residentRecord(ctx, kind, choice.ordinal, choice.node, true)
+			}
 		} else {
 			value, err = r.projectNode(ctx, choice.node, names...)
 		}
@@ -743,11 +762,15 @@ func (r *ResourceRead) transientRows(ctx context.Context, expressions []string, 
 func (r *ResourceRead) jsonRecord(ctx context.Context, workspace, kind, id string) ([]byte, error) {
 	where := "workspace_key=? AND field=? AND " + r.store.metadataRecordKeyEquals("record_key", "?")
 	args := []any{workspace, kind, id}
-	if err := r.preflight(ctx, []string{"data"}, where, args...); err != nil {
+	value := "data"
+	if kind == "projects" {
+		value = projectRecordWithoutProgressSQL(r.store.dialect)
+	}
+	if err := r.preflight(ctx, []string{value}, where, args...); err != nil {
 		return nil, err
 	}
 	var raw []byte
-	err := r.store.db.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE "+where, args...).Scan(&raw)
+	err := r.store.db.QueryRowContext(ctx, "SELECT "+value+" FROM workspace_metadata_records WHERE "+where, args...).Scan(&raw)
 	if err == nil {
 		// Compact arrays of empty structs can expand much further than their
 		// JSON byte length. Charge structural tokens before typed decoding.

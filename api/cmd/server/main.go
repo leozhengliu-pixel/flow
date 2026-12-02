@@ -184,6 +184,9 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "documents" {
 		os.Exit(runDocumentsCommand(os.Args[2:]))
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "project-progress" {
+		os.Exit(runProjectProgressCommand(os.Args[2:]))
+	}
 	// MySQL record journal capture maintenance (status, resync, trigger
 	// removal after a switch to application capture).
 	if len(os.Args) >= 2 && os.Args[1] == "record-journal-capture" {
@@ -1396,6 +1399,7 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func sanitizeBootstrap(data *domain.Bootstrap) {
+	store.OmitBootstrapProjectProgress(data)
 	stripPulseSnapshots(data)
 	data.ProviderJobs = nil
 	delete(data.Settings, "providerJobs")
@@ -3702,6 +3706,9 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		removed := data.Projects[index]
+		// Restore rebuilds history after relinking the issues. Keep the trash
+		// payload independent of the history format.
+		store.OmitProjectProgress(&removed)
 		if err := appendTrashWithLinks(data, "project", removed.ID, removed.Name, deletedProjectPayload{Project: removed, Updates: data.ProjectUpdates[id]}, captureProjectLinks(data, id)); err != nil {
 			return err
 		}

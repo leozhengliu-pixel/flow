@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -112,8 +113,20 @@ func TestProjectProgressHistoriesPersistAndRefreshOnIssueMutation(t *testing.T) 
 		t.Fatal("test workspace is missing")
 	}
 	projectIndex := slices.IndexFunc(seed.Projects, func(project domain.Project) bool { return project.ID == "project_aut" })
-	if projectIndex < 0 || len(seed.Projects[projectIndex].IssueCountHistory) == 0 {
-		t.Fatalf("project progress history was not generated: %#v", seed.Projects)
+	if projectIndex < 0 || len(seed.Projects[projectIndex].IssueCountHistory) != 0 {
+		t.Fatal("workspace copy must contain the project header only")
+	}
+	latest := func(s *SQLiteStore) domain.ProjectProgressHistory {
+		t.Helper()
+		result, err := s.BeginProjectProgressRead(t.Context(), "test-workspace", "", nil, "project_aut", ProjectProgressWindow{Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Close()
+		return result.History
+	}
+	if len(latest(store).IssueCountHistory) != 1 {
+		t.Fatal("project progress history was not generated")
 	}
 	issueID := seed.Issues[0].ID
 	err = store.MutateWorkspace(WithColdWork(t.Context(), "progress fixture"), "test-workspace", "issue.updated", issueID, nil, func(data *domain.Bootstrap) error {
@@ -137,11 +150,11 @@ func TestProjectProgressHistoriesPersistAndRefreshOnIssueMutation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, ok := store.BootstrapFor("test-workspace")
-	if !ok || len(updated.Projects[projectIndex].CompletedScopeHistory) == 0 {
-		t.Fatalf("project progress history was not refreshed: %#v", updated.Projects)
+	updated := latest(store)
+	if len(updated.CompletedScopeHistory) != 1 {
+		t.Fatal("project progress history was not refreshed")
 	}
-	if got := updated.Projects[projectIndex].CompletedScopeHistory[len(updated.Projects[projectIndex].CompletedScopeHistory)-1].Value; got < 1 {
+	if got := updated.CompletedScopeHistory[0].Value; got < 1 {
 		t.Fatalf("completed history value = %v, want at least 1", got)
 	}
 	if err := store.Close(); err != nil {
@@ -153,9 +166,8 @@ func TestProjectProgressHistoriesPersistAndRefreshOnIssueMutation(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	persisted, ok := reopened.BootstrapFor("test-workspace")
-	if !ok || len(persisted.Projects[projectIndex].ProgressHistory) == 0 {
-		t.Fatalf("project progress history was not persisted: %#v", persisted.Projects)
+	if !reflect.DeepEqual(latest(reopened), updated) {
+		t.Fatal("project progress history was not persisted")
 	}
 }
 

@@ -232,6 +232,12 @@
                     }
                   }
                 },
+                "projects": {
+                  "type": "object",
+                  "properties": {
+                    "compactProgressHistory": {"type": "boolean"}
+                  }
+                },
                 "storage": {
                   "type": "object",
                   "properties": {
@@ -561,6 +567,13 @@
             }
           ]
         }
+      }
+    },
+    "projects": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "compactProgressHistory": {"type": ["boolean", "null"]}
       }
     },
     "autoscaling": {

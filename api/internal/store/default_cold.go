@@ -524,6 +524,7 @@ func (s *SQLiteStore) decodeColdWorkspace(ctx context.Context, workspace string,
 		return ctx.Err()
 	}
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{workspace: source})
+	ctx = withoutProjectProgress(ctx)
 	var data domain.Bootstrap
 	value := reflect.ValueOf(&data).Elem()
 	index := 0

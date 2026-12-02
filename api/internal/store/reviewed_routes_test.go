@@ -426,6 +426,7 @@ var scaleReviewedRoutes = []string{
 	"GET /api/project-templates\ts.listProjectTemplates",
 	"GET /api/projects\tconnectionOr(s.listProjectRecords, s.listProjectsConnection)",
 	"GET /api/projects/{id}\ts.getProjectRecord",
+	"GET /api/projects/{id}/progress-history\ts.getProjectProgressHistory",
 	"GET /api/projects/{id}/history\ts.projectHistory",
 	"GET /api/projects/{id}/relations\ts.listProjectRelations",
 	"GET /api/projects/{id}/updates\ts.listProjectUpdates",

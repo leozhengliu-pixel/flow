@@ -249,6 +249,7 @@ func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, p
 // image could not fit either, and the decode stops holding more memory.
 func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalSource, previous *coldDecodedImage, fields []string, memo bool, observe *coldImageBuildObserver) (*coldDecodedImage, error) {
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{"": source})
+	ctx = withoutProjectProgress(ctx)
 	image := &coldDecodedImage{source: source, used: time.Now(), bootstrapWork: &residentBootstrapWork{}}
 	value := reflect.ValueOf(&image.data).Elem()
 	index := 0
@@ -429,7 +430,9 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		}
 		return decoded, nil, decodedValueBytes(decoded) + coldBoxedValueBytes(decoded) + coldOrdinalBytes(decoded), nil
 	}
-	if !memo || node.generic || node.blocked || node.unavailable || node.size < coldDecodeElementMinBytes ||
+	// A project's stored history must not decide how its header is charged.
+	projects := node.typ == reflect.TypeFor[[]domain.Project]()
+	if !memo || node.generic || node.blocked || node.unavailable || !projects && node.size < coldDecodeElementMinBytes ||
 		node.typ.Kind() != reflect.Slice || node.typ.Elem().Kind() == reflect.Uint8 {
 		return whole()
 	}
@@ -466,6 +469,9 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 				return nil
 			}
 			if seeded, found := seed[int(ordinal.Int())]; found && seeded.Type() == child.typ {
+				if project, ok := seeded.Interface().(domain.Project); ok && clearProjectProgressHistories(&project) {
+					seeded = reflect.ValueOf(project)
+				}
 				coldDecodeElementSeeded.Add(1)
 				element := coldDecodedElement{seeded, decodedValueBytes(seeded) + coldBoxedValueBytes(seeded)}
 				elements[key] = element
@@ -494,7 +500,7 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	if errors.Is(err, errColdImageOverLimit) {
 		// Stopped at the budget: what the whole field would decode to,
 		// extrapolated from the records decoded so far by frame bytes.
-		if consumed > 0 && node.size > consumed {
+		if !projects && consumed > 0 && node.size > consumed {
 			bytes = int64(float64(bytes) * float64(node.size) / float64(consumed))
 		}
 		return reflect.Value{}, nil, bytes, err

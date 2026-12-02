@@ -561,8 +561,7 @@ html .project-details-sidebar .project-label-control .project-label-add[aria-exp
 .project-details-sidebar__stats i.is-completed { background: #676bd4; }
 .project-details-sidebar__stats strong { grid-column: 1 / -1; margin: 5px 0 0 12px; color: var(--pd-text); font-size: 12px; font-weight: 500; }
 .project-details-sidebar__chart { position: relative; height: 200px; margin-top: 0; }
-.project-details-sidebar__chart > div { overflow: visible!important; }
-.project-details-sidebar__chart svg { display: block; width: 100%; height: 200px; overflow: visible; }
+.project-details-sidebar__chart svg { display: block; overflow: visible; }
 .project-details-sidebar__progress-line { fill: none; stroke-width: 1.5; }
 .project-details-sidebar__progress-line.is-scope { stroke: var(--progress-scope-line); }
 .project-details-sidebar__progress-line.is-started { stroke: var(--progress-started); }

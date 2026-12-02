@@ -125,7 +125,8 @@ function emitModels() {
       const required = new Set(schema.required ?? [])
       out += `export interface ${exported} {\n`
       for (const [key, value] of Object.entries(schema.properties)) {
-        out += `${comment(value?.description, '  ')}  ${propertyKey(key)}${required.has(key) ? '' : '?'}: ${schemaType(value, '  ')}\n`
+        const description = [value?.description, value?.deprecated ? '@deprecated' : ''].filter(Boolean).join('\n')
+        out += `${comment(description, '  ')}  ${propertyKey(key)}${required.has(key) ? '' : '?'}: ${schemaType(value, '  ')}\n`
       }
       if (schema.additionalProperties) out += '  [key: string]: unknown\n'
       out += '}\n\n'

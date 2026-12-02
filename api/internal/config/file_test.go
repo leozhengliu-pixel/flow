@@ -349,6 +349,18 @@ func TestConfigFileRecordJournalCapture(t *testing.T) {
 	}
 }
 
+func TestConfigFileProjectProgressCompaction(t *testing.T) {
+	if file := mustParse(t, "server:\n  projects: {}\n"); file.Settings.ProjectProgressCompaction {
+		t.Fatal("compaction must be opt-in")
+	}
+	for _, value := range []string{"true", "false"} {
+		file := mustParse(t, "server:\n  projects:\n    compactProgressHistory: "+value+"\n")
+		if file.Settings.ProjectProgressCompaction != (value == "true") || len(file.Env) != 0 {
+			t.Fatalf("compaction %s was not parsed as a file-only setting", value)
+		}
+	}
+}
+
 func TestLoadFileFromArgsAndEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

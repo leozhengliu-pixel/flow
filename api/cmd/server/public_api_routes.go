@@ -23,6 +23,7 @@ func (s *server) registerPublicAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/initiatives", s.listInitiativesConnection)
 	mux.HandleFunc("GET /api/initiatives/{id}", s.getInitiativeRecord)
 	mux.HandleFunc("GET /api/projects/{id}", s.getProjectRecord)
+	mux.HandleFunc("GET /api/projects/{id}/progress-history", s.getProjectProgressHistory)
 	mux.HandleFunc("GET /api/comments", s.listCommentsConnection)
 	mux.HandleFunc("GET /api/attachments", s.listAttachmentsConnection)
 	mux.HandleFunc("GET /api/attachments/{id}", s.getAttachment)

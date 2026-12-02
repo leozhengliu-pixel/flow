@@ -254,14 +254,21 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 			defer peer.Close()
 			edit := func(history []domain.ProjectProgressHistoryPoint) {
 				t.Helper()
-				if err := peer.MutateWorkspace(t.Context(), workspace, "test.progress_backfill_peer", "", nil, func(data *domain.Bootstrap) error {
-					index := slices.IndexFunc(data.Projects, func(p domain.Project) bool { return p.ID == "project_pending" })
-					project := &data.Projects[index]
-					project.IssueCountHistory, project.ScopeHistory = nil, nil
-					project.CompletedScopeHistory, project.InProgressScopeHistory = nil, nil
-					project.ProgressHistory = history
-					return nil
-				}); err != nil {
+				var raw []byte
+				if err := peer.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='project_pending'`, workspace).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				var project domain.Project
+				if err := json.Unmarshal(raw, &project); err != nil {
+					t.Fatal(err)
+				}
+				OmitProjectProgress(&project)
+				project.ProgressHistory = history
+				raw, err := json.Marshal(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := peer.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key='project_pending'`, raw, workspace); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -290,7 +297,7 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 			if len(project.Data.Projects) != 1 {
 				t.Fatalf("read %d projects, want one", len(project.Data.Projects))
 			}
-			points := project.Data.Projects[0].ProgressHistory
+			points := storedProgress(t, repo, workspace, "project_pending")
 			after, err := readMetadataStamp(t.Context(), repo.db, workspace)
 			if err != nil || after != stamp || len(points) != 1 || !points[0].Date.Equal(built[0].Date) || points[0].Value != built[0].Value {
 				t.Fatalf("backfill did not keep the peer's history: stamps %v and %v, error %v, history length %d", stamp, after, err, len(points))

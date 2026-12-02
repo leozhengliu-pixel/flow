@@ -334,7 +334,7 @@ func (s *server) getProjectRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.shadowResourceRecord(r, "projects", data.Projects[index])
-	writeJSON(w, http.StatusOK, data.Projects[index])
+	writeProjectDetail(w, data.Projects[index])
 }
 
 // GET /api/initiatives/{id}: the id or the slugId.

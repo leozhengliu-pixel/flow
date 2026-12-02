@@ -385,10 +385,11 @@ func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext
 	data := domain.Bootstrap{}
 	switch item.Key.Kind {
 	case "projects":
-		var project domain.Project
-		if err := json.Unmarshal(item.Data, &project); err != nil {
+		var header projectMetadataHeader
+		if err := json.Unmarshal(item.Data, &header); err != nil {
 			return item, false, err
 		}
+		project := domain.Project(header)
 		if !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
 			return item, false, nil
 		}

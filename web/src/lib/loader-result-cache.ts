@@ -6,9 +6,11 @@ type Entry<T> = { value: T; expiresAt: number };
 export class LoaderResultCache<T> {
   private readonly store = new Map<string, Entry<T>>();
   private readonly ttlMs: number;
+  private readonly maxEntries: number;
 
-  constructor(ttlMs = DEFAULT_TTL_MS) {
+  constructor(ttlMs = DEFAULT_TTL_MS, maxEntries = Infinity) {
     this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
   }
 
   get(key: string): T | undefined {
@@ -26,7 +28,12 @@ export class LoaderResultCache<T> {
   }
 
   set(key: string, value: T) {
+    this.store.delete(key);
     this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+    if (this.store.size > this.maxEntries) {
+      const oldest = this.store.keys().next();
+      if (!oldest.done) this.store.delete(oldest.value);
+    }
   }
 
   expire(key?: string) {
