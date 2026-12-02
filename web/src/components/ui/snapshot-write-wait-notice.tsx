@@ -38,7 +38,7 @@ export function SnapshotWriteWaitNotice() {
     shown.current = id
     toast.loading(t('Waiting for the workspace to be confirmed'), {
       id,
-      description: count === 1 ? t('Your change has not been sent yet.') : t('{count} changes have not been sent yet.').replace('{count}', String(count)),
+      description: count === 1 ? t('Your change has not been sent yet.') : t('{count} changes have not been sent yet.').replace('{count}', () => String(count)),
       button: { label: t('Cancel'), onClick: () => { setGeneration(value => value + 1); cancelSnapshotWrites() } },
       links: canRetry ? [{ label: t('Retry now'), onClick: () => { setGeneration(value => value + 1); retrySnapshotConfirmation() } }] : [],
       closeButton: false,
