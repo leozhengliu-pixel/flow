@@ -187,6 +187,7 @@ func TestIssueReactionWriterDifferential(t *testing.T) {
 					if !found {
 						t.Fatal("reaction metadata reset missing")
 					}
+					metadata = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadata)
 					at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)
 					if metadata.UserSettings == nil {
 						metadata.UserSettings = map[string]domain.UserSettings{}
@@ -463,12 +464,15 @@ func TestIssueReactionWriterDifferential(t *testing.T) {
 							if scoped && len(got.Webhooks[0].([]any)[4].(json.RawMessage)) != 0 {
 								t.Fatal("issue-record reaction added ordinary PreviousValues")
 							}
-							project := slices.IndexFunc(got.Installed.Projects, func(value domain.Project) bool { return value.ID == "p21-project" })
-							if project < 0 || len(got.Installed.Projects[project].ProgressHistory) == 0 {
+							// The installed image omits progress histories; the
+							// rebuild is checked on the stored project row.
+							stored := scaleIssueStoredProjects(t, scaleIssuePhysical(t, repo, workspace, "projects"))
+							project := slices.IndexFunc(stored, func(value domain.Project) bool { return value.ID == "p21-project" })
+							if project < 0 || len(stored[project].ProgressHistory) == 0 {
 								t.Fatal("reaction lost its project progress side effect")
 							}
 							if mode == "stale-progress" {
-								stale := got.Installed.Projects[project].ProgressHistory[0].Value == 91
+								stale := stored[project].ProgressHistory[0].Value == 91
 								if stale != scoped {
 									t.Fatal("reaction changed full/scoped progress rebuild topology")
 								}

@@ -627,6 +627,82 @@ func (s *SQLiteStore) rebaseInlineProjectHistories(ctx context.Context, tx *sqlT
 	return nil
 }
 
+// staleProjectProgress lists the projects whose stored progress history
+// differs from the one data's issues give, as the full writer found them when
+// the resident image still carried the histories: a full mutation rebuilds a
+// missing or stale history even when its own change does not touch that
+// project's inputs, exactly like the bounded writer (prepareLegacyProgressImage).
+func (s *SQLiteStore) staleProjectProgress(ctx context.Context, workspace string, data domain.Bootstrap) ([]string, error) {
+	if len(data.Projects) == 0 {
+		return nil, nil
+	}
+	stored, err := s.fullProjectRecords(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	probe := data
+	probe.Projects = slices.Clone(data.Projects)
+	for index, canonical := range matchInlineProjects(probe.Projects, stored) {
+		copyProjectProgressHistories(&probe.Projects[index], stored[canonical])
+	}
+	return progressChangedProjects(probe, time.Now().UTC(), s.db.projectProgressCompaction), nil
+}
+
+// mergeSortedProjectIDs returns the sorted union of two sorted ID lists.
+func mergeSortedProjectIDs(a, b []string) []string {
+	merged := append(slices.Clone(a), b...)
+	slices.Sort(merged)
+	return slices.Compact(merged)
+}
+
+// The resident image omits project progress histories, while a record-backed
+// project row still stores them. Before a resident-image writer compares or
+// merges a locked project row, its preimage takes the row's series, and so
+// does its postimage unless the writer set a series of its own. Otherwise
+// every project write differs from its row and falls into the three-way
+// merge, which reports a conflict for any derived field the write changed
+// (issueCount, progress).
+func graftStoredProjectProgress(row []byte, old, mine *reflect.Value) (bool, error) {
+	before, ok := old.Interface().(domain.Project)
+	if !ok || !projectProgressOmitted(before) {
+		return false, nil
+	}
+	after, ok := mine.Interface().(domain.Project)
+	if !ok {
+		return false, nil
+	}
+	var stored struct {
+		IssueCountHistory      []domain.ProjectProgressHistoryPoint `json:"issueCountHistory"`
+		ScopeHistory           []domain.ProjectProgressHistoryPoint `json:"scopeHistory"`
+		CompletedScopeHistory  []domain.ProjectProgressHistoryPoint `json:"completedScopeHistory"`
+		InProgressScopeHistory []domain.ProjectProgressHistoryPoint `json:"inProgressScopeHistory"`
+		ProgressHistory        []domain.ProjectProgressHistoryPoint `json:"progressHistory"`
+		ProgressHistoryCompact bool                                 `json:"_flowProgressCompact"`
+	}
+	if err := unmarshalMetadataRecord(row, &stored); err != nil {
+		return false, err
+	}
+	canonical := domain.Project{
+		IssueCountHistory: stored.IssueCountHistory, ScopeHistory: stored.ScopeHistory,
+		CompletedScopeHistory: stored.CompletedScopeHistory, InProgressScopeHistory: stored.InProgressScopeHistory,
+		ProgressHistory: stored.ProgressHistory, ProgressHistoryCompact: stored.ProgressHistoryCompact,
+	}
+	if projectProgressOmitted(canonical) {
+		return false, nil
+	}
+	if sameProjectProgressHistories(before, after) {
+		copyProjectProgressHistories(&after, canonical)
+	}
+	copyProjectProgressHistories(&before, canonical)
+	*old, *mine = reflect.ValueOf(before), reflect.ValueOf(after)
+	return true, nil
+}
+
+func projectProgressOmitted(project domain.Project) bool {
+	return !project.ProgressHistoryCompact && len(project.IssueCountHistory) == 0 && len(project.ScopeHistory) == 0 &&
+		len(project.CompletedScopeHistory) == 0 && len(project.InProgressScopeHistory) == 0 && len(project.ProgressHistory) == 0
+}
+
 // The forced full writer is a test oracle. Give it canonical history inputs
 // so replacing the whole metadata document still exercises the old path.
 func (s *SQLiteStore) fullProjectRecords(ctx context.Context, workspace string) ([]domain.Project, error) {

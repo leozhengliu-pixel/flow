@@ -87,6 +87,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 				if !found {
 					t.Fatal("recurrence reset metadata missing")
 				}
+				metadata = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadata)
 				if metadata.UserSettings == nil {
 					metadata.UserSettings = map[string]domain.UserSettings{}
 				}

@@ -116,6 +116,14 @@ func TestScaleMCPHTTPVisibility(t *testing.T) {
 							if err := json.Unmarshal(httpResult.Body.Bytes(), &want); err != nil {
 								t.Fatal(err)
 							}
+							// Detail keeps the five deprecated progress histories as
+							// empty arrays this release; MCP records omit them.
+							for _, history := range []*[]domain.ProjectProgressHistoryPoint{&want.IssueCountHistory, &want.ScopeHistory, &want.CompletedScopeHistory, &want.InProgressScopeHistory, &want.ProgressHistory} {
+								if *history == nil || len(*history) != 0 {
+									t.Fatalf("%s HTTP detail history=%v, want an empty array", project.ID, *history)
+								}
+								*history = nil
+							}
 							if !reflect.DeepEqual(project, want) {
 								t.Fatalf("%s MCP/HTTP fields differ: MCP=%+v HTTP=%+v", project.ID, project, want)
 							}

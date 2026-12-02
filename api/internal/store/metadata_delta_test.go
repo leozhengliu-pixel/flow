@@ -79,6 +79,22 @@ func writeFullMetadata(t *testing.T, repo *SQLiteStore, workspace string, data d
 	}
 }
 
+// withStoredProjectProgress gives a resident-image seed the stored project
+// progress histories the image omits, so writing it back as a fixture reset
+// keeps the series instead of erasing them.
+func withStoredProjectProgress(t *testing.T, repo *SQLiteStore, workspace string, data domain.Bootstrap) domain.Bootstrap {
+	t.Helper()
+	projects, err := repo.fullProjectRecords(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Projects = slices.Clone(data.Projects)
+	for index, canonical := range matchInlineProjects(data.Projects, projects) {
+		copyProjectProgressHistories(&data.Projects[index], projects[canonical])
+	}
+	return data
+}
+
 // The delta writer must leave exactly the rows and root document the full
 // metadata write produces.
 func TestWorkspaceMetadataDeltaMatchesFullWrite(t *testing.T) {

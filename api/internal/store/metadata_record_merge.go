@@ -785,6 +785,29 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 				}
 				recordOwner = packedWork
 			}
+			// Only the resident image omits the series. A bounded writer
+			// (owner set) patches its projected fields onto the stored record.
+			if name == "projects" && exists && owner == nil {
+				grafted, err := graftStoredProjectProgress(row, &old, &mine)
+				if err != nil {
+					return nil, false, err
+				}
+				if grafted {
+					touched = true
+					if !clonedBefore {
+						beforeValue.Set(cloneMetadataContainer(beforeValue))
+						previous = newMetadataCollection(field, beforeValue)
+						clonedBefore = true
+					}
+					if !ownAfter && !replacedAfter {
+						afterValue.Set(cloneMetadataContainer(afterValue))
+						next = newMetadataCollection(field, afterValue)
+						replacedAfter = true
+					}
+					previous.set(key, old)
+					next.set(key, mine)
+				}
+			}
 			base, err := encodeRebaseMetadataRecord(ctx, recordOwner, old)
 			if err != nil {
 				return nil, false, err

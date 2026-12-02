@@ -160,7 +160,7 @@ func legacyDiscussionWriteInstalled(t *testing.T, repo *SQLiteStore, workspace s
 				target.Field(field.index).Set(source.Field(field.index))
 			}
 		}
-		return result
+		return withoutInstalledProjectProgress(result)
 	}
 	source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
 	if err != nil {
@@ -174,6 +174,19 @@ func legacyDiscussionWriteInstalled(t *testing.T, repo *SQLiteStore, workspace s
 	policy, found := repo.storedWorkspace(workspace)
 	if !found || !reflect.DeepEqual(policy.Viewer, data.Viewer) || policy.ViewerRole != data.ViewerRole {
 		t.Fatal("ordinary writer installed a mismatched native policy/source pair")
+	}
+	return withoutInstalledProjectProgress(data)
+}
+
+// The resident image omits project progress histories while the bounded
+// logical source keeps the stored series; installed metadata compares without
+// them. Writers' history effects are checked on the stored rows.
+func withoutInstalledProjectProgress(data domain.Bootstrap) domain.Bootstrap {
+	data.Projects = slices.Clone(data.Projects)
+	for index := range data.Projects {
+		project := &data.Projects[index]
+		project.IssueCountHistory, project.ScopeHistory, project.CompletedScopeHistory = nil, nil, nil
+		project.InProgressScopeHistory, project.ProgressHistory, project.ProgressHistoryCompact = nil, nil, false
 	}
 	return data
 }
@@ -230,6 +243,7 @@ func TestOrdinaryLegacyDiscussionDifferential(t *testing.T) {
 				if !found {
 					t.Fatal("ordinary metadata reset fixture missing")
 				}
+				metadataSeed = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadataSeed)
 				var outputs []any
 				var installedOutputs []domain.Bootstrap
 				var installedVia []*domain.ActorBot

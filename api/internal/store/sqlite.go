@@ -1993,7 +1993,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				// Progress is computed in the write transaction from the
 				// committed issue rows (persistWorkspaceTx); here only the
 				// projects it changes are found.
-				base.progressProjects = progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
+				changed := progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
+				stale, err := s.staleProjectProgress(ctx, workspaceKey, next)
+				if err != nil {
+					return err
+				}
+				base.progressProjects = mergeSortedProjectIDs(changed, stale)
 			}
 		}
 		if !metadataOnly {

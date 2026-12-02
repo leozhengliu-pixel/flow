@@ -227,6 +227,7 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 				if !found {
 					t.Fatal("attachment reset metadata missing")
 				}
+				metadata = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadata)
 				if metadata.UserSettings == nil {
 					metadata.UserSettings = map[string]domain.UserSettings{}
 				}

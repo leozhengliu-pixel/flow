@@ -115,24 +115,60 @@ func scaleIssuePhysical(t *testing.T, repo *SQLiteStore, workspace, name string)
 	return result
 }
 
+// scaleIssueNative returns the installed native value of a field. The resident
+// image omits project progress histories while the bounded logical source keeps
+// the stored series, so projects compare without them; tests read the stored
+// series from the physical rows (scaleIssueStoredProjects).
 func scaleIssueNative(t *testing.T, repo *SQLiteStore, workspace, name string) any {
 	t.Helper()
+	var native any
 	if !repo.BoundedMetadataEnabled() {
 		data, _ := repo.storedWorkspace(workspace)
 		index, _, _ := metadataLogicalField(name)
-		return reflect.ValueOf(data).Field(index).Interface()
+		native = reflect.ValueOf(data).Field(index).Interface()
+	} else {
+		source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		index, _, _ := metadataLogicalField(name)
+		value, err := source.fields[index].Value(t.Context(), metadataWorkBytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		native = value.Interface()
 	}
-	source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
+	if projects, ok := native.([]domain.Project); ok {
+		projects = slices.Clone(projects)
+		for index := range projects {
+			projects[index].IssueCountHistory, projects[index].ScopeHistory, projects[index].CompletedScopeHistory = nil, nil, nil
+			projects[index].InProgressScopeHistory, projects[index].ProgressHistory, projects[index].ProgressHistoryCompact = nil, nil, false
+		}
+		native = projects
 	}
-	defer source.Release()
-	index, _, _ := metadataLogicalField(name)
-	value, err := source.fields[index].Value(t.Context(), metadataWorkBytes())
-	if err != nil {
-		t.Fatal(err)
+	return native
+}
+
+// scaleIssueStoredProjects decodes the stored project records, with their
+// progress histories, from a physical projects field.
+func scaleIssueStoredProjects(t *testing.T, field scaleIssuePhysicalField) []domain.Project {
+	t.Helper()
+	var projects []domain.Project
+	if len(field.Rows) == 0 {
+		if err := json.Unmarshal(field.Root, &projects); err != nil {
+			t.Fatal(err)
+		}
+		return projects
 	}
-	return value.Interface()
+	for _, row := range field.Rows {
+		var project domain.Project
+		if err := json.Unmarshal(row.Raw, &project); err != nil {
+			t.Fatal(err)
+		}
+		projects = append(projects, project)
+	}
+	return projects
 }
 
 func scaleIssuePersistenceUpdate(t *testing.T, repo *SQLiteStore, workspace string, issue domain.Issue, business bool, contexts ...context.Context) domain.Issue {
@@ -556,8 +592,9 @@ func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
 		// The inline duplicates have no rows to rebase onto, so neither copy
 		// is dropped: the first takes the progress refresh like any project
 		// and the second keeps its native values.
-		if reflect.DeepEqual(prior, state) || state.Shape != "" || len(values) != 2 || values[0].CreatedAt != nativeAt ||
-			len(values[0].IssueCountHistory) == 0 || len(values[1].ProgressHistory) != 1 {
+		stored := scaleIssueStoredProjects(t, state)
+		if reflect.DeepEqual(prior, state) || state.Shape != "" || len(values) != 2 || values[0].CreatedAt != nativeAt || len(stored) != 2 ||
+			len(stored[0].IssueCountHistory) == 0 || len(stored[1].ProgressHistory) != 1 {
 			t.Fatal("literal inline duplicate/native-time contract changed", bounded, state.Shape, len(values))
 		}
 		physical = append(physical, state)
@@ -611,7 +648,7 @@ func TestScaleIssuePersistenceUnknownStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	if physical.Shape != "" || len(physical.Rows) != 0 || len(stored) != 2 || len(native) != 2 ||
-		stored[0].Name != native[0].Name || stored[1].Name != native[1].Name || len(native[0].IssueCountHistory) == 0 {
+		stored[0].Name != native[0].Name || stored[1].Name != native[1].Name || len(stored[0].IssueCountHistory) == 0 {
 		t.Fatal("unknown-stamp transaction lost inline duplicates or diverged from SQL", physical, native)
 	}
 }
@@ -655,10 +692,12 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			}
 		})
 		scaleIssuePersistenceUpdate(t, repo, workspace, issue, false, ctx)
-		physical = append(physical, scaleIssuePhysical(t, repo, workspace, "projects"))
+		state := scaleIssuePhysical(t, repo, workspace, "projects")
+		physical = append(physical, state)
 		records := scaleIssueNative(t, repo, workspace, "projects").([]domain.Project)
 		native = append(native, records)
-		if len(records) != 1 || records[0].Name != project.Name || records[0].Description != body || !records[0].CreatedAt.Equal(peerAt) || len(records[0].ProgressHistory) == 0 {
+		stored := scaleIssueStoredProjects(t, state)
+		if len(records) != 1 || records[0].Name != project.Name || records[0].Description != body || !records[0].CreatedAt.Equal(peerAt) || len(stored) != 1 || len(stored[0].ProgressHistory) == 0 {
 			t.Fatal("canonical peer fields or progress lost")
 		}
 		if bounded {

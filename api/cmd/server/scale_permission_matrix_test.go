@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
 )
 
@@ -256,7 +257,11 @@ func checkScalePermissionMatrix(t *testing.T, config store.DatabaseConfig) {
 					if viewer.name == "key-selected-set" {
 						wantDetail.TeamIDs = []string{public.ID}
 					}
-					scaleEqualJSON(t, wantDetail, json.RawMessage(raw))
+					// Bootstrap omits progress histories; detail keeps the five
+					// deprecated properties present as empty arrays this release.
+					scaleEqualJSON(t, publicapi.ProjectDetail{Project: wantDetail, IssueCountHistory: []domain.ProjectProgressHistoryPoint{},
+						ScopeHistory: []domain.ProjectProgressHistoryPoint{}, CompletedScopeHistory: []domain.ProjectProgressHistoryPoint{},
+						InProgressScopeHistory: []domain.ProjectProgressHistoryPoint{}, ProgressHistory: []domain.ProjectProgressHistoryPoint{}}, json.RawMessage(raw))
 					visibleCount := 0
 					for _, item := range oracle.Issues {
 						if item.Project != nil && item.Project.ID == target.id {

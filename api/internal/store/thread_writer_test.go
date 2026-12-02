@@ -66,6 +66,7 @@ func TestThreadWriterDifferential(t *testing.T) {
 					f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 					workspace := f.data.Workspace.URLKey
 					metadata, _ := f.WorkspaceMetadata(workspace)
+					metadata = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadata)
 					at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)
 					type outcome struct {
 						Business                   discussionWriterBusiness

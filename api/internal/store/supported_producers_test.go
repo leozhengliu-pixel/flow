@@ -168,6 +168,12 @@ func TestScaleSupportedProducerCodecs(t *testing.T) {
 		"internal/config.*ModelInfo.UnmarshalJSON":   unmarshal,
 		"cmd/server.*chatStreamDelta.UnmarshalJSON":  unmarshal,
 		"cmd/server.*agentLenientText.UnmarshalJSON": unmarshal,
+		// Read-only project header decoders: they load a stored project into
+		// the resident image without its progress histories, which stay in the
+		// stored row. Nothing encodes through them, so stored records and the
+		// bounded logical reader see the unchanged wire format.
+		"internal/store.*projectMetadataHeader.UnmarshalJSON":  unmarshal,
+		"internal/store.*skippedProjectProgress.UnmarshalJSON": unmarshal,
 	}
 	allowedTypes := map[reflect.Type]bool{}
 	for _, typ := range []reflect.Type{

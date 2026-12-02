@@ -25,6 +25,7 @@ func desktopAckWriteMetadata(t *testing.T, f scaleFixture, at time.Time) domain.
 	if !found {
 		t.Fatal("desktop metadata missing")
 	}
+	data = withStoredProjectProgress(t, f.SQLiteStore, f.data.Workspace.URLKey, data)
 	if data.UserSettings == nil {
 		data.UserSettings = map[string]domain.UserSettings{}
 	}
