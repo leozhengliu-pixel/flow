@@ -493,6 +493,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, &stored, &metadata, nil, &event, nil); err != nil {
 			return err
 		}
+		if issueRecurrenceTimingMutation(ctx) {
+			if err := installScopedIssueProjectCounts(ctx, tx, workspaceKey, &metadata, next.Issues); err != nil {
+				return err
+			}
+		}
 		if metadata, err = applyLabelMetadataChanges(metadata, automationChanges); err != nil {
 			return err
 		}

@@ -272,6 +272,9 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 						t.Fatal("recurrence callback/publication/scoped effect count changed", got.Calls, len(got.Events), len(got.Webhooks), len(got.Realtime), got.LastWorkspace)
 					}
 					if wantEvents != 0 {
+						if mode == "stale-progress" {
+							assertInstalledProjectIssueCount(t, got.Installed, "p21-project", 2)
+						}
 						if got.Updated.Version != issue.Version+1 || !got.Updated.UpdatedAt.Equal(tick) ||
 							got.Updated.UpdatedAt.Format(time.RFC3339Nano) != tick.Format(time.RFC3339Nano) {
 							t.Fatal("recurrence writer replaced callback version or captured tick clock")

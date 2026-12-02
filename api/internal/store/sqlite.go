@@ -1950,6 +1950,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var progressInputs projectProgressInputs
+		progressChecks := copyWrite.base.progressChecks
+		var progressProjects []string
 		if !metadataOnly && progressEvent(eventType) && !fullMutationsForced.Load() {
 			progressInputs = captureProjectProgressInputs(next)
 		}
@@ -1994,11 +1996,13 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				// committed issue rows (persistWorkspaceTx); here only the
 				// projects it changes are found.
 				changed := progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
-				stale, err := s.staleProjectProgress(ctx, workspaceKey, next)
+				stale, checks, err := s.checkProjectProgress(ctx, workspaceKey, next, changed, copyWrite.base.progressChecks)
 				if err != nil {
 					return err
 				}
-				base.progressProjects = mergeSortedProjectIDs(changed, stale)
+				progressChecks = checks
+				progressProjects = mergeSortedProjectIDs(changed, stale)
+				base.progressProjects = progressProjects
 			}
 		}
 		if !metadataOnly {
@@ -2034,6 +2038,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			s.dropMetadataCache(ctx, workspaceKey)
 		}
 		traceMark(ctx, "persist")
+		if progressChecks != nil {
+			copyWrite.progressChecks = progressChecks.afterWrite(stored.Projects, next.Projects, progressProjects, copyWrite)
+		}
 		next = collectionMetadata(next)
 		domain.RebuildTeamDirectory(&next)
 		s.installWrittenWorkspace(workspaceKey, next, true, copyWrite)

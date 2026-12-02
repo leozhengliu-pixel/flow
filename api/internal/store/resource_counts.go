@@ -1,10 +1,66 @@
 package store
 
 import (
+	"context"
 	"slices"
 
 	"flow/api/internal/domain"
 )
+
+// A scoped callback cannot count from its partial issue slice. Reactions and
+// recurrence timing changes preserve membership, so restore the selected
+// projects' counts for publication from the indexed issue rows.
+func scopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) (map[string]int, error) {
+	counts := map[string]int{}
+	for _, issue := range issues {
+		if issue.Project != nil && issue.Project.ID != "" {
+			counts[issue.Project.ID] = 0
+		}
+	}
+	ids := sortedKeys(counts)
+	for start := 0; start < len(ids); start += 500 {
+		clause, args := bindList("project_id", ids[start:min(start+500, len(ids))])
+		rows, err := tx.QueryContext(ctx, `SELECT project_id,COUNT(*) FROM issue_records WHERE workspace_key=? AND archived=0 AND `+clause+` GROUP BY project_id`, append([]any{workspace}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var count int
+			if err := rows.Scan(&id, &count); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			counts[id] = count
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return counts, nil
+}
+
+func installScopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, issues []domain.Issue) error {
+	counts, err := scopedIssueProjectCounts(ctx, tx, workspace, issues)
+	if err != nil || len(counts) == 0 {
+		return err
+	}
+	projects := data.Projects
+	copied := false
+	for i, project := range projects {
+		if count, ok := counts[project.ID]; ok && count != project.IssueCount {
+			if !copied {
+				projects = slices.Clone(projects)
+				copied = true
+			}
+			projects[i].IssueCount = count
+		}
+	}
+	data.Projects = projects
+	return nil
+}
 
 // RedactUserTeams also applies to application users embedded as actors.
 func RedactUserTeams(user *domain.User, allowed func(string) bool) {

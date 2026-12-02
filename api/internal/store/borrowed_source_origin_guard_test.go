@@ -101,7 +101,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
-		"metadata_copy_revision.go":                           "90dab14bca7fcd83db55110ffca4db2a6b8f5feb83b18dedda021ffa7411e3d4",
+		"metadata_copy_revision.go":                           "3da662420949095ed85f0f769e9d97bafa2ba8e2a129dc245d5339789e818ba0",
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",

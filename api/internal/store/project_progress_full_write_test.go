@@ -1,0 +1,209 @@
+package store
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	for _, count := range []int{1, 400, 2000} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			workspace := f.data.Workspace.URLKey
+			now := utcDay(time.Now().UTC())
+			start := now.AddDate(0, 0, -7*299).Format("2006-01-02")
+			project := domain.Project{ID: "progress-budget-0", Name: "Linked project", StartDate: &start}
+			issue := domain.Issue{
+				ID: "progress-budget-issue", Identifier: "P-1", Number: 1, Version: 1,
+				Title: "Estimate update", Team: f.data.Teams[0], State: f.data.States[0],
+				Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now,
+				Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name},
+			}
+			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.progress_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = []domain.Project{project}
+				data.Issues = []domain.Issue{issue}
+				refreshProjectProgressHistories(data, now)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			empty := domain.Project{Name: "Unrelated project", StartDate: &start}
+			refreshProjectProgress(&empty, nil, nil, nil, nil, now)
+			if len(empty.ProgressHistory) != 300 {
+				t.Fatal("expected 300 weekly points")
+			}
+			// Keep fixture transactions below the normal transaction byte limit.
+			for offset := 1; offset < count; offset += 100 {
+				tx, err := f.db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				for i := offset; i < min(offset+100, count); i++ {
+					empty.ID = fmt.Sprintf("progress-budget-%d", i)
+					raw, err := marshalMetadataRecord(empty)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := writeMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", empty.ID}, metadataRecord{data: raw, order: i}, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			installed, _ := f.storedWorkspace(workspace)
+			if len(installed.Projects) != count || !projectProgressOmitted(installed.Projects[0]) {
+				t.Fatal("fixture must have record-backed progress outside the resident image", len(installed.Projects))
+			}
+			write := func(estimate *float64, observed bool) (int, time.Duration) {
+				t.Helper()
+				reads := 0
+				ctx := t.Context()
+				if observed {
+					ctx = WithSQLStatementObserver(ctx, func(query string) {
+						if !strings.HasPrefix(query, "SELECT ") || !strings.Contains(query, "FROM workspace_metadata_records") {
+							return
+						}
+						// The only metadata row locked by this callback is its project.
+						if !strings.Contains(query, "field='projects'") && !strings.HasPrefix(query, "SELECT record_key,data") {
+							return
+						}
+						if _, bound, ok := strings.Cut(query, "record_key IN ("); ok {
+							keys, _, _ := strings.Cut(bound, ")")
+							reads += strings.Count(keys, "?")
+						} else if strings.Contains(query, "record_key=?") {
+							reads++
+						} else {
+							reads += count
+						}
+					})
+				}
+				began := time.Now()
+				if err := f.MutateWorkspace(ctx, workspace, "issue.updated", issue.ID, nil, func(data *domain.Bootstrap) error {
+					data.Issues[0].Title += "!"
+					data.Issues[0].Estimate = estimate
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return reads, time.Since(began)
+			}
+			write(nil, false)
+			if err := f.MutateWorkspace(t.Context(), workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
+				data.Workspace.Name += " updated"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var times []time.Duration
+			var reads []int
+			for estimate := 2.0; estimate <= 4; estimate++ {
+				n, took := write(new(estimate), true)
+				reads = append(reads, n)
+				times = append(times, took)
+			}
+			slices.Sort(times)
+			t.Logf("projects=%d project_record_reads=%v median=%v", count, reads, times[len(times)/2])
+			if !slices.Equal(reads, []int{1, 1, 1}) {
+				t.Fatal("a full issue write must read its project's record once")
+			}
+		})
+	}
+}
+
+func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	now := utcDay(time.Now().UTC())
+	start := now.AddDate(0, 0, -7)
+	projects := []domain.Project{
+		{ID: "progress-edited", Name: "Edited", StartDate: new(start.Format("2006-01-02"))},
+		{ID: "progress-other", Name: "Other", StartDate: new(start.Format("2006-01-02"))},
+	}
+	issues := make([]domain.Issue, len(projects))
+	for i, project := range projects {
+		issues[i] = domain.Issue{
+			ID: project.ID + "-issue", Identifier: fmt.Sprintf("P-%d", i+1), Number: i + 1, Version: 1,
+			Title: project.Name, Team: f.data.Teams[0], State: f.data.States[0], Estimate: new(2.0),
+			Creator: f.data.Viewer, CreatedAt: start, UpdatedAt: start,
+			Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name},
+		}
+	}
+	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.progress_check_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects, data.Issues = slices.Clone(projects), issues
+		refreshProjectProgressHistories(data, now)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(activity bool) {
+		t.Helper()
+		if err := f.MutateWorkspace(t.Context(), workspace, "issue.updated", issues[0].ID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.Issues {
+				if data.Issues[i].ID == issues[0].ID {
+					data.Issues[i].Title += "!"
+				}
+			}
+			if activity {
+				data.Activities[issues[1].ID] = append(data.Activities[issues[1].ID], domain.ActivityEvent{
+					ID: "progress-other-transition", Type: "issue.updated", Actor: f.data.Viewer,
+					CreatedAt: now, Metadata: map[string]string{"estimateBefore": "9"},
+				})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storedOther := func(want float64) domain.Project {
+		t.Helper()
+		stored, err := f.fullProjectRecords(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, project := range stored {
+			if project.ID == projects[1].ID {
+				if len(project.ProgressHistory) == 0 || project.ProgressHistory[0].ScopeEstimate != want {
+					t.Fatalf("unrelated project's first estimate = %v, want %v", project.ProgressHistory, want)
+				}
+				return project
+			}
+		}
+		t.Fatal("missing unrelated project")
+		return domain.Project{}
+	}
+	write(false)
+	storedOther(2)
+	write(true)
+	write(false)
+	stale := storedOther(9)
+	stale.ProgressHistory[0].ScopeEstimate = 123
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, workspace, "projects", stale.ID, stale)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	storedOther(123)
+	write(false)
+	storedOther(9)
+}

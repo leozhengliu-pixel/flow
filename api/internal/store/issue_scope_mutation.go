@@ -506,6 +506,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err := s.persistMetadataTx(ctx, tx, workspace, current, &data); err != nil {
 			return err
 		}
+		if eventType == "issue.reaction_toggled" {
+			if err := installScopedIssueProjectCounts(ctx, tx, workspace, &data, after); err != nil {
+				return err
+			}
+		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: aggregate, Payload: payloadRaw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: current.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}

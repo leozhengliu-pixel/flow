@@ -627,27 +627,6 @@ func (s *SQLiteStore) rebaseInlineProjectHistories(ctx context.Context, tx *sqlT
 	return nil
 }
 
-// staleProjectProgress lists the projects whose stored progress history
-// differs from the one data's issues give, as the full writer found them when
-// the resident image still carried the histories: a full mutation rebuilds a
-// missing or stale history even when its own change does not touch that
-// project's inputs, exactly like the bounded writer (prepareLegacyProgressImage).
-func (s *SQLiteStore) staleProjectProgress(ctx context.Context, workspace string, data domain.Bootstrap) ([]string, error) {
-	if len(data.Projects) == 0 {
-		return nil, nil
-	}
-	stored, err := s.fullProjectRecords(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
-	probe := data
-	probe.Projects = slices.Clone(data.Projects)
-	for index, canonical := range matchInlineProjects(probe.Projects, stored) {
-		copyProjectProgressHistories(&probe.Projects[index], stored[canonical])
-	}
-	return progressChangedProjects(probe, time.Now().UTC(), s.db.projectProgressCompaction), nil
-}
-
 // mergeSortedProjectIDs returns the sorted union of two sorted ID lists.
 func mergeSortedProjectIDs(a, b []string) []string {
 	merged := append(slices.Clone(a), b...)
@@ -715,6 +694,10 @@ func (s *SQLiteStore) fullProjectRecords(ctx context.Context, workspace string) 
 	if err != nil {
 		return nil, err
 	}
+	return readFullProjectRecords(ctx, tx, workspace, inline)
+}
+
+func readFullProjectRecords(ctx context.Context, tx *sqlTx, workspace string, inline bool) ([]domain.Project, error) {
 	if inline {
 		var root struct{ Projects []domain.Project }
 		var raw []byte
@@ -726,24 +709,52 @@ func (s *SQLiteStore) fullProjectRecords(ctx context.Context, workspace string) 
 		}
 		return root.Projects, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key`, workspace)
+	var projects []domain.Project
+	_, err := visitProjectProgressRecords(ctx, tx, workspace, nil, func(_ string, project domain.Project) bool {
+		projects = append(projects, project)
+		return true
+	})
+	return projects, err
+}
+
+// A nil key selection visits all rows in occurrence order. A caller can stop
+// early if it discovers a shape that needs occurrence matching.
+func visitProjectProgressRecords(ctx context.Context, tx *sqlTx, workspace string, keys []string, visit func(string, domain.Project) bool) (bool, error) {
+	if keys == nil {
+		return scanProjectProgressRecords(ctx, tx, workspace, "", nil, visit)
+	}
+	keys, _ = storedMetadataRecordKeys(tx.dialect, keys)
+	for start := 0; start < len(keys); start += 500 {
+		clause, args := bindList("record_key", keys[start:min(start+500, len(keys))])
+		all, err := scanProjectProgressRecords(ctx, tx, workspace, " AND "+clause, args, visit)
+		if err != nil || !all {
+			return all, err
+		}
+	}
+	return true, nil
+}
+
+func scanProjectProgressRecords(ctx context.Context, tx *sqlTx, workspace, predicate string, args []any, visit func(string, domain.Project) bool) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects'`+predicate+` ORDER BY collection_order,record_key`, append([]any{workspace}, args...)...)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer rows.Close()
-	var projects []domain.Project
 	for rows.Next() {
+		var key string
 		var raw []byte
 		var project domain.Project
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+		if err := rows.Scan(&key, &raw); err != nil {
+			return false, err
 		}
 		if err := unmarshalMetadataRecord(raw, &project); err != nil {
-			return nil, err
+			return false, err
 		}
-		projects = append(projects, project)
+		if !visit(key, project) {
+			return false, rows.Close()
+		}
 	}
-	return projects, rows.Err()
+	return true, rows.Err()
 }
 
 // Match the unchanged headers first, so a reorder or deletion of a duplicate

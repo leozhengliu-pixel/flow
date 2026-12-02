@@ -60,7 +60,8 @@ type copyRevision struct {
 	revision    int64
 	// epoch identifies this assignment: a write installs its result exact
 	// only if the base's revision was not replaced meanwhile.
-	epoch uint64
+	epoch          uint64
+	progressChecks *projectProgressChecks
 }
 
 // copyStamp is a workspace's stored id and metadata revision.
@@ -119,8 +120,14 @@ func (s *SQLiteStore) setCopyRevisionLocked(workspace string, stamp copyStamp) {
 	if s.copyRevisions == nil {
 		s.copyRevisions = map[string]copyRevision{}
 	}
+	previous := s.copyRevisions[workspace].progressChecks
+	if previous != nil && previous.stamp != stamp {
+		previous = nil
+	}
 	s.copyRevisionEpoch++
-	s.copyRevisions[workspace] = copyRevision{stamp.workspaceID, stamp.revision, s.copyRevisionEpoch}
+	s.copyRevisions[workspace] = copyRevision{
+		workspaceID: stamp.workspaceID, revision: stamp.revision, epoch: s.copyRevisionEpoch, progressChecks: previous,
+	}
 }
 
 // forgetCopyRevisionLocked marks the copy's revision unknown: the next check
@@ -334,7 +341,8 @@ type metadataWrite struct {
 	base      copyRevision
 	exact     bool
 	// next is the revision the copy is exact at once installed.
-	next int64
+	next           int64
+	progressChecks *projectProgressChecks
 }
 
 type metadataWriteKey struct{}
@@ -426,4 +434,9 @@ func (s *SQLiteStore) installWrittenWorkspaceLocked(workspace string, data domai
 		return
 	}
 	s.setCopyRevisionLocked(workspace, copyStamp{write.base.workspaceID, next})
+	if write.progressChecks != nil {
+		revision := s.copyRevisions[workspace]
+		revision.progressChecks = write.progressChecks
+		s.copyRevisions[workspace] = revision
+	}
 }

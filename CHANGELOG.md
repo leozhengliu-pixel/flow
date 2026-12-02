@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep project issue totals accurate after a reaction or recurrence timing edit on a reloaded workspace. Full issue writes also reuse progress history checks for unchanged projects, avoiding repeated reads of their stored histories.
 - Include the measured runtime of the document save budget test when balancing SQLite API test shards so the bulk triage reorder comparison has time to finish.
 - Fix CSV imports, workspace writes that move issues between projects, and other changes to a project's issue count failing with "this change conflicts with a change made at the same time; try again" after project progress history left the workspace snapshot. The in-memory snapshot no longer carries the stored history, so every such write saw its project row as changed by someone else, and retried until it gave up (about 20 seconds per import on MySQL). A write now compares and merges a project row with the stored history it keeps, so only real concurrent changes conflict and the stored history is preserved.
 - Move project progress history from workspace bootstrap to `GET /api/projects/{id}/progress-history` (#283). Project detail's five deprecated history properties return empty arrays for this release. The project overview loads the chart separately. Opt-in storage compaction keeps recent weekly values, older monthly samples, and a single stored series. See `docs/project-progress-history.md` for rollout and rollback.

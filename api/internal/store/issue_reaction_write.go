@@ -42,9 +42,9 @@ func (r *boundedIssueReactionAttempt) Close() {
 	})
 }
 
-// This adapter retains mutateIssueScope's canonical issue/content preimage.
-// It intentionally has neither a discussion marker nor the full writer's
-// resource-count, PreviousValues, account-metadata or last-workspace effects.
+// This adapter retains the scoped writer's canonical issue and content
+// preimage. It publishes counts for the projects linked to reactions and
+// recurrence timing edits using the complete issue records in the transaction.
 func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspace, eventType string, payload any, profile scopedIssuePointProfile, mutate func(*domain.Bootstrap) (string, error)) error {
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	timing := profile == scopedIssueRecurrenceTimingProfile
@@ -528,6 +528,14 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 		realtime = eventPublication.RealtimePayload
+		if timing || profile == scopedIssueReactionProfile {
+			counted, err := scopedIssueProjectCountImage(ctx, tx, workspace, attempt.owner, merged, data.Issues)
+			if err != nil {
+				return err
+			}
+			defer counted.Release()
+			merged = counted
+		}
 		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
 		if err != nil {
 			return err
@@ -599,6 +607,62 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
 	return nil
+}
+
+func scopedIssueProjectCountImage(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, source *metadataLogicalSource, issues []domain.Issue) (*metadataLogicalSource, error) {
+	counts, err := scopedIssueProjectCounts(ctx, tx, workspace, issues)
+	if err != nil {
+		return nil, err
+	}
+	if len(counts) == 0 {
+		return source, source.Retain()
+	}
+	patches := map[int]metadataAggregateNode{}
+	index, _, _ := metadataLogicalField("projects")
+	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+		id, err := issueHotField(ctx, node, "ID")
+		if err != nil {
+			return err
+		}
+		for key, count := range counts {
+			matches, err := id.StringEqual(ctx, key)
+			if err != nil {
+				return err
+			}
+			if matches {
+				field, err := issueHotField(ctx, node, "IssueCount")
+				if err != nil {
+					return err
+				}
+				value, err := field.Value(ctx, 1024)
+				if err != nil {
+					return err
+				}
+				if value.Int() != int64(count) {
+					if err := owner.reserve(ctx, 1024); err != nil {
+						return err
+					}
+					patches[int(ordinal.Int())] = metadataLogicalRetainedRecord{fresh: node, keep: map[string]metadataAggregateNode{
+						"IssueCount": metadataAggregateNativeNode{reflect.ValueOf(count)},
+					}}
+				}
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(patches) == 0 {
+		return source, source.Retain()
+	}
+	return source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name == "projects" {
+			return scopedIssueReactionProjectCollection{base: node, patches: patches}, true, nil
+		}
+		return metadataAggregateStoredNode{node}, false, nil
+	})
 }
 
 func validateScopedIssueReaction(before, after domain.Bootstrap) error {

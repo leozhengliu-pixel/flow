@@ -476,6 +476,7 @@ func TestIssueReactionWriterDifferential(t *testing.T) {
 								if stale != scoped {
 									t.Fatal("reaction changed full/scoped progress rebuild topology")
 								}
+								assertInstalledProjectIssueCount(t, got.Installed, "p21-project", 2)
 							}
 						}
 						got.Input = input
@@ -514,4 +515,17 @@ func TestIssueReactionWriterDifferential(t *testing.T) {
 			}
 		}
 	}
+}
+
+func assertInstalledProjectIssueCount(t *testing.T, installed domain.Bootstrap, id string, want int) {
+	t.Helper()
+	for _, project := range installed.Projects {
+		if project.ID == id {
+			if project.IssueCount != want {
+				t.Fatalf("installed project %s issue count = %d, want %d", id, project.IssueCount, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing installed project %s", id)
 }
