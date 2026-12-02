@@ -1,5 +1,6 @@
 import { expect, request as apiRequest, test, type APIRequestContext, type Page, type Request, type Response, type Route } from '@playwright/test'
 import crypto from 'node:crypto'
+import { join } from 'node:path'
 import { seedFixtureIssues } from '../issue-list-fixture'
 import { createFixtureWorkspace } from '../workspace-fixture'
 import type { BootstrapData, Cycle, FlowDocument, Issue, Project, Release, ReleasePipeline, TeamPinnedResource } from '../../src/types/flow'
@@ -14,7 +15,8 @@ const API = process.env.FLOW_AUTH_CREATES_API ?? 'http://127.0.0.1:4193'
 const LOAD = 45_000
 
 type Team = { id: string; key: string }
-type Fixture = { workspace: string; email: string; ownerState: Awaited<ReturnType<APIRequestContext['storageState']>>; password: string; publicTeam: Team; privateTeam: Team }
+type SessionState = Awaited<ReturnType<APIRequestContext['storageState']>>
+type Fixture = { workspace: string; email: string; ownerState: SessionState; memberState: SessionState; password: string; publicTeam: Team; privateTeam: Team }
 
 async function call<T>(context: APIRequestContext, method: 'GET' | 'POST' | 'PATCH', path: string, data?: unknown, workspace?: string): Promise<T> {
   const response = await context.fetch(`${API}${path}`, { method, data, headers: workspace ? { 'X-Workspace-Key': workspace } : {} })
@@ -47,9 +49,10 @@ test.beforeAll(async () => {
   const invitations = await call<Array<{ token: string }>>(owner, 'POST', `/api/workspaces/${workspace}/invitations`, { emails: [email], role: 'member', teamIds: [publicTeam.id, privateTeam.id] })
   await call(member, 'POST', '/api/invitations/accept', { token: invitations[0].token })
   const ownerState = await owner.storageState()
+  const memberState = await member.storageState()
   await owner.dispose()
   await member.dispose()
-  fixture = { workspace, email, ownerState, password, publicTeam, privateTeam }
+  fixture = { workspace, email, ownerState, memberState, password, publicTeam, privateTeam }
 })
 
 /** Every API request of the page, its status and timing, kept for the failure report. */
@@ -81,6 +84,102 @@ async function signIn(page: Page) {
   await page.locator('input[name="password"]').fill(fixture.password)
   await page.getByRole('button', { name: 'Continue', exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/${fixture.workspace}(/|$)`), { timeout: LOAD })
+}
+
+async function signInWithBusyAccount(page: Page) {
+  const destination = `/${fixture.workspace}/team/${fixture.publicTeam.key}/documents`
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/login?returnTo=${encodeURIComponent(destination)}`)
+  await page.getByLabel('Email address').fill(fixture.email)
+  await page.locator('input[name="password"]').fill(fixture.password)
+  const submit = page.getByRole('button', { name: 'Continue', exact: true })
+  const shots = process.env.FLOW_CONFIRMED_WRITE_SHOTS
+  let sendLogin!: () => void
+  const heldLogin = new Promise<void>(resolve => { sendLogin = resolve })
+  await page.route('**/api/auth/login', async route => {
+    await heldLogin
+    await route.continue()
+  })
+  let finishRead!: () => void
+  const heldRead = new Promise<void>(resolve => { finishRead = resolve })
+  let reading = false
+  const matcher = (url: URL) => url.pathname === '/api/account/bootstrap'
+  await page.route(matcher, async route => {
+    reading = true
+    await heldRead
+    await route.fulfill({ status: 503, json: { error: 'Account read temporarily unavailable' } })
+  })
+  const login = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST')
+  try {
+    await submit.hover()
+    await page.getByRole('button', { name: 'Forgot password?' }).press('Tab')
+    await expect(submit).toBeFocused()
+    if (shots) await page.screenshot({ path: join(shots, 'sign-in-ready.png'), animations: 'disabled' })
+    await submit.click()
+    await expect(page.locator('form .auth-primary')).toBeDisabled()
+    if (shots) await page.screenshot({ path: join(shots, 'sign-in-pending.png'), animations: 'disabled' })
+    sendLogin()
+    expect((await login).status()).toBe(200)
+    await expect.poll(() => reading).toBe(true)
+    await expect(page).toHaveURL(destination)
+    await expect(page.getByRole('heading', { name: 'Log in to Flow' })).toBeHidden()
+  } finally {
+    sendLogin()
+    finishRead()
+  }
+  await expect(page.getByText('Unable to load workspace')).toBeVisible()
+  await page.unroute(matcher)
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'New document', exact: true }).first()).toBeEnabled({ timeout: LOAD })
+  if (shots) await page.screenshot({ path: join(shots, 'sign-in-destination.png'), animations: 'disabled' })
+}
+
+for (const provider of ['email', 'google']) {
+  test(`${provider} sign-in hands off to mobile while account bootstrap is held`, async ({ page, context }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    const params = new URLSearchParams({ isMobileAppLogin: '1', mobileRedirectUri: 'flow://auth' })
+    let path = '/auth/google/callback'
+    const account = (url: URL) => url.pathname === '/api/account/bootstrap'
+    if (provider === 'email') {
+      const { loginToken } = await call<{ loginToken: string }>(page.request, 'POST', '/api/auth/magic-link', { email: fixture.email })
+      params.set('email', fixture.email)
+      params.set('authToken', loginToken)
+      path = '/auth/email'
+    } else {
+      // The web callback starts after the provider redirect, with a valid server session in the browser.
+      await context.addCookies(fixture.memberState.cookies)
+    }
+    let hold = false
+    if (provider === 'email') {
+      page.on('response', response => {
+        if (new URL(response.url()).pathname === '/api/auth/token-login' && response.ok()) hold = true
+      })
+    }
+    let requested = false
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route(account, async route => {
+      if (!hold) {
+        if (provider === 'google') hold = true
+        await route.continue()
+        return
+      }
+      requested = true
+      await held
+      await route.fulfill({ status: 503, json: { error: 'Account read temporarily unavailable' } })
+    })
+    try {
+      await page.goto(`${path}?${params}`)
+      await expect.poll(() => requested).toBe(true)
+      await expect(page.getByRole('link', { name: 'Open Flow' })).toHaveAttribute('href', 'flow://auth')
+      await expect(page).toHaveURL(/\/mobile-auth\?/)
+      const shots = process.env.FLOW_CONFIRMED_WRITE_SHOTS
+      if (shots) await page.screenshot({ path: join(shots, `sign-in-${provider}-handoff.png`), animations: 'disabled' })
+    } finally {
+      release()
+    }
+  })
 }
 
 const notice = (page: Page) => page.locator('[data-flow-toast]')
@@ -134,7 +233,7 @@ test.describe('creates as a team member with authentication on', () => {
   test('documents, team documents and team links, cold and after a cached reload', async ({ page }, testInfo) => {
     const log = recordRequests(page)
     try {
-      await signIn(page)
+      await signInWithBusyAccount(page)
       for (const team of [fixture.publicTeam, fixture.privateTeam]) {
         await createFromDocumentsTab(page, team)
         await pinNewDocument(page, team)

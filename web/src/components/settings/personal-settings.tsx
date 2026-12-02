@@ -1390,6 +1390,12 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   const [pushSubscriptions, setPushSubscriptions] = useState(
     data.pushSubscriptions ?? [],
   );
+  const pushRead = useRef(0);
+  const loadPushSubscriptions = useCallback(async () => {
+    const read = ++pushRead.current;
+    const devices = await listPushSubscriptions();
+    if (read === pushRead.current) setPushSubscriptions(devices);
+  }, []);
   const [channel, setChannel] = useState<
     NotificationSettingsView | null
   >(notificationChannel ?? null);
@@ -1398,10 +1404,13 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   useResetOnChange([initial], () => setPreferences(initial))
   const [priorityTypes, setPriorityTypes] = useState(() => Object.values(readPriorityInboxRuleState()).filter(Boolean).length);
   useEffect(() => {
-    void listPushSubscriptions()
-      .then(setPushSubscriptions)
-      .catch(() => undefined);
-  }, []);
+    void loadPushSubscriptions().catch(() => undefined);
+  }, [loadPushSubscriptions]);
+  const removeDevice = (id: string) => deletePushSubscription(id).then(() => {
+    ++pushRead.current;
+    setPushSubscriptions(current => current.filter(item => item.id !== id));
+    refreshAfterConfirmedWrite(loadPushSubscriptions);
+  }).catch(error => toast.error(error instanceof Error ? error.message : p('Could not remove device')));
   const save = async (next: NotificationPreferences) => {
     const before = preferences;
     setPreferences(next);
@@ -1435,9 +1444,7 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
     <NotificationChannelSettings channel={channel} preferences={preferences} save={save} onBack={()=>openChannel(null)} p={p}/>
     {channel === 'desktop' && <PersonalSection title={p('Devices')}>
       {pushSubscriptions.map(item => <PersonalRow key={item.id} icon={<Monitor />} title={<span data-i18n-ignore>{item.userAgent || p('Web browser')}</span>} description={`${p('Enabled')} ${formatDate(item.createdAt, { dateStyle: 'medium' })}`}>
-        <Action danger onClick={() => void deletePushSubscription(item.id)
-          .then(() => listPushSubscriptions().then(setPushSubscriptions))
-          .catch(error => toast.error(error instanceof Error ? error.message : p('Could not remove device')))}>{p('Remove')}</Action>
+        <Action danger onClick={() => void removeDevice(item.id)}>{p('Remove')}</Action>
       </PersonalRow>)}
       {!pushSubscriptions.length && <PersonalRow title={p('No browser push devices')} description={p('Browser devices appear here after notification permission is granted.')} />}
     </PersonalSection>}

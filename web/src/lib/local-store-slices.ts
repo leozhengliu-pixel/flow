@@ -62,6 +62,7 @@ async function loadSlice<T>(scope: LocalSliceScope, kind: LocalSliceKind, key: s
         // edits authorized. Remove the rejected page and check that scope.
         await db.removeSlice(kind, key).catch(() => undefined)
         try {
+          // allow-post-write-read: verify workspace access after evicting a refused local cache slice
           const current = await readLocalIssueManifest(scope, false, signal)
           if (current.authzEpoch !== stamp.authzEpoch) await db.discard('authority-changed')
         } catch (cause) {

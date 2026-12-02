@@ -27,7 +27,7 @@ import { GridLoader } from '@/components/ui/grid-loader'
 
 type Props = {
   session: AuthSession | null
-  onAuthenticated: (session: AuthSession, returnTo?: string) => Promise<void>
+  onAuthenticated: (session: AuthSession, returnTo?: string) => void
   onInvitationAccepted: (membership: Awaited<ReturnType<typeof acceptInvitation>>) => void
 }
 
@@ -83,7 +83,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
     setPassword(submittedPassword)
     if (mode === 'login') void run(async () => {
       const authenticated = await loginAccount(submittedEmail, submittedPassword)
-      await onAuthenticated(authenticated, returnTo)
+      onAuthenticated(authenticated, returnTo)
     })
     if (mode === 'signup') void run(async () => {
       const result = await registerAccount({ name: submittedName, email: submittedEmail, password: submittedPassword })

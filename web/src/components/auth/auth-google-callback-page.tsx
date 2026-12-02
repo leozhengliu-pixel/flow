@@ -13,7 +13,7 @@ import { FlowLogo } from '@/components/ui/flow-logo'
 import { GridLoader } from '@/components/ui/grid-loader'
 
 type Props = {
-  onAuthenticated?: (session: AuthSession, returnTo?: string) => Promise<void>
+  onAuthenticated?: (session: AuthSession, returnTo?: string) => void
 }
 
 /**
@@ -65,11 +65,11 @@ export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
             params.get('redirectUri') ||
             ''
           const search = redirectUri ? `?redirectUri=${encodeURIComponent(redirectUri)}` : ''
-          if (onAuthenticated) await onAuthenticated(session, `/mobile-auth${search}`)
+          if (onAuthenticated) onAuthenticated(session, `/mobile-auth${search}`)
           else navigate(`/mobile-auth${search}`, { replace: true })
           return
         }
-        if (onAuthenticated) await onAuthenticated(session, '/')
+        if (onAuthenticated) onAuthenticated(session, '/')
         else navigate('/', { replace: true })
       } catch (err) {
         if (cancelled) return

@@ -1,6 +1,7 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
 import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
+import { refreshAfterConfirmedWrite } from './confirmed-write'
 const pageRealtimeClientId = crypto.randomUUID()
 
 export class ApiError<T = unknown> extends Error {
@@ -105,7 +106,12 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')
-    if (clearing) return clearing.then(() => response)
+    if (clearing) {
+      // allow-post-write-read: only unsuccessful responses and reads await cleanup
+      if (!response.ok || /^(?:GET|HEAD)$/i.test(init.method ?? 'GET')) return clearing.then(() => response)
+      // The opt-out already disabled local reads and writes in this tab. Disk cleanup can finish after the response.
+      refreshAfterConfirmedWrite(() => clearing)
+    }
     return response
   })
   return gate ? gate.then(fetchResponse) : fetchResponse()

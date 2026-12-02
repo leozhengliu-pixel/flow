@@ -160,7 +160,9 @@ async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal
   signal?.throwIfAborted()
   const current = await retainLocalStoreAuthority(manifest, scope.workspaceKey, started)
   if (current === undefined) return undefined
+  // allow-post-write-read: a saved timezone restarts bootstrap before reaching these baseline reads
   const issues = await loadIssues(scope, manifest, signal)
+  // allow-post-write-read: only needed to verify the checkpoint of the baseline just loaded
   const page = await readLocalIssueChanges(scope, manifest, signal)
   if (page.next !== manifest.head || page.revision !== manifest.revision) throw new LocalStoreRefreshRequired('checkpoint-changed', 'Workspace changed during bootstrap')
   const db = await LocalStoreDB.open(manifest, scope.workspaceKey, current)

@@ -9,7 +9,7 @@ import { FlowLogo } from '@/components/ui/flow-logo'
 import { GridLoader } from '@/components/ui/grid-loader'
 
 type Props = {
-  onAuthenticated: (session: AuthSession, returnTo?: string) => Promise<void>
+  onAuthenticated: (session: AuthSession, returnTo?: string) => void
 }
 
 /**
@@ -62,10 +62,10 @@ export function AuthTokenPage({ onAuthenticated }: Props) {
         if (isMobileAppLogin) {
           const redirectUri = params.get('mobileRedirectUri') ?? params.get('redirectUri') ?? ''
           const search = redirectUri ? `?redirectUri=${encodeURIComponent(redirectUri)}` : ''
-          await onAuthenticated(session, `/mobile-auth${search}`)
+          onAuthenticated(session, `/mobile-auth${search}`)
           return
         }
-        await onAuthenticated(session, '/')
+        onAuthenticated(session, '/')
       } catch (error) {
         if (cancelled) return
         navigate('/auth/error', {

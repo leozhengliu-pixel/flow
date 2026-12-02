@@ -742,6 +742,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [bootstrapRetry, setBootstrapRetry] = useState(0);
   const initialIssueRef = useRef<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [authReady, setAuthReady] = useState(Boolean(localStartup));
+  // The session can render before the sign-in navigation commits its transition.
+  const confirmedAuthNavigation = useRef<string | undefined>(undefined);
   // The session and account requests could not reach the server; startup keeps retrying (startupRetryRef retries now).
   const [startupUnreachable, setStartupUnreachable] = useState(false);
   const startupRetryRef = useRef<(() => void) | undefined>(undefined);
@@ -872,14 +874,34 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       document.removeEventListener('focusin', onIntent);
     };
   }, [loadedWorkspaceKey, renderedStartup]);
-  const loadAccount = async () => {
+  const loadAccount = useCallback(async () => {
+    const viewerId = sessionViewerRef.current;
     setError(false);
     try {
-      setAccount(await fetchAccountBootstrap());
+      const next = await fetchAccountBootstrap();
+      if (sessionViewerRef.current !== viewerId) return;
+      if (next.viewer.id !== viewerId) { setError(true); return; }
+      refreshAfterConfirmedWrite(() => clearUnlistedLocalStores(viewerId, next.workspaces.map(item => item.workspace)));
+      setAccount(next);
     } catch {
-      setError(true);
+      if (sessionViewerRef.current === viewerId) setError(true);
     }
-  };
+  }, []);
+  const handleAuthenticated = useCallback((authenticated: AuthSession, returnTo?: string) => {
+    const viewerId = authenticated.user.id;
+    const previousViewerId = sessionViewerRef.current;
+    if (previousViewerId && previousViewerId !== viewerId) clearNavigationCache(previousViewerId);
+    const rememberedViewerId = readRememberedWorkspace()?.viewerId;
+    if (rememberedViewerId && rememberedViewerId !== viewerId && rememberedViewerId !== previousViewerId) clearNavigationCache(rememberedViewerId);
+    confirmedAuthNavigation.current = viewerId;
+    sessionViewerRef.current = viewerId;
+    setSession(authenticated);
+    setAccount(null);
+    setData(null);
+    setError(false);
+    navigateTo(returnTo || "/", { replace: true });
+    refreshAfterConfirmedWrite(loadAccount);
+  }, [loadAccount, navigateTo]);
   const refreshAccountAfterWrite = (viewerId: string) => refreshAfterConfirmedWrite(async () => {
     const next = await fetchAccountBootstrap();
     if (sessionViewerRef.current !== viewerId || next.viewer.id !== viewerId) return;
@@ -1090,10 +1112,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     session,
   ]);
   useEffect(() => {
+    if (!authPath || !session) confirmedAuthNavigation.current = undefined;
     if (
       authReady &&
       session &&
       authPath &&
+      confirmedAuthNavigation.current !== session.user.id &&
       !location.pathname.startsWith("/invite/") &&
       !location.pathname.startsWith("/join/") &&
       !authTokenPath &&
@@ -2616,9 +2640,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       issue;
     const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: stored.version });
     if (queued) {
-      const reportFailure = (error: unknown) => {
+      const stillInWorkspace = () => {
         const current = dataRef.current;
-        if (current?.viewer.id !== data?.viewer.id || current?.workspace.id !== data?.workspace.id || sessionViewerRef.current !== data?.viewer.id) return;
+        return current?.viewer.id === data?.viewer.id && current?.workspace.id === data?.workspace.id && sessionViewerRef.current === data?.viewer.id;
+      };
+      const reportFailure = (error: unknown) => {
+        if (!stillInWorkspace()) return;
         const refusal = error instanceof ApiError && (error.status === 403 || error.status === 404);
         const conflict = error instanceof ApiError && error.status === 409;
         if (refusal) dropInaccessibleIssue(issue.id);
@@ -2627,9 +2654,31 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       };
       const durable = await queued.catch(error => { reportFailure(error); throw error });
       if (durable) {
-        const acknowledged = durable.acknowledged.then(updated => {
-          const latest = dataRef.current?.issues.find(item => item.id === updated.id);
-          if ((updated.version ?? 0) >= (latest?.version ?? 0)) replaceIssue(updated);
+        const apply = (updated: Issue) => {
+          const latest = dataRef.current?.issues.find(item => item.id === issue.id);
+          if (stillInWorkspace() && updated.version >= (latest?.version ?? 0)) replaceIssue(updated);
+        };
+        const acknowledged = durable.acknowledged.then(confirmation => {
+          if ('issue' in confirmation) {
+            apply(confirmation.issue);
+            return confirmation.issue;
+          }
+          const latest = dataRef.current?.issues.find(item => item.id === issue.id);
+          const base = latest && latest.version >= stored.version ? latest : stored;
+          const version = confirmation.rebaseVersion;
+          // Only advance the local version if the receipt covers the very next revision.
+          const updated = base.version >= (version ?? stored.version + 1) ? base : {
+            ...applyOptimisticIssue(base, input, data), version: version === base.version + 1 ? version : base.version,
+          };
+          apply(updated);
+          refreshAfterConfirmedWrite(async () => {
+            if (!stillInWorkspace()) return;
+            try {
+              apply(await fetchIssueRecord(issue.id, undefined, localRealtimeScope.workspaceKey));
+            } catch (error) {
+              if (stillInWorkspace() && error instanceof ApiError && (error.status === 403 || error.status === 404)) dropInaccessibleIssue(issue.id);
+            }
+          });
           return updated;
         }, error => { reportFailure(error); throw error });
         if (waitForAcknowledgment) return acknowledged;
@@ -5324,20 +5373,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   );
   if (authenticationPolicy && !authPath) return withStore(<AuthenticationPolicyPage code={authenticationPolicy}/>);
   if (!authReady) return withStore(startupUnreachable ? <AppConnectionError retry={() => startupRetryRef.current?.()} /> : <AppStartup />);
-  const handleAuthenticated = async (authenticated: AuthSession, returnTo?: string) => {
-    // Signing in as someone else without a logout in between: the previous viewer's cached rows go.
-    const previousViewerId = sessionViewerRef.current;
-    if (previousViewerId && previousViewerId !== authenticated.user.id) clearNavigationCache(previousViewerId);
-    // So is anything this device kept for its last viewer (a session that ended without a logout here).
-    const rememberedViewerId = readRememberedWorkspace()?.viewerId;
-    if (rememberedViewerId && rememberedViewerId !== authenticated.user.id && rememberedViewerId !== previousViewerId) clearNavigationCache(rememberedViewerId);
-    setSession(authenticated);
-    const nextAccount = await fetchAccountBootstrap();
-    await clearUnlistedLocalStores(authenticated.user.id, nextAccount.workspaces.map(item => item.workspace));
-    setAccount(nextAccount);
-    setError(false);
-    navigateTo(returnTo || "/", { replace: true });
-  };
   if (authErrorPath) return withStore(<AuthErrorPage />);
   if (mobileAuthPath) return withStore(<MobileAuthPage />);
   if (authGoogleCallbackPath)

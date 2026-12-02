@@ -5,12 +5,14 @@ import { LOCAL_STORE_HEADER } from './local-store-model'
 import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from './local-store-notice'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
 import { readLocalIssueManifest } from './local-store-resume'
+import { refreshAfterConfirmedWrite } from './confirmed-write'
 
 const tabs = new Map<string, ReturnType<typeof createLocalOutbox>>()
 const receiptWindowMs = 7 * 24 * 60 * 60_000
 const forbiddenFields = ['description', 'descriptionData', 'descriptionState', 'contentState', 'expectedDocumentVersion', 'documentUpdateIds']
 
 export type LocalOutboxView = { scope: LocalStoreScope; token: string; edits: OutboxEdit[] }
+type EditConfirmation = { issue: Issue } | { rebaseVersion?: number }
 
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
   if (input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
@@ -40,7 +42,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   let pending = false
   let running = false
   let waitUntil = 0
-  const waits = new Map<string, { issueId: string; resolve(issue: Issue): void; reject(error: unknown): void }>()
+  const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
   const acknowledging = new Set<string>()
   const valid = () => !session.signal.aborted && initial?.token === retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token && !!initial
   const open = () => valid() ? LocalStoreDB.openRetained(viewerId, workspaceId, workspaceKey, localStoreGeneration(), true) : undefined
@@ -79,6 +81,13 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   const readPending = () => { void refreshPending().catch(() => undefined) }
   readPending()
 
+  const confirm = (id: string, result: EditConfirmation) => {
+    if (!valid()) return
+    const waiting = waits.get(id)
+    waits.delete(id)
+    waiting?.resolve(result)
+  }
+
   const acknowledge = async (id: string) => {
     const waiting = waits.get(id)
     if (!waiting || acknowledging.has(id)) return
@@ -91,13 +100,18 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
       }
       const outcome = await db.editOutcome(id).finally(() => db.close())
       if (!outcome) return
+      if (outcome.ok) {
+        // Only the sending tab has the full PATCH response. The disk receipt is enough to finish in the other tab.
+        confirm(id, { rebaseVersion: outcome.rebaseVersion })
+        refreshAfterConfirmedWrite(eligibility)
+        return
+      }
       await eligibility()
-      const current = outcome.ok || outcome.status === 409
+      const current = outcome.status === 409
         ? await request<Issue>(path(waiting.issueId), { headers: headers(), signal: session.signal }) : undefined
       if (!valid()) throw new ApiError('Sync authorization changed', 403)
       waits.delete(id)
-      if (outcome.ok) waiting.resolve(current!)
-      else waiting.reject(new ApiError(outcome.message, outcome.status, outcome.code, current))
+      waiting.reject(new ApiError(outcome.message, outcome.status, outcome.code, current))
     } catch (error) {
       if (valid() && isConnectivityError(error)) return
       if (waits.delete(id)) waiting.reject(error)
@@ -110,10 +124,10 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     if (notice.type === 'settled' && typeof notice.id === 'string') void acknowledge(notice.id)
   })
 
-  const send = async (edit: OutboxEdit, signal: AbortSignal): Promise<OutboxOutcome> => {
+  const send = async (edit: OutboxEdit, signal: AbortSignal) => {
     const init = jsonRequest('PATCH', edit.input)
     let rebaseVersion: number | undefined
-    await request<Issue>(path(edit.issueId), {
+    const issue = await request<Issue>(path(edit.issueId), {
       ...init, signal,
       onResponse(response) {
         const version = Number(response.headers.get('X-Flow-Local-Rebase-Version'))
@@ -121,7 +135,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
       },
       headers: { ...init.headers, ...headers(), 'X-Flow-Local-Mutation': edit.id, 'X-Flow-Local-Authz-Epoch': initial!.authzEpoch },
     })
-    return { ok: true, rebaseVersion }
+    return { issue, rebaseVersion }
   }
 
   async function flush(signal: AbortSignal) {
@@ -138,7 +152,9 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
         let outcome: OutboxOutcome
         try {
           if (Date.now() - edit.createdAt > receiptWindowMs) throw new ApiError('Could not update issue', 409)
-          outcome = await send(edit, signal)
+          const { issue, rebaseVersion } = await send(edit, signal)
+          confirm(edit.id, { issue })
+          outcome = { ok: true, rebaseVersion }
         } catch (error) {
           if (signal.aborted) return
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
@@ -146,7 +162,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
         }
         signal.throwIfAborted()
         if (await db.settleEdit(edit, outcome)) {
-          if (outcome.ok || outcome.status === 403 || outcome.status === 404) changed()
+          if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(changed)
           if (!outcome.ok && !waits.has(edit.id)) {
             rejected(new ApiError(outcome.message, outcome.status, outcome.code))
           }
@@ -193,7 +209,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
         }
       } finally { db.close() }
       if (!valid()) throw new ApiError('Sync authorization changed', 403)
-      const acknowledged = new Promise<Issue>((resolve, reject) => {
+      const acknowledged = new Promise<EditConfirmation>((resolve, reject) => {
         waits.set(edit.id, { issueId, resolve, reject })
       })
       readPending()
