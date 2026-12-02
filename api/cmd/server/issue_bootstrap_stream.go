@@ -12,6 +12,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // issueBootstrapAttempts bounds the reads of one request when workspace
@@ -32,10 +33,12 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 	var read *store.IssueBootstrapRead
 	for attempt := 1; ; attempt++ {
 		var err error
+		enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRead)
 		read, err = s.openIssueRecordsBootstrapRead(w, resident)
 		if err == nil {
 			// Authority and the output's admission are settled before the
 			// status is written: a refusal is still a response.
+			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapPrepare)
 			if err = read.Prepare(r.Context()); err != nil {
 				read.Close()
 			}

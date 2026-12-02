@@ -142,7 +142,7 @@ func prepareHydratedBootstrapSpool(w http.ResponseWriter, value any) {
 			removeLegacySpool(spool.file)
 			spool.file = nil
 			spool.passthrough = true
-			spool.ResponseWriter.WriteHeader(spool.status)
+			spool.sendHeader()
 		}
 		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {

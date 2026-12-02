@@ -680,6 +680,7 @@ func accountScopedPath(r *http.Request) bool {
 
 func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Request, user domain.User) bool {
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
+	enterIssueBootstrapStage(r.Context(), telemetry.Authorization)
 	if oauthAuthorizationEndpoint(r) {
 		// Consent may select a different workspace than the browser header. Its
 		// handler checks that selection; revocation checks only its target scope.

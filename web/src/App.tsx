@@ -180,7 +180,8 @@ import {
   rememberWorkspace,
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
-import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry } from '@/lib/snapshot-write-gate';
+import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
+import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authority';
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
 import { rememberUploadLimit } from '@/lib/upload-limit';
@@ -489,6 +490,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     releaseSnapshotWrites();
   }, [snapshotUnconfirmed, unconfirmed, setUnconfirmed]);
+  useEffect(() => {
+    // A held write may go out as soon as the server confirms that the signed-in viewer is the cached view's viewer
+    // and still a member of that workspace: the full bootstrap (which can take long or keep retrying) is not needed
+    // for that. The bootstrap still replaces the cached data when it arrives.
+    setSnapshotWriteAuthorityCheck(createSnapshotWriteAuthorityCheck({
+      heldView: () => {
+        const pending = unconfirmedRef.current, shown = dataRef.current;
+        if (!pending || shown?.workspace.urlKey !== pending.workspaceKey || shown.viewer.id !== pending.viewerId || sessionViewerRef.current !== pending.viewerId) return undefined;
+        return { viewerId: pending.viewerId, workspaceId: shown.workspace.id, workspaceKey: pending.workspaceKey };
+      },
+      fetchAccount: () => fetchAccountBootstrap({ cache: 'no-store' }),
+    }));
+    return () => setSnapshotWriteAuthorityCheck(undefined);
+  }, []);
   const syncClient = syncClientFor(data);
   const openLocalWorkspace = data?.workspace.id;
   const openLocalViewer = data?.viewer.id;

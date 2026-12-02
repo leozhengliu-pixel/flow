@@ -73,6 +73,7 @@ func requestLog(mux *http.ServeMux, next http.Handler) http.Handler {
 		logger := slog.With("request_id", serverRequestID)
 		ctx = context.WithValue(ctx, requestLoggerKey{}, logger)
 		started := time.Now()
+		ctx = context.WithValue(ctx, requestStartedKey{}, started)
 		next.ServeHTTP(w, r.WithContext(ctx))
 		// Match a method-qualified registration, since authentication may
 		// have cloned r and mux redirects can supply a path as the pattern.

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './api-client'
 import {
   cancelSnapshotWrites, heldSnapshotWorkspace, holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, retrySnapshotConfirmation,
-  setSnapshotConfirmationRetry, SNAPSHOT_WRITE_WAIT_MS, SnapshotConfirmationTimeoutError, SnapshotUnconfirmedError, SnapshotWriteCancelledError,
+  setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck, SNAPSHOT_WRITE_WAIT_MS, SnapshotConfirmationTimeoutError, SnapshotUnconfirmedError, SnapshotWriteCancelledError,
   snapshotWriteGate, snapshotWriteWaitState, subscribeSnapshotWriteWait,
 } from './snapshot-write-gate'
 
@@ -184,5 +184,112 @@ describe('snapshot write gate: bounded, visible, cancellable waits', () => {
     cancelSnapshotWrites()
     expect(listener).toHaveBeenCalledTimes(2)
     unsubscribe()
+  })
+})
+
+describe('snapshot write gate: cheaper write-authority confirmation', () => {
+  afterEach(() => { cancelSnapshotWrites(); setSnapshotWriteAuthorityCheck(undefined) })
+
+  const documentPost = () => apiFetch('/api/documents', { method: 'POST', headers: { 'X-Workspace-Key': 'acme' }, body: '{}' })
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+
+  it('sends a held write once the authority check confirms, while the bootstrap is still pending', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    let confirm!: (value: boolean) => void
+    const check = vi.fn(() => new Promise<boolean>(resolve => { confirm = resolve }))
+    setSnapshotWriteAuthorityCheck(check)
+    holdSnapshotWrites('acme')
+    expect(check).not.toHaveBeenCalled() // Nothing waits yet: opening a cached workspace costs no request.
+    const first = documentPost()
+    const second = documentPost()
+    await flush()
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(check).toHaveBeenCalledWith('acme')
+    expect(fetch).not.toHaveBeenCalled()
+    confirm(true)
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(snapshotWriteWaitState().waiting).toEqual([])
+    // The bootstrap confirming later sends nothing again; later writes go out at once.
+    releaseSnapshotWrites('acme')
+    expect(heldSnapshotWorkspace()).toBeUndefined()
+    await documentPost()
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps writes held when the check refuses, and does not ask again for the same hold', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const check = vi.fn(async () => false)
+    setSnapshotWriteAuthorityCheck(check)
+    holdSnapshotWrites('acme')
+    const first = documentPost()
+    await flush()
+    const second = documentPost()
+    await flush()
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(snapshotWriteWaitState().waiting).toHaveLength(2)
+    // The bootstrap's refusal still drops them unsent.
+    rejectSnapshotWrites('acme')
+    await expect(first).rejects.toBeInstanceOf(SnapshotUnconfirmedError)
+    await expect(second).rejects.toBeInstanceOf(SnapshotUnconfirmedError)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('asks again after a failed check, on the next held write', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const check = vi.fn<(key: string) => Promise<boolean>>().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(true)
+    setSnapshotWriteAuthorityCheck(check)
+    holdSnapshotWrites('acme')
+    const first = documentPost()
+    await flush()
+    expect(fetch).not.toHaveBeenCalled()
+    const second = documentPost()
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a confirmation that arrives after its hold was replaced', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const answers: Array<(value: boolean) => void> = []
+    setSnapshotWriteAuthorityCheck(() => new Promise<boolean>(resolve => { answers.push(resolve) }))
+    holdSnapshotWrites('acme')
+    const stale = documentPost()
+    await flush()
+    // The cached view is dropped, then acme is shown from its cache again: a new hold with its own check.
+    rejectSnapshotWrites('acme')
+    await expect(stale).rejects.toBeInstanceOf(SnapshotUnconfirmedError)
+    holdSnapshotWrites('acme')
+    let sent = false
+    const fresh = documentPost()
+    void fresh.then(() => { sent = true }, () => undefined)
+    await flush()
+    expect(answers).toHaveLength(2)
+    answers[0](true) // The first hold's answer: it no longer applies.
+    await flush()
+    expect(sent).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    answers[1](true)
+    expect((await fresh).status).toBe(200)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks right away when registered while a write is already waiting', async () => {
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    holdSnapshotWrites('acme')
+    const pending = documentPost()
+    await flush()
+    const check = vi.fn(async () => true)
+    setSnapshotWriteAuthorityCheck(check)
+    expect((await pending).status).toBe(200)
+    expect(check).toHaveBeenCalledWith('acme')
   })
 })

@@ -9,6 +9,7 @@ bounded-activation	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferent
 bounded-activation	./cmd/server	TestDocumentUpdatePeerDifferential
 bounded-activation	./cmd/server	TestDocumentUpdatePermissionDifferential
 bounded-activation	./cmd/server	TestIssueBootstrapBoundedRefusals
+bounded-activation	./cmd/server	TestIssueBootstrapFirstByteBound
 bounded-activation	./cmd/server	TestIssueBootstrapLegacyBoundaries
 bounded-activation	./cmd/server	TestIssueBootstrapRegisteredRoutes
 bounded-activation	./cmd/server	TestPeerServerAcceptsInvitationToAWorkspaceCreatedOnAnotherServer
@@ -187,6 +188,7 @@ dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryOutcomesDifferential
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesDifferential
+dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDiscussionRoutesDifferential
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
@@ -259,6 +261,7 @@ dialect	./cmd/server	TestInternalConversationIdentityDifferential
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
+dialect	./cmd/server	TestIssueBootstrapFirstByteBound
 dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueChildAuthorization

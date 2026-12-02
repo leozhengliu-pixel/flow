@@ -47,6 +47,16 @@ const (
 	DirectorySelect
 	DirectoryAuthority
 	DirectoryEncode
+	// The issue bootstrap's steps before its response status: waiting for a
+	// metadata read slot and its projection budget, building the viewer's
+	// metadata, and binding the output. FirstByte is the time from the
+	// request's arrival to its status; FirstByteDeadline is recorded when the
+	// request reached its first-byte bound, with the step it was in as its kind.
+	MetadataReadQueue
+	BootstrapRead
+	BootstrapPrepare
+	FirstByte
+	FirstByteDeadline
 	stageCount
 )
 
@@ -56,6 +66,15 @@ var stageNames = [stageCount]string{
 	"mutation.apply", "mutation.persist", "mutation.commit", "db.commit", "db.statement", "db.begin",
 	"metadata.work.admission", "realtime.fanout", "document.save", "mcp.tool", "external.call", "background.job",
 	"directory.projection", "directory.select", "directory.authority", "directory.encode",
+	"metadata.read.queue", "bootstrap.read", "bootstrap.prepare", "response.first_byte", "response.first_byte_deadline",
+}
+
+// String is the stage's exported name.
+func (s Stage) String() string {
+	if s >= stageCount {
+		return "other"
+	}
+	return stageNames[s]
 }
 
 type WorkKind uint8

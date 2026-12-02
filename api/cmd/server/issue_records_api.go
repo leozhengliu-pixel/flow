@@ -15,6 +15,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // The records API is the bounded query contract. The legacy /issues endpoint
@@ -205,6 +206,7 @@ func (s *server) issueRecordsBootstrap(w http.ResponseWriter, r *http.Request) {
 		s.issueRecordsBootstrapBounded(w, r)
 		return
 	}
+	enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRead)
 	started := time.Now()
 	data, ok := s.issueRecordsBootstrapData(w, r)
 	if !ok {

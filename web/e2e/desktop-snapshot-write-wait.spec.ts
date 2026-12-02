@@ -16,15 +16,26 @@ async function workspaceBoot(request: APIRequestContext, workspaceKey: string) {
   return response.json() as Promise<Boot>
 }
 
-/** Waits until the app has cached the workspace, then makes the next bootstrap fail and the one after it hang. */
-async function cacheThenStallBootstrap(page: Page, workspaceKey: string, viewerId: string) {
+async function waitForCachedWorkspace(page: Page, workspaceKey: string, viewerId: string) {
   const cacheKey = `flow:navigation:${viewerId}:${workspaceKey}`
   await expect.poll(async () => page.evaluate(key => Boolean(localStorage.getItem(key)), cacheKey), { timeout: 15_000 }).toBe(true)
+}
+
+const isBootstrap = (url: URL) => url.pathname === '/api/bootstrap' || url.pathname === '/api/issue-records/bootstrap'
+
+/**
+ * Waits until the app has cached the workspace, then makes the next bootstrap fail and the one after it hang.
+ * holdAccountConfirmation() also holds the cheaper write-authority confirmation (a fresh account read) from then
+ * on, so a held write waits for the bootstrap; release() lets both through.
+ */
+async function cacheThenStallBootstrap(page: Page, workspaceKey: string, viewerId: string) {
+  await waitForCachedWorkspace(page, workspaceKey, viewerId)
   let release!: () => void
   const released = new Promise<void>(resolve => { release = resolve })
   const held: Route[] = []
   let failed = false
-  await page.route(url => url.pathname === '/api/bootstrap', async (route, request) => {
+  let accountHeld = false
+  await page.route(isBootstrap, async (route, request) => {
     if (request.headers()['x-workspace-key'] !== workspaceKey) return route.continue()
     if (!failed) {
       failed = true
@@ -34,7 +45,12 @@ async function cacheThenStallBootstrap(page: Page, workspaceKey: string, viewerI
     await released
     await route.continue().catch(() => undefined)
   })
-  return { release, held: () => held.length, failedOnce: () => failed }
+  await page.route(url => url.pathname === '/api/account/bootstrap', async route => {
+    if (!accountHeld) return route.continue()
+    await released
+    await route.continue().catch(() => undefined)
+  })
+  return { release, held: () => held.length, failedOnce: () => failed, holdAccountConfirmation: () => { accountHeld = true } }
 }
 
 function countPosts(page: Page, path: string) {
@@ -60,6 +76,7 @@ test.describe('writes held for a cached workspace', () => {
     await page.reload()
     await expect(newDocument).toBeVisible({ timeout: LOAD })
     await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    bootstrap.holdAccountConfirmation()
     expect(bootstrap.failedOnce()).toBe(true)
     await newDocument.click()
 
@@ -77,6 +94,39 @@ test.describe('writes held for a cached workspace', () => {
     expect(posts).toHaveLength(1)
   })
 
+  test('New document posts once after the account confirms access, while the bootstrap never answers', async ({ page, request, workspaceKey }) => {
+    const boot = await workspaceBoot(request, workspaceKey)
+    await page.goto(`/${workspaceKey}/team/${boot.teams[0].key}/documents`)
+    const newDocument = page.getByRole('button', { name: 'New document', exact: true })
+    await expect(newDocument).toBeVisible({ timeout: LOAD })
+    await waitForCachedWorkspace(page, workspaceKey, boot.viewer.id)
+    // Every bootstrap of this workspace stays pending, as on a server that never sends its first byte.
+    const pending: Route[] = []
+    await page.route(isBootstrap, (route, request) => {
+      if (request.headers()['x-workspace-key'] !== workspaceKey) return route.continue()
+      pending.push(route)
+    })
+    const accountReads: Request[] = []
+    page.on('request', request => {
+      if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/account/bootstrap') accountReads.push(request)
+    })
+    const posts = countPosts(page, '/api/documents')
+
+    await page.reload()
+    await expect(newDocument).toBeVisible({ timeout: LOAD })
+    await expect.poll(() => pending.length, { timeout: 10_000 }).toBeGreaterThan(0)
+    const readsBeforeClick = accountReads.length
+    await newDocument.click()
+
+    await expect(page).toHaveURL(/\/document\//, { timeout: 10_000 })
+    await page.waitForTimeout(500)
+    expect(posts).toHaveLength(1)
+    // The write was confirmed by a fresh account read, not by the bootstrap, which is still unanswered.
+    expect(accountReads.length).toBeGreaterThan(readsBeforeClick)
+    await expect(page.locator('[data-flow-toast]').filter({ hasText: 'Waiting for the workspace to be confirmed' })).toBeHidden()
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  })
+
   test('Create project waits visibly, then posts once when the workspace is confirmed', async ({ page, request, workspaceKey }) => {
     const boot = await workspaceBoot(request, workspaceKey)
     await page.goto(`/${workspaceKey}/projects/all`)
@@ -88,6 +138,7 @@ test.describe('writes held for a cached workspace', () => {
     await page.reload()
     await expect(newProject).toBeVisible({ timeout: LOAD })
     await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    bootstrap.holdAccountConfirmation()
     await newProject.click()
     const dialog = page.getByRole('dialog', { name: 'Create project', exact: true })
     await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill('Held project')
@@ -120,6 +171,7 @@ test.describe('writes held for a cached workspace', () => {
     await page.reload()
     await expect(newProject).toBeVisible({ timeout: LOAD })
     await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    bootstrap.holdAccountConfirmation()
     await newProject.click()
     const dialog = page.getByRole('dialog', { name: 'Create project', exact: true })
     await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill('Cancelled project')
@@ -145,6 +197,7 @@ test.describe('writes held for a cached workspace', () => {
     await page.reload()
     await expect(newDocument).toBeVisible({ timeout: LOAD })
     await expect.poll(bootstrap.held, { timeout: 10_000 }).toBeGreaterThan(0)
+    bootstrap.holdAccountConfirmation()
     await newDocument.click()
     const notice = page.locator('[data-flow-toast]').filter({ hasText: 'Waiting for the workspace to be confirmed' })
     await expect(notice).toBeVisible()

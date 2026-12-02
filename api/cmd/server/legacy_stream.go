@@ -43,6 +43,28 @@ type legacyResponseSpool struct {
 	signing        *hydratedURLSigning
 	prepareSigning func()
 	bodyStarted    bool
+	// early sends the status and headers as soon as the producer writes them
+	// while the body is still spooled; headerSent records that they went out.
+	early      bool
+	headerSent bool
+}
+
+// sendHeader sends the response status once.
+func (w *legacyResponseSpool) sendHeader() {
+	if w.headerSent {
+		return
+	}
+	w.headerSent = true
+	w.ResponseWriter.WriteHeader(w.status)
+}
+
+// send writes the spooled body after the status, unless the status already went out.
+func (w *legacyResponseSpool) send(ctx context.Context) error {
+	if !w.headerSent {
+		w.headerSent = true
+		return sendLegacySpool(ctx, w.ResponseWriter, w.status, w.file)
+	}
+	return copyLegacySpool(ctx, w.ResponseWriter, w.file)
 }
 
 func (w *legacyResponseSpool) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -56,7 +78,7 @@ func (w *legacyResponseSpool) WriteHeader(status int) {
 		if w.jsonOnly && ((status != http.StatusOK && status != http.StatusCreated) || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")) {
 			w.passthrough = true
 			removeLegacySpool(w.file)
-			w.ResponseWriter.WriteHeader(status)
+			w.sendHeader()
 		} else {
 			if w.jsonOnly {
 				w.Header().Del("Content-Length")
@@ -69,7 +91,12 @@ func (w *legacyResponseSpool) WriteHeader(status int) {
 			}
 			if w.file == nil && w.err == nil {
 				w.passthrough = true
-				w.ResponseWriter.WriteHeader(status)
+				w.sendHeader()
+			} else if w.early && w.err == nil {
+				// The client learns the status now instead of after the
+				// whole body is spooled; the body follows the producer.
+				w.sendHeader()
+				_ = http.NewResponseController(w.ResponseWriter).Flush()
 			}
 		}
 	}
@@ -114,7 +141,7 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		}
 		// A failed/short disk write is recoverable: the successful prefix
 		// remains in the file and the producer still owns the rest of p.
-		if err := sendLegacySpool(w.ctx, w.ResponseWriter, w.status, w.file); err != nil {
+		if err := w.send(w.ctx); err != nil {
 			w.err = err
 			return n, err
 		}
@@ -129,7 +156,7 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		return n + written, err
 	}
 	w.passthrough = true
-	w.ResponseWriter.WriteHeader(w.status)
+	w.sendHeader()
 	return w.ResponseWriter.Write(p)
 }
 func (w *legacyResponseSpool) Flush() {
@@ -160,7 +187,10 @@ func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.H
 	// encoder, with cancellation/error handling still on the writer.
 	file, _ := newLegacySpool()
 	defer removeLegacySpool(file)
-	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file}
+	// The status goes out as soon as the producer writes it (early): a large
+	// workspace's body can take long to encode, and a client that saw no
+	// header for that long gave up on the request.
+	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file, early: true}
 	next.ServeHTTP(spool, r)
 	releaseHydratedProducer(r.Context())
 	if spool.err != nil || r.Context().Err() != nil {
@@ -169,7 +199,7 @@ func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.H
 	if spool.passthrough || file == nil {
 		return
 	}
-	if err := sendLegacySpool(r.Context(), w, spool.status, file); err != nil {
+	if err := spool.send(r.Context()); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -197,6 +227,17 @@ func sendLegacySpool(ctx context.Context, w http.ResponseWriter, status int, fil
 		status = http.StatusOK
 	}
 	w.WriteHeader(status)
+	return copyLegacySpool(ctx, w, file)
+}
+
+// copyLegacySpool writes the spooled body from its start.
+func copyLegacySpool(ctx context.Context, w http.ResponseWriter, file *store.RecordSpool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
 	buffer := make([]byte, 64<<10)
 	_, err := io.CopyBuffer(w, legacyContextReader{ctx, file}, buffer)
 	return err

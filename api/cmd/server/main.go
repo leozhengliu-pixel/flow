@@ -1202,7 +1202,10 @@ func newHandler(s *server) http.Handler {
 	if s.securityHeaders != nil {
 		forwarding = forwardingPolicyFromConfig(securityConfig, s.allowedOrigin)
 	}
-	handler = s.cors(compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler)))))))
+	// The issue bootstrap's first-byte bound sits inside the detached response
+	// spool (which sends the status as soon as it is written) and outside
+	// authentication, whose authorization can wait for metadata work.
+	handler = s.cors(compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler))))))))
 	handler = withForwardingPolicy(forwarding, withSecurityHeaders(security, recoverPanics(requestLog(mux, s.routeBrowserTelemetry(mux, handler)))))
 	return telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil)
 }

@@ -2,8 +2,8 @@ import type { AccountBootstrap, AuthSession } from '@/types/flow'
 import { request } from './api-client'
 import { rememberChatPlatform } from './chat-platform-cache'
 
-export function fetchAccountBootstrap(): Promise<AccountBootstrap> {
-  return request<AccountBootstrap>('/api/account/bootstrap').then(rememberChatPlatform)
+export function fetchAccountBootstrap(init?: RequestInit): Promise<AccountBootstrap> {
+  return request<AccountBootstrap>('/api/account/bootstrap', init).then(rememberChatPlatform)
 }
 
 export function fetchAuthSession(): Promise<AuthSession> {

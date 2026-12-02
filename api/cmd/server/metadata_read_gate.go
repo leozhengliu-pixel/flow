@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // metadataReadGate bounds how many requests build and encode a viewer's
@@ -82,8 +83,11 @@ func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (ga
 		return gateBusy, 2 * time.Second
 	}
 	var expired <-chan time.Time
+	wait := g.wait
 	if bounded {
-		timer := time.NewTimer(g.wait)
+		// A request with a first-byte bound gives up in time to answer it.
+		wait = boundedGateWait(r.Context(), wait)
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		expired = timer.C
 	}
@@ -97,7 +101,7 @@ func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (ga
 	case <-expired:
 		g.queued.Add(-1)
 		g.rejected.Add(1)
-		log.Printf("%s gate: gave up after %s (%d slots busy, %d waiting)", name, g.wait, cap(g.slots), g.queued.Load())
+		log.Printf("%s gate: gave up after %s (%d slots busy, %d waiting)", name, wait, cap(g.slots), g.queued.Load())
 		return gateBusy, 5 * time.Second
 	}
 	if waited := time.Since(started); waited > time.Second {
@@ -109,6 +113,7 @@ func (g *metadataReadGate) admit(r *http.Request, name string, bounded bool) (ga
 func (g *metadataReadGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
+		enterIssueBootstrapStage(r.Context(), telemetry.MetadataReadQueue)
 		switch admission, retryAfter := g.admit(r, "metadata read", true); admission {
 		case gateBusy:
 			g.busy(w, retryAfter)

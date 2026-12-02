@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -644,6 +645,10 @@ func (r *Recorder) logData(events []event) proto.Message {
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))
+					if Stage(i) == FirstByteDeadline && slices.Contains(stageNames[:], stage.kind) {
+						// The step the request was in when it reached its bound.
+						record.Attributes = append(record.Attributes, strAttr("flow.first_byte.pending_stage", stage.kind))
+					}
 				}
 			}
 		case highWater, previousProcess:

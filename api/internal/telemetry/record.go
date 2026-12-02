@@ -364,6 +364,22 @@ func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, 
 	}
 }
 
+// Record adds one instance of stage that the caller measured itself, for a
+// step that does not begin and end in one function.
+func Record(ctx context.Context, stage Stage, start time.Time, elapsed time.Duration) {
+	if r := fromContext(ctx); r != nil && stage < stageCount {
+		r.addStage(stage, start, elapsed, "", "")
+	}
+}
+
+// RecordDeadline records that the request reached its first-byte bound after
+// elapsed while it was in pending. The slow-request event names pending.
+func RecordDeadline(ctx context.Context, start time.Time, elapsed time.Duration, pending Stage) {
+	if r := fromContext(ctx); r != nil {
+		r.addStage(FirstByteDeadline, start, elapsed, pending.String(), "")
+	}
+}
+
 func MutationStage(ctx context.Context, stage, event string, start time.Time, elapsed time.Duration) {
 	r := fromContext(ctx)
 	if r == nil {

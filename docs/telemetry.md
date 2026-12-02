@@ -189,7 +189,17 @@ MCP, and external request spans. Bounded directory connections such as
 `GET /api/issue-labels` also report `directory.projection` (building the
 viewer's visibility policy), `directory.select` (choosing the page),
 `directory.authority` (live authority checks) and `directory.encode` (writing
-the page). Repeated operations report their total duration
+the page). `GET /api/issue-records/bootstrap` reports `metadata.read.queue`
+(waiting for a metadata read slot and its projection budget), `bootstrap.read`
+(building the viewer's metadata), `bootstrap.prepare` (checking authority and
+binding the output) and `response.first_byte` (arrival to response status). The
+bootstrap sends its status within 12 seconds of arrival or answers 503 with
+`Retry-After: 3`; such a request also reports `response.first_byte_deadline`, and
+its slow event names the stage it was in as `flow.first_byte.pending_stage`
+(for example `authorization` or `bootstrap.read`). The server log has a matching
+`issue bootstrap reached its first-byte deadline` warning with the stage, and the
+503 carries a `Server-Timing: first-byte-deadline` entry with it, visible in the
+browser's developer tools. Repeated operations report their total duration
 and count. The span shows the longest instance of each stage, with sanitized
 operation, table, or host labels where available. Stage times can overlap.
 Slow requests and HTTP 5xx responses qualify even at zero head sampling.

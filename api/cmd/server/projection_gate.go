@@ -169,7 +169,12 @@ func (g *metadataReadGate) reserveProjection(r *http.Request, started time.Time,
 	ctx := r.Context()
 	if bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, started.Add(g.wait))
+		deadline := started.Add(g.wait)
+		if bound, ok := firstByteDeadline(ctx); ok && bound.Add(-firstByteGateMargin).Before(deadline) {
+			// The budget wait also ends in time to answer the first-byte bound.
+			deadline = bound.Add(-firstByteGateMargin)
+		}
+		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
 	bytes := min(budget.bytes, max(1, budget.estimate(r)))

@@ -70,7 +70,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
 		"../../cmd/server/advanced_features.go":  "f848eee28f9fe64b6fef469573d872bf7c9e6598f62d1246308f55036e41e78d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "eb21f348a82756256fab38e74ca5966ca11728b789fc8daae7b4f8e6f932035b",
+		"../../cmd/server/main.go":               "412cd9d00cb9661f39831919cf915f863d08ab1b4b66a79d1c9dfd8e3976d387",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -78,7 +78,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go":           "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
 		"../../cmd/server/general_bootstrap.go":               "75cb5ebf286aa912edbe228702148c0204ab67380cb929c18a9e9512fbca0ddc",
-		"../../cmd/server/issue_bootstrap_stream.go":          "ebed940c8ebed5de341c827652b768ae5c534d850e8bb10b37da929e59731a1b",
+		"../../cmd/server/issue_bootstrap_stream.go":          "640c36f112a9d90517e20f2f26c2eb5ce4f414afde5dfd232506d34c6ef39a55",
 		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		"../../cmd/server/issue_record_authorization_read.go": "26389243d1ca95c867f3653a204d841ecc83bfa48a0d477f18895e262b5fe19b",
 		"../../cmd/server/issue_update_targets.go":            "0aba87367470607dfcbc0ae7e48ec7c0e8402c7c5020991d85acc2c6af9594ee",

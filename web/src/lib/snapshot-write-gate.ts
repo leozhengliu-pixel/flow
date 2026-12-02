@@ -5,6 +5,10 @@
  * that never reached the server, so the caller's usual error handling runs and nothing is sent against data the
  * server never confirmed. Reads, sign-in/sign-out and other workspaces are never held.
  *
+ * The bootstrap is not the only confirmation: the app can register a cheaper authoritative check (the server's
+ * account answer: same signed-in viewer, still an active member of this workspace). When it confirms first, the
+ * held writes are sent while the bootstrap is still loading or retrying.
+ *
  * A held write never waits silently or forever: every waiting write is listed for the UI (which shows why it waits
  * and offers Cancel, and Retry while the bootstrap sits in its backoff), it can be cancelled or aborted through its
  * signal, and it fails with a retryable error once SNAPSHOT_WRITE_WAIT_MS passes without a confirmation.
@@ -38,7 +42,14 @@ export class SnapshotWriteCancelledError extends SnapshotUnconfirmedError {
 /** How long one write waits for the workspace confirmation before it fails as retryable. */
 export const SNAPSHOT_WRITE_WAIT_MS = 20_000
 
-type Held = { workspaceKey: string }
+/**
+ * A cheaper authoritative confirmation than the full bootstrap: resolves true when the server confirms, for this
+ * held workspace, that the signed-in viewer is the cached view's viewer and still an active member of that very
+ * workspace. False (or a failure) leaves the writes waiting for the bootstrap.
+ */
+export type SnapshotWriteAuthorityCheck = (workspaceKey: string) => Promise<boolean>
+
+type Held = { workspaceKey: string; authority?: 'checking' | 'refused' }
 type Waiter = { id: number; workspaceKey: string; method: string; path: string; settle: (error?: Error) => void }
 
 /** What the UI shows about writes that have not been sent yet. */
@@ -53,6 +64,7 @@ let held: Held | undefined
 let nextWaiterId = 0
 const waiters = new Map<number, Waiter>()
 let retryNow: (() => void) | undefined
+let authorityCheck: SnapshotWriteAuthorityCheck | undefined
 let state: SnapshotWriteWaitState = { waiting: [], canRetry: false }
 const listeners = new Set<() => void>()
 
@@ -112,6 +124,33 @@ export function setSnapshotConfirmationRetry(retry: (() => void) | undefined): v
   publish()
 }
 
+/**
+ * The app registers how to confirm write authority without the full bootstrap (undefined to stop). The bootstrap
+ * also carries the workspace's data, which can take long to load or retry; what a held write needs is only that
+ * the server still lets this viewer write to this workspace. The check runs once per hold, when the first write
+ * waits, so opening a cached workspace without writing costs nothing extra.
+ */
+export function setSnapshotWriteAuthorityCheck(check: SnapshotWriteAuthorityCheck | undefined): void {
+  authorityCheck = check
+  if (check && held && [...waiters.values()].some(waiter => waiter.workspaceKey === held!.workspaceKey)) confirmWriteAuthority(held)
+}
+
+function confirmWriteAuthority(current: Held) {
+  const check = authorityCheck
+  if (!check || current.authority) return
+  current.authority = 'checking'
+  void Promise.resolve()
+    .then(() => check(current.workspaceKey))
+    .then(confirmed => {
+      if (held !== current) return
+      if (confirmed) releaseSnapshotWrites(current.workspaceKey)
+      else current.authority = 'refused'
+    }, () => {
+      // Unreachable or busy: a later write (or the bootstrap) tries again.
+      if (held === current) current.authority = undefined
+    })
+}
+
 /** Tries the confirming bootstrap again now, if it is waiting out a backoff. */
 export function retrySnapshotConfirmation(): boolean {
   const retry = retryNow
@@ -144,8 +183,9 @@ export function snapshotWriteGate(method: string | undefined, url: string, works
   try { path = new URL(url, 'http://local').pathname } catch { /* keep the raw value */ }
   if (path.startsWith('/api/auth/')) return undefined
   if (workspaceKey !== held.workspaceKey) return undefined
-  const heldKey = held.workspaceKey
-  return new Promise<void>((resolve, reject) => {
+  const current = held
+  const heldKey = current.workspaceKey
+  const wait = new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     const id = ++nextWaiterId
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -164,4 +204,7 @@ export function snapshotWriteGate(method: string | undefined, url: string, works
     signal?.addEventListener('abort', onAbort, { once: true })
     publish()
   })
+  // The write waits for whichever confirms first: the bootstrap or the cheaper authority check.
+  confirmWriteAuthority(current)
+  return wait
 }
