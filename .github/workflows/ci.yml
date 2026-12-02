@@ -54,6 +54,9 @@ jobs:
           CI_SCOPE_HEAD_SHA: ${{ github.sha }}
         run: scripts/ci/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
 
+      - name: Verify Docker Go toolchain pins
+        run: scripts/ci/check-go-toolchain.sh
+
   # The three vitest coverage gates run the same suite against different coverage
   # scopes and thresholds, so they run side by side instead of one after another.
   # "Web (Node 24 LTS)" below is the required status check that gathers them.

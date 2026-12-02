@@ -27,6 +27,7 @@ const (
 	jobDuration
 	externalDuration
 	realtimeFrames
+	boundedRuntimeFallbacks
 	browserLCP
 	browserINP
 	browserCLS
@@ -75,6 +76,7 @@ var measurements = [...]metricSpec{
 	jobDuration:                {"flow.background.job.duration", "s", timeHistogram},
 	externalDuration:           {"flow.external.call.duration", "s", timeHistogram},
 	realtimeFrames:             {"flow.realtime.frame.size", "By", sizeHistogram},
+	boundedRuntimeFallbacks:    {"flow.metadata.bounded_runtime_fallbacks", "{fallback}", counter},
 	browserLCP:                 {"flow.browser.lcp", "s", timeHistogram},
 	browserINP:                 {"flow.browser.inp", "s", timeHistogram},
 	browserCLS:                 {"flow.browser.cls", "1", scoreHistogram},
@@ -204,6 +206,10 @@ func (r *Recorder) WorkRefused(kind WorkKind, contended bool) {
 		reason = "contended"
 	}
 	r.add(workRefusals, labels{kind: kind.String(), status: reason}, 1)
+}
+
+func (r *Recorder) MetadataRuntimeFallback(driver string) {
+	r.add(boundedRuntimeFallbacks, labels{kind: driver}, 1)
 }
 
 func (r *Recorder) SetDocumentCheckpointDeferred(count int64) {

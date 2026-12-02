@@ -22,6 +22,7 @@ type Admission = meter.Admission
 var ErrInvalidUpdate = errors.New("invalid collaboration update")
 var ErrInvalidState = fmt.Errorf("%w: invalid collaboration state", ErrInvalidUpdate)
 var ErrClosed = meter.ErrClosed
+var ErrRuntimeLayout = meter.ErrRuntimeLayout
 
 // CheckRuntime reports whether the process can admit the pinned engine's
 // native map operations. Unsupported runtimes remain safe to import.

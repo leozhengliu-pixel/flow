@@ -60,7 +60,7 @@ func RuntimeError() error {
 }
 
 func detectRuntimeLayout() bool {
-	if !strings.HasPrefix(runtime.Version(), "go1.26.") || unsafe.Sizeof(uintptr(0)) != 8 {
+	if !runtimeVersionSupportsLayout(runtime.Version()) || unsafe.Sizeof(uintptr(0)) != 8 {
 		return false
 	}
 	build, ok := debug.ReadBuildInfo()
@@ -80,6 +80,10 @@ func detectRuntimeLayout() bool {
 		descriptor.size == 8 && descriptor.groupSize == 8+8*16 &&
 		descriptor.slotSize == 16 && descriptor.elemOffset == 8 &&
 		descriptor.hasher != nil
+}
+
+func runtimeVersionSupportsLayout(version string) bool {
+	return strings.HasPrefix(version, "go1.26.")
 }
 
 // mapInsertion admits all table/directory allocations the next insertion can

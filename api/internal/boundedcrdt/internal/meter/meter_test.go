@@ -53,6 +53,22 @@ func TestScaleBoundedCRDTMapLayoutAndSkew(t *testing.T) {
 	t.Logf("entries=%d directory=%d admitted_peak=%d", len(values), header.directoryLen, peak)
 }
 
+func TestRuntimeLayoutVersionGuard(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "go1.26.11", want: true},
+		{version: "go1.27.0", want: false},
+		{version: "go1.25.7", want: false},
+		{version: "devel go1.27", want: false},
+	} {
+		if got := runtimeVersionSupportsLayout(tc.version); got != tc.want {
+			t.Errorf("runtimeVersionSupportsLayout(%q)=%t, want %t", tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestScaleBoundedCRDTMapGrowthFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	m, err := NewMeter(ctx, func(uint64) (func(), error) { return func() {}, nil })

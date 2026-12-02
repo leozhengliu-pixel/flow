@@ -74,3 +74,8 @@ updates:
       - container
     commit-message:
       prefix: chore(container)
+    ignore:
+      - dependency-name: golang
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"

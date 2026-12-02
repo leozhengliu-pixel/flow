@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"flow/api/internal/boundedcrdt"
 	"flow/api/internal/objectstore"
 	"flow/api/internal/telemetry"
 
@@ -378,15 +379,27 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 	tx.signals = append(tx.signals, notificationSignal{workspace: row.workspace, id: row.id, recipient: row.owner})
 }
 
+func boundedMetadataRuntimeFallback(err error) bool {
+	return errors.Is(err, boundedcrdt.ErrRuntimeLayout)
+}
+
 func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	driver := normalizeDatabaseDriver(config.Driver)
 	bounded := boundedMetadataRequested(driver)
+	runtimeFallback := false
 	if bounded {
 		if err := validateBoundedMetadataCoverage(driver); err != nil {
-			return nil, err
+			if !boundedMetadataRuntimeFallback(err) {
+				return nil, err
+			}
+			bounded, runtimeFallback = false, true
+			slog.Error("bounded metadata unavailable on this Go runtime; using legacy metadata", "driver", driver, "error", err)
+			if config.Telemetry != nil {
+				config.Telemetry.MetadataRuntimeFallback(driver)
+			}
 		}
 	}
-	prepare := metadataCatalogAutoEnabled(bounded)
+	prepare := !runtimeFallback && metadataCatalogAutoEnabled(bounded)
 	sqlDriver, dsn, sqlitePath, err := databaseConnection(config, driver)
 	if err != nil {
 		return nil, err
