@@ -1,0 +1,111 @@
+# Real-browser acceptance
+
+Run this harness to exercise production images under concurrent API traffic
+with a generated workspace upgraded from a legacy release. It uses a single
+API replica, a 30-second reverse proxy deadline, and bundled Playwright Chromium.
+
+## Run locally
+
+Use Docker with Linux containers, Bash, Git with the legacy revision available,
+Go, Node 24, npm, `rg`, `curl`, and `openssl`. Local runs acquire a machine-wide
+slot through `~/.flow-local/heavy.sh` and reserve one acceptance database slot.
+GitHub Actions runs in an isolated runner. Install Chromium OS dependencies on Linux with
+`web/node_modules/.bin/playwright install --with-deps chromium` after `npm ci` in
+`web/`.
+
+```sh
+export PATH="$HOME/.nvm/versions/node/v24.7.0/bin:$PATH"
+scripts/acceptance/run.sh
+```
+
+The full run tests both Docker build arms on MySQL 8.4, then both on PostgreSQL
+17. It builds the local `origin/main` commit with the production Dockerfile. The
+default arm supplies the Dockerfile defaults. The second supplies
+`VITE_PAGED_ISSUES=true`. Both enable bounded metadata and inherit the other
+server optimization defaults. The API uses a read-only root filesystem and a
+disposable writable data volume. `TMPDIR=/app/data` gives the metadata spool
+disk-backed space, as the Helm deployment does with its temporary volume.
+The collector configuration turns on stage telemetry. `--revision HEAD`
+selects another checked-out commit. `--reuse-images`
+uses local images tagged for that revision and build arm.
+
+For diagnosis of an image startup problem, `--diagnostic-api` accepts the
+absolute path to a compatible Linux API binary built from the selected revision.
+The runner mounts it over the image's API executable and records its SHA-256.
+The diagnostic results use their own directory and image identity metadata.
+`--diagnostic-spool-bytes` sets the existing `FLOW_METADATA_SOURCE_DISK_BYTES`
+setting for that diagnostic run. The API and database container limits stay at
+1,800 MiB and 2 GiB respectively.
+
+```sh
+scripts/acceptance/run.sh --profile ci --db mysql --paged default --revision HEAD
+```
+
+The scheduled and manually dispatched workflow runs this smaller profile. The
+full profile seeds 20 teams, 300 users, 2,000 projects with 300 history points
+per series, 40,000 issues, 3,000 documents, and 200 views and initiatives. The
+seed also includes issue content, notifications, cycles, and pinned resources.
+The generator uses the `068f7577a` release's store in a temporary source tree.
+The current server runs its normal migrations and bounded metadata preparation
+when it opens the resulting database. The second build arm reuses the upgraded
+database, including generated activity from the first arm. The `ci` profile
+uses 3 teams, 18 users, 24 projects, 360 issues, and 36 documents.
+
+## Browser and load
+
+The full run starts 24 read clients, three write clients, and ten authenticated
+realtime streams. Readers cycle through team, user, workflow-state, and label
+directories, issue bootstrap, and paged issue records. Writers create and edit
+issues and documents. The realtime clients use the same SSE endpoint as Chromium.
+The CI profile uses six readers, one writer, and two streams.
+
+One Chromium runner exercises a 1440×900 English desktop and a 390×844
+Simplified Chinese phone. A second phone pass covers cold sign-in and warm
+document creation under Fast 3G emulation (150 ms latency, 1.5 Mbps down,
+750 kbps up). The cold run signs in with a fresh browser context. To make the
+warm cache stale, the runner primes it through normal navigation, closes the
+pages, and changes a generated team over the API. It records the old row in
+browser storage, the app's resume mark, and the timing of the authoritative
+response. The result identifies stale rows in the navigation cache and in
+IndexedDB separately. The indexed issue store requires a server that
+advertises the issue capability. The production defaults for sync manifests and
+indexed reads are in [server configuration](configuration.md). Browser and load
+client API requests go to the disposable server through the gateway.
+
+Journeys cover team and project documents, navigation during autosave, pinned
+resources, issue creation and editing, team moves, layouts and filters, search,
+My issues, Inbox, project progress and updates, saved views, directories, and
+workspace switching. Checks use visible UI, HTTP responses, and persisted state
+after reload or in a second tab.
+
+## Evidence and cleanup
+
+The runner prints the evidence directory on startup. Set `ACCEPTANCE_OUTPUT` to
+a fresh directory to collect it elsewhere. Each database/build arm produces
+`browser.json` and `server-evidence.json`. `commands.tsv` records operation exit
+codes. Failure screenshots and traces are grouped by viewport and journey.
+Traces contain generated session traffic. Keep them with the run's evidence.
+
+The action budgets are 300 ms to visible feedback, 2 s p95 for single-entity
+writes, and 3 s warm or 6 s cold to a usable page. Finite requests and stream
+handshakes have a 10 s budget. The results record 5xx, unexpected 4xx, browser
+console errors, and duplicate creates. The anonymous session probe may return
+401 during sign-in, as may the anonymous account bootstrap. Established
+realtime streams are measured at first byte. When Chromium drops a document
+without a terminal request event, the runner records the navigation or tab
+closure as an upper bound on the request's lifetime.
+
+Telemetry records every exported request span with its nearest prior RSS sample
+and flags bootstrap requests that built a full workspace image. The image byte
+field estimates image size. Decode bytes stay unknown outside this
+instrumentation, and RSS is sampled across the whole process. Matches between
+gateway requests and OTLP traces use route, method, and timing because the two
+signals use different identifiers.
+
+The database container has a 2 GiB cap. The API has an 1800 MiB cap. Memory
+samples sum their Docker usage with gateway, load client, and browser RSS.
+The run aborts at a sampled total above 5120 MiB, macOS free memory below 25%,
+or macOS load average at or above 20.
+The runner stops its processes by PID and removes its own API, database,
+anonymous volumes, network, and private logs. Images stay available for later
+runs. Keep the evidence needed for triage and delete the remaining run files.

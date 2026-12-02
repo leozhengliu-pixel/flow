@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { api, memorySample, owner, ownerToken, startLoad } from './load.mjs'
+import { editor, issueRows, poll, runJourneys } from './journeys.mjs'
+import { gone, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
+
+const require = createRequire(new URL('../../web/package.json', import.meta.url))
+const { chromium } = require('playwright')
+const origin = new URL(process.env.ACCEPTANCE_URL)
+assert.equal(origin.hostname, '127.0.0.1')
+const output = process.env.ACCEPTANCE_ARTIFACTS
+const loadJSON = async name => JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, name), 'utf8'))
+const seed = await loadJSON('seed.json')
+const tokens = await loadJSON('sessions.json')
+assert.ok(tokens.length, 'legacy seed did not supply load sessions')
+const token = await ownerToken()
+const probe = api(token, seed.workspace, 'probe')
+const root = `/${seed.workspace}`
+const teamBase = `${root}/team/${seed.teams[0].key}`
+const issues = `${teamBase}/all`
+const documents = `${teamBase}/documents`
+const small = process.env.ACCEPTANCE_PROFILE === 'ci'
+const runId = randomBytes(4).toString('hex')
+const browser = await chromium.launch({ headless: true })
+const status = { seed: seed.counts, chromium: browser.version(), scenarios: [], memory: [], infrastructure: [] }
+const memoryController = new AbortController()
+let stopping = false
+const memory = (async () => {
+  while (!stopping) {
+    try {
+      const sample = await memorySample()
+      status.memory.push(sample)
+      if (sample.totalMiB > 5120 || sample.freePercent !== null && (sample.freePercent < 25 || sample.load1 >= 20)) {
+        status.infrastructure.push(`host guard at ${sample.totalMiB.toFixed(1)} MiB, free ${sample.freePercent ?? 'unknown'}%, load ${sample.load1.toFixed(2)}`)
+        stopping = true
+        await browser.close()
+      }
+    } catch (error) { status.infrastructure.push(`memory sampling failed (${error.code ?? error.name})`) }
+    await sleep(4000, undefined, { signal: memoryController.signal }).catch(() => {})
+  }
+})()
+const terminate = () => {
+  status.infrastructure.push('run interrupted')
+  stopping = true
+  memoryController.abort()
+  void browser.close()
+}
+process.once('SIGTERM', terminate)
+process.once('SIGINT', terminate)
+
+const profiles = [
+  { name: 'desktop-en', width: 1440, height: 900, locale: 'en-US', mobile: false, fast3g: false },
+  { name: 'phone-zh', width: 390, height: 844, locale: 'zh-CN', mobile: true, fast3g: false },
+  { name: 'phone-zh-fast3g', width: 390, height: 844, locale: 'zh-CN', mobile: true, fast3g: true },
+]
+
+async function newContext({ width, height, locale, mobile }) {
+  const context = await browser.newContext({ baseURL: origin.href, viewport: { width, height }, locale, timezoneId: 'UTC', isMobile: mobile, hasTouch: mobile })
+  await context.addInitScript(({ locale, origin }) => {
+    if (window.location.origin === origin) localStorage.setItem('flow:locale', locale)
+  }, { locale, origin: origin.origin })
+  context.setDefaultTimeout(timeout)
+  return context
+}
+
+async function network(page, context, profile) {
+  if (!profile.fast3g) return
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Network.enable')
+  await cdp.send('Network.emulateNetworkConditions', {
+    offline: false, latency: 150, downloadThroughput: 1_500_000 / 8, uploadThroughput: 750_000 / 8, connectionType: 'cellular3g',
+  })
+}
+
+async function signIn(page, meter, monitor, measured) {
+  const email = page.locator('input[name="email"]')
+  monitor.signingIn = true
+  await meter.step('Open the sign-in form', { act: () => page.goto(`/login?returnTo=${encodeURIComponent(issues)}`, { waitUntil: 'commit', timeout }), done: visible(email), navigation: true })
+  await email.fill(owner.email)
+  await page.locator('input[name="password"]').fill(owner.password)
+  let firstLanding
+  await meter.step('Submit sign-in and open team Issues', {
+    click: page.locator('form button.auth-primary'), feedback: visible(page.locator('.auth-spinner')),
+    ...(measured && { firstUsable: 'cold' }),
+    done: async () => {
+      await gone(email)()
+      await page.waitForURL(url => url.pathname === root || url.pathname.startsWith(`${root}/`) ||
+        url.pathname === `/${seed.alternate}` || url.pathname.startsWith(`/${seed.alternate}/`), { timeout, waitUntil: 'commit' })
+      firstLanding = new URL(page.url()).pathname
+      if (firstLanding !== issues) {
+        // An auth redirect can be transient while account bootstrap finishes.
+        await page.waitForURL(url => url.pathname === issues, { timeout: 5000 }).catch(error => {
+          if (error.name !== 'TimeoutError') throw error
+        })
+      }
+      const landing = new URL(page.url()).pathname
+      if (landing !== issues) throw new Error(`Sign-in returned to ${landing} instead of ${issues}`)
+      await visible(issueRows(page))()
+    },
+  }).finally(() => { monitor.signingIn = false })
+  assert.ok((await page.context().cookies()).some(cookie => cookie.name === 'flow_clone_session'), 'browser has no signed-in session')
+  return firstLanding
+}
+
+async function cacheState(page) {
+  return page.evaluate(async ({ workspace, workspaceId, teamID, viewerId }) => {
+    const raw = localStorage.getItem(`flow:navigation:${viewerId}:${workspace}`)
+    const navigation = raw && JSON.parse(raw)
+    const names = await indexedDB.databases()
+    const { name } = names.find(db => db.name?.startsWith('flow-ls:') && db.name.endsWith(`:${encodeURIComponent(workspaceId)}`)) ?? {}
+    let meta, team
+    if (name) ({ meta, team } = await new Promise((resolve, reject) => {
+      const open = indexedDB.open(name)
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const db = open.result
+        if (!db.objectStoreNames.contains('_meta') || !db.objectStoreNames.contains('team')) { db.close(); resolve({}); return }
+        const tx = db.transaction(['_meta', 'team'], 'readonly')
+        const a = tx.objectStore('_meta').get('workspace')
+        const b = tx.objectStore('team').get(teamID)
+        tx.oncomplete = () => { db.close(); resolve({ meta: a.result, team: b.result }) }
+        tx.onerror = () => { db.close(); reject(tx.error) }
+      }
+    }))
+    const navRow = navigation?.data?.teams?.find(row => row.id === teamID)
+    const localStoreMarks = performance.getEntriesByType('mark').map(entry => entry.name).filter(name => name.startsWith('flow:local-store:'))
+    return { navigationBytes: raw ? new TextEncoder().encode(raw).length : 0, revision: meta?.resume?.revision ?? null,
+      checkpoint: Boolean(meta?.resume), indexedName: team?.name ?? null, navigationName: navRow?.name ?? null,
+      name: team?.name ?? navRow?.name ?? null, localStoreMarks: [...new Set(localStoreMarks)] }
+  }, { workspace: seed.workspace, workspaceId: seed.workspaceId, teamID: seed.teams[0].id, viewerId: seed.ownerId })
+}
+
+async function profileRun(profile) {
+  const record = { ...profile, journeys: [], warm: {}, workload: null }
+  status.scenarios.push(record)
+  const settings = await (await probe('PATCH', '/api/account/settings', { language: profile.locale })).json()
+  assert.equal(settings.language, profile.locale)
+  const warm = await newContext(profile)
+  const warmMonitor = watch(warm, origin.origin)
+  const priming = await warm.newPage()
+  const recordJourney = async journey => {
+    record.journeys.push(journey)
+    await writeJSON(join(output, 'browser.json'), status)
+  }
+  const observe = page => steps(warm, page, warmMonitor, output, profile.name, recordJourney, profile.mobile)
+  const primeMeter = observe(priming)
+  let load, cold, coldMonitor, warmPage
+  const prefix = `AC-${runId}-${profile.name}`
+  try {
+    await warm.tracing.start({ screenshots: false, snapshots: true, sources: false })
+    await primeMeter.run('prime-browser-cache', async () => {
+      await signIn(priming, primeMeter, warmMonitor, false).catch(async error => {
+        if (!(await warm.cookies()).some(cookie => cookie.name === 'flow_clone_session')) throw error
+      })
+      // The Issues route can populate IndexedDB before Documents measures the
+      // navigation cache. A blocked issue list should not prevent that check.
+      if (new URL(priming.url()).pathname !== issues) {
+        try {
+          await primeMeter.step('Open team Issues to prime the local store', {
+            act: () => priming.goto(issues, { waitUntil: 'commit', timeout }), done: visible(issueRows(priming)), navigation: true,
+          })
+        } catch (error) { record.warm.primeIssuesError = error.message }
+      }
+      record.warm.issuePrime = await cacheState(priming)
+      await priming.goto(documents, { waitUntil: 'commit', timeout })
+      await visible(priming.getByRole('button', { name: /^(New document|新建文档)$/ }).filter({ visible: true }).first())()
+      record.warm.before = await poll(async () => {
+        const cache = await cacheState(priming)
+        return (cache.checkpoint || cache.navigationBytes > 0) && cache.name && cache
+      }, 45_000)
+    })
+    await priming.close()
+
+    load = startLoad(seed, tokens, token, small, prefix)
+    record.workload = load.results
+    await poll(() => load.results.connected === load.results.streams, 20_000).catch(error => {
+      record.workload.admissionError = error.message
+    })
+
+    cold = await newContext(profile)
+    coldMonitor = watch(cold, origin.origin)
+    const coldPage = await cold.newPage()
+    await network(coldPage, cold, profile)
+    const coldMeter = steps(cold, coldPage, coldMonitor, output, profile.name, recordJourney, profile.mobile)
+    await cold.tracing.start({ screenshots: false, snapshots: true, sources: false })
+    await coldMeter.run('cold-sign-in-and-workspace', async () => {
+      try { await signIn(coldPage, coldMeter, coldMonitor, true) }
+      finally {
+        record.signInLanding = new URL(coldPage.url()).pathname
+        record.language = await coldPage.locator('html').getAttribute('lang').catch(() => null)
+      }
+      assert.ok(record.language && profile.locale.startsWith(record.language), 'workspace language did not match the scenario')
+    })
+    if (record.signInLanding !== issues && !stopping) await coldMeter.run('cold-open-workspace', async () => {
+      await coldMeter.step('Open team Issues after the sign-in redirect', {
+        act: () => coldPage.goto(issues, { waitUntil: 'commit', timeout }), done: visible(issueRows(coldPage)),
+        firstUsable: 'cold', navigation: true,
+      })
+    })
+
+    // A separate authenticated connection changes the server after all warm
+    // context tabs are closed. The real browser's storage can neither ingest
+    // that change nor receive realtime events while it has zero pages.
+    const newName = `${prefix} server change`
+    const teamPath = `/api/workspaces/${seed.workspace}/teams/${seed.teams[0].id}`
+    let edited = false
+    if (record.warm.before) {
+      try {
+        const changed = await (await probe('PATCH', teamPath, { name: newName })).json()
+        edited = changed.name === newName
+        record.warm.serverName = changed.name
+      } catch (error) { record.warm.editError = error.message }
+    }
+    const warmContext = record.warm.before ? warm : cold
+    const monitor = warmContext === warm ? warmMonitor : coldMonitor
+    warmPage = warmContext === warm ? await warm.newPage() : coldPage
+    if (warmContext === warm) {
+      await cold.tracing.stop()
+      await cold.close()
+      cold = undefined
+      await network(warmPage, warm, profile)
+    }
+    const meter = warmContext === warm ? observe(warmPage) : coldMeter
+    await meter.run('stale-reopen-and-create', async () => {
+      const newDoc = warmPage.getByRole('button', { name: /^(New document|新建文档)$/ }).filter({ visible: true }).first()
+      if (edited && warmContext === warm) {
+        await warmPage.goto('/api/health', { waitUntil: 'domcontentloaded', timeout })
+        record.warm.reopened = await cacheState(warmPage)
+      }
+      const requestStart = monitor.requests.length
+      await meter.step('Reopen team Documents from the existing session', {
+        act: () => warmPage.goto(documents, { waitUntil: 'commit', timeout }), done: visible(newDoc),
+        firstUsable: record.warm.before ? 'warm' : 'cold', navigation: true,
+      })
+      const before = Date.now()
+      const oldName = record.warm.before?.name
+      record.warm.check = {
+        bootstrapReadyBeforeClick: monitor.requests.slice(requestStart).some(item => item.status === 200 && item.path.endsWith('/bootstrap') &&
+          !item.path.includes('/account/') && item.ms !== undefined && item.at + item.ms <= before),
+        staleRowBeforeReopen: Boolean(edited && record.warm.reopened?.name === oldName && oldName !== newName),
+        staleIndexedRowBeforeReopen: Boolean(edited && record.warm.reopened?.indexedName && record.warm.reopened.indexedName !== newName),
+        staleNavigationRowBeforeReopen: Boolean(edited && record.warm.reopened?.navigationName && record.warm.reopened.navigationName !== newName),
+        staleNameVisibleAtFirstUsable: Boolean(oldName && await warmPage.getByText(oldName, { exact: true }).filter({ visible: true }).first().isVisible()),
+        localResumeMark: await warmPage.evaluate(() => performance.getEntriesByName('flow:local-store:resume').length),
+      }
+      const create = await meter.step('Immediately choose New document', {
+        click: newDoc, done: visible(editor(warmPage)), write: { method: 'POST', path: '/api/documents', status: 201, unique: true },
+        feedback: visible(warmPage.locator('[data-flow-toast], [role="status"]').filter({ hasText: /confirm|creating|确认|创建/i }).first()),
+      })
+      assert.equal(create.teamIds.includes(seed.teams[0].id), true)
+      assert.ok(record.warm.check.staleRowBeforeReopen, 'warm run lacks proof of a stale on-disk row')
+    })
+    if (record.warm.reopened?.checkpoint && !profile.fast3g) await meter.run('reopen-local-store-issues', async () => {
+      await meter.step('Reopen team Issues with a retained IndexedDB checkpoint', {
+        act: () => warmPage.goto(issues, { waitUntil: 'commit', timeout }), done: visible(issueRows(warmPage)), firstUsable: 'warm', navigation: true,
+      })
+      record.warm.issueReopened = await cacheState(warmPage)
+    })
+    if (edited) {
+      try { await (await probe('PATCH', teamPath, { name: seed.teamNames[0] })).body?.cancel() }
+      catch (error) { status.infrastructure.push(`restore generated team name: ${error.message}`) }
+    }
+    if (!stopping && !profile.fast3g) await runJourneys({ page: warmPage, context: warmContext, seed, meter, probe, prefix, mobile: profile.mobile })
+    await warmContext.tracing.stop()
+  } catch (error) {
+    record.error = String(error.message).split('\n')[0]
+  } finally {
+    await Promise.allSettled([load?.stop(), cold?.close(), warm.close()])
+    const writes = record.journeys.flatMap(journey => journey.actions.filter(action => action.write))
+    record.writeP95Ms = p95(writes.map(action => action.completionMs).filter(Number.isFinite))
+    record.writeFailures = writes.filter(action => action.completionMs === null).length
+    record.consoleErrors = [...warmMonitor.errors, ...(coldMonitor?.errors ?? [])]
+    record.requestProblems = [...warmMonitor.requests, ...(coldMonitor?.requests ?? [])].flatMap(request => {
+      const problems = requestFailures(request)
+      return problems.length ? [{ ...request, problems }] : []
+    })
+  }
+}
+
+try {
+  for (const profile of profiles) {
+    if (stopping) break
+    await profileRun(profile)
+    await writeJSON(join(output, 'browser.json'), status)
+  }
+} finally {
+  stopping = true
+  memoryController.abort()
+  await browser.close()
+  await memory
+  await writeJSON(join(output, 'browser.json'), status)
+}
+
+if (status.infrastructure.length || status.scenarios.length !== profiles.length || status.scenarios.some(scenario =>
+  scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
+  !scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length ||
+  scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {
+  process.exitCode = 1
+}

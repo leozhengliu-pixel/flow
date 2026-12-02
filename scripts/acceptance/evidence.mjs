@@ -1,0 +1,153 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { p95, writeJSON } from './observe.mjs'
+
+const [mode, source, output, dialect] = process.argv.slice(2)
+const read = async name => readFile(join(source, name), 'utf8').catch(error => {
+  if (error.code !== 'ENOENT') throw error
+  return ''
+})
+const jsonLines = text => {
+  // A collector can still be appending its final batch when evidence is read.
+  return text.slice(0, text.lastIndexOf('\n') + 1).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+}
+const redact = value => String(value)
+  .replace(/\b(https?|mysql|postgres(?:ql)?):\/\/[^\s"']+/gi, '$1://[address]')
+  .replace(/\b[^\s:]+:[^\s@]+@tcp\([^)]*\)/g, '[database address]')
+  .replace(/\b(?:[a-f0-9]{24,}|[A-Za-z0-9_-]{48,})\b/g, '[value]')
+  .slice(0, 600)
+
+function serverExcerpt(text) {
+  const relevant = []
+  for (const line of text.trim().split('\n')) {
+    if (!line) continue
+    let row
+    try { row = JSON.parse(line) } catch { relevant.push({ msg: redact(line) }); continue }
+    if (row.level === 'WARN' || row.level === 'ERROR' || /bounded metadata|migration|listening|prepar/.test(row.msg)) {
+      const fields = Object.fromEntries(Object.entries(row).filter(([, value]) => typeof value === 'number' || typeof value === 'boolean'))
+      for (const key of ['reason', 'cause', 'collection', 'action', 'route']) {
+        if (typeof row[key] === 'string') fields[key] = redact(row[key])
+      }
+      relevant.push({ ...fields, time: row.time, level: row.level, msg: redact(row.msg),
+        ...(typeof row.error === 'string' && { error: redact(row.error) }), request_id: row.request_id })
+    }
+  }
+  // Keep startup state and the latest warnings without persisting raw logs.
+  return relevant.length > 60 ? [...relevant.slice(0, 10), ...relevant.slice(-50)] : relevant
+}
+
+if (mode === 'seed') {
+  await writeJSON(join(output, `seed-${dialect}.failure.json`), serverExcerpt(await read('seed.log')))
+} else if (mode === 'startup') {
+  const state = JSON.parse(await read('state.json') || '{}')
+  const requests = jsonLines(await read('gateway.jsonl'))
+  await writeJSON(join(output, 'startup.failure.json'), {
+    exitCode: state.ExitCode, oomKilled: state.OOMKilled,
+    healthResponses: requests.filter(row => row.path === '/api/health').map(({ status, ms }) => ({ status, ms })),
+    server: serverExcerpt(await read('server.log')),
+  })
+} else if (mode === 'summarize') {
+  const [accessText, stageText, serverText, browserText] = await Promise.all([
+    read('gateway.jsonl'), read('stage.jsonl'), read('server.log'),
+    readFile(join(output, 'browser.json'), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; return '' }),
+  ])
+  const records = jsonLines(stageText)
+  const traces = records.filter(row => row.kind === 'span' && row.root && row.fields['http.route'])
+  const spans = new Map()
+  for (const row of records) {
+    if (row.kind !== 'span' || row.root) continue
+    if (!spans.has(row.id)) spans.set(row.id, [])
+    spans.get(row.id).push({ name: row.name, ...row.fields })
+  }
+  const rss = records.filter(row => row.kind === 'rss' && row.bytes > 0).sort((a, b) => a.at - b.at)
+  const nearestRSS = at => rss.findLast(row => row.at <= at) ?? null
+  const stage = row => ({ ...row, durationMs: row.end - row.at, rssSample: nearestRSS(row.end), stages: spans.get(row.id) ?? [] })
+  const routes = new Map()
+  const images = []
+  const fullWorkspaceDecodes = []
+  for (const row of traces) {
+    const route = row.fields['http.route']
+    if (!routes.has(route)) routes.set(route, [])
+    routes.get(route).push(row)
+    if (row.fields['flow.bootstrap.image.lookup']) images.push(row)
+    if (row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0) fullWorkspaceDecodes.push(row)
+  }
+
+  const access = jsonLines(accessText)
+  const requests = access.filter(row => row.path !== '/api/health')
+  const expectedAnonymous = row => row.method === 'GET' && ['/api/auth/session', '/api/account/bootstrap'].includes(row.path) && row.status === 401 && !row.hasSession
+  const badHTTP = requests.filter(row => row.status >= 400 && row.status !== 499 && !expectedAnonymous(row))
+  const requestLogs = new Map()
+  for (const line of serverText.trim().split('\n')) {
+    if (!line.startsWith('{')) continue
+    const row = JSON.parse(line)
+    if (row.request_id && typeof row.duration_ms === 'number' && row.msg === 'http request') {
+      requestLogs.set(row.request_id, { msg: row.msg, route: row.route, duration_ms: row.duration_ms })
+    }
+  }
+  const slow = requests.filter(row => !row.stream ? row.ms > 10_000 : row.firstByteMs > 10_000)
+  const routePatterns = [...routes].map(([route, rows]) => ({ rows, pattern: new RegExp(`^${route.replace(/\{[^}]+\}/g, '[^/]+')}$`) }))
+  const correlate = request => {
+    const candidates = routePatterns.flatMap(({ rows, pattern }) => pattern.test(request.path) ? rows.filter(row =>
+      row.fields['flow.method'] === request.method &&
+        row.at >= request.at - 50 && row.at <= request.at + 500 &&
+        Math.abs(row.end - (request.at + request.ms)) <= 750) : [])
+    return { ...request, log: requestLogs.get(request.requestId), traceCandidates: candidates.map(row => row.id),
+      ...(candidates.length === 1 && { candidateStage: stage(candidates[0]) }) }
+  }
+  const accessByID = new Map(requests.filter(row => row.requestId).map(row => [row.requestId, row]))
+  const browser = browserText ? JSON.parse(browserText) : null
+  const journeyWrites = browser?.scenarios.flatMap(scenario => scenario.journeys.flatMap(journey =>
+    journey.actions.filter(action => action.write).map(action => ({ scenario: scenario.name, journey: journey.name, action: action.name,
+      feedbackMs: action.feedbackMs, completionMs: action.completionMs,
+      requests: action.writeRequests.map(request => {
+        const access = accessByID.get(request.requestId)
+        return access ? correlate(access) : { ...request, log: requestLogs.get(request.requestId) }
+      }),
+    })))) ?? []
+  const byDuration = (a, b) => b.ms - a.ms
+  const errorCounts = {}
+  for (const row of badHTTP) {
+    const key = `${row.status} ${row.method} ${row.path}`
+    errorCounts[key] = (errorCounts[key] ?? 0) + 1
+  }
+  const server = serverExcerpt(serverText)
+  const telemetryGaps = []
+  if (!traces.length) telemetryGaps.push('no HTTP route traces received')
+  if (!rss.length) telemetryGaps.push('no process RSS gauge received')
+  if (requests.some(row => row.path === '/api/issue-records/bootstrap') && !images.length) {
+    telemetryGaps.push('no bootstrap image stage received')
+  }
+  await writeJSON(join(output, 'server-evidence.json'), {
+    processRSSPeakBytes: rss.length ? Math.max(...rss.map(row => row.bytes)) : null,
+    rss, traceCount: traces.length, telemetryGaps, requests: requests.length,
+    badHTTPCount: badHTTP.length, errorCounts, over10Seconds: slow.length,
+    cancelledByClient: requests.filter(row => row.status === 499).length,
+    badHTTP: badHTTP.sort(byDuration).slice(0, 40).map(correlate),
+    slow: slow.sort(byDuration).slice(0, 30).map(correlate),
+    server,
+    routeTimings: Object.fromEntries([...routes].sort().map(([route, rows]) => [route, {
+      requests: rows.length, p95Ms: p95(rows.map(row => row.end - row.at)),
+    }])),
+    requestStages: traces.map(({ id, at, end, fields }) => ({
+      traceId: id, method: fields['flow.method'], route: fields['http.route'], at, durationMs: end - at,
+      rssSample: nearestRSS(end),
+      imageBuild: fields['flow.bootstrap.image.build'] ?? null,
+      estimatedImageBytes: fields['flow.bootstrap.image.bytes'] ?? null,
+      imageDecodeUs: fields['flow.bootstrap.image.decode_us'] ?? null,
+    })),
+    bootstrapSamples: images.length,
+    fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
+    fullWorkspaceDecodes: fullWorkspaceDecodes.sort((a, b) => b.fields['flow.bootstrap.image.bytes'] - a.fields['flow.bootstrap.image.bytes']).slice(0, 20).map(stage),
+    journeyWrites,
+    stageEvents: records.filter(row => row.kind === 'log' && row.name === 'flow.request.slow').slice(-30),
+    limitations: [
+      'OTLP spans do not export the gateway request ID. Route, method and timing matches are candidates.',
+      'RSS is process-wide and sampled. The bootstrap image byte metric is an estimated image size, not a universal decoder byte counter.',
+      'A request with no image stage has unknown decode volume.',
+    ],
+  })
+  if (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length) process.exitCode = 1
+} else {
+  throw new Error('expected seed, startup or summarize mode')
+}

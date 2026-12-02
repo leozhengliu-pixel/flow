@@ -1,0 +1,458 @@
+import assert from 'node:assert/strict'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { gone, route, timeout, visible } from './observe.mjs'
+
+export const editor = page => page.locator('.document-editor .ProseMirror[contenteditable=true]').first()
+export const issueRows = page => page.locator('[data-issue-row-id]').first()
+const issueTitle = page => page.locator('[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]').filter({ visible: true }).first()
+const documentButton = /^(New document|新建文档)$/
+const docsMenu = /^(Documents|文档)$/
+const post = (path, status = 201) => ({ method: 'POST', path, status, unique: status === 201 })
+const patch = path => ({ method: 'PATCH', path, status: 200 })
+const remove = path => ({ method: 'DELETE', path, status: 204 })
+const goto = (page, path) => page.goto(path, { waitUntil: 'commit', timeout })
+const asText = string => new RegExp(string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+
+export async function runJourneys({ page, context, seed, meter, probe, prefix, mobile }) {
+  const { run, step } = meter
+  const root = `/${seed.workspace}`
+  const team = seed.teams[0]
+  const teamBase = `${root}/team/${team.key}`
+  const docs = `${teamBase}/documents`
+  const issues = `${teamBase}/all`
+  const overview = `${teamBase}/overview`
+  const project = `${root}/project/${seed.projectSlug}/overview`
+  const button = (name, scope = page) => scope.getByRole('button', { name }).filter({ visible: true }).first()
+  const link = (href, scope = page) => scope.locator(`a[href="${href}"]:visible`).first()
+  const option = name => page.getByRole('option', { name }).filter({ visible: true }).first()
+  const menu = name => page.getByRole('menuitem', { name }).filter({ visible: true }).first()
+  const field = name => page.getByRole('textbox', { name }).filter({ visible: true }).first()
+  const views = page.locator('.team-home-tabs')
+  const resourceRow = title => page.locator('.team-resource-row').filter({ hasText: title }).first()
+  const promisedNotice = page.locator('[data-flow-toast], [role="status"]').filter({ hasText: /saving|confirm|创建|保存|确认/i }).first()
+  const click = (name, target, done, extra = {}) => step(name, { click: target, done, ...extra })
+  const open = (name, path, target) => step(name, { act: () => goto(page, path), done: visible(target), navigation: true })
+  const act = (name, action, done, extra) => step(name, { act: action, done, ...extra })
+  const read = async (path) => (await probe('GET', path)).json()
+  const findOne = async (path, candidate, select = data => data.nodes ?? data.items ?? data) => {
+    const rows = select(await read(path))
+    assert.ok(Array.isArray(rows), 'duplicate check requires a collection response')
+    assert.equal(rows.filter(candidate).length, 1, 'expected exactly one persisted entity')
+  }
+  const missing = locator => async () => {
+    await locator.waitFor({ state: 'detached', timeout })
+    assert.equal(await locator.count(), 0)
+  }
+  async function closeMobileProjectDetails() {
+    const closeDetails = button(/Close project details|关闭项目详情/)
+    if (mobile && await closeDetails.isVisible()) {
+      await click('Close project details', closeDetails, gone(page.locator('.project-details-sidebar').first()))
+    }
+  }
+  async function openProjectResources(name, add) {
+    await open(name, project, add)
+    await closeMobileProjectDetails()
+  }
+  async function twoTabs(path, check) {
+    const second = await context.newPage()
+    try {
+      await goto(second, path)
+      await check(second)
+      await page.reload({ waitUntil: 'commit', timeout })
+      await check(page)
+    } finally { await second.close() }
+  }
+
+  await run('team-pages', async () => {
+    await open('Open team Issues', issues, issueRows(page))
+    const home = page.locator(`a[href="${overview}"]:visible`).first()
+    const homeReady = visible(page.getByRole('heading', { name: /Team resources|团队资源/ }))
+    if (await home.isVisible()) await click('Open team Home from the sidebar', home, homeReady)
+    else await open('Open team Overview', overview, page.getByRole('heading', { name: /Team resources|团队资源/ }))
+    async function teamTab(name, href, title, done) {
+      const direct = link(href, views)
+      if (await direct.isVisible()) await click(name, direct, done)
+      else {
+        const overflow = views.locator('[aria-haspopup=menu], button.team-home-tabs-overflow-pill').filter({ visible: true }).first()
+        await click('Open team tabs menu', overflow, visible(menu(title)))
+        await click(name, menu(title), done)
+      }
+    }
+    await teamTab('Select Documents tab', docs, docsMenu, visible(button(documentButton)))
+    await teamTab('Select Overview tab', overview, /^(Overview|概览)$/, homeReady)
+  })
+
+  for (const parent of ['team', 'project']) await run(`${parent}-document`, async () => {
+    const trigger = parent === 'team' ? button(documentButton) : button(/Add document or link|添加文档或链接/)
+    if (parent === 'team') await open('Open team Documents', docs, trigger)
+    else {
+      await openProjectResources('Open project Overview', trigger)
+      await click('Open Add document or link menu', trigger, visible(menu(/Create new document|创建新文档|新建文档/)))
+    }
+    const create = parent === 'team' ? trigger : menu(/Create new document|创建新文档|新建文档/)
+    const created = await click('Create document and open the editor', create, visible(editor(page)), { write: post('/api/documents'), feedback: visible(promisedNotice) })
+    const documentPath = new URL(page.url()).pathname
+    assert.match(documentPath, /\/document\//)
+    assert.equal((parent === 'team' ? created.teamIds : created.projectIds).includes(parent === 'team' ? team.id : seed.project), true)
+    const line = `${prefix} ${parent} autosave checkpoint.`
+    await editor(page).click()
+    await page.keyboard.insertText(line)
+    const breadcrumb = page.locator('.document-breadcrumbs')
+    const leave = parent === 'team' ? breadcrumb.getByRole('link', { name: docsMenu }).first() : breadcrumb.getByRole('link', { name: seed.projectName }).first()
+    const leavePath = await leave.getAttribute('href', { timeout })
+    let save
+    try {
+      save = await click('Leave through the breadcrumb immediately after typing', leave, route(page, url => url.pathname === leavePath), {
+        write: patch(`/api/documents/${created.id}`), feedback: visible(promisedNotice),
+      })
+    } catch (error) {
+      const retry = button(/^(Retry|重试)$/)
+      if (!(await retry.isVisible())) throw error
+      save = await click('Retry the document save', retry, route(page, url => url.pathname === leavePath), {
+        write: patch(`/api/documents/${created.id}`), feedback: visible(promisedNotice),
+      })
+    }
+    assert.ok(save.content?.includes(line) || JSON.stringify(save.contentData ?? {}).includes(line), 'save response lacks latest edit')
+    await goto(page, documentPath)
+    await twoTabs(documentPath, tab => visible(editor(tab).getByText(line, { exact: true }))())
+    await findOne(`/api/documents?q=${encodeURIComponent(line)}`, item => item.id === created.id || item.content?.includes(line))
+  })
+
+  await run('team-resource-link', async () => {
+    const add = button(/Add resources|添加资源/)
+    await open('Open team Overview', overview, add)
+    const newLink = menu(/New link|新建链接/)
+    await click('Open team resources menu', add, visible(newLink))
+    const dialog = page.getByRole('dialog', { name: /Add link to team|向团队添加链接|添加链接/ }).first()
+    await click('Choose New link', newLink, visible(dialog))
+    const title = `${prefix} team handbook`
+    const url = `https://handbook.example.test/${prefix.toLowerCase()}/team`
+    await dialog.getByLabel(/^(URL|网址)$/).fill(url)
+    await dialog.getByRole('textbox').nth(1).fill(title)
+    const row = page.locator(`a.team-resource-row[href="${url}"]`)
+    const path = `/api/teams/${team.id}/resources`
+    const pinned = await click('Add and pin the link', button(/^(Add link|添加链接)$/, dialog), visible(row), { write: post(path), feedback: gone(dialog) })
+    await findOne(path, entry => entry.url === url, data => data.resources)
+    await twoTabs(overview, tab => visible(tab.locator(`a.team-resource-row[href="${url}"]`))())
+    await act('Open the pinned link context menu', () => row.click({ button: 'right', timeout }), visible(menu(/^(Unpin|取消固定)$/)))
+    await click('Unpin the team link', menu(/^(Unpin|取消固定)$/), gone(row), { write: remove(`${path}/${pinned.id}`) })
+    await twoTabs(overview, async tab => {
+      await visible(tab.getByRole('heading', { name: /Team resources|团队资源/ }))()
+      assert.equal(await tab.locator(`a.team-resource-row[href="${url}"]`).count(), 0)
+    })
+  })
+
+  await run('team-resource-document', async () => {
+    const add = button(/Add resources|添加资源/)
+    const name = seed.pinDocumentTitle
+    await open('Open team Overview', overview, add)
+    const existing = menu(/Existing documents|现有文档|已有文档/)
+    await click('Open team resources menu', add, visible(existing))
+    const search = page.locator('.team-resource-existing-search input')
+    await act('Open existing document picker', () => existing.press('ArrowRight'), visible(search))
+    await search.fill(name)
+    const choice = page.getByRole('menuitemcheckbox', { name }).first()
+    const path = `/api/teams/${team.id}/resources`
+    const pinned = await click('Pin an existing document', choice, () => page.waitForFunction(text => {
+      return [...document.querySelectorAll('[role="menuitemcheckbox"][aria-checked=true]')].some(item => item.textContent.trim() === text)
+    }, name, { timeout }), { write: post(path) })
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await findOne(path, item => item.resourceId === pinned.resourceId, data => data.resources)
+    await twoTabs(overview, tab => visible(tab.locator('.team-resource-row').filter({ hasText: name }).first())())
+    await click('Reopen team resources menu', add, visible(existing))
+    await act('Reopen existing document picker', () => existing.press('ArrowRight'), visible(search))
+    await search.fill(name)
+    await click('Unpin the existing document', choice, gone(resourceRow(name)), { write: remove(`${path}/${pinned.id}`) })
+    await twoTabs(overview, async tab => {
+      await visible(tab.getByRole('heading', { name: /Team resources|团队资源/ }))()
+      await missing(tab.locator('.team-resource-row').filter({ hasText: name }))()
+    })
+  })
+
+  await run('project-resource-link', async () => {
+    const add = button(/Add document or link|添加文档或链接/)
+    const addLink = menu(/Add a link|添加链接/)
+    await openProjectResources('Open project Overview', add)
+    await click('Open project resources menu', add, visible(addLink))
+    const dialog = page.getByRole('dialog', { name: /Add link to project|向项目添加链接|添加链接/ }).first()
+    await click('Choose Add a link', addLink, visible(dialog))
+    const url = `https://handbook.example.test/${prefix.toLowerCase()}/project`
+    const title = `${prefix} project handbook`
+    await dialog.getByLabel(/^(URL|网址)$/).fill(url)
+    await dialog.getByRole('textbox').nth(1).fill(title)
+    const linkRow = page.locator(`.project-overview__resource a[href="${url}"]`)
+    const resources = `/api/projects/${seed.project}/resources`
+    const resource = await click('Save the project link', button(/^(Add link|Add|添加链接|添加)$/, dialog), visible(linkRow), { write: post(resources), feedback: gone(dialog) })
+    const resourceMenu = linkRow.locator('..').locator('button').first()
+    const pinTo = menu(/Pin to team|固定到团队/)
+    const selectedTeam = page.getByRole('menuitemcheckbox', { name: asText(seed.teamNames[0]) }).first()
+    async function openPinMenu() {
+      await click('Open the project link menu', resourceMenu, visible(pinTo))
+      await act('Open Pin to team submenu', () => pinTo.press('ArrowRight'), visible(selectedTeam))
+    }
+    await openPinMenu()
+    const pinned = await click('Pin project link to the team', selectedTeam, gone(selectedTeam), { write: patch(`${resources}/${resource.id}`) })
+    assert.ok(pinned.pinnedTeamIds.includes(team.id))
+    const teamLink = tab => visible(tab.locator(`a.team-resource-row[href="${url}"]`))()
+    let pinFailure
+    try {
+      await open('Open team Overview and verify the pinned project link', overview, page.locator(`a.team-resource-row[href="${url}"]`))
+      await twoTabs(overview, teamLink)
+    } catch (error) {
+      const { resources: teamResources } = await read(`/api/teams/${team.id}/resources`)
+      pinFailure = teamResources.some(item => item.url === url) ? error :
+        new Error('project pin was acknowledged but is absent from Team resources API and page')
+    }
+    await goto(page, project)
+    const second = await context.newPage()
+    try {
+      await goto(second, project)
+      await visible(second.locator(`.project-overview__resource a[href="${url}"]`))()
+    } finally { await second.close() }
+    await openPinMenu()
+    const unpinned = await click('Unpin project link from the team', selectedTeam, gone(selectedTeam), { write: patch(`${resources}/${resource.id}`) })
+    assert.ok(!unpinned.pinnedTeamIds?.includes(team.id))
+    if (pinFailure) throw pinFailure
+    await twoTabs(overview, async tab => {
+      await visible(tab.getByRole('heading', { name: /Team resources|团队资源/ }))()
+      await missing(tab.locator(`a.team-resource-row[href="${url}"]`))()
+    })
+  })
+
+  let createdIssue
+  await run('issue-create', async () => {
+    await open('Open team Issues', issues, issueRows(page))
+    const title = issueTitle(page)
+    const create = page.locator('[data-board-add-issue]:visible, [data-team-add-issue]:visible').first()
+    if (mobile && await create.isVisible()) await click('Open issue composer', create, visible(title))
+    else await act('Open issue composer with C', () => page.keyboard.press('c'), visible(title))
+    const name = `${prefix} issue`
+    await title.fill(name)
+    const dialog = page.getByRole('dialog').filter({ has: title }).first()
+    const submit = button(/^(Create issue|创建事项)$/, dialog)
+    createdIssue = await click('Submit issue', submit, gone(dialog), { write: post(/^\/api\/(issue-records|issues)$/), feedback: visible(promisedNotice) })
+    assert.equal(createdIssue.title, name)
+    assert.equal(createdIssue.team.id, team.id)
+    await findOne(`/api/issue-records?teamId=${team.id}&limit=25&q=${encodeURIComponent(name)}`, issue => issue.title === name)
+    const path = `${root}/issue/${createdIssue.identifier}`
+    await goto(page, path)
+    await twoTabs(path, tab => visible(issueTitle(tab))())
+  })
+
+  const issuePath = () => `${root}/issue/${(createdIssue ?? seed.issue).identifier}`
+  const issueAPI = () => new RegExp(`^/api/(issue-records|issues)/${(createdIssue ?? seed.issue).id}$`)
+  await run('issue-edit', async () => {
+    const title = issueTitle(page)
+    await open('Open the issue', issuePath(), title)
+    const newTitle = `${prefix} issue edited`
+    const second = await context.newPage()
+    try {
+      await goto(second, issuePath())
+      const otherTitle = issueTitle(second)
+      await visible(otherTitle)()
+      await title.fill(newTitle)
+      await act('Commit the edited title', () => title.press('Enter'), visible(page.locator('.issue-breadcrumb').getByText(newTitle)), { write: patch(issueAPI()) })
+      await visible(otherTitle.filter({ hasText: newTitle }))()
+    } finally { await second.close() }
+    await page.reload({ waitUntil: 'commit', timeout })
+    await visible(title.filter({ hasText: newTitle }))()
+  })
+
+  await run('issue-properties', async () => {
+    await open('Open issue detail', issuePath(), issueTitle(page))
+    const detail = page.locator('.issue-view:visible').first()
+    const labelName = /Add labels|Change labels|添加标签|更改标签|^Labels$|^标签$/
+    const labelPicker = tab => tab.locator('.issue-view:visible').getByRole('button', { name: labelName }).filter({ visible: true }).first()
+    const checkedLabel = tab => tab.getByRole('option', { name: asText(seed.label) }).and(tab.locator('[aria-checked=true]')).filter({ visible: true }).first()
+    const change = async (name, trigger, choice, selected, check) => {
+      await click(`Open ${name} picker`, trigger, visible(choice))
+      const updated = await click(`Change ${name}`, choice, selected, { write: patch(issueAPI()) })
+      assert.ok(check(updated), `saved issue did not contain changed ${name}`)
+    }
+    const combo = name => detail.locator('[role=combobox]:visible, button:visible').filter({ hasText: name }).first()
+    const trigger = name => detail.getByRole('combobox', { name }).or(detail.getByRole('button', { name })).filter({ visible: true }).first()
+    const done = /^(Done|已完成|完成)(?:\s|$)/
+    await change('status', trigger(/Change status|更改状态/), option(done), visible(combo(done)), issue => issue.state?.type === 'completed')
+    const assignee = mobile ? detail.locator('.issue-mobile-assignee button:visible').first() : trigger(/Change assignee|更改经办人|更改负责人/)
+    await change('assignee', assignee, option(/Acceptance Owner/), visible(combo(/Acceptance Owner/)), issue => issue.assignee?.id === seed.ownerId)
+    const projectPicker = detail.locator('.issue-project-trigger:visible').first()
+    await change('project', projectPicker, option(asText(seed.projectName)),
+      visible(projectPicker.filter({ hasText: seed.projectName })), issue => issue.project?.id === seed.project)
+    await change('labels', mobile ? labelPicker(page) : trigger(labelName), option(asText(seed.label)),
+      visible(checkedLabel(page)), issue => issue.labels?.some(label => label.id === seed.labelId))
+    const item = createdIssue ?? seed.issue
+    await twoTabs(issuePath(), async tab => {
+      if (mobile) {
+        await labelPicker(tab).tap({ timeout })
+        await visible(checkedLabel(tab))()
+        await tab.keyboard.press('Escape')
+      } else await visible(tab.locator('.issue-view').getByText(seed.label, { exact: true }).filter({ visible: true }).first())()
+    })
+    const saved = await read(`/api/issue-records/${item.id}`)
+    assert.ok(saved.assignee?.id === seed.ownerId && saved.project?.id === seed.project && saved.state?.type === 'completed' && saved.labels?.some(label => label.id === seed.labelId))
+  })
+
+  await run('issue-move', async () => {
+    await open('Open issue detail', issuePath(), issueTitle(page))
+    if (mobile) {
+      const choice = option(/^(Team|团队)$/)
+      await click('Open issue options', button(/^(Issue options|事项选项)$/), visible(choice))
+      await click('Open the Team picker', choice, visible(option(asText(seed.teamNames[1]))))
+    } else {
+      const teamPicker = page.getByRole('combobox', { name: /^(Change team|更改团队)$/ }).filter({ visible: true }).first()
+      await click('Open the Team picker', teamPicker, visible(option(asText(seed.teamNames[1]))))
+    }
+    const target = seed.teams[1]
+    const moved = await click('Move to the second team', option(asText(seed.teamNames[1])), route(page, new RegExp(`/issue/${target.key}-`)), { write: patch(issueAPI()) })
+    assert.equal(moved.team.id, target.id)
+    await twoTabs(`${root}/issue/${moved.identifier}`, tab => visible(tab.locator('.issue-breadcrumb-current').filter({ hasText: moved.identifier }))())
+  })
+
+  await run('issue-layouts-and-filters', async () => {
+    await open('Open issue list', issues, issueRows(page))
+    const display = button(/^(Display|Display options|显示|显示选项)$/)
+    for (const [name, target, result] of [
+      ['Board', /^(Board|看板)$/, '[data-board-add-issue], [role="list"][aria-label="Issue board"], [role="list"][aria-label="事项看板"]'],
+      ['List', /^(List|列表)$/, '[data-issue-row-id]'],
+    ]) {
+      const choice = page.getByText(target, { exact: true }).filter({ visible: true }).last()
+      await click('Open Display options', display, visible(choice))
+      await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()))
+      await page.keyboard.press('Escape')
+    }
+    await open('Open workspace Issues for the cross-team filters', `${root}/issues/all`, issueRows(page))
+    const addFilter = page.locator('[data-filter-menu-trigger]:visible').first()
+    for (const [category, name] of [['Assignee', /Acceptance Owner/], ['Team', asText(seed.teamNames[0])]]) {
+      const categoryRow = page.locator(`[data-variant=root] [data-value="${category}"]`).first()
+      await click('Open filter menu', addFilter, visible(categoryRow))
+      const submenu = page.locator(`[data-field="${category.toLowerCase()}"]:visible`).first()
+      await act(`Open ${category} filter`, () => mobile ? categoryRow.tap() : categoryRow.hover(), visible(submenu))
+      const person = submenu.getByRole('option', { name }).first()
+      await click(`Select an option in ${category}`, person, () => poll(async () => await person.getAttribute('aria-checked') === 'true'))
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+    }
+  })
+
+  await run('split-view-and-keyboard', async () => {
+    const detail = page.locator('.issue-breadcrumb-current').filter({ visible: true }).first()
+    await open('Open the seeded split view', `${root}/view/seed-view-000`, issueRows(page))
+    if (!mobile) {
+      await step('Render the selected issue in the right pane', { act: () => Promise.resolve(), done: visible(detail) })
+      const before = await detail.getAttribute('href')
+      await act('Select the next issue with ArrowDown', () => page.keyboard.press('ArrowDown'), visible(page.locator(`.issue-breadcrumb-current:not([href="${before}"]):visible`).first()))
+    } else {
+      const unselected = page.locator('[data-issue-row-id]:not([aria-current=true], [data-active=true])').first()
+      await click('Open a different issue from split view on the phone', unselected, visible(issueTitle(page)))
+    }
+  })
+
+  await run('search-and-my-issues', async () => {
+    const search = page.locator('.workspace-search-page input, input[aria-label*="Search issues"], input[placeholder*="搜索"]').filter({ visible: true }).first()
+    await open('Open workspace search', `${root}/search`, search)
+    const hit = page.getByText(seed.documentTitle, { exact: true }).filter({ visible: true }).first()
+    await search.fill(seed.documentTitle)
+    await act('Press Enter to search for a seeded document', () => search.press('Enter'), visible(hit))
+    await click('Open matching document', hit, visible(editor(page)))
+    await open('Open My issues', `${root}/my-issues/assigned`, page.locator('[data-my-issues-surface]').first())
+  })
+
+  await run('inbox-notification', async () => {
+    const notification = page.locator('[data-notification-id] .flow-inbox-row').filter({ visible: true }).first()
+    await open('Open Inbox with seeded notifications', `${root}/inbox`, notification)
+    await click('Open the first notification', notification, visible(page.locator('.flow-inbox-detail .title-editor').filter({ visible: true }).first()))
+  })
+
+  let createdProject
+  await run('project-create', async () => {
+    const create = button(/^(Add (a )?project|New project|Create project|添加项目|新建项目|创建项目)$/)
+    await open('Open team Projects', `${teamBase}/projects`, create)
+    const name = field(/Project name|项目名称/)
+    await click('Open new project dialog', create, visible(name))
+    await name.fill(`${prefix} project`)
+    const dialog = page.getByRole('dialog').filter({ has: name }).first()
+    createdProject = await click('Create project', button(/^(Create project|创建项目)$/, dialog), gone(dialog), { write: post('/api/projects'), feedback: visible(promisedNotice) })
+    const path = `${root}/project/${createdProject.slugId}/overview`
+    await goto(page, path)
+    await twoTabs(path, tab => visible(tab.getByText(createdProject.name, { exact: true }).filter({ visible: true }).first())())
+  })
+
+  await run('project-progress-chart', async () => {
+    const progress = page.locator('.project-details-sidebar__progress').first()
+    const chart = progress.getByRole('img').first()
+    const openDetails = button(/Open project details|打开项目详情/)
+    await open('Open seeded project', project, page.locator('.project-detail-page__workspace').first())
+    if (await openDetails.isVisible()) await click('Open project details', openDetails, visible(chart))
+    else await step('Render the progress history chart', { act: () => Promise.resolve(), done: visible(chart) })
+    const grouping = progress.getByRole('tab').last()
+    if (await grouping.isVisible()) await click('Group progress by label', grouping, async () => assert.equal(await grouping.getAttribute('aria-selected'), 'true'))
+  })
+
+  await run('project-update', async () => {
+    const p = createdProject ?? { id: seed.project, slugId: seed.projectSlug, name: seed.projectName }
+    const activity = `${root}/project/${p.slugId}/activity`
+    const composer = page.locator('.project-activity__editor .ProseMirror').filter({ visible: true }).first()
+    await open('Open project Activity', activity, composer)
+    await closeMobileProjectDetails()
+    const updateTab = page.getByRole('tab', { name: /^(Update|更新)$/ }).first()
+    await click('Select Update composer', updateTab, visible(page.locator('.project-activity__composer[data-mode="update"]')))
+    const body = `${prefix} progress update.`
+    await composer.fill(body)
+    const timeline = page.locator('.project-activity__update').filter({ hasText: body }).first()
+    const path = `/api/projects/${p.id}/updates`
+    const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), { write: post(path), feedback: visible(promisedNotice) })
+    await click('Open the update menu', button(/Open update menu|打开更新菜单/, timeline), visible(menu(/^(Edit|编辑)$/)))
+    const editField = field(/Edit project update|编辑项目更新/)
+    await click('Edit the progress update', menu(/^(Edit|编辑)$/), visible(editField))
+    const replacement = `${body} Follow-up saved.`
+    await editField.fill(replacement)
+    const atRisk = button(/^(At risk|有风险|存在风险)$/)
+    await click('Set project update health to At risk', atRisk, visible(atRisk.and(page.locator('.is-active'))))
+    const edited = await click('Save the edited project update', button(/^(Save update|保存更新)$/), visible(page.locator('.project-activity__update').filter({ hasText: replacement }).first()), { write: patch(`${path}/${update.id}`) })
+    assert.equal(edited.health, 'atRisk')
+    await findOne(path, item => item.body?.includes(replacement))
+    await twoTabs(activity, tab => visible(tab.locator('.project-activity__update').filter({ hasText: replacement }).first())())
+  })
+
+  await run('saved-view', async () => {
+    const create = page.getByTestId('views-directory').locator('header button[aria-label]:not([data-sidebar-trigger])').filter({ visible: true }).last()
+    await open('Open views', `${root}/views/issues`, create)
+    const name = page.locator('input[aria-label="View name"], input[aria-label="视图名称"], input[placeholder="All issues"]').filter({ visible: true }).first()
+    await click('Create an issue view', create, visible(name))
+    await name.fill(`${prefix} queue`)
+    const saved = await click('Save the view', button(/^(Save|保存|Create view|创建视图)$/), route(page, /\/view\//), { write: post('/api/views'), feedback: visible(promisedNotice) })
+    const path = new URL(page.url()).pathname
+    await twoTabs(path, tab => visible(tab.getByText(saved.name, { exact: true }).filter({ visible: true }).first())())
+  })
+
+  for (const [kind, path, name] of [
+    ['labels', 'issue-labels', seed.label], ['teams', 'teams', seed.teamNames[0]],
+    ['users', 'members', 'Acceptance Owner'], ['workflow-states', `teams/${team.key}/statuses`, /^(Done|已完成|完成)$/],
+  ]) await run(`directory-${kind}`, async () => {
+    await open(`Open ${kind} directory in Settings`, `${root}/settings/${path}`, page.getByText(name, { exact: typeof name === 'string' }).filter({ visible: true }).last())
+  })
+
+  await run('workspace-switch-and-settings', async () => {
+    await goto(page, mobile ? overview : issues)
+    const menuButton = page.locator('.workspace-menu-trigger:visible').first()
+    if (mobile) await click('Open workspace sidebar', button(/Open (workspace )?sidebar|打开(工作区)?侧边栏/), visible(menuButton))
+    const switcher = mobile ? option(/^(Switch workspace|切换工作区)$/) : page.locator('[data-workspace-switch-trigger]').first()
+    await click('Open workspace menu', menuButton, visible(switcher))
+    const alternate = page.getByText('Field Office', { exact: true }).filter({ visible: true }).first()
+    await act('Open workspace picker', () => mobile ? switcher.tap() : switcher.hover(), visible(alternate))
+    await click('Switch to Field Office', alternate, route(page, new RegExp(`/${seed.alternate}(?:/|$)`)))
+    await open('Open personal profile settings', `/${seed.alternate}/settings/account/profile`, page.getByText(/^(Profile|个人资料)$/).filter({ visible: true }).last())
+    await open('Open workspace settings', `${root}/settings/workspace`, page.getByText('Harbor Works', { exact: true }).filter({ visible: true }).first())
+  })
+}
+
+export async function poll(check, limit = timeout) {
+  const until = Date.now() + limit
+  for (;;) {
+    const value = await check()
+    if (value) return value
+    if (Date.now() >= until) throw new Error('expected state did not arrive before deadline')
+    await sleep(100)
+  }
+}

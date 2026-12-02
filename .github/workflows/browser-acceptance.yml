@@ -1,0 +1,48 @@
+name: Real-browser acceptance
+
+on:
+  schedule:
+    - cron: '37 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mysql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ACCEPTANCE_OUTPUT: ${{ runner.temp }}/browser-acceptance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install bundled Chromium and OS dependencies
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Run acceptance against the production image
+        run: scripts/acceptance/run.sh --profile ci --db mysql --paged default --revision HEAD
+      - name: Upload acceptance evidence
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-acceptance-mysql
+          path: ${{ env.ACCEPTANCE_OUTPUT }}
+          retention-days: 5
+          if-no-files-found: ignore

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Add a real-browser acceptance harness for production Docker images, upgraded synthetic workspaces, and concurrent API traffic, with nightly and manual MySQL runs. See `docs/acceptance.md`.
 - Finish confirmed sign-ins, push device removals, and durable issue edits while their follow-up reads run. A busy account read can be retried from the destination after sign-in, and a busy device or issue read no longer makes a saved change look unsuccessful.
 - Skip workspace reloads when the Pulse scheduler advances a delivery cursor for an empty batch, keeping timelines and issue navigation responsive.
 - Pin production and egress images to the Go toolchain required by `api/go.mod`, and fall back to legacy metadata with an error metric when an unsupported runtime is encountered. Earlier images could not start with bounded metadata enabled because they were built with Go 1.27 while the bounded map accounting required Go 1.26.

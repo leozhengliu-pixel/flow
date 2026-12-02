@@ -1,0 +1,220 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export const timeout = 16_000
+const livePath = '/api/realtime/events'
+const anonymousPaths = new Set(['/api/auth/session', '/api/account/bootstrap'])
+const expectedAnonymous = request => request.method === 'GET' && anonymousPaths.has(request.path) && request.status === 401 && request.anonymous
+const round = ms => Math.round(ms)
+export const p95 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.95 * values.length) - 1] : null
+
+export function watch(context, origin) {
+  const requests = [], errors = []
+  const monitor = { requests, errors, signingIn: false }
+  const pending = new Map()
+  let pageCount = 0
+  const tabs = new WeakMap()
+  const navigations = new WeakMap()
+  function endDocument(tab, boundary, before = Infinity) {
+    const now = Date.now()
+    for (const [request, item] of pending) {
+      if (item.tab !== tab || item.ordinal >= before) continue
+      item.ms = now - item.at
+      item.error = 'net::ERR_ABORTED'
+      item.completionBoundary = boundary
+      pending.delete(request)
+    }
+  }
+  context.on('page', page => {
+    const tab = ++pageCount
+    tabs.set(page, tab)
+    page.on('close', () => endDocument(tab, 'page-closed'))
+    page.on('framenavigated', frame => {
+      if (frame !== page.mainFrame()) return
+      const navigation = navigations.get(page)
+      if (!navigation) return
+      const url = new URL(frame.url())
+      url.hash = ''
+      if (url.href !== navigation.url) return
+      navigations.delete(page)
+      // Chromium can discard a document without a terminal event for every request.
+      endDocument(tab, 'new-document', navigation.ordinal)
+    })
+    page.on('pageerror', error => errors.push({ at: Date.now(), tab: tabs.get(page), message: error.message }))
+    page.on('console', entry => {
+      if (entry.type() !== 'error') return
+      const url = entry.location().url
+      const path = URL.canParse(url) ? new URL(url).pathname : ''
+      if (entry.text().includes('401') && requests.some(item => item.tab === tabs.get(page) && item.path === path &&
+        Date.now() - item.at < timeout && expectedAnonymous(item))) return
+      errors.push({ at: Date.now(), tab: tabs.get(page), message: entry.text().slice(0, 500), path })
+    })
+  })
+  context.on('request', request => {
+    const url = new URL(request.url())
+    if (url.origin !== origin) return
+    let frame
+    try { frame = request.frame() } catch { /* a service worker or an early navigation */ }
+    const page = frame?.page()
+    const tab = page && tabs.get(page)
+    const ordinal = requests.length
+    if (page && frame === page.mainFrame() && request.isNavigationRequest()) {
+      navigations.set(page, { url: url.href, ordinal })
+    }
+    const item = { at: Date.now(), tab, ordinal, method: request.method(), path: url.pathname, type: request.resourceType(),
+      ...(monitor.signingIn && anonymousPaths.has(url.pathname) && { anonymous: true }) }
+    requests.push(item)
+    pending.set(request, item)
+  })
+  context.on('response', response => {
+    const item = pending.get(response.request())
+    if (!item) return
+    item.firstByteMs = Date.now() - item.at
+    item.status = response.status()
+    item.live = item.path === livePath && item.status === 200
+    item.requestId = response.headers()['x-request-id']
+    item.serverTiming = response.headers()['server-timing']
+  })
+  const finish = (request, error) => {
+    const item = pending.get(request)
+    if (!item) return
+    pending.delete(request)
+    item.ms = Date.now() - item.at
+    if (error) item.error = error
+  }
+  context.on('requestfinished', request => finish(request))
+  context.on('requestfailed', request => finish(request, request.failure()?.errorText ?? 'request failed'))
+  return monitor
+}
+
+export function requestFailures(request, at = Date.now()) {
+  const problems = []
+  // Session is allowed to be absent before signing in. Domain 4xx responses
+  // otherwise fail, including conflicts and throttling.
+  if (request.status >= 400 && !expectedAnonymous(request)) problems.push(`HTTP ${request.status}`)
+  const pendingMs = request.ms ?? at - request.at
+  if ((!request.live || request.firstByteMs >= 10_000) && pendingMs > 10_000) problems.push(`request exceeded 10 s (${pendingMs} ms)`)
+  if (request.error && request.error !== 'net::ERR_ABORTED') problems.push(request.error)
+  return problems
+}
+
+export function visible(locator) {
+  return () => locator.waitFor({ state: 'visible', timeout })
+}
+
+export function gone(locator) {
+  return () => locator.waitFor({ state: 'hidden', timeout })
+}
+
+export function route(page, pattern) {
+  return () => page.waitForURL(pattern, { timeout, waitUntil: 'commit' })
+}
+
+function responseFor(page, { method, path, status }) {
+  const responseBody = page.waitForResponse(response => {
+    const pathname = new URL(response.url()).pathname
+    return response.request().method() === method && (typeof path === 'string' ? pathname === path : path.test(pathname))
+  }, { timeout }).then(async response => {
+    if (response.status() !== status) throw new Error(`${method} ${new URL(response.url()).pathname} returned ${response.status()}, expected ${status}`)
+    if (status === 204) return null
+    return response.json()
+  })
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${method} ${path} did not complete within ${timeout} ms`)), timeout)
+  })
+  return Promise.race([responseBody, deadline]).finally(() => clearTimeout(timer))
+}
+
+export function steps(context, page, monitor, output, scenario, onJourney, touch) {
+  const dir = join(output, scenario)
+  let journey, actions, lastFailure
+  const label = () => `.${actions.length}`
+  const short = error => String(error.message ?? error).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' ').slice(0, 500)
+  async function step(name, { click, act, done, feedback, write, firstUsable, navigation }) {
+    const entry = { name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }) }
+    actions.push(entry)
+    const match = write && (item => item.method === write.method && (typeof write.path === 'string' ? item.path === write.path : write.path.test(item.path)))
+    const startIndex = monitor.requests.length
+    let clickAt, visibleAt, completeAt
+    let response
+    try {
+      let handle
+      if (click) {
+        await click.waitFor({ state: 'visible', timeout })
+        handle = `${scenario}-${journey}${label()}`
+        await click.evaluate((element, key) => element.addEventListener('click', () => {
+          window[key] = Date.now()
+        }, { capture: true, once: true }), handle)
+      }
+      entry.at = Date.now()
+      const sent = write ? responseFor(page, write) : Promise.resolve()
+      sent.catch(() => {})
+      if (!click) await act()
+      else if (touch) await click.tap({ timeout })
+      else await click.click({ timeout })
+      if (handle) clickAt = await page.evaluate(key => window[key], handle).catch(() => undefined)
+      const start = clickAt ?? entry.at
+      entry.at = start
+      const effect = (done?.() ?? Promise.resolve()).then(() => { completeAt = Date.now() })
+      const signal = feedback?.().then(() => { visibleAt = Date.now() }).catch(() => {})
+      await Promise.all([effect, sent.then(value => { response = value })])
+      entry.feedbackMs = round(Math.max(0, Math.min(visibleAt ?? Infinity, completeAt) - start))
+      entry.completionMs = round(Date.now() - start)
+      // The feedback waiter can outlive a fast successful action.
+      void signal
+    } catch (error) {
+      entry.error = short(error)
+      if (visibleAt) entry.feedbackMs = round(visibleAt - (clickAt ?? entry.at))
+      entry.elapsedMs = Date.now() - entry.at
+      lastFailure = entry
+    }
+    entry.end = Date.now()
+    if (match) {
+      const writes = monitor.requests.slice(startIndex).filter(match)
+      entry.writeRequests = writes.map(({ status, path, at, firstByteMs, ms, requestId }) => ({
+        status, path, dispatchMs: at - entry.at, firstByteMs, ms, requestId,
+      }))
+      if (write.unique && writes.filter(item => item.status === write.status).length > 1) entry.problems.push('more than one successful create')
+    }
+    if (!navigation && (entry.feedbackMs === null || entry.feedbackMs >= 300)) entry.problems.push('feedback budget: <300 ms')
+    if (entry.completionMs === null || firstUsable && entry.completionMs >= (firstUsable === 'warm' ? 3000 : 6000)) {
+      entry.problems.push(firstUsable ? `${firstUsable} first usable page budget` : 'action did not complete')
+    }
+    if (lastFailure === entry) throw new Error(entry.error)
+    return response
+  }
+
+  async function run(name, body, { trace = true } = {}) {
+    journey = name
+    actions = []
+    lastFailure = undefined
+    const record = { name, actions, at: Date.now(), url: new URL(page.url(), 'http://localhost').pathname }
+    const errorFrom = monitor.errors.length
+    if (trace) await context.tracing.startChunk({ title: `${scenario}: ${name}` })
+    try { await body() } catch (error) { record.error = short(error) }
+    record.end = Date.now()
+    record.finalUrl = new URL(page.url(), 'http://localhost').pathname
+    record.errors = monitor.errors.slice(errorFrom)
+    record.requests = monitor.requests.filter(item => item.at >= record.at && item.at <= record.end)
+    const badRequest = record.requests.some(item => requestFailures(item, record.end).length)
+    const actionFailure = actions.some(action => action.problems.length || action.write && action.completionMs >= 2000)
+    if (record.error || record.errors.length || badRequest || actionFailure) {
+      await mkdir(dir, { recursive: true })
+      const basename = join(dir, name)
+      record.screenshot = await page.screenshot({ path: `${basename}.png`, timeout: 3000 })
+        .then(() => `${basename}.png`, () => null)
+      if (trace) await context.tracing.stopChunk({ path: `${basename}.zip` }).then(() => {
+        record.trace = `${basename}.zip`
+      }, error => { record.traceError = short(error) })
+    } else if (trace) await context.tracing.stopChunk()
+    await onJourney?.(record)
+    console.log(`${scenario} ${name}: ${record.error ?? (record.errors.length || badRequest ? 'browser or request failure' : actionFailure ? 'budget failure' : 'completed')}`)
+    return record
+  }
+  return { run, step }
+}
+
+export async function writeJSON(path, value) {
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+}
