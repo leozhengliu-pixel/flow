@@ -47,7 +47,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The shared credential check still requires a selected direct team or
 	// an app's permitted inherited links. Filtering trims the owned header.
 	// document_read.go keeps the projected headers and response work in
-	// DocumentRead's owner. Wire bodies have their own bounded reader.
+	// DocumentRead's owner. Wire bodies have their own bounded reader. A
+	// viewer's read never selects a document or trash entry from an
+	// installed source older than its SQL stamp (#278).
+	// triage_suggestion_read.go's TrustedWorkspace reads whole installed
+	// fields for a principal-free directory, with no SQL snapshot.
 	// metadata_decode.go and metadata_record_scope.go retain packed-body work
 	// reservations through hydration without retaining the SQL reader.
 	contracts := map[string]string{
@@ -112,7 +116,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "a376122eb7df56ddc45cd5a4e64e9c8a087e09b8c9dc49464cd2d6d96cc2d8e8",
-		"document_read.go":                                    "0e11475b68c84eca20931a63b814a0486bffe18e71f9fabafc5d20668f2d780d",
+		"document_read.go":                                    "146ba4a887e7faddcfc7ae58475e30035d8697cf60eb6487acf9a2a344fcac7a",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
 		"installed_resource_point_read.go":                    "9319881b329ca9df4eee2ce59e20e78838a9c5c0e4beaf5750b1a08ebf411ad1",
 		"issue_authorization_policy.go":                       "7e7c69be27eafff441911b6543d19185573dd1a3a40e84c239446b544e82054a",
@@ -136,7 +140,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_member_request.go":                              "131cbc4c25f0dc1a5c3d222f9427e21fb350efcf62880559a6310af2e11fc7ac",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
-		"triage_suggestion_read.go": "6d83f1744399f4c6a563d48c661822109ee2886efb77a12ced63078454da1e3b",
+		"triage_suggestion_read.go": "466595ea072fd669a445d7360a0ac1a2386b636b233b4c60408709f8a0accf48",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
 		"bounded_issue_lifecycle.go": "a61882da0ccd093f8e0ddc17ffc395bd845e1663a273bb28991385349d4a33b3",
 		// Attachment visibility binds its owned raw projection only inside its

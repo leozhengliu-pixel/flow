@@ -47,10 +47,13 @@ type SQLiteStore struct {
 	peerApplied       map[string]peerAppliedWorkspace // installed journal cursors; guarded by writeMu (record_peer_apply.go)
 	// metadataDecodes keeps the legacy decode-call diagnostic. Scoped bounded
 	// hydration does not count as a full workspace decode.
-	metadataDecodes   atomic.Int64
-	metadataResidency *metadataResidency
-	logicalTestViews  []*metadataResidency
-	viewer            domain.User
+	metadataDecodes atomic.Int64
+	// documentCanonicalRefused (tests only) refuses BeginDocumentRead's
+	// canonical hydration, as an oversized or over-budget workspace row does.
+	documentCanonicalRefused atomic.Bool
+	metadataResidency        *metadataResidency
+	logicalTestViews         []*metadataResidency
+	viewer                   domain.User
 	// The sinks are read after every committed write; atomics keep that
 	// read from queueing behind a writer holding mu.
 	realtimeSink atomic.Pointer[func(string, domain.RealtimeEvent)]

@@ -208,6 +208,77 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 	}
 }
 
+// TestScalePublicDirectoryDevelopmentBeyondRecordBatch compares the
+// development-mode directories with the legacy accessor byte for byte in a
+// workspace whose teams, team settings and workflow states (sub-team
+// inheritance included) together exceed one metadata record batch
+// (store.MetadataRecordBatchMaxKeys): a directory reads whole collections,
+// so the bounded reader must not answer 503 where the legacy one answers.
+func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-batch-")
+		_, child := seedPublicDirectory(t, f, prefix)
+		const teams = store.MetadataRecordBatchMaxKeys/3 + 1
+		if err := repo.MutateWorkspace(t.Context(), workspace, "public_directory.batch", "", nil, func(data *domain.Bootstrap) error {
+			for index := range teams {
+				id := fmt.Sprintf("%steam-%03d", prefix, index)
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("B%03d", index), Name: "Batch team " + id})
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: f.public, InheritWorkflowStatuses: index%2 == 0}
+				for position, kind := range []string{"backlog", "started", "completed"} {
+					data.States = append(data.States, domain.WorkflowState{ID: id + "-" + kind, TeamID: id, Name: kind, Type: kind, Position: float64(position)})
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		comparisons := 0
+		for _, state := range []string{"warm", "reloaded"} {
+			if state == "reloaded" {
+				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+			for _, route := range publicDirectoryRoutes {
+				for _, query := range []string{"", "first=250", "includeArchived=true", "teamId=" + child} {
+					for _, selected := range []string{workspace, ""} {
+						serve := func(source *store.SQLiteStore) *scalePublicResourceRecordWriter {
+							r := f.literalRequest(f.data.Viewer, nil, nil)
+							r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, route.path, query
+							r.Header.Set("X-Workspace-Key", selected)
+							r.SetPathValue("workspaceKey", selected)
+							r.SetPathValue("workspace", selected)
+							w := &scalePublicResourceRecordWriter{ResponseRecorder: httptest.NewRecorder(), repo: source}
+							route.handler(&server{store: source, authDisabled: true})(w, r)
+							return w
+						}
+						decodes := f.probe.WorkspaceMetadataDecodes()
+						want, got := serve(repo), serve(f.probe)
+						if want.Code != http.StatusOK || got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Body.String() != want.Body.String() {
+							t.Fatalf("development directory state=%s route=%s query=%q workspace=%q\nlegacy=%d %.300s\nbounded=%d %.300s", state, route.path, query, selected, want.Code, want.Body.String(), got.Code, got.Body.String())
+						}
+						if got.held == 0 {
+							t.Fatalf("%s %q: directory output was released before encoding", route.path, query)
+						}
+						if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != decodes {
+							t.Fatalf("%s %q: directory leaked work or decoded full metadata", route.path, query)
+						}
+						comparisons++
+					}
+				}
+			}
+		}
+		t.Logf("exact development directory comparisons beyond one record batch=%d", comparisons)
+	}
+}
+
 // TestScalePublicDirectoriesIgnoreLegacyViewLane serves the three
 // directories in a large synthetic workspace through the production
 // HOT/COLD route classifier while the legacy-view lane is held: they answer

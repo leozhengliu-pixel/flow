@@ -338,6 +338,45 @@ func (r *InstalledMetadataRead) ProjectedWorkspace(ctx context.Context, userID s
 	return r.projectedWorkspace(ctx, userID, false, collections...)
 }
 
+// trustedWorkspaceFields are the complete collections TrustedWorkspace may
+// read besides the core fields.
+var trustedWorkspaceFields = []string{"teams", "teamParents", "teamSettings", "states", "users", "members"}
+
+// TrustedWorkspace reads this generation's core fields and the named
+// complete collections, unprojected, for a development-mode (no principal)
+// directory. Select serves record batches and refuses a selection of more
+// than MetadataRecordBatchMaxKeys records, so it cannot answer a directory
+// of a workspace with more teams, states or users than that. Each field is
+// charged to the read's own work like ProjectedWorkspace's policy fields;
+// Data must not escape Close.
+func (r *InstalledMetadataRead) TrustedWorkspace(ctx context.Context, fields ...string) (_ *ProjectedWorkspaceRead, err error) {
+	for _, name := range fields {
+		if !slices.Contains(trustedWorkspaceFields, name) {
+			return nil, ErrMetadataRecordQuery
+		}
+	}
+	owner, bound, err := r.commentActionOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	read := &ProjectedWorkspaceRead{owner: owner}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	root := reflect.ValueOf(&read.Data).Elem()
+	for _, name := range append([]string{"workspace", "viewer", "viewerRole"}, fields...) {
+		index, _, _ := metadataLogicalField(name)
+		value, err := owner.node(bound, owner.source.fields[index], false)
+		if err != nil {
+			return nil, err
+		}
+		root.Field(index).Set(value)
+	}
+	return read, ctx.Err()
+}
+
 // ProjectedWorkspaceWithScope also retains the literal pre-filter viewer scope,
 // avoiding a second directory projection for related record validation.
 func (r *InstalledMetadataRead) ProjectedWorkspaceWithScope(ctx context.Context, userID string, collections ...string) (*ProjectedWorkspaceRead, error) {

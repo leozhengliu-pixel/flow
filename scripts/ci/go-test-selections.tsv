@@ -474,6 +474,7 @@ dialect	./cmd/server	TestScaleDocumentDirectoryHTTPTable
 dialect	./cmd/server	TestScaleDocumentDirectoryUnknownDevelopmentWorkspace
 dialect	./cmd/server	TestScaleDocumentReadAuthorityChangedDuringResponse
 dialect	./cmd/server	TestScaleDocumentReadAuthorityDifferential
+dialect	./cmd/server	TestScaleDocumentReadAuthorityStaleInstalledSource
 dialect	./cmd/server	TestScaleDocumentReadAuthorityWorkBudget
 dialect	./cmd/server	TestScaleDocumentUpdateWorkBudget
 dialect	./cmd/server	TestScaleDownloadCancellationAndPanicRelease
@@ -635,6 +636,7 @@ dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
 dialect	./cmd/server	TestScaleProjectUpdateDifferential
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
+dialect	./cmd/server	TestScalePublicDirectoryDevelopmentBeyondRecordBatch
 dialect	./cmd/server	TestScalePublicDirectoryDifferential
 dialect	./cmd/server	TestScalePublicLabelRecordDifferential
 dialect	./cmd/server	TestScalePublicResourceRecordHandlerDifferential

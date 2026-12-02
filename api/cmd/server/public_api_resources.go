@@ -263,16 +263,19 @@ func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, 
 		return domain.Bootstrap{}, nil, false
 	}
 	if s.authDisabled {
-		selection, err := installed.Select(ctx, store.MetadataRecordScope{Fields: publicDirectoryFields[kind]})
+		// A directory is a whole collection: installed.Select serves record
+		// batches and refuses more than store.MetadataRecordBatchMaxKeys
+		// records, which a workspace's states or users soon exceed.
+		trusted, err := installed.TrustedWorkspace(ctx, publicDirectoryFields[kind]...)
 		if err != nil {
 			installed.Close()
 			publicDirectoryError(w, err)
 			return domain.Bootstrap{}, nil, false
 		}
-		data := selection.Data
+		data := trusted.Data
 		data.ViewerRole = "admin"
 		return data, func() {
-			selection.Close()
+			trusted.Close()
 			installed.Close()
 		}, true
 	}

@@ -56,13 +56,53 @@ type DocumentRead struct {
 	epoch       string
 	workspace   string
 	installed   bool
+	origin      DocumentReadOrigin
 }
+
+// DocumentReadOrigin names the metadata source a DocumentRead selected its
+// document, grants and policy from.
+type DocumentReadOrigin string
+
+const (
+	// DocumentReadInstalled: the installed source of the SQL generation
+	// the read is authorized at.
+	DocumentReadInstalled DocumentReadOrigin = "installed"
+	// DocumentReadCanonical: canonical rows of that generation.
+	DocumentReadCanonical DocumentReadOrigin = "canonical"
+	// DocumentReadCaller: the caller-owned workspace snapshot of that
+	// generation.
+	DocumentReadCaller DocumentReadOrigin = "caller"
+	// DocumentReadUnverifiedInstalled: an installed source with an unknown
+	// stamp (this server's own patches, installedGenerationBehind), used
+	// when canonical hydration is refused.
+	DocumentReadUnverifiedInstalled DocumentReadOrigin = "unverified-installed"
+	// DocumentReadStaleInstalled: an installed source that provably lacks
+	// a commit of that generation (a known older revision, or marked
+	// behind). A viewer's read never selects a document from it.
+	DocumentReadStaleInstalled DocumentReadOrigin = "stale-installed"
+)
 
 // InstalledSource reports whether the read selected its document from the
 // current installed source, the one the auxiliary history read uses, rather
 // than from canonical rows or a projection fallback.
 func (r *DocumentRead) InstalledSource() bool {
 	return r != nil && r.installed
+}
+
+// Origin reports the metadata source the read selected its document and
+// grants from.
+func (r *DocumentRead) Origin() DocumentReadOrigin {
+	if r == nil {
+		return ""
+	}
+	return r.origin
+}
+
+// RefuseDocumentCanonicalHydrationForTesting makes BeginDocumentRead refuse
+// canonical hydration, as an oversized or over-budget workspace row does,
+// until it is called with false.
+func (s *SQLiteStore) RefuseDocumentCanonicalHydrationForTesting(refuse bool) {
+	s.documentCanonicalRefused.Store(refuse)
 }
 
 // ValidateAuthority checks, with one live statement, that the workspace's
@@ -72,6 +112,11 @@ func (r *DocumentRead) InstalledSource() bool {
 func (r *DocumentRead) ValidateAuthority(ctx context.Context) error {
 	if r == nil || r.owner == nil || r.owner.store == nil || r.workspace == "" {
 		return errMetadataLogicalClosed
+	}
+	if r.origin == DocumentReadStaleInstalled {
+		// The grants came from an older generation than r.stamp: no live
+		// check of r.stamp can vouch for them.
+		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	s := r.owner.store
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && s.db.Stats().MaxOpenConnections == 1 {
@@ -222,7 +267,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, ErrResourceAccessChanged
 	}
 	if !current {
-		if valid {
+		if valid && !s.documentCanonicalRefused.Load() {
 			var raw []byte
 			var size int
 			err = s.db.QueryRowContext(snapshot, `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &raw)
@@ -243,12 +288,31 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			}
 			// The old server's selector/budget fallback reads its installed
 			// projection when there is no caller-owned workspace snapshot.
-			// A SQL generation mismatch does not normalize that native input.
+			// When that source provably lacks a commit of the SQL generation
+			// this read is authorized at, its grants, teams and roles may
+			// predate a revocation: a viewer's read never selects a
+			// document from it (below).
 			fallback, err = true, nil
 			read.Data = domain.Bootstrap{}
 		}
 	}
 	read.installed = !canonical && !fallback
+	switch {
+	case canonical:
+		read.origin = DocumentReadCanonical
+	case fallback && callerData.Workspace.ID != "":
+		read.origin = DocumentReadCaller
+	case current:
+		read.origin = DocumentReadInstalled
+	case source.behind.Load() || source.Stamp().revision >= 0:
+		// As installedGenerationBehind: a known older revision, or a
+		// generation marked behind, provably lacks a commit.
+		read.origin = DocumentReadStaleInstalled
+	default:
+		// An unknown stamp (this server's own patches) is no evidence of
+		// another commit.
+		read.origin = DocumentReadUnverifiedInstalled
+	}
 	if fallback && callerData.Workspace.ID != "" {
 		candidate, captureErr := read.documentCallerSource(snapshot, callerData, stamp, request)
 		if captureErr != nil {
@@ -308,6 +372,14 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		if err = read.documentTrash(snapshot, request); err != nil {
 			return nil, err
 		}
+	}
+	if read.origin == DocumentReadStaleInstalled && userID != "" && (len(read.Data.Documents) > 0 || len(read.Data.Trash) > 0) {
+		// No source of this read's generation is available: canonical
+		// hydration was refused and the installed source provably lacks a
+		// commit. A stale source may still deny (nothing selected), but
+		// it never authorizes a document. Callers retry an authority
+		// change and finally answer it as retryable (503).
+		return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	if userID != "" {
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)

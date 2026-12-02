@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -474,5 +477,182 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestScaleDocumentReadAuthorityStaleInstalledSource revokes a viewer's
+// document grant in the canonical store while the bounded reader's installed
+// source still holds it, and refuses the reader's canonical hydration. With
+// no source of the current generation to authorize from, the comment list
+// and history answer a retryable refusal in both comparison modes, never
+// the comments or versions the stale grant allowed. It asserts separately
+// that the canonical store holds the revocation, which source each read
+// selected, and what the viewer receives; once the installed source catches
+// up, the revocation answers 403, and a restored grant answers 200 again.
+func TestScaleDocumentReadAuthorityStaleInstalledSource(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	for _, repo := range scaleServerTestStores(t) {
+		d := seedDocumentReadAuthority(t, repo, 64<<10)
+		workspace := d.data.Workspace.URLKey
+		viewer := d.principals[2] // a member who reads d.granted through a user grant
+		t.Cleanup(func() { d.probe.RefuseDocumentCanonicalHydrationForTesting(false) })
+		setGrant := func(granted bool) {
+			t.Helper()
+			if err := repo.MutateWorkspace(t.Context(), workspace, "document_authority.stale_grant", "", nil, func(data *domain.Bootstrap) error {
+				for index := range data.Documents {
+					if data.Documents[index].ID != d.granted {
+						continue
+					}
+					permissions := []domain.DocumentPermission{}
+					for _, permission := range data.Documents[index].Permissions {
+						if permission.SubjectID != viewer.user.ID {
+							permissions = append(permissions, permission)
+						}
+					}
+					if granted {
+						permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: viewer.user.ID, Role: "viewer"})
+					}
+					data.Documents[index].Permissions = permissions
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refresh := func() {
+			t.Helper()
+			if err := d.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hasGrant := func(document domain.Document) bool {
+			return slices.ContainsFunc(document.Permissions, func(permission domain.DocumentPermission) bool {
+				return permission.SubjectType == "user" && permission.SubjectID == viewer.user.ID
+			})
+		}
+		// The authoritative state: the canonical document record.
+		canonicalGrant := func() bool {
+			t.Helper()
+			found, granted := false, false
+			if err := repo.StreamMetadataRecords(t.Context(), workspace, "documents", func(key store.RecordKey, reader io.Reader) error {
+				if key.ID != d.granted {
+					return nil
+				}
+				var document domain.Document
+				if err := json.NewDecoder(reader).Decode(&document); err != nil {
+					return err
+				}
+				found, granted = true, hasGrant(document)
+				return nil
+			}); err != nil || !found {
+				t.Fatal("read the canonical document record", err)
+			}
+			return granted
+		}
+		// The selected source: the bounded reader's own document read.
+		request := store.DocumentReadRequest{Ref: d.granted, ReadOnly: true, ProjectionFallback: true}
+		selected := func(userID string) (store.DocumentReadOrigin, bool, error) {
+			t.Helper()
+			read, err := d.probe.BeginDocumentRead(t.Context(), workspace, userID, nil, request)
+			if err != nil {
+				return "", false, err
+			}
+			defer read.Close()
+			granted := false
+			for _, document := range read.Data.Documents {
+				if document.ID == d.granted {
+					granted = hasGrant(document)
+				}
+			}
+			return read.Origin(), granted, nil
+		}
+		// The response: both comparison modes, both routes.
+		paths := []string{"/api/documents/" + d.granted + "/comments", "/api/documents/" + d.granted + "/history"}
+		answer := func(phase string, want int) {
+			t.Helper()
+			for _, path := range paths {
+				for _, current := range []bool{false, true} {
+					call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, current, viewer.user, nil, path)
+					if call.code != want {
+						t.Fatalf("%s path=%s current=%t: %d %s, want %d", phase, path, current, call.code, call.body, want)
+					}
+					if want != http.StatusOK && (bytes.Contains(call.body, []byte("Comment 0 on")) || bytes.Contains(call.body, []byte("First version"))) {
+						t.Fatalf("%s path=%s current=%t answered document data: %s", phase, path, current, call.body)
+					}
+					if want == http.StatusServiceUnavailable && call.header.Get("Retry-After") == "" {
+						t.Fatalf("%s path=%s current=%t: a refusal without Retry-After", phase, path, current)
+					}
+				}
+			}
+		}
+
+		// Granted, with a current installed source: the viewer reads.
+		if !canonicalGrant() {
+			t.Fatal("the fixture's canonical document has no grant for the viewer")
+		}
+		if origin, granted, err := selected(viewer.user.ID); err != nil || origin != store.DocumentReadInstalled || !granted {
+			t.Fatalf("current source: origin=%q granted=%t err=%v", origin, granted, err)
+		}
+		answer("granted", http.StatusOK)
+
+		// Revoked in the canonical store; the installed source keeps the grant.
+		setGrant(false)
+		if canonicalGrant() {
+			t.Fatal("the canonical store still holds the revoked grant")
+		}
+		if origin, _, err := selected(viewer.user.ID); err != nil || origin != store.DocumentReadCanonical {
+			t.Fatalf("stale source with canonical hydration: origin=%q err=%v, want canonical", origin, err)
+		}
+		d.probe.RefuseDocumentCanonicalHydrationForTesting(true)
+		// The installed source is stale: a principal-free read still sees the grant there.
+		if origin, granted, err := selected(""); err != nil || origin != store.DocumentReadStaleInstalled || !granted {
+			t.Fatalf("development read of the stale source: origin=%q granted=%t err=%v", origin, granted, err)
+		}
+		// A viewer's read selects no source rather than the stale one.
+		if origin, granted, err := selected(viewer.user.ID); !errors.Is(err, store.ErrResourceAccessChanged) || !errors.Is(err, store.ErrAuthForbidden) {
+			t.Fatalf("viewer read of the stale source: origin=%q granted=%t err=%v, want a refused authority change", origin, granted, err)
+		}
+		answer("revoked, stale source, canonical refused", http.StatusServiceUnavailable)
+
+		// A revocation while the response is prepared, with canonical
+		// hydration refused: the handoff's live check sends the request back
+		// to an authorization that has no current source.
+		for _, path := range paths {
+			d.probe.RefuseDocumentCanonicalHydrationForTesting(false)
+			setGrant(true)
+			refresh()
+			fired := false
+			documentReadPreparedHook = func() {
+				if !fired {
+					fired = true
+					setGrant(false)
+					d.probe.RefuseDocumentCanonicalHydrationForTesting(true)
+				}
+			}
+			call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer.user, nil, path)
+			documentReadPreparedHook = nil
+			if canonicalGrant() {
+				t.Fatal("the canonical store still holds the revoked grant")
+			}
+			if !fired || call.code != http.StatusServiceUnavailable || call.header.Get("Retry-After") == "" {
+				t.Fatalf("revoked during path=%s fired=%t: %d %s, want a retryable refusal", path, fired, call.code, call.body)
+			}
+		}
+
+		// The installed source catches up with the revocation: with canonical
+		// hydration still refused, it authorizes and answers 403.
+		refresh()
+		if canonicalGrant() {
+			t.Fatal("the canonical store still holds the revoked grant")
+		}
+		if origin, granted, err := selected(viewer.user.ID); err != nil || origin != store.DocumentReadInstalled || granted {
+			t.Fatalf("caught-up source: origin=%q granted=%t err=%v, want installed without the grant", origin, granted, err)
+		}
+		answer("revoked, current source", http.StatusForbidden)
+
+		// A restored grant reads again.
+		setGrant(true)
+		refresh()
+		answer("granted again", http.StatusOK)
 	}
 }
