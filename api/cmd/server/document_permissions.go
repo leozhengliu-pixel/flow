@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -216,19 +217,46 @@ func (s *server) deleteDocumentPermission(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
-	data := s.documentWorkspaceData(r)
-	document, err := documentByID(&data, r.PathValue("id"))
-	if err != nil || documentRole(s, data, *document) == "none" {
-		writeError(w, http.StatusNotFound, "document not found")
+	for attempt := 0; ; attempt++ {
+		// The authorization's header read (document_read_authority.go).
+		authority := takeDocumentReadAuthority(r, "comments")
+		data := s.documentWorkspaceData(r)
+		document, err := documentByID(&data, r.PathValue("id"))
+		if err != nil || documentRole(s, data, *document) == "none" {
+			writeError(w, http.StatusNotFound, "document not found")
+			return
+		}
+		var comments []domain.Comment
+		if authority != nil {
+			comments, err = s.store.ResourceComments(r.Context(), data.Workspace.URLKey, document.ID)
+		} else {
+			comments, _, err = s.store.IssueContent(r.Context(), data.Workspace.URLKey, document.ID)
+		}
+		if err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		if documentReadPreparedHook != nil {
+			documentReadPreparedHook()
+		}
+		if authority != nil && attempt == 0 {
+			// One live check that the authority the header read began with
+			// still holds. When it moved, authorize again as the middleware
+			// did and read again; that authorization validated itself.
+			if err := authority.ValidateAuthority(r.Context()); errors.Is(err, store.ErrResourceAccessChanged) {
+				if !s.authorizeResourceRequest(w, r, workspaceKey(r), authUser(r).ID) {
+					return
+				}
+				continue
+			} else if err != nil {
+				issueRecordsError(w, err)
+				return
+			}
+		}
+		if comments == nil {
+			comments = []domain.Comment{}
+		}
+		writeJSON(w, http.StatusOK, comments)
 		return
 	}
-	comments, _, err := s.store.IssueContent(r.Context(), data.Workspace.URLKey, document.ID)
-	if err != nil {
-		issueRecordsError(w, err)
-		return
-	}
-	if comments == nil {
-		comments = []domain.Comment{}
-	}
-	writeJSON(w, http.StatusOK, comments)
 }

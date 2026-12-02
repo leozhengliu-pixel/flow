@@ -127,6 +127,13 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 	documentPoint := len(parts) >= 3 && parts[0] == "api" && parts[1] == "documents"
 	if s.store.BoundedMetadataEnabled() && (documentRecordRequest(r) || documentPoint) {
 		request := store.DocumentReadRequest{Trash: len(parts) > 2, ReadOnly: r.Method == http.MethodGet || r.Method == http.MethodHead, ProjectionFallback: true}
+		if !includeBody && len(parts) == 2 && request.ReadOnly {
+			// The plain list: its directory read is the authorization
+			// (document_read_authority.go).
+			if data, ok := s.documentDirectoryAuthorization(r, workspace, userID); ok {
+				return data, nil, true
+			}
+		}
 		if len(parts) > 2 {
 			request.Ref = parts[2]
 		}
@@ -136,6 +143,19 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		}
 		if !includeBody && s.store.DocumentCheckpointRecoveryEnabled() && documentPointRead(r) {
 			request.AuthorizationOnly = true
+		}
+		// Comments and history authorize from the document's header and hand
+		// the read to their handler (document_read_authority.go). A comment
+		// list reads no trash: the middleware and the handler only look up
+		// live documents.
+		authorityRoute := ""
+		if !includeBody && userID != "" {
+			authorityRoute = documentReadAuthorityRoute(r)
+		}
+		if authorityRoute != "" {
+			request.AuthorizationOnly = true
+			request.History = authorityRoute == "history"
+			request.Trash = authorityRoute == "history"
 		}
 		request.StreamJSON = includeBody && s.streamDocumentDetail(r)
 		if r.Method == http.MethodPatch {
@@ -152,7 +172,7 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		// (a scan of every project) are not read for them. An API key's
 		// projection filters the document's project links by the projects
 		// read, so keys keep the closure.
-		request.SkipProjects = (len(parts) == 3 || documentCheckpointRoute(r)) && documentRecordCredential(r) == nil && (request.ReadOnly || r.Method == http.MethodPatch && len(request.ProjectIDs) == 0)
+		request.SkipProjects = (len(parts) == 3 || documentCheckpointRoute(r) || authorityRoute != "") && documentRecordCredential(r) == nil && (request.ReadOnly || r.Method == http.MethodPatch && len(request.ProjectIDs) == 0)
 		for attempt := 0; attempt < 3; attempt++ {
 			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, documentRecordCredential(r), request)
 			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
@@ -167,6 +187,9 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 			}
 			if read.Data.Comments == nil {
 				read.Data.Comments = map[string][]domain.Comment{}
+			}
+			if authorityRoute != "" {
+				handOffDocumentReadAuthority(r, workspace, userID, authorityRoute, read)
 			}
 			return read.Data, nil, true
 		}

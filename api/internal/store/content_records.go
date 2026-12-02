@@ -94,6 +94,29 @@ func (s *SQLiteStore) CommentResource(ctx context.Context, workspace, id string)
 	return resource, comment, err
 }
 
+// ResourceComments returns IssueContent's comments without reading the
+// resource's activity, for a caller that answers with the comments alone.
+func (s *SQLiteStore) ResourceComments(ctx context.Context, workspace, id string) ([]domain.Comment, error) {
+	comments, err := readContentRecords[domain.Comment](ctx, s, workspace, "comment", &id)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(comments[id]))
+	for _, comment := range comments[id] {
+		ids = append(ids, comment.User.ID)
+	}
+	refs, err := s.readIssueReferences(ctx, workspace, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i, comment := range comments[id] {
+		if user, ok := refs.users[comment.User.ID]; ok {
+			comments[id][i].User = user
+		}
+	}
+	return comments[id], nil
+}
+
 func (s *SQLiteStore) IssueContent(ctx context.Context, workspace, id string) ([]domain.Comment, []domain.ActivityEvent, error) {
 	comments, err := readContentRecords[domain.Comment](ctx, s, workspace, "comment", &id)
 	if err != nil {

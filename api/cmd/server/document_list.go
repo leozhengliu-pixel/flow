@@ -98,13 +98,16 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	if s.authDisabled {
 		userID = ""
 	}
-	var read *store.DocumentDirectoryRead
+	// The authorization's directory read, when it opened one, is this
+	// response's read (document_read_authority.go).
+	read := takeDocumentDirectoryRead(r, workspaceKey(r), userID)
 	var err error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; read == nil && attempt < 3; attempt++ {
 		read, err = s.store.BeginDocumentDirectoryRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r))
 		if !errors.Is(err, store.ErrResourceAccessChanged) || !errors.Is(err, store.ErrAuthForbidden) {
 			break
 		}
+		read = nil
 	}
 	if err != nil {
 		// The literal development accessor returns an empty list when its
@@ -163,7 +166,14 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				continue
 			}
 			if err := func() error {
-				value, err := read.Load(r.Context(), entry.Ordinal)
+				// A spooled response is published only after read.Validate
+				// below, so its items skip the per-item authority check. A
+				// response streamed straight to the client keeps it.
+				load := read.LoadPageItem
+				if spool.passthrough || documentReadAuthorityOff.Load() {
+					load = read.Load
+				}
+				value, err := load(r.Context(), entry.Ordinal)
 				if err != nil {
 					return err
 				}
@@ -184,7 +194,13 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 					}
 				}
 				first = false
-				return encodeHydratedJSON(ctx, buffer, reflect.ValueOf(value.Document), 0)
+				if err := encodeHydratedJSON(ctx, buffer, reflect.ValueOf(value.Document), 0); err != nil {
+					return err
+				}
+				if documentListEncodedHook != nil {
+					documentListEncodedHook()
+				}
+				return nil
 			}(); err != nil {
 				return err
 			}

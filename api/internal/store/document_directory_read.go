@@ -420,13 +420,30 @@ func (r *DocumentDirectoryValue) Close() {
 	}
 }
 
-func (r *DocumentDirectoryRead) Load(ctx context.Context, ordinal int) (_ *DocumentDirectoryValue, err error) {
+func (r *DocumentDirectoryRead) Load(ctx context.Context, ordinal int) (*DocumentDirectoryValue, error) {
+	return r.load(ctx, ordinal, true)
+}
+
+// LoadPageItem is Load without its per-item authority check (two SQL
+// statements), for a response its caller holds back until one Validate after
+// its last item. Every item comes from the read's one pinned source, so that
+// check and the one that ended BeginDocumentDirectoryRead bound the whole
+// response to the authority the read began with.
+func (r *DocumentDirectoryRead) LoadPageItem(ctx context.Context, ordinal int) (*DocumentDirectoryValue, error) {
+	return r.load(ctx, ordinal, false)
+}
+
+func (r *DocumentDirectoryRead) load(ctx context.Context, ordinal int, validate bool) (_ *DocumentDirectoryValue, err error) {
 	proj, ok := r.visible[ordinal]
 	if !ok || ordinal < 0 || ordinal >= len(r.nodes) {
 		return nil, ErrMetadataRecordQuery
 	}
-	if err := r.Validate(ctx); err != nil {
-		return nil, err
+	if validate {
+		if err := r.Validate(ctx); err != nil {
+			return nil, err
+		}
+	} else if r.owner == nil || r.owner.source == nil {
+		return nil, errMetadataLogicalClosed
 	}
 	value := &DocumentDirectoryValue{owner: &ResourceRead{store: r.owner.store}}
 	defer func() {

@@ -28,6 +28,10 @@ type DocumentReadRequest struct {
 	ProjectionFallback bool
 	// AuthorizationOnly omits the body and history for a PATCH preflight.
 	AuthorizationOnly bool
+	// History, with AuthorizationOnly, reads the document header the history
+	// route's auxiliary read selects: every field except the current body
+	// and attachments, versions included (their offloaded bodies unread).
+	History bool
 	// Summary allows a large live record's wire body to be read independently
 	// of its projected metadata. Small and trashed records use the usual read.
 	Summary bool
@@ -50,6 +54,54 @@ type DocumentRead struct {
 	owner       *ResourceRead
 	stamp       copyStamp
 	epoch       string
+	workspace   string
+	installed   bool
+}
+
+// InstalledSource reports whether the read selected its document from the
+// current installed source, the one the auxiliary history read uses, rather
+// than from canonical rows or a projection fallback.
+func (r *DocumentRead) InstalledSource() bool {
+	return r != nil && r.installed
+}
+
+// ValidateAuthority checks, with one live statement, that the workspace's
+// metadata stamp and authorization epoch are still the ones this read was
+// authorized at. A request that authorized from this read and then reads
+// further rows (comments, version bodies) calls it once before answering.
+func (r *DocumentRead) ValidateAuthority(ctx context.Context) error {
+	if r == nil || r.owner == nil || r.owner.store == nil || r.workspace == "" {
+		return errMetadataLogicalClosed
+	}
+	s := r.owner.store
+	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && s.db.Stats().MaxOpenConnections == 1 {
+		// As AuthzEpoch: a live read cannot take SQLite's sole connection
+		// while the caller holds a snapshot on it.
+		return ErrRecordJournalUnavailable
+	}
+	// A live read: never an enclosing snapshot's older revision.
+	live := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
+	stamp, epoch, err := s.accessStampAndEpoch(live, r.workspace)
+	if err != nil {
+		return err
+	}
+	if stamp != r.stamp || epoch != r.epoch {
+		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	}
+	return ctx.Err()
+}
+
+// LoadRevisionBodies loads the offloaded bodies of the selected versions
+// under this read's owner, as the auxiliary history read does.
+func (r *DocumentRead) LoadRevisionBodies(ctx context.Context, revisions []domain.DocumentRevision) error {
+	if r == nil || r.owner == nil || r.owner.source == nil {
+		return errMetadataLogicalClosed
+	}
+	if len(revisions) > 200 {
+		return ErrMetadataRecordQuery
+	}
+	value := &DocumentDirectoryValue{Document: domain.Document{Revisions: revisions}, owner: r.owner}
+	return value.revisions(ctx, r.Data.Workspace.URLKey)
 }
 
 func (r *DocumentRead) Close() {
@@ -151,7 +203,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	if err != nil {
 		return nil, err
 	}
-	read.stamp, read.epoch = stamp, epoch
+	read.stamp, read.epoch, read.workspace = stamp, epoch, workspace
 	source, err := s.retainMetadataLogicalSource(ctx, workspace)
 	if err != nil {
 		return nil, err
@@ -196,6 +248,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			read.Data = domain.Bootstrap{}
 		}
 	}
+	read.installed = !canonical && !fallback
 	if fallback && callerData.Workspace.ID != "" {
 		candidate, captureErr := read.documentCallerSource(snapshot, callerData, stamp, request)
 		if captureErr != nil {
@@ -298,6 +351,13 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 }
 
 func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node metadataLogicalNode, request DocumentReadRequest) (domain.Document, error) {
+	if request.AuthorizationOnly && request.History {
+		value, err := (&DocumentDirectoryRead{owner: r.owner}).header(ctx, node, directoryOutputFields(reflect.TypeFor[domain.Document](), "Content", "ContentState", "ContentData", "Attachments"))
+		if err != nil {
+			return domain.Document{}, err
+		}
+		return value.Interface().(domain.Document), nil
+	}
 	if request.AuthorizationOnly {
 		value, err := r.owner.projectNode(ctx, node,
 			"ID", "SlugID", "PreviousSlugIDs", "Creator", "TeamIDs",

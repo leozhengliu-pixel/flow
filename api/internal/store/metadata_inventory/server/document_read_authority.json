@@ -1,0 +1,15 @@
+{
+  "source": "server/document_read_authority.go",
+  "unmigrated": 0,
+  "consumers": {
+    "documentDirectoryAuthorization": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The plain bounded GET /api/documents authorization opens the BeginDocumentDirectoryRead its handler serves instead of a separate policy read, so the request projects its viewer once. Retries, the credential and the live epoch/stamp validation that ends the read are unchanged; any failure returns false and the existing BeginDocumentRead policy read answers as before. The read is registered with the request's read scope, handed to serveBoundedDocumentDirectoryList at most once for the same workspace and viewer, and its headers never reach the middleware (Documents is cleared). Differential, SQL budget and mid-response revocation tests cover owner, admin, member, guest and private sub-team viewers with sessions, unrestricted and team-restricted keys.",
+      "accessors": ["BeginDocumentDirectoryRead"],
+      "temperature": "hot",
+      "temperatureReason": "Authorization of every plain GET /api/documents list.",
+      "callers": ["server/document_record_scopes.go:documentAuthorizationMetadata"]
+    }
+  }
+}

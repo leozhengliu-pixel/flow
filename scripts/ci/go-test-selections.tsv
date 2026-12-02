@@ -472,6 +472,9 @@ dialect	./cmd/server	TestScaleDocumentCheckpointFoldBudget
 dialect	./cmd/server	TestScaleDocumentDirectoryEncodingLifetime
 dialect	./cmd/server	TestScaleDocumentDirectoryHTTPTable
 dialect	./cmd/server	TestScaleDocumentDirectoryUnknownDevelopmentWorkspace
+dialect	./cmd/server	TestScaleDocumentReadAuthorityChangedDuringResponse
+dialect	./cmd/server	TestScaleDocumentReadAuthorityDifferential
+dialect	./cmd/server	TestScaleDocumentReadAuthorityWorkBudget
 dialect	./cmd/server	TestScaleDocumentUpdateWorkBudget
 dialect	./cmd/server	TestScaleDownloadCancellationAndPanicRelease
 dialect	./cmd/server	TestScaleEnableBrowserCalendarMonth
