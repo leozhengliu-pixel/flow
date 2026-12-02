@@ -206,6 +206,12 @@ func (database *scaleDatabase) query(t *testing.T, query string, arg any) *sql.R
 		switch driver {
 		case "sqlite":
 			dsn = database.config.Path
+			// Match the store's per-connection wait for concurrent writers.
+			separator := "?"
+			if strings.Contains(dsn, "?") {
+				separator = "&"
+			}
+			dsn += separator + "_pragma=busy_timeout(5000)"
 		case "postgres", "postgresql":
 			driver = "pgx"
 		case "mysql":

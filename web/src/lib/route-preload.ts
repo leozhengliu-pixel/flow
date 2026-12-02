@@ -10,7 +10,7 @@ const routePages = {
   'automation-new': ['WorkspaceSecondaryPage'], 'automation-detail': ['WorkspaceSecondaryPage'], 'automation-runs': ['WorkspaceSecondaryPage'],
   pulse: ['PulsePage'], 'my-issues': ['MyIssuesPage'], reviews: ['ReviewsPage'], review: ['ReviewsPage'],
   'workspace-issues': ['IssueExplorerPage'], 'team-issues': ['IssueExplorerPage'],
-  'team-overview': ['TeamOverviewPage'], 'team-documents': ['TeamOverviewPage'], 'team-members': ['TeamOverviewPage'], 'team-loops': ['TeamOverviewPage'],
+  'team-overview': ['TeamOverviewPage'], 'team-documents': ['TeamOverviewPage'], 'team-members': ['TeamOverviewPage'], 'team-loops': ['TeamOverviewPage', 'LoopsDirectory'],
   'team-board': ['WorkspaceSecondaryPage'], 'team-triage': ['WorkspaceSecondaryPage'], 'team-updates': ['WorkspaceSecondaryPage'],
   'team-update': ['WorkspaceSecondaryPage'], 'team-resources': ['WorkspaceSecondaryPage'], 'team-links': ['WorkspaceSecondaryPage'],
   'team-cycles': ['CyclesPage'], cycle: ['CycleDetailPage'], 'cycle-upcoming': ['CycleDetailPage'],

@@ -1155,7 +1155,9 @@ func triageSimilarityCount(intersection, left, right int) float64 {
 	}
 	coverage := float64(intersection) / float64(min(left, right))
 	jaccard := float64(intersection) / float64(union)
-	return coverage*0.72 + jaccard*0.28
+	// Round each product before adding so the scan and index agree even if
+	// inlining leads the compiler to fuse different multiply-adds.
+	return float64(coverage*0.72) + float64(jaccard*0.28)
 }
 
 func minFloat(left, right float64) float64 {

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -85,7 +86,7 @@ import { DocumentRowMenu } from "@/components/documents/document-menu";
 import { IssueActionGlyph } from "@/components/issue/issue-action-glyphs";
 import { FlowGlyph } from "@/components/ui/menu-glyphs";
 import { FlowContextMenuPortal, FlowContextMenuRoot, FlowContextMenuTrigger, FlowMenuContent, FlowMenuItem } from "@/components/ui/row-context-menu";
-import { LoopsDirectory } from "@/components/loops/loops-page";
+import { LoopsDirectory } from "@/lib/route-pages";
 import { workspaceFeatureEnabled } from "@/components/layout/sidebar-customization-state";
 import { canManageTeamSettings, viewerOwnsTeam } from "@/lib/settings-permissions";
 import { useI18n } from "@/i18n/i18n";
@@ -785,14 +786,16 @@ export function TeamOverviewPage({
         />
       ) : view === "loops" ? (
         loopsEnabled ? (
-          <LoopsDirectory
-            data={data}
-            embedded
-            onNavigate={onNavigate}
-            onOpenSidebar={onOpenSidebar}
-            onReload={onLoopsReload ?? onReload}
-            teamId={team.id}
-          />
+          <Suspense fallback={<LoadingContainer loading />}>
+            <LoopsDirectory
+              data={data}
+              embedded
+              onNavigate={onNavigate}
+              onOpenSidebar={onOpenSidebar}
+              onReload={onLoopsReload ?? onReload}
+              teamId={team.id}
+            />
+          </Suspense>
         ) : (
           <div className="state-fill">
             <strong>{t("Loops is unavailable")}</strong>

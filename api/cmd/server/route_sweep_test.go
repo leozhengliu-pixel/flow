@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -473,58 +472,12 @@ func (x *routeSweepSweep) session(t *testing.T, principal *routeSweepPrincipal) 
 
 func (x *routeSweepSweep) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
-	database := x.fx.f.reader
-	database.query(t, `SELECT 1 FROM workspace_states WHERE workspace_key=?`, database.key).Close()
-	if database.config.Driver == "postgres" || database.config.Driver == "postgresql" {
-		for index := range args {
-			query = strings.Replace(query, "?", fmt.Sprintf("$%d", index+1), 1)
-		}
-	}
-	err := routeSweepRetry(func() error {
-		_, err := database.reader.ExecContext(t.Context(), query, args...)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// retry retries a fixture statement while a request the sweep gave up
-// on (or its follow-up goroutine) still holds the SQLite write lock.
-func routeSweepRetry(run func() error) error {
-	var err error
-	for range 250 {
-		if err = run(); err == nil || !strings.Contains(err.Error(), "database is locked") && !strings.Contains(err.Error(), "SQLITE_BUSY") {
-			return err
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return err
-}
-
-// query is scaleDatabase.query with retry.
-func (x *routeSweepSweep) query(t *testing.T, query string, arg any) *sql.Rows {
-	t.Helper()
-	database := x.fx.f.reader
-	database.query(t, `SELECT 1 FROM workspace_states WHERE workspace_key=?`, database.key).Close()
-	if database.config.Driver == "postgres" || database.config.Driver == "postgresql" {
-		query = strings.Replace(query, "?", "$1", 1)
-	}
-	var rows *sql.Rows
-	err := routeSweepRetry(func() error {
-		var err error
-		rows, err = database.reader.Query(query, arg)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rows
+	metadataReloadSourceExec(t, x.fx.f.reader, query, args...)
 }
 
 func (x *routeSweepSweep) rows(t *testing.T, query string, arg any) [][]any {
 	t.Helper()
-	rows := x.query(t, query, arg)
+	rows := x.fx.f.reader.query(t, query, arg)
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {
@@ -1003,7 +956,7 @@ func (x *routeSweepSweep) reset(t *testing.T) {
 
 func (x *routeSweepSweep) columns(t *testing.T, table string) []string {
 	t.Helper()
-	rows := x.query(t, `SELECT * FROM `+table+` WHERE 1=?`, 0)
+	rows := x.fx.f.reader.query(t, `SELECT * FROM `+table+` WHERE 1=?`, 0)
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {

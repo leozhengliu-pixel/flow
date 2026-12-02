@@ -78,7 +78,7 @@ test.describe('unconfirmed in-app workspace switch', () => {
   test.beforeAll(async () => { api = await startApi({ env: { FLOW_SYNC_V2: 'off' } }) })
   test.afterAll(async () => { await api?.stop() })
 
-  test('waits for the destination bootstrap before sending a write', async ({ page, context, playwright }) => {
+  test('waits for destination write authority while the workspace bootstrap is held', async ({ page, context, playwright }) => {
     const { workspaceKey } = await signUp(context, api.origin, 'navigation-write-gate')
     const request = await playwright.request.newContext({ baseURL: api.origin, storageState: await context.storageState() })
     const other = await createFixtureWorkspace(request, 'Other workspace', 'sec-navigation-other').finally(() => request.dispose())
@@ -92,12 +92,15 @@ test.describe('unconfirmed in-app workspace switch', () => {
     await switchWorkspace(page, `Other workspace ${other.urlKey.slice(-8)}`)
     await expect(page.locator('.workspace-menu-trigger strong')).toContainText('Other workspace')
 
-    let release!: () => void
-    const held = new Promise<void>(resolve => { release = resolve })
+    let releaseBootstrap!: () => void
+    let releaseAccount!: () => void
+    const bootstrapHeld = new Promise<void>(resolve => { releaseBootstrap = resolve })
+    const accountHeld = new Promise<void>(resolve => { releaseAccount = resolve })
     const order: string[] = []
     const isBootstrap = (url: URL) => url.pathname === '/api/bootstrap'
+    const isAccountBootstrap = (url: URL) => url.pathname === '/api/account/bootstrap'
     await page.route(isBootstrap, async route => {
-      if (route.request().headers()['x-workspace-key'] === workspaceKey) await held
+      if (route.request().headers()['x-workspace-key'] === workspaceKey) await bootstrapHeld
       await route.continue()
     })
     page.on('request', request => {
@@ -117,21 +120,30 @@ test.describe('unconfirmed in-app workspace switch', () => {
       const composer = page.locator('[data-flow-motion="create"]')
       const title = 'Created after workspace confirmation'
       await composer.locator('.title-editor').fill(title)
-      await composer.getByRole('button', { name: 'Create issue', exact: true }).click()
+      await page.route(isAccountBootstrap, async route => {
+        await accountHeld
+        await route.continue()
+      })
+      const [accountRequest] = await Promise.all([
+        page.waitForRequest(request => request.method() === 'GET' && isAccountBootstrap(new URL(request.url()))),
+        composer.getByRole('button', { name: 'Create issue', exact: true }).click(),
+      ])
       expect(await composer.getByRole('alert').allTextContents()).toEqual([])
       await expect(composer.locator('button[type="submit"]')).toBeDisabled()
       expect(order).toEqual([])
       const saved = page.waitForResponse(response =>
         new URL(response.url()).pathname === '/api/issues' && response.request().method() === 'POST',
       )
-      order.push('released')
-      release()
+      order.push('account released')
+      releaseAccount()
       const response = await saved
+      expect((await accountRequest.response())?.status()).toBe(200)
       expect(response.status()).toBe(201)
       expect(await response.json()).toMatchObject({ title })
-      expect(order).toEqual(['released', workspaceKey])
+      expect(order).toEqual(['account released', workspaceKey])
     } finally {
-      release()
+      releaseAccount()
+      releaseBootstrap()
     }
   })
 })

@@ -166,6 +166,11 @@ export const LoopsPage = lazyPage(
   () => import("@/components/loops/loops-page"),
   "LoopsPage",
 );
+export const LoopsDirectory = lazyPage(
+  () => import("@/components/loops/loops-page"),
+  "LoopsDirectory",
+  { mountPreloaded: true },
+);
 export const DetailPane = lazyPage(
   () => import("@/components/detail/detail-pane"),
   "DetailPane",

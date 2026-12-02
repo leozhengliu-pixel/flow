@@ -19,7 +19,7 @@ func metadataReloadSourceExec(t *testing.T, database *scaleDatabase, query strin
 		}
 	}
 	if _, err := database.reader.ExecContext(t.Context(), query, args...); err != nil {
-		t.Fatal(err)
+		t.Fatalf("fixture statement %q: %v", query, err)
 	}
 }
 

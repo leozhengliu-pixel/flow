@@ -15,6 +15,13 @@ describe('route preloading', () => {
   ])('maps %s to the module rendered by the route', (path, module) => {
     expect(pagesForRoute(parseAppRoute(path, ''))).toContain(module)
   })
+  it.each([
+    ['/acme/team/ENG/overview', ['TeamOverviewPage']],
+    ['/acme/team/ENG/documents', ['TeamOverviewPage']],
+    ['/acme/team/ENG/loops', ['TeamOverviewPage', 'LoopsDirectory']],
+  ])('loads the Loops directory only on the team Loops route (%s)', (path, modules) => {
+    expect(pagesForRoute(parseAppRoute(path, ''))).toEqual(modules)
+  })
   it('keeps query parameters and cross-workspace routes', () => {
     const a = document.createElement('a'); a.href = '/other/issues/all?status=active'
     expect(clientNavigationTarget(a, new URL('http://localhost/acme/projects/all'))).toBe('/other/issues/all?status=active')
