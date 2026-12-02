@@ -1,4 +1,5 @@
 /** Edit, Use in chat and Delete for a personal agent skill, shared by the skills list rows and the skill page. */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useNavigate } from "react-router-dom";
 import { writeAgentDraft } from "@/components/agent/agent-drafts";
 import { skillToken } from "@/components/agent/agent-skill-menu";
@@ -32,7 +33,7 @@ export function useAgentSkillActions(data: BootstrapData, onReload: () => Promis
         await deleteAgentSkill(skill.id);
         toast.success(t("Moved to {name}").replace("{name}", () => team.name));
         afterMove?.();
-        await onReload();
+        refreshAfterConfirmedWrite(onReload);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t("Could not move skill"));
       }
@@ -55,7 +56,7 @@ export function useAgentSkillActions(data: BootstrapData, onReload: () => Promis
       try {
         await deleteAgentSkill(skill.id);
         afterDelete?.();
-        await onReload();
+        refreshAfterConfirmedWrite(onReload);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t("Could not delete skill"));
       }

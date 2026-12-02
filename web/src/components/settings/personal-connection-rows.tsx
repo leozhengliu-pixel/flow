@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCurrentTime } from "@/hooks/use-current-time";
@@ -209,7 +210,7 @@ export function PersonalConnectionRows() {
     if (!confirmed) return;
     await run(async () => {
       await (provider === "google-calendar" ? disconnectGoogleCalendar() : disconnectNotion());
-      await reload();
+      refreshAfterConfirmedWrite(reload);
       setBusy(false);
     }, t("Could not disconnect the account"));
   };

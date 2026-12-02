@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Command } from 'cmdk'
 import { Check } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -37,7 +38,7 @@ export function ReleaseAddIssuesDialog({ data, release, onClose, onReload }: { d
     setIssueIds(next)
     try {
       await updateRelease(release.id, { issueIds: next })
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       setIssueIds(issueIds)
       toast.error(error instanceof Error ? error.message : t('Could not save release'))

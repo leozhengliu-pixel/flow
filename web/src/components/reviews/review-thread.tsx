@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, ArrowUp, ChevronsUpDown, CircleCheck, LoaderCircle, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
@@ -43,7 +44,7 @@ export function ReviewThread({
     setBusy(true);
     try {
       await task();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t(failure));
@@ -213,7 +214,7 @@ export function ReviewSyncState({ review, event, onReload }: { review: CodeRevie
     setBusy(true);
     try {
       const updated = await syncReview(review.id, true);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       const after = updated.events.find((item) => item.id === event.id);
       if (after?.sync?.state === "failed") toast.error(after.sync.error ?? t("Could not sync with the code host"));
     } catch (error) {

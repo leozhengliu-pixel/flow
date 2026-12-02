@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
@@ -116,7 +117,7 @@ export function CustomerRequestsSettings({ data, settings, busy, setEnabled, set
     </CustomerSection>
 
     <CustomerSection disabled={disabled} subsection title="Excluded domains and emails" description="Domains and emails that should never create customer requests">
-      <SourceList kind="excluded" values={fs.customerExcludedDomains ?? []} disabled={locked} busy={busy} onChange={async values => { await setFeature('customerExcludedDomains', values); await onReload() }}/>
+      <SourceList kind="excluded" values={fs.customerExcludedDomains ?? []} disabled={locked} busy={busy} onChange={async values => { await setFeature('customerExcludedDomains', values); refreshAfterConfirmedWrite(onReload) }}/>
     </CustomerSection>
     <CustomerSection disabled={disabled} subsection title="Generic domains and emails" description={<>{t('Domains and emails that are not associated with a specific customer. Common providers like Gmail, Outlook, etc. are already included.')} <DocsLink href={GENERIC_DOMAINS_DOCS_URL}>{t('List of generic domains')}</DocsLink></>}>
       <SourceList kind="generic" values={fs.customerGenericDomains ?? []} disabled={locked} busy={busy} onChange={values => setFeature('customerGenericDomains', values)}/>
@@ -183,7 +184,7 @@ function TaxonomyList({ kind, items, disabled, onReload }: { kind: CustomerTaxon
   const run = async (action: () => Promise<unknown>, rollback?: () => void) => {
     try {
       await action()
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       return true
     } catch (error) {
       rollback?.()

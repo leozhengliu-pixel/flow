@@ -4,6 +4,7 @@ import { Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { ensureViewIconSprite } from '@/components/views/view-icon-sprite'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { ContentViewHeaderSearch } from '@/components/content-view/content-view-header-search'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
@@ -330,8 +331,10 @@ function CustomerRowMenu({ children, customer, data, onEdit, onDelete, onMerge }
   const url = `${window.location.origin}${customerPath(data.workspace.urlKey, customer)}`
   const copyUrl = () => void navigator.clipboard.writeText(url).then(() => toast.success(t('Customer URL copied to clipboard')))
   const toggleSubscription = () => void (subscribed ? removeSubscription('customer', customer.id) : addSubscription('customer', customer.id))
-    .then(() => refreshResourcePreferences(data.workspace.urlKey))
-    .then(() => toast.success(t(subscribed ? 'Unsubscribed from customer' : 'Subscribed to customer')))
+    .then(() => {
+      refreshAfterConfirmedWrite(() => refreshResourcePreferences(data.workspace.urlKey))
+      toast.success(t(subscribed ? 'Unsubscribed from customer' : 'Subscribed to customer'))
+    }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update subscription')))
   return <FlowContextMenuRoot>
     <FlowContextMenuTrigger asChild>{children}</FlowContextMenuTrigger>
     <FlowContextMenuPortal>

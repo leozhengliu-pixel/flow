@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ProjectGlyph } from "@/components/views/project-glyph";
 import { KeyboardShortcutsDialog } from './keyboard-shortcuts-dialog';
@@ -443,7 +444,7 @@ export function Sidebar({
       setFavoriteFolders((items) =>
         items.map((item) => (item.id === updated.id ? updated : item)),
       );
-      await reloadFavorites();
+      refreshAfterConfirmedWrite(reloadFavorites);
     } catch (error) {
       setFavoriteFolders(previous);
       toast.error(
@@ -457,7 +458,7 @@ export function Sidebar({
     try {
       const created = await createFavoriteFolder(name);
       setFavoriteFolders((items) => [...items, created]);
-      await reloadFavorites();
+      refreshAfterConfirmedWrite(reloadFavorites);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -477,7 +478,7 @@ export function Sidebar({
       setFavoriteFolders((items) =>
         items.map((item) => (item.id === updated.id ? updated : item)),
       );
-      await reloadFavorites();
+      refreshAfterConfirmedWrite(reloadFavorites);
     } catch (error) {
       setFavoriteFolders(previous);
       toast.error(
@@ -498,7 +499,7 @@ export function Sidebar({
     }
     try {
       await deleteFavoriteFolder(folder.id);
-      await reloadFavorites();
+      refreshAfterConfirmedWrite(reloadFavorites);
     } catch (error) {
       setFavoriteFolders(previousFolders);
       for (const item of previousFavorites) patchFavorite(data.workspace.urlKey, item);

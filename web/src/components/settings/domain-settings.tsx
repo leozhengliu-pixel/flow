@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AppLink } from '@/components/ui/app-link'
 import { nowISO } from '@/lib/clock'
 import { refreshResourcePreferences } from '@/lib/resource-preferences'
@@ -150,7 +151,7 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const hasRows = entries.length > 0
 
   const run = async <T,>(action: () => Promise<T>, preferencesOnly = false): Promise<T | undefined> => {
-    try { const result = await action(); if (preferencesOnly) await refreshResourcePreferences(data.workspace.urlKey); else await onReload(); return result } catch (error) { toast.error(message(error)); return undefined }
+    try { const result = await action(); if (preferencesOnly) refreshAfterConfirmedWrite(async () => refreshResourcePreferences(data.workspace.urlKey)); else refreshAfterConfirmedWrite(onReload); return result } catch (error) { toast.error(message(error)); return undefined }
   }
   const saveLabel = async (label: IssueLabel, input: Partial<IssueLabel>) => { await run(() => isWorkspaceLabel(label) ? updateWorkspaceLabel(label.id, input) : updateTeamLabel(label.scope!, label.id, input)) }
   const finishDeletion = (ids: string[], refresh: boolean) => {

@@ -3,11 +3,12 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { deleteWorkflowState, updateWorkflowState } from '@/lib/api'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useI18n } from '@/i18n/i18n'
 import type { WorkflowState } from '@/types/flow'
 import './workflow-state-delete-dialog.css'
 
-export function WorkflowStateDeleteDialog({teamId,state,states,usage,loading,loadError,onRetry,onClose,onDeleted,onDefaultChanged}:{teamId:string;state:WorkflowState;states:WorkflowState[];usage?:number;loading:boolean;loadError?:string;onRetry:()=>void;onClose:()=>void;onDeleted:()=>Promise<void>;onDefaultChanged:()=>Promise<void>}) {
+export function WorkflowStateDeleteDialog({teamId,state,states,usage,loading,loadError,onRetry,onClose,onDeleted,onDefaultChanged}:{teamId:string;state:WorkflowState;states:WorkflowState[];usage?:number;loading:boolean;loadError?:string;onRetry:()=>void;onClose:()=>void;onDeleted:()=>Promise<void>;onDefaultChanged:(saved:WorkflowState)=>Promise<void>}) {
   const {t}=useI18n()
   const [replacement,setReplacement]=useState('')
   const [saving,setSaving]=useState<'default'|'delete'>()
@@ -20,8 +21,13 @@ export function WorkflowStateDeleteDialog({teamId,state,states,usage,loading,loa
     setSaving(action)
     setError(undefined)
     try {
-      if(action==='default') {await updateWorkflowState(teamId,replacement,{default:true});await onDefaultChanged()}
-      else {await deleteWorkflowState(teamId,state.id,replacement);await onDeleted()}
+      if (action === 'default') {
+        const saved = await updateWorkflowState(teamId, replacement, {default: true})
+        refreshAfterConfirmedWrite(() => onDefaultChanged(saved))
+      } else {
+        await deleteWorkflowState(teamId, state.id, replacement)
+        refreshAfterConfirmedWrite(onDeleted)
+      }
     }catch(reason){setError(reason instanceof Error?reason.message:t('Could not delete status'))}
     finally{setSaving(undefined)}
   }

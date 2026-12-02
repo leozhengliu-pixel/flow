@@ -3,6 +3,7 @@
  * instructions in the shared rich-text editor, which stores them as Markdown. Cancel and Save sit under the card,
  * the title row carries the skill menu, and leaving with unsaved changes asks to discard them.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { IssueDescriptionEditor } from "@/components/issue/issue-description-editor";
@@ -56,7 +57,7 @@ export function AgentSkillEditor({
       const input = { name: name.trim(), instructions: instructions.trim() };
       if (existing) await updateAgentSkill(existing.id, input);
       else await createAgentSkill(input);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       allowNavigation();
       onCancel();
     } catch (error) {

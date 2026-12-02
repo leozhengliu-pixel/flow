@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Star, X } from 'lucide-react'
@@ -151,7 +152,7 @@ function ReleaseIssuesTab({ data, release, pipeline, state, filters, setFilters,
   const change = async (row: ReturnType<typeof issueToExplorerRow>, property: MyIssuesEditableProperty, value: string | string[]) => {
     const input = explorerUpdateForProperty(property, value)
     if (!input) return
-    try { await updateIssue(row.id, input); await onReload() } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not update issue')) }
+    try { await updateIssue(row.id, input); refreshAfterConfirmedWrite(onReload) } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not update issue')) }
   }
   const scheduled = pipeline.type === 'scheduled'
   return <div className="flow-release-issues">
@@ -191,7 +192,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
       if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle })
       else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }); noteId.current = created?.id }
       await updateRelease(release.id, { releaseNotes: nextNotes })
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')) }
   }
   const latest = useRef({ notes, title })

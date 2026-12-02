@@ -14,4 +14,12 @@ for(const width of [375,390])test(`keeps long team titles above the overview sho
   expect(shortcut.y).toBeGreaterThanOrEqual(heading.y+heading.height)
   await link.tap()
   await expect(page).toHaveURL(new RegExp(`/${workspaceKey}/team/QA`))
+  const overviewTitle = page.locator('.team-home-intro h2')
+  await expect(overviewTitle).toHaveText('Quality assurance and release management')
+  await expect(overviewTitle).toBeInViewport({ ratio: 1 })
+  const renamed = 'Quality assurance and release management team'
+  await overviewTitle.fill(renamed)
+  await overviewTitle.press('Tab')
+  await expect(overviewTitle).toHaveText(renamed)
+  await expect(overviewTitle).toHaveJSProperty('scrollLeft', 0)
 })

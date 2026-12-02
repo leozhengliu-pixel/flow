@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test'
 // Creates (documents, Team resources documents and links) with authentication ENABLED against the real API: real
 // sign-up, email verification, invitations and sessions, a non-owner member, a public and a private team, and the
 // production rollout flags. The regular suite runs with FLOW_AUTH_DISABLED=true and cannot cover this.
+// The scaled fixture also exercises authenticated writes while browser bootstrap GETs are held or return 503.
 // Run: npm run test:e2e:auth-creates (FLOW_E2E_API_BIN reuses a built API; FLOW_DATABASE_DRIVER/FLOW_DATABASE_URL
 // point it at MySQL or PostgreSQL instead of the scratch SQLite file).
 const apiPort = 4193
@@ -22,6 +23,7 @@ export default defineConfig({
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
   use: {
     baseURL: `http://127.0.0.1:${webPort}`,
+    actionTimeout: 15_000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

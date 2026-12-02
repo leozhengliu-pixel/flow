@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, ChevronLeft, ChevronUp, Copy, Mail, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -279,7 +280,7 @@ export function NewAsksEmailIntakePage({
       if (!address) {
         const created = await createEmailIntakeAddress(teamId, { type: "asks", templateId: templateId || undefined });
         setAddress(created.address);
-        await onReload();
+        refreshAfterConfirmedWrite(onReload);
         setStep(1);
         return;
       }
@@ -289,7 +290,7 @@ export function NewAsksEmailIntakePage({
         ...(step >= 1 ? { senderName: senderName.trim(), forwardingEmailAddress: forwarding.trim() } : {}),
       });
       setAddress(updated);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       if (step < 2) setStep(step + 1);
       else if (onOpenAddress) onOpenAddress(updated.id);
       else onBack();
@@ -454,7 +455,7 @@ export function AsksEmailIntakeDetailPage({
     setBusy(true);
     try {
       setLoaded(await updateEmailIntakeAddress(address.teamId, address.id, input));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(errorMessage(error, t("Could not save email intake")));
     } finally {
@@ -470,7 +471,7 @@ export function AsksEmailIntakeDetailPage({
       if (asksEmails.includes(address.address))
         await updateWorkspacePreferences({ featureSettings: { asksEmailAddresses: asksEmails.filter((value) => value !== address.address) } }, data.workspace.urlKey);
       await deleteEmailIntakeAddress(address.teamId, address.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onBack();
       toast.success(t("Email intake deleted"));
     } catch (error) {

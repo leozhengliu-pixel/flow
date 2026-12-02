@@ -58,6 +58,7 @@ export const webhookSettingsZhCN: Record<string, string> = {
   "Select at least one event.": "请至少选择一个事件。",
   "Application webhook saved": "应用 Webhook 已保存",
   "Could not save webhook": "无法保存 Webhook",
+  "Could not delete webhook": "无法删除 Webhook",
   "Rotate webhook signing secret?": "轮换 Webhook 签名密钥？",
   "Deliveries to every installing workspace are signed with the new secret right away.": "发往所有安装工作区的投递将立即使用新密钥签名。",
   "The signing secret has been copied to your clipboard.": "签名密钥已复制到剪贴板。",

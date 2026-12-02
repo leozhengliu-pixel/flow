@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Copy, MessageCircle, MoreHorizontal, Pencil, SmilePlus, SquarePen, Trash2 } from 'lucide-react'
@@ -77,7 +78,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     try {
       if (mode === 'edit') await onUpdate!(project.id, editingId!, { body: body.trim(), health })
       else await onCreate!(project.id, { body: body.trim(), health })
-      await window.reload()
+      refreshAfterConfirmedWrite(async () => window.reload())
       setBody('')
       setMode('list')
     } catch (error) {
@@ -91,7 +92,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     setDeleting(true)
     try {
       await onDelete(project.id, deleteTarget.id)
-      await window.reload()
+      refreshAfterConfirmedWrite(async () => window.reload())
       setDeleteTarget(undefined)
     } catch (error) {
       toast.error('Could not delete project update', { description: error instanceof Error ? error.message : undefined })
@@ -119,7 +120,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
         {mode === 'list' && window.loading && <div role="status">{t('Loading…')}</div>}
         {mode === 'list' && window.error && <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button>}
         {mode === 'list' && !window.loading && !window.error && updates.length === 0 && <ProjectUpdatesEmptyState onCreate={beginCreate}/>}
-        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); await window.reload(); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); await window.reload(); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
+        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
       </div>
       {window.enabled && <ProjectWindowPager label="Project updates" page={window.page} loading={window.loading} onPage={index => { setActiveIndex(0); void window.onPage(index) }}/ >}
       <footer className="lp-project-updates-preview__hint"><kbd>Shift</kbd><kbd>↑</kbd><span>or</span><kbd>↓</kbd><span>to navigate</span></footer>

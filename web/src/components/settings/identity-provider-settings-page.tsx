@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useState } from "react";
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { KeyRound, Plus, ShieldCheck } from "lucide-react";
@@ -122,7 +123,7 @@ export function IdentityProviderSettingsPage({
     setSettings(next);
     try {
       await updateWorkspacePreferences(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(message);
     } catch (error) {
       setSettings(data.workspaceSettings);
@@ -139,7 +140,7 @@ export function IdentityProviderSettingsPage({
     setBusy(provider.id);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(message);
     } catch (error) {
       toast.error(
@@ -308,9 +309,9 @@ export function IdentityProviderSettingsPage({
               <ActionButton
                 onClick={() =>
                   void rotateSCIMToken(token.id)
-                    .then(async (rotated) => {
-                      setRevealedSecret(rotated.secret ?? "");
-                      setTokens(await listSCIMTokens());
+                    .then(({ secret, ...rotated }) => {
+                      setRevealedSecret(secret ?? "");
+                      setTokens(current => [rotated, ...current.filter(item => item.id !== token.id && item.id !== rotated.id)]);
                       toast.success("SCIM token rotated");
                     })
                     .catch((error) =>
@@ -328,9 +329,9 @@ export function IdentityProviderSettingsPage({
                 danger
                 onClick={() =>
                   void revokeSCIMToken(token.id)
-                    .then(async () => {
+                    .then(() => {
                       setRevealedSecret("");
-                      setTokens(await listSCIMTokens());
+                      setTokens(current => current.filter(item => item.id !== token.id));
                       toast.success("SCIM token revoked");
                     })
                     .catch((error) =>
@@ -358,9 +359,9 @@ export function IdentityProviderSettingsPage({
           <ActionButton
             onClick={() =>
               void createSCIMToken({ name: `${provider.name} SCIM` })
-                .then(async (created) => {
-                  setRevealedSecret(created.secret ?? "");
-                  setTokens(await listSCIMTokens());
+                .then(({ secret, ...created }) => {
+                  setRevealedSecret(secret ?? "");
+                  setTokens(current => [created, ...current.filter(item => item.id !== created.id)]);
                   toast.success("SCIM token created");
                 })
                 .catch((error) =>

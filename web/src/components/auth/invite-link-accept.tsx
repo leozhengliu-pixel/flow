@@ -7,7 +7,8 @@ import {
   joinOrganization,
   logoutAccount,
 } from "@/lib/api";
-import type { AuthSession, InviteLinkPreview } from "@/types/flow";
+import type { AuthSession, InviteLinkPreview, WorkspaceMembership } from "@/types/flow";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import { LanguageSelect } from "@/i18n/i18n";
 import { workspaceInitials } from "@/lib/workspace-initials";
 import { workspaceAvatarColor } from "@/lib/avatar-color";
@@ -19,7 +20,7 @@ import { GridLoader } from '@/components/ui/grid-loader'
 
 type Props = {
   session: AuthSession | null;
-  onJoined: (workspaceKey: string) => Promise<void>;
+  onJoined: (workspaceKey: string, membership?: WorkspaceMembership) => void | Promise<void>;
 };
 
 export function InviteLinkAccept({ session, onJoined }: Props) {
@@ -73,8 +74,8 @@ export function InviteLinkAccept({ session, onJoined }: Props) {
     setJoining(true);
     setError("");
     try {
-      await joinOrganization(preview.token);
-      await handleJoined(preview.workspace.urlKey);
+      const membership = await joinOrganization(preview.token);
+      refreshAfterConfirmedWrite(() => onJoined(membership.workspace.urlKey, membership));
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not join workspace",

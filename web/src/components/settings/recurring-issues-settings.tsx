@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { TeamDocsLink } from "./team-page-copy";
 import { GitBranch, MoreHorizontal, Pencil, Plus, Repeat2, SquareArrowOutUpRight, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -337,7 +338,7 @@ function NewRecurringIssuePage({ data, team, sourceId, onNavigateSubPath, onRelo
         });
         toast.success(t("Recurring schedule saved"));
         close();
-        await onReload();
+        refreshAfterConfirmedWrite(onReload);
         navigate(issuePath(data.workspace.urlKey, issue));
         return;
       }

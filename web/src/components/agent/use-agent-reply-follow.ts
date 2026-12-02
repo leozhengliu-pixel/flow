@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { getAgentSession, resolveAgentApproval, stopAgentSession } from "@/lib/api";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import type { AgentMessagePart, AgentSession, AgentToolCall } from "@/types/flow";
 import { useI18n } from "@/i18n/i18n";
 import { agentReplyInProgress, agentReplySignature } from "./agent-reply-progress";
@@ -149,7 +150,7 @@ export function useAgentReplyFollow({
   const stop = useCallback(async () => {
     if (!id) return;
     await stopAgentSession(id).catch(() => undefined);
-    if (!streaming) await refresh();
+    if (!streaming) refreshAfterConfirmedWrite(refresh);
   }, [id, refresh, streaming]);
 
   return { following, lost, paused, recover, refresh, stop };

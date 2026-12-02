@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Play, Plus, RefreshCw, Trash2, Workflow } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 
 import { useI18n } from "@/i18n/i18n";
 
@@ -60,7 +61,7 @@ export function WorkflowAutomationSettings({ data }: { data: BootstrapData }) {
     }
     if (actionType === "notify") config.recipientId = data.viewer.id;
     try {
-      await createWorkflowDefinition({
+      const created = await createWorkflowDefinition({
         name: name.trim(),
         trigger,
         schedule: trigger === "schedule" ? schedule : undefined,
@@ -70,15 +71,17 @@ export function WorkflowAutomationSettings({ data }: { data: BootstrapData }) {
       });
       setCreating(false);
       setName("");
-      await refresh();
+      setDefinitions(current => [created, ...current.filter(item => item.id !== created.id)]);
+      refreshAfterConfirmedWrite(refresh);
     } catch (error) {
       toast.error(message(error, t));
     }
   };
   const run = async (id: string) => {
     try {
-      await runWorkflowDefinition(id);
-      await refresh();
+      const run = await runWorkflowDefinition(id);
+      setRuns(current => [run, ...current.filter(item => item.id !== run.id)]);
+      refreshAfterConfirmedWrite(refresh);
     } catch (error) {
       toast.error(message(error, t));
     }
@@ -205,7 +208,10 @@ export function WorkflowAutomationSettings({ data }: { data: BootstrapData }) {
                     enabled,
                     maxAttempts: item.maxAttempts,
                   })
-                    .then(refresh)
+                    .then(saved => {
+                      setDefinitions(current => current.map(definition => definition.id === saved.id ? saved : definition));
+                      refreshAfterConfirmedWrite(refresh);
+                    })
                     .catch((error) => toast.error(message(error, t)))
                 }
               />
@@ -221,7 +227,10 @@ export function WorkflowAutomationSettings({ data }: { data: BootstrapData }) {
                 aria-label={`${t("Delete workflow")}: ${item.name}`}
                 onClick={() =>
                   void deleteWorkflowDefinition(item.id)
-                    .then(refresh)
+                    .then(() => {
+                      setDefinitions(current => current.filter(definition => definition.id !== item.id));
+                      refreshAfterConfirmedWrite(refresh);
+                    })
                     .catch((error) => toast.error(message(error, t)))
                 }
               >
@@ -258,7 +267,10 @@ export function WorkflowAutomationSettings({ data }: { data: BootstrapData }) {
                   className="settings-action"
                   onClick={() =>
                     void retryWorkflowRun(run.id)
-                      .then(refresh)
+                      .then(retried => {
+                        setRuns(current => [retried, ...current.filter(item => item.id !== retried.id)]);
+                        refreshAfterConfirmedWrite(refresh);
+                      })
                       .catch((error) => toast.error(message(error, t)))
                   }
                 >

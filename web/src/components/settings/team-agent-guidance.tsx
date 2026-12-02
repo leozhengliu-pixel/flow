@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from "react";
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { ChevronRight } from "lucide-react";
@@ -24,7 +25,7 @@ export function TeamAgentGuidanceSettings({ data, team, onReload }: { data: Boot
     setSaving(true);
     try {
       await updateStructuredTeamSettings(team.id, { agentGuidance: draft.trim() });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save team settings"));
     } finally {

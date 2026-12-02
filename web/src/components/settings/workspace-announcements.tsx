@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -19,7 +20,7 @@ export function WorkspaceAnnouncements({ data, onReload }: { data: BootstrapData
     setBusy(true)
     try {
       await updateWorkspaceSettings({ ...data.settings, onboardingAnnouncement: { enabled, title: title.trim(), message: message.trim() } })
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       setOpen(false)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save announcements'))

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
@@ -108,7 +109,7 @@ export function ReviewsPage({
     setBusy(true);
     try {
       await updateReview(review.id, input);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update review"));
     } finally {
@@ -191,7 +192,7 @@ function ReviewList({
     setOptingOut(true);
     try {
       await updateUserSettings({ codeReviewsEnabled: false });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onNavigate(agentPath(data.workspace.urlKey));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update settings"));
@@ -214,7 +215,7 @@ function ReviewList({
     setSyncing(true);
     try {
       const result = await importReviews();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       if (result.rateLimitedUntil) toast.error(t("The code host's rate limit is reached; the rest syncs later"));
       else if (result.errors.length) toast.error(`${t("Some repositories could not be synced")}: ${result.errors[0]}`);
       else if (!result.repositories) toast.error(t("No connected repositories to sync"));
@@ -328,7 +329,7 @@ function ReviewList({
               void updateIntegrationConnection(connection.provider, connection.id, {
                 config: { ...(connection.config ?? {}), codeAccess: "true" },
               })
-                .then(onReload)
+                .then(() => refreshAfterConfirmedWrite(onReload))
                 .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t("Could not enable code access")));
               return;
             }
@@ -475,7 +476,7 @@ function ReviewDetail({
     setBusy(true);
     try {
       await submitReview(review.id, { decision, body });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setSubmitOpen(false);
       return true;
     } catch (error) {
@@ -488,7 +489,7 @@ function ReviewDetail({
   const quickApprove = async () => {
     try {
       await submitReview(review.id, { decision: "approve", body: "" });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not submit review"));
     }
@@ -509,7 +510,7 @@ function ReviewDetail({
   const syncWithHost = async () => {
     try {
       const updated = await syncReview(review.id, true);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       if (updated?.syncError) toast.error(updated.syncError);
       else toast.success(t(`Synced with ${codeHost}`));
     } catch (error) {
@@ -527,7 +528,7 @@ function ReviewDetail({
     void (async () => {
       try {
         const updated = await syncReview(review.id, false);
-        if (!cancelled && updated && updated.syncedAt !== openSync.current.syncedAt) await openSync.current.onReload();
+        if (!cancelled && updated && updated.syncedAt !== openSync.current.syncedAt) refreshAfterConfirmedWrite(openSync.current.onReload);
       } catch {
         // The review stays as stored; the actions menu can sync again.
       }

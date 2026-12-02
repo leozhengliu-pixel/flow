@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -18,7 +19,14 @@ export function ApplicationMembers({data,onReload}:{data:BootstrapData;onReload:
   const edit=(item?:ApplicationInstallation)=>{setEditing(item);setClientId(item?.clientId??'');setBuiltin(item?.builtin??true);setWebhook(item?.webhookUrl??'');setTeamIds(item?.teamIds??[]);setAllPublicTeams(Boolean(item?.allPublicTeams));setScopes(item?.scopes??['read','app:mentionable','app:assignable']);setSecret('');setError('')}
   const save=async(active=true)=>{
     if(busy)return;setBusy(true);setError('')
-    try{const result=await saveApplication(data.workspace.urlKey,{...editing,clientId,builtin,webhookUrl:webhook,teamIds,allPublicTeams,scopes,active});setEditing(result.application);setSecret(result.webhookSecret);setItems(await listApplications(data.workspace.urlKey));await onReload();toast.success(t(active?'Application saved':'Application suspended'))}catch(error){setError(String(error instanceof Error?error.message:error))}finally{setBusy(false)}
+    try {
+      const { application, webhookSecret } = await saveApplication(data.workspace.urlKey, { ...editing, clientId, builtin, webhookUrl: webhook, teamIds, allPublicTeams, scopes, active })
+      setEditing(application)
+      setSecret(webhookSecret)
+      setItems(current => current.some(item => item.id === application.id) ? current.map(item => item.id === application.id ? application : item) : [...current, application])
+      refreshAfterConfirmedWrite(onReload)
+      toast.success(t(active ? 'Application saved' : 'Application suspended'))
+    } catch (error) { setError(String(error instanceof Error ? error.message : error)) } finally { setBusy(false) }
   }
   if(data.viewerRole!=='admin'&&data.viewerRole!=='owner')return null
   return <Dialog.Root open={open} onOpenChange={value=>{setOpen(value);if(!value)setSecret('')}}><Dialog.Trigger asChild><button className="application-members-trigger" type="button"><AgentCursorGlyph size={14}/>{t('Applications')}</button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="application-members-overlay" data-flow-motion="backdrop"/><Dialog.Content className="application-members-dialog" data-flow-motion="dialog" aria-describedby={undefined}><header><Dialog.Title>{t('Application members')}</Dialog.Title><Dialog.Close asChild><button type="button" aria-label={t('Close')}><X size={16}/></button></Dialog.Close></header>

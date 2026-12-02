@@ -4,6 +4,7 @@
  * Existing webhooks also show the signing state, a test event and the
  * delivery log (status, response, duration, attempts, redeliver).
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -135,7 +136,7 @@ export function WebhookEditPage({
         );
         setCurrent(updated);
         setSecretPrefix(updated.secretPrefix ?? secretPrefix);
-        await onSaved();
+        refreshAfterConfirmedWrite(onSaved);
         toast.success("Webhook updated");
         onClose();
       } else {
@@ -152,9 +153,9 @@ export function WebhookEditPage({
           setRevealedSecret(created.secret);
           toast.success("Webhook created");
           // Keep page open so the secret can be copied once (LS-0711).
-          await onSaved();
+          refreshAfterConfirmedWrite(onSaved);
         } else {
-          await onSaved();
+          refreshAfterConfirmedWrite(onSaved);
           toast.success("Webhook created");
           onClose();
         }
@@ -186,7 +187,7 @@ export function WebhookEditPage({
       setCurrent(rotated);
       setSecretPrefix(rotated.secretPrefix ?? "");
       setRevealedSecret(rotated.secret);
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       toast.success("Signing secret rotated");
     } catch (error) {
       toast.error(
@@ -211,7 +212,7 @@ export function WebhookEditPage({
         signingStatus: "revoked",
         secretRevokedAt: new Date().toISOString(),
       });
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       toast.success("Signing secret revoked");
     } catch (error) {
       toast.error(
@@ -228,7 +229,7 @@ export function WebhookEditPage({
     try {
       const updated = await updateWebhook(current.id, { enabled });
       setCurrent(updated);
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       toast.success(enabled ? "Webhook enabled" : "Webhook disabled");
     } catch (error) {
       toast.error(
@@ -245,7 +246,7 @@ export function WebhookEditPage({
     try {
       const updated = await updateWebhook(current.id, { payloadVersion: 2 });
       setCurrent(updated);
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       toast.success("Webhook now uses the current payload format");
     } catch (error) {
       toast.error(
@@ -504,10 +505,10 @@ export function WebhookEditPage({
               danger
               disabled={busy}
               onClick={() =>
-                void deleteWebhook(current.id).then(async () => {
-                  await onSaved();
+                void deleteWebhook(current.id).then(() => {
+                  refreshAfterConfirmedWrite(onSaved);
                   onClose();
-                })
+                }).catch(error => toast.error(error instanceof Error ? error.message : "Could not delete webhook"))
               }
             >
               Delete

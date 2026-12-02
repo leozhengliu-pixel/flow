@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import { ArrowDown, ArrowUp, MoreHorizontal, Search } from "lucide-react";
@@ -164,7 +165,7 @@ export function TeamMembersSettings({
     setBusy(true);
     try {
       await setTeamMembership(data.workspace.urlKey, team.id, userId, member, role);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t(success));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update team members"));

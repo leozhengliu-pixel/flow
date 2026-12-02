@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
@@ -493,7 +494,7 @@ function InitiativeUpdatesPanel({ composeOnOpen = false, initiative, updates: le
   const [body, setBody] = useState('')
   const [health, setHealth] = useState<Project['health']>(initiative.health === 'noUpdate' ? 'onTrack' : initiative.health)
   const [saving, setSaving] = useState(false)
-  const submit = async () => { if (!body.trim() || saving) return; setSaving(true); try { await onCreateUpdate(initiative.id, { body: body.trim(), health }); await window.reload(); setBody(''); setComposing(false) } finally { setSaving(false) } }
+  const submit = async () => { if (!body.trim() || saving) return; setSaving(true); try { await onCreateUpdate(initiative.id, { body: body.trim(), health }); refreshAfterConfirmedWrite(async () => window.reload()); setBody(''); setComposing(false) } finally { setSaving(false) } }
   return <div className="li-update-panel-backdrop" onMouseDown={event => { if (event.currentTarget === event.target) onClose() }}><aside className="li-update-panel" aria-label="Initiative updates">
     <header><button data-i18n-ignore onClick={onOpen} type="button"><ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'}/>{initiative.name}</button><button aria-pressed={initiative.subscribed} onClick={() => void onUpdate({ subscribed: !initiative.subscribed })} type="button">{initiative.subscribed ? 'Subscribed' : 'Subscribe'}</button><button onClick={() => setComposing(true)} type="button">New update</button><button aria-label="Close initiative updates" onClick={onClose} type="button"><X size={15}/></button></header>
     {composing && <div className="li-update-panel-composer"><div><Avatar id={viewer.id} name={viewer.displayName || viewer.name}/><strong>{viewer.displayName || viewer.name}</strong><SelectControl label="Update health" value={health} onChange={value => setHealth(value as Project['health'])} options={[{value:'onTrack',label:'On track'},{value:'atRisk',label:'At risk'},{value:'offTrack',label:'Off track'}]}/></div><MentionTextField autoFocus ariaLabel="Initiative update" placeholder="Write an initiative update…" value={body} onChange={setBody} onSubmit={() => void submit()}/><footer><button onClick={() => setComposing(false)} type="button">Cancel</button><button disabled={!body.trim() || saving} onClick={() => void submit()} type="button">Post update</button></footer></div>}

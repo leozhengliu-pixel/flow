@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from 'react'
 
 import { ChatBindingEditor, ChatBindingRow } from '@/components/settings/chat-group-bindings'
@@ -62,7 +63,7 @@ function ProjectChatGroupsEditor({ provider, project, data, onClose, groups, rel
   const mutate = async (action: string, operation: () => Promise<unknown>, success: string, after?: () => void) => {
     setBusy(action)
     setError('')
-    try { await operation(); after?.(); toast.success(t(success)); await Promise.all([reload(), reloadGroups()]) }
+    try { await operation(); after?.(); toast.success(t(success)); refreshAfterConfirmedWrite(async () => Promise.all([reload(), reloadGroups()])) }
     catch (cause) { setError(chatErrorMessage(cause, t, 'Could not update integration')) }
     finally { setBusy('') }
   }

@@ -102,4 +102,24 @@ describe("analytics dashboard", () => {
     await user.click(screen.getByRole("button", { name: "Open menu" }));
     expect(screen.getByRole("menuitem", { name: "Download latest" })).toBeVisible();
   });
+
+  it("checks an accepted export again after a failed status read without creating a second job", async () => {
+    const user = userEvent.setup();
+    api.getAnalyticsOverview.mockResolvedValue({ status: { Backlog: 1 } });
+    api.createExport.mockResolvedValue({ id: "export-1", status: "queued" });
+    api.getExport.mockRejectedValueOnce(new Error("busy")).mockResolvedValue({ id: "export-1", status: "completed" });
+
+    renderPage();
+    await screen.findByText("Backlog");
+    const menu = screen.getByRole("button", { name: "Open menu" });
+    await user.click(menu);
+    await user.click(screen.getByRole("menuitem", { name: /Export insights/ }));
+    await waitFor(() => expect(api.getExport).toHaveBeenCalledTimes(1));
+    await user.click(menu);
+    await user.click(screen.getByRole("menuitem", { name: "Check export status" }));
+    await waitFor(() => expect(api.getExport).toHaveBeenCalledTimes(2));
+    await user.click(menu);
+    expect(screen.getByRole("menuitem", { name: "Download latest" })).toBeVisible();
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+  });
 });

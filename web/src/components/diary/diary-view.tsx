@@ -1,6 +1,7 @@
 /**
  * LS-0200 DiaryView — week-grouped personal diary entries backed by documents.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
@@ -56,7 +57,7 @@ export function DiaryView({
       const created = await createDocument(diaryCreatePayload())
       setEntries(current => [toDiaryEntry(created), ...current.filter(item => item.id !== created.id)])
       setDrafts(current => ({ ...current, [created.id]: created.content ?? '' }))
-      await onReload?.()
+      refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not create diary entry'))
     } finally {
@@ -75,7 +76,7 @@ export function DiaryView({
           delete next[entry.id]
           return next
         })
-        await onReload?.()
+        refreshAfterConfirmedWrite(async () => onReload?.())
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t('Could not delete empty diary entry'))
       }
@@ -87,7 +88,7 @@ export function DiaryView({
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
       })
       setEntries(current => current.map(item => (item.id === entry.id ? toDiaryEntry(updated) : item)))
-      await onReload?.()
+      refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save diary entry'))
     }

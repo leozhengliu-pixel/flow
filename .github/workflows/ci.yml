@@ -395,15 +395,15 @@ jobs:
 
       # Document creation and Team resources (documents, links) with authentication ON against the real API:
       # sign-up, invitations and sessions for a non-owner member, a public and a private team, the rollout flags,
-      # a cached reload with held writes, and a degraded refresh after a confirmed create. No write is mocked.
-      - name: Run authenticated create browser tests
+      # a cached reload with held writes, and core writes against held and 503 metadata reads in a seeded workspace.
+      - name: Run authenticated create and degraded-read browser tests
         if: matrix.shard == 2
         working-directory: web
         env:
           FLOW_E2E_API_BIN: ${{ runner.temp }}/browser-build/bin/flow-e2e-api
           FLOW_E2E_API_LOG: ${{ runner.temp }}/flow-auth-creates-api.log
           FLOW_AUTH_CREATES_DIR: ${{ runner.temp }}/flow-auth-creates
-        run: npm run test:e2e:auth-creates
+        run: npm run test:e2e:auth-creates -- --workers=1
 
       # The response security headers in a real browser, against the production web build
       # the API serves: passkeys, embeds, math, the collaboration socket, CSP reports and

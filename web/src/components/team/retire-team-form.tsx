@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
 import { toast } from "@/lib/toast";
 
@@ -233,7 +234,7 @@ export function RetireTeamForm({
       });
       toast.success(t(`${team.name} retired`));
       onOpenChange(false);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(t("Failed to retire team"), {
         description: message(error),

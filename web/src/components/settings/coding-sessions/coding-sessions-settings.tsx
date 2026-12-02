@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Archive, ArrowUpRight, ChevronRight, MoreHorizontal, Plus, TriangleAlert, X } from "lucide-react";
@@ -170,7 +171,7 @@ function CodingSessionsOverview({ data, settings: workspaceSettings, disabled, o
                     onClick={async () => {
                       try {
                         await unarchiveCodingEnvironment(environment.id);
-                        await reload();
+                        refreshAfterConfirmedWrite(reload);
                       } catch (reason) {
                         toast.error(errorMessage(reason, "Could not unarchive environment"));
                       }

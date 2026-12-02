@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Download, LayoutGrid, MoreHorizontal, Pencil, Trash2, Upload } from "lucide-react";
@@ -108,7 +109,7 @@ export function ApplicationCreatePage({
         return;
       }
       const app = await createOAuthApplicationFromManifest(manifestFromFormState(state));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Application created"));
       navigate(applicationSettingsPath(data.workspace.urlKey, app.id));
     } catch (error) {
@@ -205,7 +206,7 @@ export function ApplicationEditPage({
         return;
       }
       await updateOAuthApplicationFromManifest(app.id, manifestFromFormState(state));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Application updated"), { description: t("“{name}” updated.").replace("{name}", () => state.name.trim()) });
       navigate(applicationSettingsPath(data.workspace.urlKey, app.id));
     } catch (error) {
@@ -361,9 +362,9 @@ export function ApplicationDetailsPage({
                     className={`oauth-app-button${status === "approved" ? " is-primary" : " is-ghost"}`}
                     onClick={() =>
                       void decideOAuthSyncGroupRequest(app.id, item.id, { status })
-                        .then(async () => {
+                        .then(() => {
                           setSyncGroups((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry)));
-                          await onReload();
+                          refreshAfterConfirmedWrite(onReload);
                         })
                         .catch((error) => toast.error(error instanceof Error ? error.message : t("Could not update request")))
                     }
@@ -385,7 +386,7 @@ export function ApplicationDetailsPage({
           try {
             const merged = manifestFromFormState(applyManifestToForm(formStateFromApplication(app), manifest));
             await updateOAuthApplicationFromManifest(app.id, merged);
-            await onReload();
+            refreshAfterConfirmedWrite(onReload);
             toast.success(t("Application saved"));
           } catch (error) {
             toast.error(error instanceof Error ? error.message : t("Could not save application"));
@@ -403,7 +404,7 @@ export function ApplicationDetailsPage({
         onConfirm={async () => {
           try {
             await deleteOAuthApplication(app.id);
-            await onReload();
+            refreshAfterConfirmedWrite(onReload);
             navigate(settingsPath(workspace, "api"));
           } catch (error) {
             toast.error(error instanceof Error ? error.message : t("Could not delete application"));

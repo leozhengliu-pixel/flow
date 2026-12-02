@@ -14,6 +14,7 @@ import { integrationSettingsPath } from '@/lib/app-routes'
 import { chatErrorMessage, fetchChatInitiativeBindings, removeChatInitiativeBinding, revokeChatInitiativeBinding, saveChatInitiativeBinding } from '@/lib/chat-integrations-api'
 import { chatProviderName } from '@/lib/integration-catalog'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import type { ChatInitiativeBinding, ChatInitiativeBindings, ChatIntegrationProvider } from '@/types/chat-integrations'
 import type { Initiative, User } from '@/types/flow'
 import { asIs } from '@/lib/as-is'
@@ -66,7 +67,7 @@ function InitiativeChatGroups({ provider, initiative, users }: { provider: ChatI
   const mutate = async (action: string, operation: () => Promise<unknown>, success: string, after?: () => void) => {
     setBusy(action)
     setError('')
-    try { await operation(); after?.(); toast.success(t(success)); await load() }
+    try { await operation(); after?.(); toast.success(t(success)); refreshAfterConfirmedWrite(load) }
     catch (cause) { setError(chatErrorMessage(cause, t, 'Could not update integration')) }
     finally { setBusy('') }
   }

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useNavigate } from "react-router-dom";
@@ -196,7 +197,7 @@ export function AiAgentSettings({ data, settings, busy, setEnabled, save, onRelo
   const saveGuidance = async (value: string) => {
     try {
       await updateWorkspaceAgentGuidance(value);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -368,7 +369,7 @@ export function InstalledAgentsSettings({ data, settings, busy, onReload, onNavi
   const saveGuidance = async (value: string) => {
     try {
       await updateWorkspaceAgentGuidance(value);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -428,7 +429,7 @@ export function CodeIntelligenceSettings({ data, settings, busy, setEnabled, set
     }
     try {
       await updateIntegrationConnection(connection.provider, connection.id, { config: { ...(connection.config ?? {}), codeAccess: "true" } });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Code access enabled for GitHub"));
     } catch (error) {
       toast.error(message(error));

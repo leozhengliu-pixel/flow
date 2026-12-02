@@ -4,6 +4,7 @@ import { ArchiveRestore } from 'lucide-react'
 import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { TeamIcon } from '@/components/issue/issue-icons'
 import styles from '@/components/my-issues/my-issues-bulk-action-bar.module.css'
@@ -183,7 +184,7 @@ export function DeletedPipelineRows({ data, entries, filtering, onRestored }: { 
     try {
       for (const entry of items) await restoreTrashEntry(entry.id)
       selection.clear()
-      await onRestored()
+      refreshAfterConfirmedWrite(onRestored)
       toast.success(items.length === 1 ? t('Pipeline restored') : t('{count} pipelines restored').replace('{count}', () => String(items.length)))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not restore release pipeline'))

@@ -6,6 +6,7 @@
  * anchor by quote. Threads without an anchor (page-level comments written
  * before inline comments) stay visible, pinned to the top of the gutter.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import type { Editor } from '@tiptap/react'
 import { useCallback, useMemo } from 'react'
 import { toast } from '@/lib/toast'
@@ -38,29 +39,29 @@ function useThreadActions({ data, document, editor, canEdit, onReload }: { data:
     const fail = (fallback: string) => (error: unknown) => { toast.error(error instanceof Error ? error.message : t(fallback)) }
     return {
       reply: async (thread, body, bodyData) => {
-        try { await createDocumentComment(document.id, { body, bodyData, parentId: thread.root.id }); await onReload() }
+        try { await createDocumentComment(document.id, { body, bodyData, parentId: thread.root.id }); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not add reply')(error); throw error }
       },
       edit: async (comment, body, bodyData) => {
-        try { await updateDocumentComment(document.id, comment.id, { body, bodyData, expectedVersion: comment.version }); await onReload() }
+        try { await updateDocumentComment(document.id, comment.id, { body, bodyData, expectedVersion: comment.version }); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not edit comment')(error); throw error }
       },
       remove: async (thread, comment) => {
         try {
           await deleteDocumentComment(document.id, comment.id)
           if (comment.id === thread.root.id && canEdit) removeAnchorMark(editor, thread.anchorId)
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           toast.success(t('Comment deleted'))
         } catch (error) { fail('Could not delete comment')(error) }
       },
       react: async (comment, emoji) => {
-        try { await toggleDocumentCommentReaction(document.id, comment.id, emoji); await onReload() }
+        try { await toggleDocumentCommentReaction(document.id, comment.id, emoji); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not update reaction')(error) }
       },
       resolve: async (thread, resolved) => {
         try {
           await resolveDocumentComment(document.id, thread.root.id, resolved, thread.root.version)
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           toast.success(t(resolved ? 'Thread resolved' : 'Thread reopened'))
         } catch (error) { fail('Could not update thread')(error) }
       },
@@ -68,7 +69,7 @@ function useThreadActions({ data, document, editor, canEdit, onReload }: { data:
         const muted = threadMuted(data, document, thread)
         try {
           await setDocumentThreadSubscription(document.id, thread.root.id, muted ? null : 'muted')
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           toast.success(t(muted ? 'Subscribed to thread' : 'Unsubscribed from thread'))
         } catch (error) { fail('Could not update thread subscription')(error) }
       },

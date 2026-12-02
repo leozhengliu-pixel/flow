@@ -2,6 +2,7 @@
  * LS-0557 SlackUpdates — post org project / initiative updates to a Slack channel.
  * Shared by Project updates + Initiatives settings. REST authorize/disconnect only.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 import { toast } from "@/lib/toast";
@@ -109,7 +110,7 @@ function SlackChannelUpdates({
           },
         });
       }
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error

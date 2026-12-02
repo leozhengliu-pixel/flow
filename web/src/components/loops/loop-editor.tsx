@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -275,11 +276,11 @@ function LoopEditorForm({
     }
   }, [refetch, setDirty, setForm, setInstructionsRevision]);
 
-  const finish = async (next: Loop) => {
+  const finish = (next: Loop) => {
     onLoopChange(next);
     // The saved loop replaces its cached copy synchronously; the loops list
     // refreshes in the background so navigation never waits on it.
-    void onReload(next).catch(() => undefined);
+    refreshAfterConfirmedWrite(() => onReload(next));
     onNavigate(loopPath(workspace, next));
   };
 
@@ -289,7 +290,7 @@ function LoopEditorForm({
     try {
       const input = mutationOf(form);
       const next = await updateLoop(loop.id, draft ? { ...input, instructions: form.instructions.trim(), status: "published", enabled: true } : { ...input, instructions: form.instructions.trim() });
-      await finish(next);
+      finish(next);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save loop"));
     } finally {
@@ -628,8 +629,9 @@ function LoopEditorForm({
               if (publishing.current) return;
               publishing.current = true;
               // The builder keeps replying on the server; the loop page docks the conversation and follows it.
-              markLoopAgentHandoff(result.id ?? loop.id);
-              void refetch().then((next) => finish(next ?? { ...loop, status: "published", enabled: true, id: result.id ?? loop.id }));
+              const id = result.id ?? loop.id;
+              markLoopAgentHandoff(id);
+              finish({ ...loop, id, slugId: id === loop.id ? loop.slugId : '', name: result.name ?? loop.name, status: "published", enabled: result.enabled ?? true });
             }}
             onNavigateLoop={(result) => onNavigate(loopPath(workspace, result.id && result.id !== loop.id ? result.id : loop))}
           />

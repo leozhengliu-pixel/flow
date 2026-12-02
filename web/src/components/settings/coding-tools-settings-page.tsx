@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useState } from 'react'
 import { toast } from '@/lib/toast'
@@ -33,7 +34,7 @@ export function CodingToolsSettingsPage({
   const save = async (patch: Partial<UserSettings>) => {
     try {
       await updateUserSettings(patch, data.workspace.urlKey)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save coding tools'))
     }

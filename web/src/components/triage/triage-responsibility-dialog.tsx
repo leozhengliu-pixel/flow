@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { updateStructuredTeamSettings } from '@/lib/api'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -67,7 +68,7 @@ export function TriageResponsibilityDialog({ data, team, open, onOpenChange, onS
     setSaving(true)
     try {
       const saved = await updateStructuredTeamSettings(team.id, { triageAction: nextAction, triageActionUserIds: nextAction === 'notify' || nextAction === 'assign' ? nextUsers : [] })
-      await onSaved?.(saved)
+      if (onSaved) refreshAfterConfirmedWrite(async () => onSaved(saved))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not update triage responsibility'))
     } finally { setSaving(false) }

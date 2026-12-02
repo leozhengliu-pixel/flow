@@ -1,5 +1,8 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { publishTeamResourcesChange } from '@/lib/team-resource-sync'
+import { toast } from '@/lib/toast'
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronRight,
@@ -121,7 +124,7 @@ export function WorkspaceSecondaryPage(props: Props) {
         <AutomationPage {...props} />
       )}
       {(kind === "team-updates" || kind === "team-update") && team && <TeamUpdates data={data} team={team} single={kind === "team-update"} onNavigate={props.onNavigate} />}
-      {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage data={data} team={team} linksOnly={kind === "team-links"} />}
+      {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage key={team.id} team={team} linksOnly={kind === "team-links"} />}
       {kind === "release-note" && <ReleaseNotePage data={data} note={props.releaseNote} />}
       {kind === "label" && <LabelPage data={data} labelName={props.resourceName} resourceType={props.resourceType} onReload={props.onReload} />}
     </main>
@@ -179,6 +182,15 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
       trustedSourcesAllowlist: next.trustedSourcesAllowlist,
     }).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not update trusted sources")));
   };
+  const retryRun = async (id: string) => {
+    try {
+      const run = await retryWorkflowRun(id);
+      setRuns(current => [run, ...current.filter(item => item.id !== run.id)]);
+      refreshAfterConfirmedWrite(() => listWorkflowRuns(selected?.id ?? workflowId).then(setRuns));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("Could not retry automation"));
+    }
+  };
 
   const save = async () => {
     if (!name.trim()) return;
@@ -193,7 +205,7 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
         ownerId,
         trustedSourceKeys,
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setName("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("Could not create automation"));
@@ -313,7 +325,7 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
                   ownerId,
                   trustedSourceKeys,
                 });
-                await onReload();
+                refreshAfterConfirmedWrite(onReload);
                 onNavigate(`/${data.workspace.urlKey}/automation/${encodeURIComponent(selected.id)}`);
               } catch (cause) {
                 setError(cause instanceof Error ? cause.message : t("Could not update automation"));
@@ -341,7 +353,10 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
           <button
             type="button"
             className="secondary-primary-button"
-            onClick={() => void runWorkflowDefinition(selected.id).then(() => onReload())}
+            onClick={() => void runWorkflowDefinition(selected.id).then(run => {
+              setRuns(current => [run, ...current.filter(item => item.id !== run.id)]);
+              refreshAfterConfirmedWrite(onReload);
+            }).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not start automation")))}
           >
             <Play size={14} />
             {t("Run now")}
@@ -372,7 +387,7 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
                 maxAttempts: selected.maxAttempts,
                 ownerId: nextOwner,
                 trustedSourceKeys: selected.trustedSourceKeys,
-              }).then(() => onReload()).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not update automation")));
+              }).then(() => refreshAfterConfirmedWrite(onReload)).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not update automation")));
             }}
           />
         </div>
@@ -395,12 +410,12 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
               maxAttempts: selected.maxAttempts,
               ownerId: selected.ownerId || selected.creatorId,
               trustedSourceKeys: keys,
-            }).then(() => onReload()).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not update automation")));
+            }).then(() => refreshAfterConfirmedWrite(onReload)).catch(cause => setError(cause instanceof Error ? cause.message : t("Could not update automation")));
           }}
           onAllowlistChange={persistAllowlist}
         />
         {error && <div className="secondary-error" role="alert">{error}</div>}
-        <RunsList runs={runs} workflowRunId={workflowRunId} onRetry={id => void retryWorkflowRun(id).then(() => listWorkflowRuns(selected.id).then(setRuns))} />
+        <RunsList runs={runs} workflowRunId={workflowRunId} onRetry={id => void retryRun(id)} />
       </section>
     );
   }
@@ -417,7 +432,7 @@ function AutomationPage({ data, kind, workflowId, workflowRunId, editing, onRelo
             <RefreshCw size={15} />
           </button>
         </div>
-        <RunsList runs={runs} workflowRunId={workflowRunId} onRetry={id => void retryWorkflowRun(id).then(() => listWorkflowRuns(workflowId).then(setRuns))} />
+        <RunsList runs={runs} workflowRunId={workflowRunId} onRetry={id => void retryRun(id)} />
       </section>
     );
   }
@@ -458,7 +473,55 @@ function RunsList({ runs, workflowRunId, onRetry }: { runs: WorkflowRun[]; workf
 
 function TeamUpdates({ data, team, single, onNavigate: _onNavigate }: { data: BootstrapData; team: Team; single: boolean; onNavigate: (path: string) => void }) { const { t, formatDate } = useI18n(); const projects = data.projects.filter(project => project.teamIds.includes(team.id)); useRequestEntityUpdates('project', projects.map(project => project.id)); const updates = projects.flatMap(project => (data.projectUpdates[project.id] || []).map(update => ({ update, project }))).sort((a, b) => b.update.createdAt.localeCompare(a.update.createdAt)); const visible = single ? updates.slice(0, 1) : updates; return <section className="secondary-content"><div className="secondary-section-heading"><div><h2>{t("Team updates")}</h2><p>{t("Share progress, decisions, and risks with your team.")}</p></div></div><div className="secondary-list">{visible.map(({ update, project }) => { const author = update.user?.displayName || update.user?.name || t("Unknown"); return <article className="secondary-update-card" key={update.id}><div className="secondary-update-head"><strong>{project.name}</strong><span>{formatDate(update.createdAt, { dateStyle: "medium" })}</span></div><p>{update.body || t("No update text")}</p><div className="secondary-update-foot"><UserAvatar name={author} avatarUrl={update.user?.avatarUrl} userId={update.user?.id} /><span>{author}</span><span className="secondary-health">{update.health}</span><MessageSquare size={13} />{update.comments?.length ?? 0}</div></article>; })}</div>{!visible.length && <EmptyState title={t("No updates yet")} body={t("Project updates for this team will appear here.")} />}</section>; }
 
-function ResourcesPage({ data: _data, team, linksOnly }: { data: BootstrapData; team: Team; linksOnly: boolean }) { const { t } = useI18n(); const [resources, setResources] = useState<TeamPinnedResource[]>([]); const [sections, setSections] = useState<TeamResourceSection[]>([]); const [url, setUrl] = useState(""); const [loading, setLoading] = useState(true); const load = useCallback(() => fetchTeamResources(team.id).then(result => { setResources(result.resources); setSections(result.sections); }).finally(() => setLoading(false)), [team.id]); useEffect(() => { void load(); }, [load]); const filtered = resources.filter(resource => linksOnly ? resource.resourceType === "link" : true); const add = async () => { if (!url.trim()) return; await pinTeamResource(team.id, { resourceType: "link", title: resourceLinkName(url.trim()), url: url.trim(), sectionId: sections[0]?.id }); setUrl(""); await load(); }; return <section className="secondary-content"><div className="secondary-section-heading"><div><h2>{linksOnly ? t("Team links") : t("Team resources")}</h2><p>{t("Add documents and links. Organize by creating sections.")}</p></div></div><div className="secondary-resource-add"><Link2 size={14} /><input value={url} onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === "Enter") void add(); }} placeholder={t("Paste a link…")} /><button type="button" className="secondary-primary-button" disabled={!url.trim()} onClick={() => void add()}><Plus size={14} />{t("Add")}</button></div>{loading ? <div className="secondary-loading"><GridLoader size={16} />{t("Loading…")}</div> : <div className="secondary-list">{filtered.map(resource => <a className="secondary-list-row" href={resource.url || undefined} target={resource.url ? "_blank" : undefined} rel={resource.url ? "noreferrer" : undefined} key={resource.id}><div className="secondary-row-icon">{resource.resourceType === "document" ? <FileText size={16} /> : <Link2 size={16} />}</div><div className="secondary-row-main"><strong>{resourceDisplayTitle({ type: resource.resourceType, title: resource.title, url: resource.url ?? "" })}</strong><small>{resource.resourceType === "document" ? t("Document") : resource.url}</small></div>{resource.url && <ExternalLink size={14} />}</a>)}</div>}{!loading && !filtered.length && <EmptyState title={t("No resources yet")} body={t("Pin a document or add a link for your team.")} />}</section>; }
+function ResourcesPage({ team, linksOnly }: { team: Team; linksOnly: boolean }) {
+  const { t } = useI18n();
+  const [resources, setResources] = useState<TeamPinnedResource[]>([]);
+  const [sections, setSections] = useState<TeamResourceSection[]>([]);
+  const [url, setUrl] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void fetchTeamResources(team.id).then(result => {
+      if (!active) return;
+      setResources(result.resources);
+      setSections(result.sections);
+    }).catch(() => undefined).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [team.id]);
+
+  const filtered = linksOnly ? resources.filter(resource => resource.resourceType === "link") : resources;
+  const add = async () => {
+    const link = url.trim();
+    if (!link || loading || saving) return;
+    setSaving(true);
+    try {
+      const saved = await pinTeamResource(team.id, { resourceType: "link", title: resourceLinkName(link), url: link, sectionId: sections[0]?.id });
+      setResources(current => [...current.filter(item => item.id !== saved.id), saved]);
+      setUrl(current => current === url ? "" : current);
+      publishTeamResourcesChange({ teamId: team.id, upsert: [saved] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("Could not add link"));
+    } finally { setSaving(false); }
+  };
+
+  return <section className="secondary-content">
+    <div className="secondary-section-heading"><div><h2>{linksOnly ? t("Team links") : t("Team resources")}</h2><p>{t("Add documents and links. Organize by creating sections.")}</p></div></div>
+    <div className="secondary-resource-add">
+      <Link2 size={14} />
+      <input value={url} onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === "Enter") void add(); }} placeholder={t("Paste a link…")} />
+      <button type="button" className="secondary-primary-button" disabled={loading || saving || !url.trim()} onClick={() => void add()}><Plus size={14} />{t("Add")}</button>
+    </div>
+    {loading ? <div className="secondary-loading"><GridLoader size={16} />{t("Loading…")}</div> : <div className="secondary-list">
+      {filtered.map(resource => <a className="secondary-list-row" href={resource.url || undefined} target={resource.url ? "_blank" : undefined} rel={resource.url ? "noreferrer" : undefined} key={resource.id}>
+        <div className="secondary-row-icon">{resource.resourceType === "document" ? <FileText size={16} /> : <Link2 size={16} />}</div>
+        <div className="secondary-row-main"><strong>{resourceDisplayTitle({ type: resource.resourceType, title: resource.title, url: resource.url ?? "" })}</strong><small>{resource.resourceType === "document" ? t("Document") : resource.url}</small></div>
+        {resource.url && <ExternalLink size={14} />}
+      </a>)}
+    </div>}
+    {!loading && !filtered.length && <EmptyState title={t("No resources yet")} body={t("Pin a document or add a link for your team.")} />}
+  </section>;
+}
 
 function ReleaseNotePage({ data, note }: { data: BootstrapData; note?: ReleaseNote }) { const { t, formatDate } = useI18n(); const item = note || data.releaseNotes[0]; if (!item) return <section className="secondary-content"><EmptyState title={t("Release note not found")} body={t("This release note is no longer available.")} /></section>; return <article className="secondary-content release-note-content"><div className="release-note-meta">{item.publishedAt ? t("Published") : t("Draft")} · {formatDate(item.updatedAt, { dateStyle: "medium" })}</div><h2>{item.title}</h2><div className="release-note-body">{item.body}</div><div className="release-note-author"><UserAvatar name={item.creator.displayName || item.creator.name} avatarUrl={item.creator.avatarUrl} userId={item.creator.id} /><span>{item.creator.displayName || item.creator.name}</span></div></article>; }
 

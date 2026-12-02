@@ -30,6 +30,8 @@ import {
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { VirtualColumnList } from '@/components/ui/virtual-column-list';
 import { toggleFavoriteFor } from "@/lib/favorites";
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write';
+import { toast } from '@/lib/toast';
 import { addSubscription, removeSubscription, setTeamMembership } from "@/lib/api";
 import { ContentViewHeaderSearch } from '@/components/content-view/content-view-header-search'
 import { useI18n } from "@/i18n/i18n";
@@ -90,6 +92,7 @@ export function WorkspaceDirectoryPage({
   onUpdateCustomer,
   onDeleteCustomer,
   onOpenCustomer,
+  onTeamJoined,
   onReload,
 }: {
   kind: DirectoryKind;
@@ -113,6 +116,7 @@ export function WorkspaceDirectoryPage({
   ) => Promise<void>;
   onDeleteCustomer: (customer: Customer) => Promise<void>;
   onOpenCustomer: (customer: Customer) => void;
+  onTeamJoined?: (teamId: string) => void;
   /** Refreshes workspace metadata; a team id also refetches that team's issues (membership changed). */
   onReload: (teamId?: string) => Promise<void>;
 }) {
@@ -177,6 +181,7 @@ export function WorkspaceDirectoryPage({
           onOpen={onNavigateTeam}
           onProjects={onNavigateTeamProjects}
           onCycles={onNavigateTeamCycles}
+          onJoined={onTeamJoined}
           onReload={onReload}
         />
       )}
@@ -586,6 +591,7 @@ function TeamsDirectory({
   onOpen,
   onProjects,
   onCycles,
+  onJoined,
   onReload,
 }: {
   data: BootstrapData;
@@ -593,10 +599,20 @@ function TeamsDirectory({
   onOpen: (team: Team) => void;
   onProjects: (team: Team) => void;
   onCycles: (team: Team) => void;
+  onJoined?: (teamId: string) => void;
   /** Refreshes workspace metadata; a team id also refetches that team's issues (membership changed). */
   onReload: (teamId?: string) => Promise<void>;
 }) {
   const {t, locale}=useI18n();
+  const joinTeam = async (teamId: string) => {
+    try {
+      await setTeamMembership(data.workspace.urlKey, teamId, data.viewer.id, true, 'member');
+      onJoined?.(teamId);
+      refreshAfterConfirmedWrite(() => onReload(teamId));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('Could not join team'));
+    }
+  };
   const { filters, setFilters, preferences, setPreferences } = useTeamDirectoryControls(data.workspace.id, data.viewer.id);
   const hierarchy = useMemo(() => teamHierarchy(data.teams, data.teamSettings), [data.teams, data.teamSettings]);
   const collapsedTeams = useMemo(() => new Set(preferences.collapsed), [preferences.collapsed]);
@@ -869,7 +885,7 @@ function TeamsDirectory({
                 </div>
                 <span className="workspace-team-description" title={description || undefined}>{description}</span>
                 {columns.has("membership") && (
-                  viewerMembership?<span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" onClick={event=>{event.stopPropagation();void setTeamMembership(data.workspace.urlKey,team.id,data.viewer.id,true,'member').then(()=>onReload(team.id))}}>{t('Join')}</button>
+                  viewerMembership?<span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
                 )}
                 {columns.has("owners") && (
                   <span className="workspace-team-owner">
@@ -972,7 +988,7 @@ function TeamRowMenu({
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild><AppLink href={`/${encodeURIComponent(workspaceKey)}/team/${encodeURIComponent(team.key)}/archive/issues`}>Open archive</AppLink></DropdownMenu.Item>
           <DropdownMenu.Separator />
-          <DropdownMenu.Item onSelect={()=>void (subscribed?removeSubscription('team',team.id):addSubscription('team',team.id)).then(()=>refreshResourcePreferences())}>{subscribed?'Unsubscribe':'Subscribe'}</DropdownMenu.Item>
+          <DropdownMenu.Item onSelect={()=>void (subscribed?removeSubscription('team',team.id):addSubscription('team',team.id)).then(() => refreshAfterConfirmedWrite(() => refreshResourcePreferences())).catch(error => toast.error(error.message))}>{subscribed?'Unsubscribe':'Subscribe'}</DropdownMenu.Item>
           <DropdownMenu.Item asChild><AppLink href={`/${encodeURIComponent(workspaceKey)}/settings/teams/${encodeURIComponent(team.key)}/notifications`}>{chat.format(t(chatTeamNotificationsCopy(chat.platform).menu))}</AppLink></DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

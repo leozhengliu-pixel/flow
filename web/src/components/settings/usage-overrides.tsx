@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ArrowDown, ArrowUp, ListFilter, Search, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -54,7 +55,7 @@ export function UsageOverrides({ data, kind, onBack, onReload }: { data: Bootstr
   const save = async (id: string, amount: number) => {
     try {
       await updateWorkspacePreferences({ spendLimits: kind === "user" ? { userOverrides: { [id]: amount } } : { loopOverrides: { [id]: amount } } });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : t("Could not save spend limits"));
       throw reason;

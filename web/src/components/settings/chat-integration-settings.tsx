@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ArrowLeft, Copy, ExternalLink, KeyRound, Plus, RefreshCw, Save, ShieldCheck, Unplug, UsersRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
@@ -105,12 +106,12 @@ export function ChatIntegrationSettings({ provider, data, onBack, onReload }: {
       await operation();
       after?.();
       toast.success(t(success));
-      await load();
-      await onReload();
+      refreshAfterConfirmedWrite(load);
+      refreshAfterConfirmedWrite(onReload);
     } catch (cause) {
       setError(chatErrorMessage(cause, t, "Could not update integration"));
       // A failed check still records its outcome (such as "not approved").
-      if (reloadOnError) await load().catch(() => undefined);
+      if (reloadOnError) refreshAfterConfirmedWrite(load);
     } finally {
       setBusy("");
     }

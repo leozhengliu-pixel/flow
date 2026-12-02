@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n/i18n'
@@ -32,7 +33,7 @@ export function PipelineDeleteDialog({ pipelines, onClose, onDeleted, onViewDele
     setBusy(true)
     try {
       for (const pipeline of pipelines) await deleteReleasePipeline(pipeline.id)
-      await onDeleted()
+      refreshAfterConfirmedWrite(async () => onDeleted())
       const message = single ? t('Pipeline deleted') : t('{count} pipelines deleted').replace('{count}', () => String(pipelines.length))
       // Long enough to reach the toast's link's undo toasts.
       toast.success(message, { duration: 8000, ...(onViewDeleted ? { action: { label: t('View recently deleted pipelines'), onClick: onViewDeleted } } : {}) })

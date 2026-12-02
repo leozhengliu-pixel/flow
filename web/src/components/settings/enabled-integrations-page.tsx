@@ -3,6 +3,7 @@
  * Authorized OAuth applications and app-user installations are not integrations:
  * they are listed in Settings › Applications, as in the reference app.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Plug } from "lucide-react";
 
 import { IntegrationBrandIcon } from "@/components/settings/integration-brand-icon";
@@ -40,7 +41,7 @@ export function EnabledIntegrationsSettingsPage({ data, onBack, onOpenSlug, onRe
     try {
       if (isChatProvider(provider)) await disconnectChatIntegration(provider);
       else await disconnectIntegration(provider);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not revoke access"));
     }

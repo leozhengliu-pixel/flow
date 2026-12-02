@@ -3,6 +3,7 @@
  * "Choose issue template type" dialog and the full-page template editor shared by workspace and
  * team templates (standard and form templates, default properties, sub-issues).
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -258,7 +259,7 @@ function IssueTemplateListCard({
     try {
       if (teamId && template.scope !== "workspace") await deleteIssueTemplate(template.teamId ?? teamId, template.id);
       else await deleteWorkspaceIssueTemplate(template.id);
-      await onDeleted();
+      refreshAfterConfirmedWrite(onDeleted);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -521,7 +522,7 @@ export function IssueTemplateEditor({
         else await updateWorkspaceIssueTemplate(template.id, input);
       } else if (ownerTeamId) await createIssueTemplate(ownerTeamId, input);
       else await createWorkspaceIssueTemplate(input);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -534,7 +535,7 @@ export function IssueTemplateEditor({
     try {
       if (isTeamTemplate && ownerTeamId) await deleteIssueTemplate(ownerTeamId, template.id);
       else await deleteWorkspaceIssueTemplate(template.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));

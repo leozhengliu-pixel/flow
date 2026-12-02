@@ -2,6 +2,7 @@ import * as Select from "@radix-ui/react-select";
 import { Info } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TeamIcon } from "@/components/issue/issue-icons";
@@ -93,8 +94,8 @@ export function InviteMembersDialog({ workspace, teams, teamSettings, open, onCl
         teamIds,
       });
       const token = invitations.find((item) => item.token)?.token;
-      if (token) await navigator.clipboard?.writeText(`${location.origin}/invite/${token}`).catch(() => undefined);
-      await onInvited?.(invitations);
+      if (token) refreshAfterConfirmedWrite(() => navigator.clipboard?.writeText(`${location.origin}/invite/${token}`));
+      refreshAfterConfirmedWrite(() => onInvited?.(invitations));
       toast.success(`${parsed.valid.length} invitation${parsed.valid.length === 1 ? "" : "s"} sent`);
       setEmails("");
       setTeamIds([]);

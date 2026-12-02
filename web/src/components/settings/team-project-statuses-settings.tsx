@@ -2,6 +2,7 @@
  * LS-0595 TeamProjectStatusesSettingsPage — inherit/override project statuses UI.
  * Wires TeamSettings.inheritProjectStatuses and reuses LS-0676 ProjectStatusesSection.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { toast } from '@/lib/toast'
@@ -49,7 +50,7 @@ export function TeamProjectStatusesSettingsPage({
     setSaving(true)
     try {
       await updateStructuredTeamSettings(team.id, { inheritProjectStatuses: next })
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       toast.success(
         next
           ? t('Project statuses are now inherited')

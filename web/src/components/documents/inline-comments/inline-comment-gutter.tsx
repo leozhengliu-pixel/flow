@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 /**
  * Inline comment threads beside rich text (a document, or a project or initiative description), shared by every page that
@@ -347,7 +348,7 @@ export function InlineCommentGutter({ comments, viewer, users, editor, shell, dr
       if (editor && writesMarks) await onPersist?.()
       onDraftChange(undefined)
       setActive(created.id)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not add comment'))
       throw error

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
@@ -216,7 +217,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     setBusy(true);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t(success));
       return true;
     } catch (error) {

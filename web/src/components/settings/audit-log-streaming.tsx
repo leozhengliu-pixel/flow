@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Copy } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -63,7 +64,7 @@ export function AuditLogStreaming() {
         await updateAuditLogStream({ enabled: true });
         toast.success("Audit log streaming re-enabled");
       }
-      await load();
+      refreshAfterConfirmedWrite(load);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update audit log streaming");
     }

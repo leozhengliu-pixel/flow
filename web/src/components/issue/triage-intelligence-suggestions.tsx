@@ -3,6 +3,7 @@ import * as Popover from '@radix-ui/react-popover'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ChevronDown, ChevronUp, ThumbsDown, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import {
   acceptIssueSuggestion,
   createRelation,
@@ -140,11 +141,8 @@ export function TriageIntelligenceSuggestions({
     setFailed(false)
     try {
       await refreshIssueSuggestions(issue.id)
-      const result = normalizeRemote(await fetchIssueSuggestions(issue.id))
       setRemoved(new Set())
-      setRemote(result)
-      // An asynchronous (agentic) run is still pending: keep polling until it lands.
-      if (result.pending) setReloadKey(key => key + 1)
+      setReloadKey(key => key + 1)
     } catch (error) {
       setFailed(true)
       toast.error(error instanceof Error ? error.message : 'Could not refresh suggestions')
@@ -175,10 +173,7 @@ export function TriageIntelligenceSuggestions({
     try {
       if (accept) await acceptIssueSuggestion(issue.id, suggestion.id)
       else await dismissIssueSuggestion(issue.id, suggestion.id)
-      if (accept) {
-        const refreshed = await fetchIssueRecord(issue.id, undefined, data.workspace.urlKey)
-        onIssueUpdated?.(refreshed)
-      }
+      if (accept && onIssueUpdated) refreshAfterConfirmedWrite(async () => onIssueUpdated(await fetchIssueRecord(issue.id, undefined, data.workspace.urlKey)))
       setRemoved(current => new Set(current).add(suggestion.id))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not update suggestion')
@@ -192,10 +187,10 @@ export function TriageIntelligenceSuggestions({
     if (!suggestion.suggestedIssueId) return
     setBusy(suggestion.id)
     try {
-      await createRelation(issue.id, type, suggestion.suggestedIssueId)
-      await dismissIssueSuggestion(issue.id, suggestion.id).catch(() => undefined)
-      onIssueUpdated?.(await fetchIssueRecord(issue.id, undefined, data.workspace.urlKey))
+      const relation = await createRelation(issue.id, type, suggestion.suggestedIssueId)
+      onIssueUpdated?.({ ...issue, relations: [...(issue.relations ?? []).filter(item => item.id !== relation.id), relation] })
       setRemoved(current => new Set(current).add(suggestion.id))
+      refreshAfterConfirmedWrite(() => dismissIssueSuggestion(issue.id, suggestion.id))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not update suggestion')
     } finally {

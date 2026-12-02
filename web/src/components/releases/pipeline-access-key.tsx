@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useCurrentTime } from '@/hooks/use-current-time'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -49,7 +50,7 @@ export function PipelineAccessKeySection({ pipeline, disabled, onChanged }: { pi
     setBusy(true)
     try {
       const key = await rotateReleasePipelineAccessKey(pipeline.id)
-      await onChanged()
+      refreshAfterConfirmedWrite(onChanged)
       await announce(key.secret, 'created')
     } catch (error) {
       toast.error(t('Failed to create access key'), { description: error instanceof Error ? error.message : undefined })
@@ -61,7 +62,7 @@ export function PipelineAccessKeySection({ pipeline, disabled, onChanged }: { pi
     setBusy(true)
     try {
       const key = await rotateReleasePipelineAccessKey(pipeline.id, { revokeImmediately })
-      await onChanged()
+      refreshAfterConfirmedWrite(onChanged)
       await announce(key.secret, 'rotated')
     } catch (error) {
       toast.error(t('Failed to rotate access key'), { description: error instanceof Error ? error.message : undefined })
@@ -74,7 +75,7 @@ export function PipelineAccessKeySection({ pipeline, disabled, onChanged }: { pi
     try {
       await revokeReleasePipelineAccessKey(pipeline.id, immediate)
       setSecret(undefined)
-      await onChanged()
+      refreshAfterConfirmedWrite(onChanged)
       toast.info(t(immediate ? 'Access key revoked' : 'Access key will be revoked in 1 hour'))
     } catch (error) {
       toast.error(t('Failed to revoke access key'), { description: error instanceof Error ? error.message : undefined })

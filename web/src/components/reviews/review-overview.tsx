@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { Command } from "cmdk";
 import { ArrowUp, Check, ChevronDown, CircleCheck, CircleDashed, CircleX, CornerDownRight, FileCode2, GitBranch, Link2, MessageSquare, MessageSquareCheck, MessageSquareDashed, Plus, X } from "lucide-react";
@@ -72,7 +73,7 @@ export function ReviewOverview({
     setReacting(true);
     try {
       await toggleReviewReaction(review.id, emoji);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not add reaction"));
     } finally { setReacting(false); }
@@ -598,7 +599,7 @@ function ReviewActivityCard({
     try {
       await commentOnReview(review.id, reply.trim(), { parentId: event.id });
       setReply("");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not submit comment"));
     } finally {
@@ -759,7 +760,7 @@ function ReviewCommentComposer({ data, review, onReload, value, onValueChange, p
     try {
       await commentOnReview(review.id, comment.trim());
       setComment("");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not submit comment"));
     } finally {

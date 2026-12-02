@@ -2,6 +2,7 @@
  * LS-0338 IntegrationSettingsPage — generic /settings/integrations/:slug shell + registry.
  * P1-D: long-tail OAuth uses catalog coming-soon *product* patterns — no honesty/gap banners.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Plug } from "lucide-react";
 
 import { IntegrationBrandIcon } from "@/components/settings/integration-brand-icon";
@@ -83,7 +84,7 @@ export function IntegrationSettingsPage({
           { name: "Slack", config: { mode: "workspace" } },
           Boolean(connection),
         );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update integration"));
     } finally {

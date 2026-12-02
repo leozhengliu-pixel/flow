@@ -1,3 +1,4 @@
+import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
 import type { Editor } from '@tiptap/react'
@@ -118,9 +119,9 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const peopleScope = JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   const people = useResourcePeople(data.users, ownerOpen || subscribersOpen)
   const pending = useRef<number | undefined>(undefined)
-  const bodyLoaded = bodyPending
+  const bodyLoaded = hasCreatedDocumentBody(document) || (bodyPending
     ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
-    : !resourceWindowEnabled('documents') || documentBodyLoaded(data, document)
+    : !resourceWindowEnabled('documents') || documentBodyLoaded(data, document))
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
   const [titleFocused, setTitleFocused] = useState(false)
 
@@ -158,7 +159,11 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     window.clearTimeout(pending.current)
     setSaveState('saving')
     pending.current = window.setTimeout(() => {
-      void updateDocument(document.id, input).then(async saved => { await onReload(saved); setSaveState('saved'); window.setTimeout(() => setSaveState('idle'), 900) }).catch(() => setSaveState('error'))
+      void updateDocument(document.id, input).then(saved => {
+        setSaveState('saved')
+        window.setTimeout(() => setSaveState('idle'), 900)
+        refreshAfterConfirmedWrite(() => onReload(saved))
+      }).catch(() => setSaveState('error'))
     }, 600)
   }
 
@@ -185,7 +190,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
       }))
       if (!removed) throw new Error(t('The selected content changed. The new document was created without removing the source.'))
       await persistEditorRef.current?.()
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       toast.success(t('Selection moved to new document'))
       navigate(documentPath(data.workspace.urlKey, created))
     } catch (error) {
@@ -232,7 +237,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     setBody({ value: restored.content, state: restored.contentData ? JSON.stringify(restored.contentData) : restored.contentState })
     setEditorVersion(value => value + 1)
     setHistoryOpen(false)
-    await onReload()
+    refreshAfterConfirmedWrite(() => onReload(restored))
     toast.success(t('Content has been restored.'), { id: 'document-version-restored' })
   }
 
@@ -257,7 +262,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     try {
       if (subscribed) await removeSubscription('document', document.id)
       else await addSubscription('document', document.id)
-      await refreshResourcePreferences(data.workspace.urlKey)
+      refreshAfterConfirmedWrite(async () => refreshResourcePreferences(data.workspace.urlKey))
       toast.success(t(subscribed ? 'Unsubscribed from document' : 'Subscribed to document'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not update document subscription'))
@@ -294,7 +299,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     const next = permissions.filter(item => !touched.has(`${item.subjectType}:${item.subjectId}`))
     for (const change of changes) if (change.role !== 'none') next.push({ subjectType: change.subjectType, subjectId: change.subjectId, role: change.role } as DocumentPermission)
     setPermissions(await replaceDocumentPermissions(document.id, next.map(item => ({ subjectType: item.subjectType, subjectId: item.subjectId, role: item.role }))))
-    try { await onReload() } catch { /* the permissions are already saved; a failed refresh must not read as a failed save */ }
+    refreshAfterConfirmedWrite(onReload)
   }
 
   const openOwnerPicker = () => { setEditedOpen(true); setOwnerOpen(true) }
@@ -380,13 +385,14 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
       <div className="document-icon-row">
         {!canEdit
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
-          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual).then(saved => onReload(saved))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
+          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual)
+            .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
         {canEdit && <DocumentTemplateChip ctx={ctx} document={document} className="document-template-chip"/>}
       </div>
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) { window.clearTimeout(pending.current); void updateDocument(document.id, { title }).then(saved => onReload(saved)) } }}
+        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) { window.clearTimeout(pending.current); void updateDocument(document.id, { title }).then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error')) } }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
         onFocus={() => { setTitleFocused(true) }}
         placeholder={t('New document')}
@@ -408,7 +414,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
                 const saved = await updateDocument(document.id, { content: snapshot.markdown, contentState: snapshot.contentState, contentData: snapshot.document as Record<string, unknown>, ...sync })
                 // The write has committed. A scope refresh can replace the
                 // editor and must not hold the save or its navigation open.
-                void onReload(saved)
+                refreshAfterConfirmedWrite(() => onReload(saved))
                 return saved
               }}/>}
         </DocumentContentProvider>}

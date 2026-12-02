@@ -28,7 +28,7 @@ import { GridLoader } from '@/components/ui/grid-loader'
 type Props = {
   session: AuthSession | null
   onAuthenticated: (session: AuthSession, returnTo?: string) => Promise<void>
-  onInvitationAccepted: (workspaceKey: string) => Promise<void>
+  onInvitationAccepted: (membership: Awaited<ReturnType<typeof acceptInvitation>>) => void
 }
 
 const AUTH_MODES = new Set(['login', 'signup', 'verify-email', 'forgot-password', 'reset-password', 'invite'])
@@ -110,8 +110,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       {pending && !invitation ? <GridLoader className="auth-spinner"/> : invitation && <>
         <p><strong>{invitation.email}</strong> was invited as {invitation.role === 'guest' ? 'a guest' : invitation.role === 'admin' ? 'an admin' : 'a member'}.</p>
         {session ? <button className="auth-primary" disabled={pending || session.user.email.toLowerCase() !== invitation.email.toLowerCase()} onClick={() => void run(async () => {
-          await acceptInvitation(inviteToken)
-          await onInvitationAccepted(invitation.workspace.urlKey)
+          onInvitationAccepted(await acceptInvitation(inviteToken))
         })}>{pending ? <GridLoader className="auth-spinner"/> : 'Join workspace'}</button> : <div className="auth-invite-actions">
           <button className="auth-primary" onClick={() => navigate(`/signup?email=${encodeURIComponent(invitation.email)}&returnTo=${encodeURIComponent(location.pathname)}`)}>Create account</button>
           <button className="auth-secondary" onClick={() => navigate(`/login?email=${encodeURIComponent(invitation.email)}&returnTo=${encodeURIComponent(location.pathname)}`)}>Sign in</button>

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ArrowUpRight, ChevronDown, UserRound } from "lucide-react";
 import { useState } from "react";
@@ -217,7 +218,7 @@ export function CodeHostConnectionRows({
     setRemoving(account.id);
     try {
       await disconnectCodeHostAccount(account.id);
-      await reload();
+      refreshAfterConfirmedWrite(reload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not disconnect the account"));
     } finally {
@@ -328,7 +329,7 @@ function GitLabConnect({
       await connectGitLabToken(instance.id, token.trim());
       setToken("");
       toast.success(t("GitLab account connected"));
-      await onLinked();
+      refreshAfterConfirmedWrite(onLinked);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Could not connect the account"));
       if (err instanceof MissingScopesError) setMissing(err.missingScopes);

@@ -6,6 +6,7 @@
  *
  * Descriptions are plain markdown, so the anchor is never written into the text: a thread finds its text again by quote.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useCallback, useMemo } from 'react'
 import { toast } from '@/lib/toast'
 import { useI18n } from '@/i18n/i18n'
@@ -46,25 +47,25 @@ function useEntityThreadActions(data: BootstrapData, entity: InlineCommentEntity
     const commentUrl = (comment: Comment) => `${new URL(entity.href ?? window.location.pathname, window.location.origin).href}#comment-${comment.id}`
     return {
       reply: async (thread, body, bodyData) => {
-        try { await createEntityComment(target, { body, bodyData, parentId: thread.root.id }); await onReload() }
+        try { await createEntityComment(target, { body, bodyData, parentId: thread.root.id }); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not add reply')(error); throw error }
       },
       edit: async (comment, body, bodyData) => {
-        try { await updateEntityComment(target, comment.id, { body, bodyData, expectedVersion: comment.version }); await onReload() }
+        try { await updateEntityComment(target, comment.id, { body, bodyData, expectedVersion: comment.version }); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not edit comment')(error); throw error }
       },
       remove: async (_thread, comment) => {
-        try { await deleteEntityComment(target, comment.id); await onReload(); toast.success(t('Comment deleted')) }
+        try { await deleteEntityComment(target, comment.id); refreshAfterConfirmedWrite(onReload); toast.success(t('Comment deleted')) }
         catch (error) { fail('Could not delete comment')(error) }
       },
       react: async (comment, emoji) => {
-        try { await toggleEntityCommentReaction(target, comment.id, emoji); await onReload() }
+        try { await toggleEntityCommentReaction(target, comment.id, emoji); refreshAfterConfirmedWrite(onReload) }
         catch (error) { fail('Could not update reaction')(error) }
       },
       resolve: async (thread, resolved) => {
         try {
           await resolveEntityComment(target, thread.root.id, resolved, thread.root.version || undefined)
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           toast.success(t(resolved ? 'Thread resolved' : 'Thread reopened'))
         } catch (error) { fail('Could not update thread')(error) }
       },
@@ -72,7 +73,7 @@ function useEntityThreadActions(data: BootstrapData, entity: InlineCommentEntity
         const muted = entityThreadMuted(data, entity, thread)
         try {
           await setEntityThreadSubscription(target, thread.root.id, muted ? null : 'muted')
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           toast.success(t(muted ? 'Subscribed to thread' : 'Unsubscribed from thread'))
         } catch (error) { fail('Could not update thread subscription')(error) }
       },

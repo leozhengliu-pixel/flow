@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { createProjectDocument, projectDocumentResource, refreshAfterConfirmedWrite, withCreatedDocument } from './confirmed-write'
+import { createProjectDocument, hasCreatedDocumentBody, projectDocumentResource, refreshAfterConfirmedWrite, withCreatedDocument } from './confirmed-write'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { FlowDocument } from '@/types/flow'
 
@@ -50,6 +50,13 @@ describe('confirmed-write helpers', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
+  it('also isolates a synchronous refresh failure', async () => {
+    const refresh = vi.fn(() => { throw new Error('refresh unavailable') })
+    expect(() => refreshAfterConfirmedWrite(refresh)).not.toThrow()
+    await flush()
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
   it('adds a created document and its project link once', () => {
     const data = makeBootstrap({ documents: [], projects: [{ ...makeBootstrap().projects[0], id: 'project-1', resources: [] }] })
     const resource = projectDocumentResource('project-1', created, data.workspace.urlKey, 'Untitled')
@@ -57,5 +64,13 @@ describe('confirmed-write helpers', () => {
     expect(next.documents.map(item => item.id)).toEqual(['doc-new'])
     expect(next.projects.find(project => project.id === 'project-1')?.resources.map(item => item.id)).toEqual(['doc-new'])
     expect(withCreatedDocument(next, created, resource)).toEqual(next)
+  })
+
+  it('recognizes an empty body from a create response in a projection that omits details', () => {
+    const response = { ...created }
+    const next = withCreatedDocument(makeBootstrap({ documents: [], resourceDetailsOmitted: true }), response)
+    expect(next.resourceDetailsOmitted).toBe(true)
+    expect(hasCreatedDocumentBody(next.documents[0])).toBe(true)
+    expect(hasCreatedDocumentBody({ ...response })).toBe(false)
   })
 })

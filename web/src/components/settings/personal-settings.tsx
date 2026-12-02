@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { useServerDraft } from "@/hooks/use-server-draft";
@@ -1081,7 +1082,7 @@ function Profile({ data, onReload, onBack, p }: PersonalProps) {
         jobTitle,
         avatarUrl: data.viewer.avatarUrl,
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(p("Profile updated"));
     } catch (error) {
       toast.error(
@@ -1406,7 +1407,7 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
     setPreferences(next);
     try {
       setPreferences(await updateNotificationPreferences(next));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setPreferences(before);
       toast.error(
@@ -2010,7 +2011,7 @@ function SecurityOverview({
   const revoke = async () => {
     try {
       await revokeOtherAccountSessions();
-      setSessions(await fetchAccountSessions());
+      setSessions(current => current.filter(item => item.current));
       setConfirmOpen(false);
       toast.success(p("Other sessions revoked"));
     } catch (error) {
@@ -2030,7 +2031,7 @@ function SecurityOverview({
         await (onLogout ? onLogout() : logoutAccount());
       } else {
         await revokeAccountSession(session.id);
-        setSessions(await fetchAccountSessions());
+        setSessions(current => current.filter(item => item.id !== session.id));
         setSessionAction(null);
         setSelectedSession(null);
         toast.success(p("Session revoked"));
@@ -2658,7 +2659,7 @@ function SecurityOverview({
                 if (!revokeKey) return;
                 const id = revokeKey.id;
                 void revokeAPIKey(id)
-                  .then(onReload)
+                  .then(() => refreshAfterConfirmedWrite(onReload))
                   .then(() => setRevokeKey(null))
                   .catch((error) =>
                     toast.error(
@@ -2691,7 +2692,7 @@ function SecurityOverview({
                 if (!revokeAuthorization) return;
                 const id = revokeAuthorization.id;
                 void revokeOAuthAuthorization(id)
-                  .then(onReload)
+                  .then(() => refreshAfterConfirmedWrite(onReload))
                   .then(() => setRevokeAuthorization(null))
                   .catch((error) =>
                     toast.error(
@@ -2890,7 +2891,7 @@ function CommitSigningKeyCreatePage({
     try {
       await addCommitSigningKey({ name: trimmedName, privateKey: trimmedKey });
       toast.success(p("Signing key uploaded"));
-      await onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
       cancelRef.current();
     } catch (requestError) {
       setError(
@@ -3176,7 +3177,7 @@ function APIKeyCreatePage({
           teamIds: teamMode === "selectTeams" ? selectedTeams : null,
           teamRestriction: teamMode === "selectTeams" ? "selected" : "all",
         });
-        await onReload().catch(() => undefined);
+        refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
         toast.success(p("API key updated"));
         onSaved?.(updated);
         return;
@@ -3197,7 +3198,7 @@ function APIKeyCreatePage({
         // Clipboard permissions are optional; the one-time value remains
         // visible in the confirmation state so it can be copied manually.
       }
-      await onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
       if (onCreated) onCreated(result.key, result.secret);
       else setSecret(result.secret);
     } catch (requestError) {
@@ -3622,7 +3623,7 @@ function APIKeyDetailPage({
       setCurrent(normalized);
       setNameDraft(normalized.name);
       setEditingName(false);
-      await onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
       toast.success(p("API key updated"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : p("Could not update API key"));
@@ -3635,7 +3636,7 @@ function APIKeyDetailPage({
     setBusy(true);
     try {
       await revokeAPIKey(current.id);
-      await onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
       setRevokeOpen(false);
       toast.success(p("API key revoked"));
       onBack();
@@ -3917,7 +3918,10 @@ function Connections({ data, onNavigate, p }: PersonalProps) {
                 danger
                 onClick={() =>
                   void unlinkAccountIdentity(item.id)
-                    .then(() => fetchAccountIdentities().then(setIdentities))
+                    .then(() => {
+                      setIdentities(current => current.filter(identity => identity.id !== item.id));
+                      refreshAfterConfirmedWrite(() => fetchAccountIdentities().then(setIdentities));
+                    })
                     .catch((error) =>
                       toast.error(
                         error instanceof Error

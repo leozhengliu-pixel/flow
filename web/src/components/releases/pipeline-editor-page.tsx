@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from '@radix-ui/react-popover'
 import { Check } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -145,7 +146,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     if (readOnly) return undefined
     try {
       const updated = await updateReleasePipeline(pipeline.id, input)
-      await reload()
+      refreshAfterConfirmedWrite(reload)
       return updated
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t('Could not save release pipeline'))

@@ -64,14 +64,15 @@ describe('TriageIntelligenceSuggestions', () => {
     mocks.refreshIssueSuggestions.mockResolvedValue([])
   })
 
-  it('shows the hover card for a property chip and accepts it', async () => {
+  it('shows the hover card and accepts a property suggestion while the issue read is pending', async () => {
     const user = userEvent.setup()
     const issue = triageIssue({ suggestionsGeneratedAt: GENERATED })
     const assignee = suggestion({ suggestedUserId: viewer.id, metadata: { rank: 1, score: 0.8, reasons: ['Assigned to a closely related issue.'] } })
     const data = bootstrap([issue], { issueSuggestions: [assignee] })
     respond(issue.id, [assignee])
+    mocks.fetchIssueRecord.mockImplementationOnce(() => new Promise(() => {}))
 
-    renderCard(<TriageIntelligenceSuggestions issue={issue} data={data} />)
+    renderCard(<TriageIntelligenceSuggestions issue={issue} data={data} onIssueUpdated={vi.fn()} />)
 
     await waitFor(() => expect(mocks.fetchIssueSuggestions).toHaveBeenCalledWith(issue.id, expect.any(AbortSignal)))
     expect(screen.getByText('Triage Intelligence')).toBeInTheDocument()

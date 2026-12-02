@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 /**
  * LS-0365 JiraSyncPage — SelectProjects → ConfigureSync → StatusMapping wizard.
@@ -224,7 +225,7 @@ export function JiraSyncPage({ data, mode, jiraProjectId, onBack, onReload }: Pr
           ),
         );
       }
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onBack();
     } catch (error) {
       toast.error(

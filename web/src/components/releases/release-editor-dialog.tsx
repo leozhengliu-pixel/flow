@@ -1,4 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useState } from 'react'
 import { toast } from '@/lib/toast'
@@ -21,12 +22,13 @@ type Props = {
   release?: Release
   onClose: () => void
   onSaved: () => Promise<void>
+  onReleaseSaved?: (release: Release) => void
   /** "View release" in the "Release created" toast. */
   onOpenRelease?: (release: Release) => void
 }
 
 /** The reference app's New release / Edit release composer (pipeline › New release, name, version, description, stage and target date chips). */
-export function ReleaseEditorDialog({ pipeline, release, onClose, onSaved, onOpenRelease }: Props) {
+export function ReleaseEditorDialog({ pipeline, release, onClose, onSaved, onOpenRelease, onReleaseSaved }: Props) {
   const { t, formatDate } = useI18n()
   const [name, setName] = useState(release?.name ?? '')
   const [version, setVersion] = useState(release?.version ?? '')
@@ -46,13 +48,14 @@ export function ReleaseEditorDialog({ pipeline, release, onClose, onSaved, onOpe
       if (release) await updateRelease(release.id, input)
       else {
         const created = await createRelease(input)
+        if (created) onReleaseSaved?.(created)
         toast.success(t('Release created'), {
           entity: { icon: <ReleaseStatusIcon size={16} status={releaseStatusForStage(pipeline, input.stage, 'planned')}/>, title: [created?.name ?? input.name, input.version].filter(Boolean).join(' – '), onClick: onOpenRelease && created ? () => onOpenRelease(created) : undefined },
           action: onOpenRelease && created ? { label: t('View release'), onClick: () => onOpenRelease(created) } : undefined,
         })
       }
-      await onSaved()
       onClose()
+      refreshAfterConfirmedWrite(onSaved)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save release'))
     } finally { setSaving(false) }

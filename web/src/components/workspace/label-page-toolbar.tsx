@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Archive, Copy, MoreHorizontal, Search, Star } from 'lucide-react'
@@ -106,7 +107,7 @@ export function LabelActions({ data, label, onReload, onLabelUpdated, onArchived
     const team = teamId ? data.teams.find((item) => item.id === teamId || item.key === teamId) : undefined
     const updated = team ? await updateTeamLabel(team.id, label.id, { archivedAt }) : await updateWorkspaceLabel(label.id, { archivedAt })
     if (onLabelUpdated) onLabelUpdated({ ...label, ...updated, archivedAt: updated.archivedAt || undefined })
-    else await onReload?.()
+    else refreshAfterConfirmedWrite(async () => onReload?.())
     if (!showArchived) onArchived?.()
   }
 

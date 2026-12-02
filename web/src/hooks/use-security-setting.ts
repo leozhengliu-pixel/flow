@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useCallback, useMemo, useState } from 'react'
 
 import type { BootstrapData, WorkspaceSettings } from '@/types/flow'
@@ -36,7 +37,7 @@ export function useSecuritySetting(
     async (next: string) => {
       const normalized = normalizeSecurityPermission(next)
       await save({ ...settings, [key]: normalized })
-      await options.onReload?.()
+      refreshAfterConfirmedWrite(async () => options.onReload?.())
     },
     [key, options, save, settings],
   )

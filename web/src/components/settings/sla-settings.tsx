@@ -4,6 +4,7 @@
  * escalation / remove the SLA". Rules are evaluated top to bottom, so they can be dragged
  * (or moved with Alt + arrow keys) to change which one an issue follows.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState, type DragEvent, type KeyboardEvent } from "react";
 import { Plus, X } from "lucide-react";
 
@@ -73,7 +74,7 @@ export function SLASettings({
     setSaving(true);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       return true;
     } catch (error) {
       toast.error(t(errorMessage(error)));

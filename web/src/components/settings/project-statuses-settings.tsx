@@ -4,6 +4,7 @@
  * edit, a swatch / custom colour picker, a per-status "…" menu and drag-to-reorder.
  * Shared by the workspace page and the team project statuses page.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from "@radix-ui/react-popover";
 import {
   useMemo,
@@ -92,7 +93,7 @@ export function ProjectStatusesSection({
   const run = async (action: () => Promise<unknown>) => {
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save setting"));

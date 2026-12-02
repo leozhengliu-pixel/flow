@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ChevronRight, Presentation } from "lucide-react";
 import { CodingUsageBlock } from "./coding-sessions/coding-usage-block";
 import { useMemo, useState } from "react";
@@ -42,7 +43,7 @@ function useSpendLimitSaver(onReload: () => Promise<void>) {
   return async (patch: SpendLimitSettings) => {
     try {
       await updateWorkspacePreferences({ spendLimits: patch });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : t("Could not save spend limits"));
       throw reason;

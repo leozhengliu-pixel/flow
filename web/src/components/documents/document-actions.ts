@@ -7,6 +7,7 @@
  * data model still stores teamIds/projectIds/issueId plus initiative resource
  * links, so "Move to" replaces all of them with the chosen parent.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { toast } from '@/lib/toast'
 import { resourceDocumentForAction, resourceWindowEnabled } from '@/lib/resource-window-adapters'
 
@@ -128,7 +129,7 @@ const message = (error: unknown, fallback: string) => error instanceof Error && 
 async function guarded(ctx: DocumentActionContext, work: () => Promise<unknown>, success: string | undefined, failure: string) {
   try {
     await work()
-    await ctx.reload()
+    refreshAfterConfirmedWrite(async () => ctx.reload())
     if (success) toast.success(success)
     return true
   } catch (error) {
@@ -214,7 +215,7 @@ export async function duplicateDocument(ctx: DocumentActionContext, document: Fl
       icon: document.icon, color: document.color, content: document.content, contentState: document.contentState, contentData: document.contentData,
       projectIds: document.projectIds, teamIds: document.teamIds, issueId: document.issueId,
     })
-    await ctx.reload()
+    refreshAfterConfirmedWrite(async () => ctx.reload())
     toast.success(ctx.t('Document duplicated'))
     return created
   } catch (error) {

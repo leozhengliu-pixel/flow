@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -40,7 +41,7 @@ export function WelcomeMessageSettingsPage({
   const save = async (patch: Parameters<typeof updateWorkspacePreferences>[0], success?: string) => {
     try {
       await updateWorkspacePreferences(patch)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       if (success) toast.success(t(success))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save welcome message'))
@@ -51,7 +52,7 @@ export function WelcomeMessageSettingsPage({
     setSending(true)
     try {
       await testWelcomeMessage()
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
       toast.success(t('Test notification sent'), { action: { label: t('Go to inbox'), onClick: onOpenInbox } })
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Failed to send test notification'))

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { useServerDraft } from "@/hooks/use-server-draft";
@@ -1278,12 +1279,12 @@ function SettingsBodyContent(
         pipeline={pipeline}
         onCancel={() => props.onNavigate("releases")}
         onSaved={async () => {
-          await props.onReload();
           props.onNavigate("releases");
+          refreshAfterConfirmedWrite(props.onReload);
         }}
         onCreated={async (created) => {
-          await props.onReload();
           props.onOpenReleasePipeline(created);
+          refreshAfterConfirmedWrite(props.onReload);
         }}
         onChanged={props.onReload}
       />
@@ -1528,7 +1529,7 @@ function WorkspacePage(
     ) as Partial<WorkspaceSettings>;
     if (!Object.keys(changed).length) return;
     await updateWorkspacePreferences(changed);
-    await props.onReload();
+    refreshAfterConfirmedWrite(async () => props.onReload());
   };
   return (
     <>
@@ -1632,7 +1633,7 @@ function WorkspacePage(
                   const updated = await cancelOrganizationDeletion(
                     props.data.workspace.urlKey,
                   );
-                  if (updated) await props.onReload();
+                  if (updated) refreshAfterConfirmedWrite(async () => props.onReload());
                 })();
               }}
             >
@@ -1690,7 +1691,7 @@ function WorkspaceLogoControl({
     setBusy(true);
     try {
       await uploadWorkspaceLogo(data.workspace.urlKey, file);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -1707,7 +1708,7 @@ function WorkspaceLogoControl({
     setBusy(true);
     try {
       await deleteWorkspaceLogo(data.workspace.urlKey);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -1830,7 +1831,7 @@ export function MembersPage({
     setBusy(true);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(success);
     } catch (error) {
       toast.error(
@@ -2210,7 +2211,7 @@ function PermissionsPage({ data, onReload }: { data: BootstrapData; onReload: ()
     setSettings(next);
     try {
       await updateWorkspacePreferences(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success("Permissions saved");
     } catch (error) {
       setSettings(data.workspaceSettings);
@@ -2261,7 +2262,7 @@ function SecurityPage({
     setSettings(next);
     try {
       await updateWorkspacePreferences(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success("Security policy saved");
     } catch (error) {
       setSettings(data.workspaceSettings);
@@ -2405,8 +2406,8 @@ function SecurityPage({
           <ActionButton onClick={() => setPrivacyDialog("health")}>Configure</ActionButton>
         </Row>
       </Section>
-      {uploadPolicyOpen && <UploadPolicyDialog settings={settings} onSave={async (patch) => { await updateWorkspacePreferences(patch); await onReload(); }} onClose={() => setUploadPolicyOpen(false)} />}
-      {privacyDialog && <DataPrivacyDialog kind={privacyDialog} settings={settings} onSave={async (patch) => { await updateWorkspacePreferences(patch); await onReload(); }} onClose={() => setPrivacyDialog(null)} />}
+      {uploadPolicyOpen && <UploadPolicyDialog settings={settings} onSave={async (patch) => { await updateWorkspacePreferences(patch); refreshAfterConfirmedWrite(onReload); }} onClose={() => setUploadPolicyOpen(false)} />}
+      {privacyDialog && <DataPrivacyDialog kind={privacyDialog} settings={settings} onSave={async (patch) => { await updateWorkspacePreferences(patch); refreshAfterConfirmedWrite(onReload); }} onClose={() => setPrivacyDialog(null)} />}
     </>
   );
 }
@@ -2547,7 +2548,7 @@ function ApiPage({
     setSettings(next);
     try {
       await updateWorkspacePreferences(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setSettings(data.workspaceSettings);
       toast.error(error instanceof Error ? error.message : "Could not save policy");
@@ -2578,7 +2579,7 @@ function ApiPage({
                 label={`${item.name} enabled`}
                 checked={item.enabled}
                 onChange={(value) =>
-                  void updateWebhook(item.id, { enabled: value }).then(onReload)
+                  void updateWebhook(item.id, { enabled: value }).then(() => refreshAfterConfirmedWrite(onReload))
                 }
               />
               <ActionButton onClick={() => navigate(webhookSettingsPath(data.workspace.urlKey, item.id))}>
@@ -2669,7 +2670,7 @@ function IssuedApiKeysPage({
                 danger
                 onClick={() =>
                   void revokeAPIKey(item.id)
-                    .then(onReload)
+                    .then(() => refreshAfterConfirmedWrite(onReload))
                     .catch((error) => toast.error(error instanceof Error ? error.message : "Could not revoke key"))
                 }
               >
@@ -2786,7 +2787,7 @@ function FeaturePage({
         ...data.workspaceSettings,
         featureFlags: { ...data.workspaceSettings.featureFlags, [page]: value },
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not update feature",
@@ -2825,7 +2826,7 @@ function IntegrationsSettings({
           name: title(provider),
           config: { mode: "workspace-reference" },
         });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not update integration",
@@ -2886,7 +2887,7 @@ function AuthenticationPage({
     setSettings(next);
     try {
       await updateWorkspacePreferences(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success("Authentication settings saved");
     } catch (error) {
       setSettings(data.workspaceSettings);
@@ -3062,7 +3063,7 @@ function EnterpriseIdentityProviders({
     setBusy(id);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(message);
     } catch (error) {
       toast.error(
@@ -3153,10 +3154,7 @@ function EnterpriseIdentityProviders({
         <IdentityProviderEditor
           provider={editing}
           onClose={() => setEditing(undefined)}
-          onSaved={async () => {
-            setEditing(undefined);
-            await onReload();
-          }}
+          onSaved={onReload}
         />
       )}
     </Section>
@@ -3199,7 +3197,8 @@ function IdentityProviderEditor({
     try {
       if (provider) await updateIdentityProvider(provider.id, input);
       else await createIdentityProvider(input);
-      await onSaved();
+      onClose();
+      refreshAfterConfirmedWrite(onSaved);
       toast.success("Identity provider saved");
     } catch (error) {
       toast.error(

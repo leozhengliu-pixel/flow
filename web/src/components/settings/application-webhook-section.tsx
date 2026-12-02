@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Copy, MoreHorizontal, RefreshCw, ToggleLeft, ToggleRight } from "lucide-react";
 
 import { confirmAction } from "@/components/ui/action-dialog-service";
@@ -42,7 +43,7 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
       const next = await rotateApplicationWebhookSecret(app.id);
       if (next.secret) await navigator.clipboard.writeText(next.secret);
       toast.success(t("Secret rotated and copied to clipboard"), { description: t("Your new signing secret has been copied to your clipboard.") });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t("Could not rotate secret"));
     }
@@ -50,7 +51,7 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
   const setEnabled = async (enabled: boolean) => {
     try {
       await updateApplicationWebhook(app.id, { enabled });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t("Could not update webhook"));
     }

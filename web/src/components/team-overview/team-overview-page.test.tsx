@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
@@ -364,6 +364,30 @@ describe('team overview', () => {
         'member',
       ),
     )
+  })
+
+  it('retries only failed member additions while reconciliation is pending', async () => {
+    const user = userEvent.setup()
+    const candidate = { ...teammate, id: 'candidate', displayName: 'Candidate' }
+    const users = [viewer, teammate, candidate]
+    const refresh = vi.fn(() => new Promise<void>(() => {}))
+    api.setTeamMembership.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ApiError('Try again', 503))
+    renderPage('members', { users, members: users.map(person => ({ user: person, role: 'member', status: 'active', joinedAt: '' })) }, refresh)
+
+    await user.click(screen.getByRole('button', { name: 'Add a member' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add members to Test team' })
+    await user.click(within(dialog).getByRole('button', { name: 'Select members' }))
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Teammate' }))
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Candidate' }))
+    await user.keyboard('{Escape}')
+    const submit = within(dialog).getByRole('button', { name: 'Add members' })
+    await user.click(submit)
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(api.setTeamMembership.mock.calls.map(([, , id]) => id)).toEqual([teammate.id, candidate.id, candidate.id])
   })
 
   it('provides the complete team document filter and display controls', async () => {

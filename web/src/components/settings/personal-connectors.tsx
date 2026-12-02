@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
@@ -66,7 +67,7 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
         const waiting = own.filter((item) => !item.connectedAt);
         if (!waiting.length) return;
         await Promise.all(waiting.map((item) => connectConnector(item.id).catch(() => undefined)));
-        if (active) await reload();
+        if (active) refreshAfterConfirmedWrite(reload);
       })
       .catch((reason) => toast.error(reason instanceof Error ? reason.message : String(reason)));
     return () => {
@@ -78,7 +79,7 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
   const save = async (item: ConnectorPolicy) => {
     try {
       await saveConnectorPolicy(item);
-      await reload();
+      refreshAfterConfirmedWrite(reload);
       return true;
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : t("Could not save connector"));
@@ -103,7 +104,7 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
         id: pending,
         description: <span data-i18n-ignore>{connectorLabel(result.policy ?? item)}</span>,
       });
-      await reload();
+      refreshAfterConfirmedWrite(reload);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : t("Could not reconnect MCP connector"), { id: pending });
     }
@@ -113,7 +114,7 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
     try {
       await removeConnectorPolicy(item.id);
       setRemoving(undefined);
-      await reload();
+      refreshAfterConfirmedWrite(reload);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : t("Could not remove connector"));
     }
@@ -163,9 +164,7 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
           initial={adding}
           admin={false}
           connect
-          onSaved={async () => {
-            await reload();
-          }}
+          onSaved={reload}
           onClose={() => setAdding(undefined)}
         />
       )}

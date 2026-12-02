@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { toast } from '@/lib/toast'
 
 import { useRegisterCommandContext } from '@/components/command/command-context'
@@ -25,10 +26,10 @@ export function useReleaseSelectionCommands({ data, pipeline, releases, actions,
   const scheduled = pipeline.type === 'scheduled'
   const setDate = (value: string) => async () => {
     if (!release) return
-    try { await updateRelease(release.id, { targetDate: value }); await onReload() } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
+    try { await updateRelease(release.id, { targetDate: value }); refreshAfterConfirmedWrite(onReload) } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }
   const setStage = (stage: string) => async () => {
-    try { await Promise.all(releases.map(item => updateRelease(item.id, { stage, status: releaseStatusForStage(pipeline, stage, item.status) }))); await onReload() } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
+    try { await Promise.all(releases.map(item => updateRelease(item.id, { stage, status: releaseStatusForStage(pipeline, stage, item.status) }))); refreshAfterConfirmedWrite(onReload) } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }
   const stageAction: ContextAction[] = scheduled ? [{ id: 'release-stage', label: 'Change release stage…', icon: <ReleasesIcon/>, page: { id: 'releaseStage', label: 'Change release stage…' } }] : []
   const list: ContextAction[] = release && actions ? [

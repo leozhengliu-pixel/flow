@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Lock, Plus, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -47,7 +48,7 @@ export function ChatTeamNotifications({ provider, data, team }: { provider: Chat
       await operation();
       after?.();
       toast.success(t(success));
-      await reload();
+      refreshAfterConfirmedWrite(reload);
     } catch (cause) {
       setError(chatErrorMessage(cause, t, "Could not update integration"));
     } finally {

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Command } from 'cmdk'
@@ -89,13 +90,13 @@ export function ApplicationCredentials({ app, workspace, onReload }: { app: OAut
     await run(async () => {
       await copied(await createApplicationDeveloperToken(app.id, 'app', scopes))
       setScoping(false)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     })
   }
   const rotate = async () => {
     if (!await confirmAction(t('Rotate your client secret?'), { description: t('You cannot undo this action.'), confirmLabel: t('Rotate') })) return
     setBusy(true)
-    try { await rotateOAuthApplicationSecret(app.id); await onReload(); toast.success(t('Client secret rotated')) }
+    try { await rotateOAuthApplicationSecret(app.id); refreshAfterConfirmedWrite(onReload); toast.success(t('Client secret rotated')) }
     catch (error) { toast.error(error instanceof Error ? error.message : t('Could not rotate secret')) }
     finally { setBusy(false) }
   }

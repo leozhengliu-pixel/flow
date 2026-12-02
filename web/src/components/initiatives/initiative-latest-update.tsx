@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ToolbarGlyph } from '@/components/issue/editor/selection-toolbar-glyphs'
 import { SquarePen } from 'lucide-react'
@@ -28,7 +29,7 @@ export function InitiativeLatestUpdate({ initiative, update, viewer, onOpen, onR
     : formatRelativeTime(update.createdAt, locale, now)
   const react = async (emoji: string) => {
     await toggleInitiativeUpdateReaction(initiative.id, update.id, emoji)
-    await onReload()
+    refreshAfterConfirmedWrite(onReload)
   }
   return <article className="li-latest-update" data-testid="initiative-latest-update">
     <button aria-label={t('Write initiative update')} className="li-latest-update__desktop-action" onClick={onOpen} type="button"><SquarePen size={16}/>{t('Update')}</button>

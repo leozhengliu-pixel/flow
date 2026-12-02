@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from 'react';
 import { useI18n } from '@/i18n/i18n';
 import { updateWorkspacePreferences } from '@/lib/api';
@@ -13,7 +14,7 @@ export function McpSettingsPage({ data, onReload }: { data: BootstrapData; onRel
   const settings = data.workspaceSettings;
   const save = async (next: Partial<WorkspaceSettings>) => {
     setBusy(true);
-    try { await updateWorkspacePreferences(next); await onReload(); }
+    try { await updateWorkspacePreferences(next); refreshAfterConfirmedWrite(onReload); }
     catch (error) { toast.error(error instanceof Error ? error.message : 'Could not update feature settings'); }
     finally { setBusy(false); }
   };

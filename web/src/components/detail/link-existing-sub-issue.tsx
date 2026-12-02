@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link2 } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { fetchIssueRecord, updateIssue } from '@/lib/api'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { PropertyMenu } from '@/components/property/property-menu'
@@ -25,7 +26,8 @@ export function LinkExistingSubIssue({ parent, data, onIssueUpdated, label = fal
     try {
       const child = await updateIssue(id, { parentId: parent.id })
       onIssueUpdated?.(child)
-      onIssueUpdated?.(await fetchIssueRecord(parent.id, undefined, data.workspace.urlKey))
+      onIssueUpdated?.({ ...parent, subIssueIds: [...new Set([...parent.subIssueIds, child.id])] })
+      if (onIssueUpdated) refreshAfterConfirmedWrite(async () => onIssueUpdated(await fetchIssueRecord(parent.id, undefined, data.workspace.urlKey)))
       toast.success(`${child.identifier} is now a sub-issue`)
     } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not link sub-issue') }
   }

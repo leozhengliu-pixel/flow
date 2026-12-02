@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
@@ -202,7 +203,7 @@ export function ProjectTemplateListCard({
     if (!(await confirmTemplateDelete(item, t, locale))) return;
     try {
       await deleteProjectTemplate(item.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -455,7 +456,7 @@ function ProjectTemplateEditor({
       };
       if (template) await updateProjectTemplate(template.id, input);
       else await createProjectTemplate(input);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -468,7 +469,7 @@ function ProjectTemplateEditor({
     if (!template || !(await confirmTemplateDelete(template, t, locale))) return;
     try {
       await deleteProjectTemplate(template.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -895,7 +896,7 @@ function TemplatePills({
         onChange={(id) => set("labelIds", toggleGroupedLabelIds(draft.labelIds, id, projectLabels))}
         onCreate={async (name, groupId) => {
           const label = await createWorkspaceLabel({ name, resourceType: "project", groupId });
-          await onReload();
+          refreshAfterConfirmedWrite(onReload);
           set("labelIds", [...draft.labelIds, label.id]);
         }}
       />

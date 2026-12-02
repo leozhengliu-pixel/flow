@@ -12,9 +12,10 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import {
   createExport,
   exportDownloadUrl,
@@ -48,6 +49,7 @@ export function AnalyticsDashboardPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const [exportId, setExportId] = useState<string>();
+  const currentExport = useRef<string | undefined>(undefined);
   const [exportStatus, setExportStatus] = useState<ExportJob["status"]>();
   const [exporting, setExporting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -83,24 +85,29 @@ export function AnalyticsDashboardPage() {
   );
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
   const points = entries.map(([label, value]) => ({ id: label, label, value }));
+  const showExportStatus = (job: ExportJob) => {
+    if (currentExport.current !== job.id) return;
+    setExportStatus(job.status);
+    if (job.status === "completed") toast.success(t("Export ready"), { id: job.id });
+    if (job.status === "failed") toast.error(job.error || t("Export failed"), { id: job.id });
+  };
   const exportData = async () => {
-    if (exporting) return;
+    if (exporting || exportStatus === "queued") return;
     setExporting(true);
-    setExportStatus("queued");
     try {
       const job = await createExport("csv", false);
+      currentExport.current = job.id;
       setExportId(job.id);
-      let current = job;
-      for (let attempt = 0; attempt < 12 && current.status === "queued"; attempt += 1) {
-        await new Promise((resolve) => window.setTimeout(resolve, 150));
-        current = await getExport(job.id);
-        setExportStatus(current.status);
-      }
-      setExportStatus(current.status);
-      if (current.status === "completed") toast.success(t("Export ready"));
-      else toast.error(current.error || t("Export failed"));
+      showExportStatus(job);
+      if (job.status === "queued") refreshAfterConfirmedWrite(async () => {
+        let current = job;
+        for (let attempt = 0; attempt < 12 && current.status === "queued"; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+          current = await getExport(job.id);
+        }
+        if (current.status !== "queued") showExportStatus(current);
+      });
     } catch {
-      setExportStatus("failed");
       toast.error(t("Could not export analytics"));
     } finally {
       setExporting(false);
@@ -146,6 +153,12 @@ export function AnalyticsDashboardPage() {
             exportStatus={exportStatus}
             exporting={exporting}
             onExport={() => void exportData()}
+            onCheckExport={() => {
+              if (exportId) refreshAfterConfirmedWrite(async () => {
+                const job = await getExport(exportId);
+                if (job.status !== "queued") showExportStatus(job);
+              });
+            }}
             onRefresh={() => void load().catch(() => undefined)}
           />
           <Link to={`/${workspaceSlug}/dashboards`}>
@@ -293,12 +306,14 @@ function DisplayMenu({
 
 function ActionsMenu({
   onExport,
+  onCheckExport,
   onRefresh,
   exportId,
   exportStatus,
   exporting,
 }: {
   onExport: () => void;
+  onCheckExport: () => void;
   onRefresh: () => void;
   exportId?: string;
   exportStatus?: ExportJob["status"];
@@ -324,9 +339,9 @@ function ActionsMenu({
             <Copy />
             {t("Copy link")}
           </DropdownMenu.Item>
-          <DropdownMenu.Item disabled={exporting} onSelect={onExport}>
+          <DropdownMenu.Item disabled={exporting} onSelect={exportStatus === "queued" ? onCheckExport : onExport}>
             <Download />
-            {t(exporting ? "Preparing export…" : "Export insights as CSV…")}
+            {t(exporting ? "Preparing export…" : exportStatus === "queued" ? "Check export status" : "Export insights as CSV…")}
           </DropdownMenu.Item>
           {exportId && exportStatus === "completed" && (
             <DropdownMenu.Item asChild>

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronRight, Settings as TeamSettingsIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -73,7 +74,7 @@ export function SidebarTeamMenu({ data, team, onReload, children }: { data: Boot
       const keepsPulseChoice = next.includes(PULSE_EVENT) || Boolean((subscription as { optOutEvents?: string[] } | undefined)?.optOutEvents?.includes(PULSE_EVENT)) || sessionPulseChoice('team', team.id) !== undefined
       if (next.length || keepsPulseChoice) await addSubscription('team', team.id, next)
       else await removeSubscription('team', team.id)
-      await refreshResourcePreferences(data.workspace.urlKey)
+      refreshAfterConfirmedWrite(async () => refreshResourcePreferences(data.workspace.urlKey))
     } catch (error) {
       setEvents(previous)
       toast.error(t('Could not update team notifications'), { description: error instanceof Error ? error.message : undefined })
@@ -86,7 +87,7 @@ export function SidebarTeamMenu({ data, team, onReload, children }: { data: Boot
     try {
       const subscribed = await pulse.toggle(checked)
       setEvents(current => subscribed ? [...new Set([...current, PULSE_EVENT])] : current.filter(value => value !== PULSE_EVENT))
-      await refreshResourcePreferences(data.workspace.urlKey).catch(() => undefined)
+      refreshAfterConfirmedWrite(async () => refreshResourcePreferences(data.workspace.urlKey).catch(() => undefined))
     } catch (error) {
       toast.error(t('Could not update Pulse subscription'), { description: error instanceof Error ? error.message : undefined })
     } finally { busy.current = false; setPending(false) }
@@ -96,7 +97,7 @@ export function SidebarTeamMenu({ data, team, onReload, children }: { data: Boot
     const confirmed = await confirmAction(t('Leave this team?'), { description: `${team.name}. ${t(team.private ? 'You will need an invitation to rejoin this private team.' : 'You can rejoin from the Teams page.')}`, confirmLabel: t('Leave team'), danger: true })
     if (!confirmed) return
     setLeaving(true)
-    try { await setTeamMembership(data.workspace.urlKey, team.id, data.viewer.id, false); await onReload?.(team.id); toast.success(t('You left the team')) }
+    try { await setTeamMembership(data.workspace.urlKey, team.id, data.viewer.id, false); refreshAfterConfirmedWrite(async () => onReload?.(team.id)); toast.success(t('You left the team')) }
     catch (error) { toast.error(t('Could not update team membership'), { description: error instanceof Error ? error.message : undefined }) }
     finally { setLeaving(false) }
   }

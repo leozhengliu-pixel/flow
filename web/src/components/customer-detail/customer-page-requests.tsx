@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Paperclip } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -281,7 +282,9 @@ function NeedDetail({ data, customer, group, need, editing, onEdit, onCloseEdit,
     {need.attachments.length > 0 && <div className="customer-need-detail__files">
       {need.attachments.map(attachment => <span key={attachment.id}>
         <a href={attachment.url} target="_blank" rel="noreferrer"><Paperclip size={12} aria-hidden="true"/><span data-i18n-ignore>{attachment.title}</span></a>
-        <button type="button" aria-label={t('Remove {name}').replace('{name}', () => attachment.title)} onClick={() => void deleteCustomerRequestAttachment(need.id, attachment.id).then(() => onReload())}>×</button>
+        <button type="button" aria-label={t('Remove {name}').replace('{name}', () => attachment.title)} onClick={() => void deleteCustomerRequestAttachment(need.id, attachment.id)
+          .then(() => refreshAfterConfirmedWrite(onReload))
+          .catch(error => toast.error(error instanceof Error ? error.message : t('Could not remove attachment')))}>×</button>
       </span>)}
     </div>}
   </div>
@@ -310,19 +313,19 @@ function useNeedActions({ data, customer, group, need, onReload, onEdit, onNewRe
   }
   const toggleImportant = () => void run(async () => {
     await Promise.all(needs.map(request => updateCustomerRequest(request.id, { priority: important ? 0 : 1 })))
-    await onReload(issue ? [issue.id] : undefined)
+    refreshAfterConfirmedWrite(async () => onReload(issue ? [issue.id] : undefined))
   })
   const copy = (value: string, message: string) => void navigator.clipboard.writeText(value).then(() => toast.success(t(message))).catch(() => toast.error(t('Could not copy to clipboard')))
   const requestUrl = `${window.location.origin}${customerPath(workspace, customer)}#${CUSTOMER_REQUEST_HASH_PREFIX}${target.id}`
   const moveToIssue = (next: Issue) => void run(async () => {
     await updateCustomerRequest(target.id, { issueId: next.id, projectId: '' })
     toast.success(t('Customer request moved to {target}').replace('{target}', () => `${next.identifier} ${next.title}`))
-    await onReload(touched(target, next.id))
+    refreshAfterConfirmedWrite(async () => onReload(touched(target, next.id)))
   })
   const moveToProject = (next: Project) => void run(async () => {
     await updateCustomerRequest(target.id, { issueId: '', projectId: next.id })
     toast.success(t('Customer request moved to {target}').replace('{target}', () => next.name))
-    await onReload(touched(target))
+    refreshAfterConfirmedWrite(async () => onReload(touched(target)))
   })
   const changeCustomer = (customerId: string) => {
     const next = data.customers.find(item => item.id === customerId)
@@ -330,7 +333,7 @@ function useNeedActions({ data, customer, group, need, onReload, onEdit, onNewRe
     void run(async () => {
       await updateCustomerRequest(target.id, { customerId: next.id })
       toast.success(t('Customer changed to {customer}').replace('{customer}', () => next.name))
-      await onReload(touched(target))
+      refreshAfterConfirmedWrite(async () => onReload(touched(target)))
     })
   }
   const createIssueFromRequest = () => void (async () => {
@@ -342,7 +345,7 @@ function useNeedActions({ data, customer, group, need, onReload, onEdit, onNewRe
       const created = await createIssue({ title: title.trim(), description: target.body, teamId: team.id, stateId: customerRequestIssueState(data, team.id)?.id, priority: 0, projectId: target.projectId || undefined })
       await updateCustomerRequest(target.id, { issueId: created.id, projectId: '' })
       toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => `${created.identifier} ${created.title}`))
-      await onReload(touched(target, created.id))
+      refreshAfterConfirmedWrite(async () => onReload(touched(target, created.id)))
     })
   })()
   const remove = () => void (async () => {
@@ -350,7 +353,7 @@ function useNeedActions({ data, customer, group, need, onReload, onEdit, onNewRe
     if (!confirmed) return
     await run(async () => {
       await deleteCustomerRequest(target.id)
-      await onReload(touched(target))
+      refreshAfterConfirmedWrite(async () => onReload(touched(target)))
     })
   })()
   const openFeature = issue ? issuePath(workspace, issue) : project ? projectPath(workspace, project) : undefined

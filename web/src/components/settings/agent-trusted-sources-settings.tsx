@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
 import { toast } from "@/lib/toast";
 import { AutomationTrustedSourceEditor } from "@/components/automation/automation-trusted-source-editor";
@@ -54,7 +55,7 @@ export function AgentTrustedSourcesSettings({
         },
         data.workspace.urlKey,
       );
-      await onReload?.();
+      refreshAfterConfirmedWrite(async () => onReload?.());
     } catch (error) {
       toast.error(
         error instanceof Error

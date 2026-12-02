@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Info, Lock, MoreHorizontal } from 'lucide-react'
@@ -156,7 +157,7 @@ export function InstalledApplicationPage({ data, clientId, onReload }: { data: B
       // MCP: every MCP client's authorizations at once (an admin's revoke covers every member, a member's their own).
       if (mcp) await revokeMCPAccess()
       else for (const item of authorizations) await revokeOAuthAuthorization(item.id)
-      await Promise.all([reload(), onReload()])
+      refreshAfterConfirmedWrite(async () => Promise.all([reload(), onReload()]))
       toast.success(t('Tokens revoked'), { description: t('The tokens for "{name}" have been revoked.').replace('{name}', () => name) })
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not revoke access'))
@@ -168,7 +169,7 @@ export function InstalledApplicationPage({ data, clientId, onReload }: { data: B
     if (!confirmed) return
     try {
       await uninstallApplication(workspace, installation.id)
-      await Promise.all([reload(), onReload()])
+      refreshAfterConfirmedWrite(async () => Promise.all([reload(), onReload()]))
       toast.success(t('Access revoked'), { description: t('Access has been revoked for {name}').replace('{name}', () => name) })
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not revoke access'))
@@ -263,7 +264,7 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
     setBusy(true)
     try {
       await saveApplication(data.workspace.urlKey, { ...installation, allPublicTeams: mode !== 'selected', teamIds: mode === 'public' ? [] : teamIds })
-      await onSaved()
+      refreshAfterConfirmedWrite(onSaved)
       toast.success(t('Team access updated'), { description: t('The application’s team access has been updated.') })
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not update team access'))

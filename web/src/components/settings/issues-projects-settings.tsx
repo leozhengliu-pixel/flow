@@ -15,6 +15,7 @@ import {
   type SetStateAction,
 } from "react";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 
 import {
   createIssueTemplate,
@@ -229,7 +230,7 @@ export function TemplateEditor({
         if (template) await updateProjectTemplate(template.id, input);
         else await createProjectTemplate(input);
       }
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -245,7 +246,7 @@ export function TemplateEditor({
       else if (type === "issue")
         await deleteWorkspaceIssueTemplate(template.id);
       else await deleteProjectTemplate(template.id);
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       onClose();
     } catch (error) {
       toast.error(errorMessage(error));

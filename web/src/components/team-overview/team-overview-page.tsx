@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { toggleFavoriteFor } from '@/lib/favorites';
 import { teamHierarchy } from '@/lib/team-hierarchy';
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write';
 import { TeamIcon } from '@/components/issue/issue-icons';
 import { memberProfileHandle, memberProfilePath, newTeamPath } from '@/lib/app-routes';
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -93,6 +94,8 @@ import type {
   BootstrapData,
   FlowDocument,
   Team,
+  TeamRole,
+  TeamSettings,
   TeamPinnedResource,
   TeamResourceSection,
 } from "@/types/flow";
@@ -114,6 +117,9 @@ export function TeamOverviewPage({
   onOpenSidebar,
   onReload,
   onMembershipReload,
+  onTeamSaved,
+  onTeamSettingsSaved,
+  onMembershipSaved,
   onLoopsReload,
 }: {
   data: BootstrapData;
@@ -127,6 +133,9 @@ export function TeamOverviewPage({
   onReload: () => Promise<void>;
   /** Refreshes after a membership change, which can change the team's visible issues (defaults to onReload). */
   onMembershipReload?: () => Promise<void>;
+  onTeamSaved?: (team: Team) => void;
+  onTeamSettingsSaved?: (settings: TeamSettings) => void;
+  onMembershipSaved?: (teamId: string, userId: string, member: boolean, role: TeamRole) => void;
   /** Refreshes only the workspace's loops after a loop change (defaults to onReload). */
   onLoopsReload?: (changed?: import("@/types/flow").Loop) => Promise<void>;
 }) {
@@ -284,21 +293,24 @@ export function TeamOverviewPage({
     }
   };
   const saveTeamVisual = async (visual: { icon: string; color: string }) => {
-    await updateTeam(data.workspace.urlKey, team.id, visual);
-    await onReload();
+    const saved = await updateTeam(data.workspace.urlKey, team.id, visual);
+    onTeamSaved?.(saved);
+    refreshAfterConfirmedWrite(onReload);
   };
   const saveTeamName = async (name: string) => {
     const value = name.trim();
     if (value && value !== team.name) {
-      await updateTeam(data.workspace.urlKey, team.id, { name: value });
-      await onReload();
+      const saved = await updateTeam(data.workspace.urlKey, team.id, { name: value });
+      onTeamSaved?.(saved);
+      refreshAfterConfirmedWrite(onReload);
     }
   };
   const saveTeamDescription = async (description: string) => {
-    await updateStructuredTeamSettings(team.id, {
+    const saved = await updateStructuredTeamSettings(team.id, {
       description: description.trim(),
     });
-    await onReload();
+    onTeamSettingsSaved?.(saved);
+    refreshAfterConfirmedWrite(onReload);
   };
   const phone = usePhoneLayout();
   const teamTabsRef = useRef<HTMLElement>(null);
@@ -559,9 +571,11 @@ export function TeamOverviewPage({
                 suppressContentEditableWarning
                 role="textbox"
                 aria-label="Team name"
-                onBlur={(event) =>
-                  void saveTeamName(event.currentTarget.textContent ?? "")
-                }
+                onBlur={(event) => {
+                  const title = event.currentTarget;
+                  title.scrollLeft = 0;
+                  void saveTeamName(title.textContent ?? "");
+                }}
               >
                 {team.name}
               </h2>
@@ -792,6 +806,7 @@ export function TeamOverviewPage({
           onAdd={() => setMembersOpen(true)}
           onNavigate={onNavigate}
           onReload={onMembershipReload ?? onReload}
+          onMembershipSaved={(userId, member, role) => onMembershipSaved?.(team.id, userId, member, role)}
           team={team}
         />
       )}
@@ -809,10 +824,8 @@ export function TeamOverviewPage({
           data={data}
           team={team}
           onClose={() => setMembersOpen(false)}
-          onSaved={async () => {
-            setMembersOpen(false);
-            await (onMembershipReload ?? onReload)();
-          }}
+          onMembersSaved={(ids, role) => ids.forEach(id => onMembershipSaved?.(team.id, id, true, role))}
+          onReconcile={onMembershipReload ?? onReload}
         />
       )}
     </main>
@@ -1390,12 +1403,14 @@ function AddMembersDialog({
   data,
   team,
   onClose,
-  onSaved,
+  onMembersSaved,
+  onReconcile,
 }: {
   data: BootstrapData;
   team: Team;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onMembersSaved: (ids: string[], role: TeamRole) => void;
+  onReconcile: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -1421,19 +1436,25 @@ function AddMembersDialog({
   const save = async () => {
     if (!selected.length || saving) return;
     setSaving(true);
-    try {
-      for (let offset = 0; offset < selected.length; offset += 5) {
-        await Promise.all(selected.slice(offset, offset + 5).map(userId =>
-          setTeamMembership(data.workspace.urlKey, team.id, userId, true, role),
-        ));
-      }
-      await onSaved();
-    } catch (error) {
-      setSaving(false);
-      toast.error(
-        error instanceof Error ? error.message : t("Could not add members"),
-      );
+    const saved: string[] = [];
+    const failed: string[] = [];
+    let firstError: unknown;
+    for (let offset = 0; offset < selected.length; offset += 5) {
+      const batch = selected.slice(offset, offset + 5);
+      const results = await Promise.allSettled(batch.map(userId => setTeamMembership(data.workspace.urlKey, team.id, userId, true, role)));
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') saved.push(batch[index]);
+        else { failed.push(batch[index]); firstError ??= result.reason; }
+      });
     }
+    if (saved.length) {
+      onMembersSaved(saved, role);
+      refreshAfterConfirmedWrite(onReconcile);
+    }
+    if (!failed.length) { onClose(); return; }
+    setSelected(failed);
+    setSaving(false);
+    toast.error(firstError instanceof Error ? firstError.message : t("Could not add members"));
   };
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
@@ -1565,6 +1586,7 @@ function TeamMembersDirectory({
   onAdd,
   onNavigate,
   onReload,
+  onMembershipSaved,
   team,
 }: {
   data: BootstrapData;
@@ -1572,6 +1594,7 @@ function TeamMembersDirectory({
   onAdd: () => void;
   onNavigate: (path: string) => void;
   onReload: () => Promise<void>;
+  onMembershipSaved?: (userId: string, member: boolean, role: TeamRole) => void;
   team: Team;
 }) {
   const { t } = useI18n();
@@ -1660,7 +1683,8 @@ function TeamMembersDirectory({
     setBusyUserId(userId);
     try {
       await setTeamMembership(data.workspace.urlKey, team.id, userId, member, role);
-      await onReload();
+      onMembershipSaved?.(userId, member, role);
+      refreshAfterConfirmedWrite(onReload);
       toast.success(member ? t("Team role updated") : t(userId === data.viewer.id ? "You left the team" : "Member removed"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update team membership"));

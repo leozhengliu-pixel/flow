@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   AlertCircle,
@@ -104,7 +105,7 @@ function ProviderIntegrationSettings({
         config:
           provider === "github" ? { organization } : { apiToken: token, host },
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setEditing(false);
       setOrganization("");
       setToken("");
@@ -125,7 +126,7 @@ function ProviderIntegrationSettings({
     setBusy(true);
     try {
       await disconnectIntegrationConnection(provider, disconnecting.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setDisconnecting(undefined);
       toast.success(t(`${title} disconnected`));
     } catch (error) {
@@ -170,7 +171,7 @@ function ProviderIntegrationSettings({
       await updateIntegrationConnection(provider, connection.id, {
         config: { [key]: value },
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -533,7 +534,7 @@ function IntegrationDeliveryHistory({
   const retry = async (id: string) => {
     try {
       await retryIntegrationDelivery(id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Delivery queued for retry"));
     } catch (error) {
       toast.error(
@@ -783,7 +784,7 @@ function GitHubEnterpriseCloudSection({
           kind: "enterprise-cloud",
         },
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setHostname("");
       setEditing(false);
       toast.success(t("GitHub Enterprise Cloud configuration saved"));
@@ -802,7 +803,7 @@ function GitHubEnterpriseCloudSection({
     setBusy(true);
     try {
       await disconnectIntegrationConnection("github", connection.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("GitHub Enterprise Cloud disconnected"));
     } catch (error) {
       toast.error(

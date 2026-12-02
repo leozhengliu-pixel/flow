@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
@@ -25,11 +26,14 @@ export function useReleaseActions({ data, onReload, onNavigate, afterDelete }: {
   const [dialog, setDialog] = useState<{ kind: 'edit' | 'issues' | 'document' | 'link'; release: Release; pipeline: ReleasePipeline }>()
   const close = () => setDialog(undefined)
   const saveResources = async (release: Release, next: ReleaseResource[]) => {
-    try { await updateRelease(release.id, { resources: next }); await onReload() } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
+    try {
+      await updateRelease(release.id, { resources: next })
+      refreshAfterConfirmedWrite(onReload)
+    } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }
   const actionsFor = (pipeline: ReleasePipeline, release: Release): ReleaseMenuActions => ({
     onEdit: () => setDialog({ kind: 'edit', release, pipeline }),
-    onStage: stage => { void updateRelease(release.id, { stage, status: releaseStatusForStage(pipeline, stage, release.status) }).then(onReload).catch(error => toast.error(error instanceof Error ? error.message : t('Could not save release'))) },
+    onStage: stage => { void updateRelease(release.id, { stage, status: releaseStatusForStage(pipeline, stage, release.status) }).then(() => refreshAfterConfirmedWrite(onReload)).catch(error => toast.error(error instanceof Error ? error.message : t('Could not save release'))) },
     onAddIssues: () => setDialog({ kind: 'issues', release, pipeline }),
     onAddDocument: () => setDialog({ kind: 'document', release, pipeline }),
     onAddLink: () => setDialog({ kind: 'link', release, pipeline }),
@@ -42,7 +46,7 @@ export function useReleaseActions({ data, onReload, onNavigate, afterDelete }: {
         if (!confirmed) return
         try {
           await deleteRelease(release.id)
-          await onReload()
+          refreshAfterConfirmedWrite(onReload)
           afterDelete?.(release, pipeline)
           toast.success(t('Deleted release {name}').replace('{name}', () => release.name), {
             description: t('You can restore it from the recently deleted releases view.'),

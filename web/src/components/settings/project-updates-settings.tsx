@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { ArrowUpRight, Check, ChevronDown } from "lucide-react";
@@ -162,7 +163,7 @@ export function ProjectUpdateSettingsPage({
           ? { cadenceDays: 0 }
           : { cadenceDays: cadence, updateDay: day, updateHour: hour },
       );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setEditing(false);
     } catch (error) {
       toast.error(

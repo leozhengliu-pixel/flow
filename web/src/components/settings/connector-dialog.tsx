@@ -6,6 +6,7 @@ import { usePropertyCommand } from "@/components/property/use-property-command";
 import { useOptionalTranslate } from "@/i18n/i18n";
 import { jsonRequest, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import { authorizeConnector, connectConnector, removeConnectorPolicy } from "./connector-api";
 import { ConnectorBrandIcon } from "./connector-brand-icons";
 import "./connector-dialog.css";
@@ -247,7 +248,7 @@ export function ConnectorDialog({
   initial: { name: string; url: string };
   admin: boolean;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: () => Promise<unknown>;
   /** Connect to the new connector before closing (personal connectors). */
   connect?: boolean;
 }) {
@@ -304,7 +305,7 @@ export function ConnectorDialog({
         const pending = toast.loading(t("Connecting to MCP server…"));
         const result = await connectConnector(policy.id).finally(() => toast.dismiss(pending));
         if (result.authorizationRequired) {
-          await onSaved();
+          refreshAfterConfirmedWrite(onSaved);
           await authorizeConnector(policy.id);
           return;
         }
@@ -315,7 +316,7 @@ export function ConnectorDialog({
           return;
         }
       }
-      await onSaved();
+      refreshAfterConfirmedWrite(onSaved);
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not add connector");

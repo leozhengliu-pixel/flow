@@ -4,6 +4,7 @@
  * and a rich body that uses the same editor as documents. Saving writes the Markdown, editor JSON and collaborative
  * state the document API expects.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
 
@@ -63,7 +64,7 @@ export function DocumentTemplateEditor({ data, teamId, template, backLabel = 'Do
       }
       if (template) await updateDocumentTemplate(template.id, input)
       else await createDocumentTemplate({ ...input, description: '', title: '' })
-      await onSaved()
+      refreshAfterConfirmedWrite(onSaved)
       onClose()
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not save template'))
@@ -76,7 +77,7 @@ export function DocumentTemplateEditor({ data, teamId, template, backLabel = 'Do
     if (!(await confirmTemplateAction({ title: t('Delete the template "{name}"?').replace('{name}', () => template.name), description: t('You cannot undo this action.'), confirmLabel: t('Delete'), cancelLabel: t('Cancel') }))) return
     try {
       await deleteDocumentTemplate(template.id)
-      await onSaved()
+      refreshAfterConfirmedWrite(onSaved)
       onClose()
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not delete template'))
@@ -123,7 +124,7 @@ export function DocumentTemplateRow({ template, inheritedFrom, onOpen, onChanged
   const duplicate = async () => {
     try {
       await createDocumentTemplate({ teamId: template.teamId, name: t('Copy of {name}').replace('{name}', () => template.name), description: template.description ?? '', title: template.title ?? '', icon: template.icon ?? '', color: template.color ?? '', content: template.content ?? '', contentState: template.contentState, contentData: template.contentData })
-      await onChanged()
+      refreshAfterConfirmedWrite(onChanged)
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not save template'))
     }
@@ -132,7 +133,7 @@ export function DocumentTemplateRow({ template, inheritedFrom, onOpen, onChanged
     if (!(await confirmTemplateAction({ title: t('Delete the template "{name}"?').replace('{name}', () => template.name), description: t('You cannot undo this action.'), confirmLabel: t('Delete'), cancelLabel: t('Cancel') }))) return
     try {
       await deleteDocumentTemplate(template.id)
-      await onChanged()
+      refreshAfterConfirmedWrite(onChanged)
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t('Could not delete template'))
     }

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -7,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { SelectControl } from '@/components/ui/select-control'
 import { ReleasesPage } from '@/components/releases/releases-page'
 import { createAsk, decideAsk, deleteAllDrafts, deleteAsk, deleteDraft, deleteLoop } from '@/lib/api'
-import type { Ask, BootstrapData, Draft, Loop } from '@/types/flow'
+import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
@@ -21,18 +22,18 @@ import './workspace-operations.css'
 
 export type OperationsView = 'drafts'|'releases'|'asks'
 
-export function WorkspaceOperationsPage({ data, view, pipelineSlug, releaseSlug, pipelineTab, releaseTab, onOpenSidebar, onReload, onNavigate, onResumeDraft }: { data: BootstrapData; view: OperationsView; pipelineSlug?: string; releaseSlug?: string; pipelineTab?: ReleasePipelineTab; releaseTab?: ReleaseRouteTab; onOpenSidebar: () => void; onReload: (issueIds?: string[]) => Promise<void>; onNavigate: (path: string) => void; onResumeDraft: (draft: Draft) => void }) {
+export function WorkspaceOperationsPage({ data, view, pipelineSlug, releaseSlug, pipelineTab, releaseTab, onOpenSidebar, onReload, onNavigate, onResumeDraft, onReleaseSaved }: { data: BootstrapData; view: OperationsView; pipelineSlug?: string; releaseSlug?: string; pipelineTab?: ReleasePipelineTab; releaseTab?: ReleaseRouteTab; onOpenSidebar: () => void; onReload: (issueIds?: string[]) => Promise<void>; onNavigate: (path: string) => void; onResumeDraft: (draft: Draft) => void; onReleaseSaved?: (release: Release) => void }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [askDecision, setAskDecision] = useState<{ ask: Ask; decision: 'approved'|'rejected' }>()
   const [askSurface, setAskSurface] = useState<'configuration'|'intake'>('configuration')
-  if (view === 'releases') return <ReleasesPage data={data} pipelineSlug={pipelineSlug} releaseSlug={releaseSlug} pipelineTab={pipelineTab} releaseTab={releaseTab} onOpenSidebar={onOpenSidebar} onReload={onReload} onNavigate={onNavigate}/>
+  if (view === 'releases') return <ReleasesPage data={data} pipelineSlug={pipelineSlug} releaseSlug={releaseSlug} pipelineTab={pipelineTab} releaseTab={releaseTab} onOpenSidebar={onOpenSidebar} onReload={onReload} onNavigate={onNavigate} onReleaseSaved={onReleaseSaved}/>
   if (view === 'asks') return <>
-    <AsksPage data={data} surface={askSurface} onSurfaceChange={setAskSurface} onOpenSidebar={onOpenSidebar} onCreate={() => setCreateOpen(true)} onOpenSettings={page=>onNavigate(settingsPath(data.workspace.urlKey,page))} onDecide={(ask, decision) => setAskDecision({ ask, decision })} onDelete={async id => { await deleteAsk(id); await onReload() }}/>
+    <AsksPage data={data} surface={askSurface} onSurfaceChange={setAskSurface} onOpenSidebar={onOpenSidebar} onCreate={() => setCreateOpen(true)} onOpenSettings={page=>onNavigate(settingsPath(data.workspace.urlKey,page))} onDecide={(ask, decision) => setAskDecision({ ask, decision })} onDelete={async id => { await deleteAsk(id); refreshAfterConfirmedWrite(onReload) }}/>
     {createOpen && (
-      <CreateAskDialog data={data} onClose={() => setCreateOpen(false)} onCreated={async () => { setCreateOpen(false); await onReload() }}/>
+      <CreateAskDialog data={data} onClose={() => setCreateOpen(false)} onCreated={async () => { setCreateOpen(false); refreshAfterConfirmedWrite(onReload) }}/>
     )}
     {askDecision && (
-      <AskDecisionDialog value={askDecision} onClose={() => setAskDecision(undefined)} onSubmit={async note => { const decided = await decideAsk(askDecision.ask.id, askDecision.decision, note); setAskDecision(undefined); await onReload(decided?.issueId ? [decided.issueId] : undefined) }}/>
+      <AskDecisionDialog value={askDecision} onClose={() => setAskDecision(undefined)} onSubmit={async note => { const decided = await decideAsk(askDecision.ask.id, askDecision.decision, note); setAskDecision(undefined); refreshAfterConfirmedWrite(async () => onReload(decided?.issueId ? [decided.issueId] : undefined)) }}/>
     )}
   </>
   if (view === 'drafts') return <DraftsPage data={data} onOpenSidebar={onOpenSidebar} onReload={onReload} onNavigate={onNavigate} onResume={onResumeDraft}/>
@@ -92,7 +93,7 @@ function DraftsPage({ data, onOpenSidebar, onReload, onNavigate, onResume }: { d
         clearLocalDraft(confirm.draft)
       }
       setConfirm(undefined)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not discard draft'))
     } finally { setDeleting(false) }

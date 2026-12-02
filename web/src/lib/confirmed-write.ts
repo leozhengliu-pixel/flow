@@ -7,8 +7,15 @@ import type { BootstrapData, FlowDocument, ProjectResource } from '@/types/flow'
  * caller (navigation, closing a dialog) and its failure never turns the confirmed write into a reported failure.
  * Realtime and the next refresh reconcile whatever the local update missed.
  */
-export function refreshAfterConfirmedWrite(refresh: () => Promise<unknown>): void {
+export function refreshAfterConfirmedWrite(refresh: () => unknown): void {
   void Promise.resolve().then(refresh).catch(() => undefined)
+}
+
+// A create response includes the full body even if the current workspace projection omits document details.
+const createdDocumentBodies = new WeakSet<FlowDocument>()
+
+export function hasCreatedDocumentBody(document: FlowDocument): boolean {
+  return createdDocumentBodies.has(document)
 }
 
 /** The project resource the server derives for a document linked to the project (the document's id, its page URL). */
@@ -27,6 +34,7 @@ export function projectDocumentResource(projectId: string, document: Pick<FlowDo
 
 /** Adds a created document (and its project link) to the loaded workspace, as the create response describes it. */
 export function withCreatedDocument(data: BootstrapData, document: FlowDocument, projectResource?: ProjectResource): BootstrapData {
+  if (typeof document.content === 'string') createdDocumentBodies.add(document)
   const documents = data.documents.some(item => item.id === document.id) ? data.documents : [document, ...data.documents]
   if (!projectResource) return documents === data.documents ? data : { ...data, documents }
   return {

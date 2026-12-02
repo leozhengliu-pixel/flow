@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { workspaceFeatureEnabled } from '@/components/layout/sidebar-customization-state'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
@@ -213,7 +214,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     }
     const batch = async (action: Parameters<typeof batchNotifications>[0]) => {
       await batchNotifications(action)
-      if (paged) { await reloadPaged() }
+      if (paged) { refreshAfterConfirmedWrite(reloadPaged) }
     }
     return {
     setRead: async (id, read) => {

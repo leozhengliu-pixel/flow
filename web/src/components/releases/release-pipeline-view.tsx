@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { Star } from 'lucide-react'
@@ -260,7 +261,7 @@ export function ReleaseDateCell({ release, scheduled, canManage, onReload, long 
   if (release.status === 'canceled') return <span className="flow-release-date">{release.updatedAt ? short(release.updatedAt) : ''}</span>
   const body = release.targetDate ? <><ReleaseDateIcon tone={release.status === 'inProgress' || release.status === 'planned' ? releaseDateTone(release.targetDate) : 'set'}/><span>{short(release.targetDate)}</span></> : long ? <><FlowGlyph name="dateAdd"/><span>{t('Release date')}</span></> : <FlowGlyph name="dateAdd"/>
   if (!canManage) return release.targetDate ? <span className="flow-release-date">{body}</span> : null
-  const change = (value: string) => { void updateRelease(release.id, { targetDate: value }).then(onReload).catch(error => toast.error(error instanceof Error ? error.message : t('Could not save release'))) }
+  const change = (value: string) => { void updateRelease(release.id, { targetDate: value }).then(() => refreshAfterConfirmedWrite(onReload)).catch(error => toast.error(error instanceof Error ? error.message : t('Could not save release'))) }
   return <ReleaseDateMenu value={release.targetDate} onChange={change} align="start" trigger={<button aria-label={t('Change release target date')} className={`flow-release-date flow-release-cell-button${release.targetDate || long ? '' : ' is-add'}`} onClick={event => event.stopPropagation()} title={t(release.targetDate ? 'Change target date' : 'Add target date')} type="button">{body}</button>}/>
 }
 
@@ -293,7 +294,7 @@ function DeletedReleasesList({ items, retentionDays, onReload }: { items: TrashE
         <DropdownMenu.Trigger asChild><button className="flow-releases-header-button" aria-label={`${t('Open actions')} ${item.title}`} type="button"><FlowGlyph name="ellipsis"/></button></DropdownMenu.Trigger>
       </div>
       <DropdownMenu.Portal><FlowDropdownMenuContent align="end" label={t('Release options')} className="flow-release-actions-menu">
-        <FlowMenuItem icon={<FlowGlyph name="moveTop"/>} label="Restore" onSelect={() => { void restoreTrashEntry(item.id).then(onReload).catch(error => toast.error(error instanceof Error ? error.message : t('Could not restore release'))) }}/>
+        <FlowMenuItem icon={<FlowGlyph name="moveTop"/>} label="Restore" onSelect={() => { void restoreTrashEntry(item.id).then(() => refreshAfterConfirmedWrite(onReload)).catch(error => toast.error(error instanceof Error ? error.message : t('Could not restore release'))) }}/>
       </FlowDropdownMenuContent></DropdownMenu.Portal>
     </DropdownMenu.Root>)}
   </div>

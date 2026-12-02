@@ -5,6 +5,7 @@
  * Product chrome's post-enable CONNECTION rows (Connected Instances +
  * personal status). The reference app Enable / marketing hero is OUT_OF_SCOPE_BRAND — not cloned.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "@/lib/toast";
@@ -95,14 +96,14 @@ export function JiraSettingsPage({
         { name: mode === "cloud" ? "Jira Cloud" : "Jira", config },
         Boolean(connection),
       );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
           : t("OAuth integration is unavailable; configure provider endpoints and credentials"),
       );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } finally {
       setBusy(false);
     }
@@ -127,7 +128,7 @@ export function JiraSettingsPage({
         name: mode === "cloud" ? "Jira Cloud" : "Jira",
         config,
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Jira connection configuration saved"));
     } catch (error) {
       toast.error(
@@ -149,7 +150,7 @@ export function JiraSettingsPage({
           ? error.message
           : t("OAuth integration is unavailable; configure provider endpoints and credentials"),
       );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } finally {
       setBusy(false);
     }
@@ -159,7 +160,7 @@ export function JiraSettingsPage({
     setBusy(true);
     try {
       await disconnectIntegration("jira");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setConfigureOpen(true);
       toast.success(t("Jira disconnected"));
     } catch (error) {

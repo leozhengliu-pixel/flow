@@ -10,6 +10,7 @@ import { chatErrorCodeMessage, chatErrorMessage, chatIdentityAuthorizationURL, f
 import { CHAT_PROVIDERS, chatProviderName, isChatProvider } from "@/lib/integration-catalog";
 import { isWorkspaceAdmin } from "@/lib/settings-access";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import type { ChatIntegrationProvider, ChatIntegrationSettings } from "@/types/chat-integrations";
 import type { BootstrapData } from "@/types/flow";
 
@@ -89,7 +90,7 @@ function ChatConnectionRow({ provider, data }: { provider: ChatIntegrationProvid
       await removeChatIdentity(provider);
       setSettings((current) => current ? { ...current, identity: null } : current);
       toast.success(t("Account unlinked"));
-      await load();
+      refreshAfterConfirmedWrite(load);
     } catch (cause) {
       setError(chatErrorMessage(cause, source => source, "Could not disconnect the account"));
     } finally { setBusy(false); }

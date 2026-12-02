@@ -3,6 +3,7 @@
  * optional file list, and one card per file with Reviewed state, inline
  * threads and the inline code comment composer.
  */
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from "@radix-ui/react-popover";
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree, MessageSquare, MoreHorizontal, Rows2, Search } from "lucide-react";
@@ -170,7 +171,7 @@ export function DiffView({
     setCommentBusy(true);
     try {
       await commentOnReview(review.id, commentBody.trim(), commentLine);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       setCommentBody("");
       setCommentLine(null);
       toast.success(t("Comment added"));

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useCurrentTime } from '@/hooks/use-current-time'
@@ -63,7 +64,7 @@ export function ReleaseChangelog({ data, pipeline, onCreate, onNavigate, onReloa
     try {
       if (note) await updateReleaseNote(article.release.id, note.id, { body: '', title: '' })
       await updateRelease(article.release.id, { releaseNotes: '' })
-      await onReload?.()
+      refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }
   const settingsHref = `${releasePipelineSettingsPath(workspace, pipeline.slugId)}#auto-generate-release-notes-on-completion`

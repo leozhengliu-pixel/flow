@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import {
   Children,
@@ -108,7 +109,7 @@ export function AsksSettingsPage({
             data.integrationConnections.find((item) => item.provider === "slack"),
           ),
         );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -352,7 +353,7 @@ export function AsksSlackSettingsPage({
     if (busy) return;
     try {
       await disconnectIntegration("slack");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       onBack();
     } catch (error) {
       toast.error(message(error));

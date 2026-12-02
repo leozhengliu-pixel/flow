@@ -10,6 +10,7 @@ import {
   startGitHubAppInstall,
 } from "@/lib/coding-sessions-api";
 import { toast } from "@/lib/toast";
+import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import type { GitHubAppInstallationSummary, GitHubAppStatus } from "@/types/coding-sessions";
 
 /**
@@ -67,7 +68,7 @@ export function GitHubAppCard({ isAdmin }: { isAdmin: boolean }) {
     setBusy(true);
     try {
       await linkGitHubAppInstallation(installationId);
-      await load();
+      refreshAfterConfirmedWrite(load);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not link the installation"));
     } finally {
@@ -79,7 +80,7 @@ export function GitHubAppCard({ isAdmin }: { isAdmin: boolean }) {
     setBusy(true);
     try {
       await removeGitHubAppInstallation(id);
-      await load();
+      refreshAfterConfirmedWrite(load);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not remove the installation"));
     } finally {

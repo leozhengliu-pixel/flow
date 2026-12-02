@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -24,13 +25,13 @@ export function ApplicationPolicySettings({ admin, title }: { admin: boolean; ti
   useEffect(() => { let active = true; void request<Policy[]>("/api/application-policies").then(value => { if (active) setItems(value); }).catch(reason => { if (active) setError(String(reason)); }); return () => { active = false; }; }, []);
   const save = async (item: Policy) => {
     setBusy(true);
-    try { await request("/api/application-policies", jsonRequest("PUT", item)); await reload(); }
+    try { await request("/api/application-policies", jsonRequest("PUT", item)); refreshAfterConfirmedWrite(reload); }
     catch (reason) { toast.error(reason instanceof Error ? reason.message : "Could not save application policy"); }
     finally { setBusy(false); }
   };
   const remove = async (item: Policy) => {
     setBusy(true);
-    try { await request(`/api/application-policies/${encodeURIComponent(item.id)}`, { method: "DELETE" }); await reload(); }
+    try { await request(`/api/application-policies/${encodeURIComponent(item.id)}`, { method: "DELETE" }); refreshAfterConfirmedWrite(reload); }
     catch (reason) { toast.error(String(reason)); } finally { setBusy(false); }
   };
   return <SettingsSection className="connector-settings" title={title ?? (admin?"Application approvals and Agent connectors":"MCP connectors")} description={admin?undefined:"Add MCP connectors for use with Flow Agent. Workspace admins can manage available connectors in security settings."}>

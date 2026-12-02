@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -97,7 +98,7 @@ export function CustomerDetailPage({
     try {
       if (events.length) await addSubscription('customer', customer.id, events)
       else await removeSubscription('customer', customer.id)
-      await refreshResourcePreferences(workspace)
+      refreshAfterConfirmedWrite(async () => refreshResourcePreferences(workspace))
     } catch (error) {
       toast.error(t('Could not update customer notifications'), { description: error instanceof Error ? error.message : undefined })
     }
@@ -110,7 +111,7 @@ export function CustomerDetailPage({
     try {
       await deleteCustomer(customer.id)
       onBack()
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not delete customer'))
     }
@@ -118,7 +119,7 @@ export function CustomerDetailPage({
   const saveCustomer = async (input: Parameters<typeof updateCustomer>[1]) => {
     try {
       await updateCustomer(customer.id, input)
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not update customer'))
       throw error
@@ -230,7 +231,7 @@ export function CustomerDetailPage({
     />
     <CustomerMergeDialog data={data} source={customer} target={mergeTarget} open={Boolean(mergeTarget)} onOpenChange={open => { if (!open) setMergeTarget(undefined) }} onMerged={async (merged, source) => {
       if (source.id === customer.id) navigate(customerPath(workspace, merged))
-      await onReload()
+      refreshAfterConfirmedWrite(onReload)
     }}/>
   </main>
 }

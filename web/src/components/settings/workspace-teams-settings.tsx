@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, MoreHorizontal, RotateCcw, Search, Settings, SquareStack, Trash2 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -108,7 +109,7 @@ export function WorkspaceTeamsSettings({
   const run = async (action: () => Promise<unknown>, success: string) => {
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t(success));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update team"));

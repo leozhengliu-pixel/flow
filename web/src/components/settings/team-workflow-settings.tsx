@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { ISSUE_STATUS_COLORS } from '@/lib/status-default-colors'
 import {
@@ -484,7 +485,7 @@ function useTeamSettings(
     try {
       const next = await updateStructuredTeamSettings(team.id, changed);
       setSettings(next);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setSettings(previous);
       toast.error(message(error));
@@ -557,7 +558,7 @@ function TeamOverview({
         retired: false,
         subTeamAction: "retire",
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -574,7 +575,7 @@ function TeamOverview({
       await deleteTeam(data.workspace.urlKey, team.id);
       toast.success(t("Team deleted"));
       onOpenTeams?.();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -594,7 +595,7 @@ function TeamOverview({
         false,
         "member",
       );
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -829,7 +830,7 @@ function GeneralSettings({
     if (!Object.keys(changed).length) return;
     try {
       setSettings(await updateStructuredTeamSettings(team.id, changed));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -850,7 +851,7 @@ function GeneralSettings({
         icon: nextIcon,
         color: nextColor,
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setIcon(team.icon || "Team");
       setColor(team.color);
@@ -879,7 +880,7 @@ function GeneralSettings({
                 if (name.trim() && name.trim() !== team.name)
                   void updateTeam(data.workspace.urlKey, team.id, {
                     name: name.trim(),
-                  }).then(onReload);
+                  }).then(() => refreshAfterConfirmedWrite(onReload));
               }}
             />
           </div>
@@ -1133,7 +1134,7 @@ function EmailIntakeSettings({
     setBusy(true);
     try {
       await action();
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     } finally {
@@ -1250,7 +1251,7 @@ function AccessSettings({
   ) => {
     try {
       await updateStructuredTeamSettings(team.id, patch);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -1539,7 +1540,7 @@ function WorkflowSettings({
         enabled: true,
       });
     else if (existing) await deleteGitAutomation(existing.id);
-    await onReload();
+    refreshAfterConfirmedWrite(onReload);
   };
   const addBranch = async () => {
     if (!branch.trim()) return;
@@ -1553,7 +1554,7 @@ function WorkflowSettings({
       setBranch("");
       setRegex(false);
       setAddingBranch(false);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -1624,12 +1625,12 @@ function WorkflowSettings({
             <Menu
               onDelete={() =>
                 void deleteTargetBranch(item.id)
-                  .then(onReload)
+                  .then(() => refreshAfterConfirmedWrite(onReload))
                   .catch((error) => toast.error(message(error)))
               }
             />
           </div>
-          {prRows.map(([event,label])=><SelectRow key={event} title={label} value={item.automationStates?.[event] ?? '__inherit__'} options={['__inherit__',...stateOptions]} labels={{...stateLabels,__inherit__:'Use team default'}} entityOptions={states.map(state=>state.id)} onChange={async value=>{const automationStates={...item.automationStates};if(value==='__inherit__')delete automationStates[event];else automationStates[event]=value;await upsertTargetBranch({...item,automationStates});await onReload()}}/>)}
+          {prRows.map(([event,label])=><SelectRow key={event} title={label} value={item.automationStates?.[event] ?? '__inherit__'} options={['__inherit__',...stateOptions]} labels={{...stateLabels,__inherit__:'Use team default'}} entityOptions={states.map(state=>state.id)} onChange={async value=>{const automationStates={...item.automationStates};if(value==='__inherit__')delete automationStates[event];else automationStates[event]=value;await upsertTargetBranch({...item,automationStates});refreshAfterConfirmedWrite(onReload)}}/>)}
           </div>
         ))}
         {addingBranch && (
@@ -1929,7 +1930,7 @@ function TriageSettings({
         userIds: [userId],
       });
       setName("");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -1944,7 +1945,7 @@ function TriageSettings({
         labelIds: [],
       });
       setRuleName("");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -2025,7 +2026,7 @@ function TriageSettings({
             <Menu
               onDelete={() =>
                 void deleteTriageResponsibility(team.id, item.id)
-                  .then(onReload)
+                  .then(() => refreshAfterConfirmedWrite(onReload))
                   .catch((error) => toast.error(message(error)))
               }
             />
@@ -2054,7 +2055,7 @@ function TriageSettings({
             <Menu
               onDelete={() =>
                 void deleteTriageRule(team.id, rule.id)
-                  .then(onReload)
+                  .then(() => refreshAfterConfirmedWrite(onReload))
                   .catch((error) => toast.error(message(error)))
               }
             />
@@ -2770,7 +2771,7 @@ function StatusesSettings({
   const run = async (action: () => Promise<unknown>) => {
     try {
       await action();
-      await reload();
+      refreshAfterConfirmedWrite(reload);
     } catch (error) {
       toast.error(message(error));
     }
@@ -2950,7 +2951,14 @@ function StatusesSettings({
           onChange={(value) => saveOrder({ progressOrder: value as TeamSettings["progressOrder"] })}
         />
       </TeamSection>
-      {deleting&&<WorkflowStateDeleteDialog key={deleting.id} teamId={team.id} state={states.find(state=>state.id===deleting.id)??deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async()=>{setStates(current=>current.filter(state=>state.id!==deleting.id));setDeleting(null);try{await reload()}catch(error){setLoadError(message(error))}}} onDefaultChanged={reload}/>}
+      {deleting&&<WorkflowStateDeleteDialog key={deleting.id} teamId={team.id} state={states.find(state=>state.id===deleting.id)??deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async () => {
+        setStates(current => current.filter(state => state.id !== deleting.id));
+        setDeleting(null);
+        refreshAfterConfirmedWrite(reload);
+      }} onDefaultChanged={async saved => {
+        setStates(current => current.map(state => state.id === saved.id ? saved : state.default ? { ...state, default: false } : state));
+        refreshAfterConfirmedWrite(reload);
+      }}/>}
     </div>
   );
 }
@@ -3268,7 +3276,7 @@ function CyclesSettings({
     setSettings(optimistic);
     try {
       setSettings(await updateCycleSettings(team.id, patch));
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setSettings(settings);
       toast.error(message(error));
@@ -3422,7 +3430,7 @@ function CyclesSettings({
                     return;
                   try {
                     await deleteTeamCycles(team.id);
-                    await onReload();
+                    refreshAfterConfirmedWrite(onReload);
                   } catch (error) {
                     toast.error(message(error));
                   }

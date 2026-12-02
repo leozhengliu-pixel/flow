@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import {
   Book,
   ChevronDown,
@@ -124,7 +125,7 @@ export function GitLabIntegrationSettings({
     try {
       await disconnectIntegrationConnection("gitlab", connection.id);
       setSetup(null);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.info(t("Disconnected GitLab integration"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not disconnect GitLab"));
@@ -137,7 +138,7 @@ export function GitLabIntegrationSettings({
     if (!connection) return;
     try {
       await updateIntegrationConnection("gitlab", connection.id, { config: { [key]: value } });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update integration"));
     }
@@ -273,7 +274,7 @@ export function GitLabIntegrationSettings({
         <GitLabSetupForm
           onCancel={() => setSetup(null)}
           onConnected={async (result) => {
-            await onReload();
+            refreshAfterConfirmedWrite(onReload);
             setSetup(
               result.webhookSecret
                 ? {
@@ -613,10 +614,10 @@ function GitLabTokenSection({ connection, onReload }: { connection: IntegrationC
     setBusy(true);
     try {
       await rotateGitLabToken(connection.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("GitLab token rotated"));
     } catch (error) {
-      await onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(async () => onReload().catch(() => undefined));
       toast.error(t("GitLab token rotation failed"), { description: error instanceof Error ? t(error.message) : undefined });
     } finally {
       setBusy(false);
@@ -626,7 +627,7 @@ function GitLabTokenSection({ connection, onReload }: { connection: IntegrationC
     setBusy(true);
     try {
       await setGitLabTokenRotation(connection.id, !rotationEnabled);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(t("Could not update automatic rotation"), { description: error instanceof Error ? t(error.message) : undefined });
     } finally {
@@ -693,7 +694,7 @@ function GitLabTokenSection({ connection, onReload }: { connection: IntegrationC
         onClose={() => setUpdating(false)}
         onUpdated={async () => {
           setUpdating(false);
-          await onReload();
+          refreshAfterConfirmedWrite(onReload);
           toast.success(t("GitLab token updated"));
         }}
       />
@@ -786,7 +787,7 @@ function GitLabConnectivityIssue({ connection, onReload }: { connection: Integra
     setError(undefined);
     try {
       await testIntegrationConnection("gitlab", connection.id);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
       toast.success(t("Connection restored"), { description: t("Your GitLab integration is now active.") });
     } catch (caught) {
       const failure = connectionError(caught, "Unknown error");

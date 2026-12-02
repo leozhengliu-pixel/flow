@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { CustomerStatusIcon } from '@/components/customer/customer-status-icon'
 import { findCustomerStatus, findCustomerTier } from '@/components/customer/customer-status-lookup'
@@ -42,7 +43,7 @@ export function CustomerMergeDialog({ data, source: initialSource, target: initi
       const merged = await mergeCustomer(source.id, target.id)
       toast.success(t('Customers merged'))
       onOpenChange(false)
-      await onMerged(merged, source)
+      refreshAfterConfirmedWrite(async () => onMerged(merged, source))
     } catch (cause) {
       toast.error(t('Unable to merge customers'), { description: cause instanceof Error ? cause.message : t('Something unexpected went wrong when merging customers.') })
     } finally {

@@ -7,6 +7,7 @@
  */
 import { Archive, Settings, Trash2, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 
 import { ReleasePipelineIcon, ReleasesIcon, ReleaseStatusIcon } from '@/components/releases/release-icons'
 import { setIssueReleases } from '@/lib/api'
@@ -96,7 +97,7 @@ async function toggleReleases(data: BootstrapData, issues: Issue[], target: Rele
       await setIssueReleases(issue.id, next)
       dispatchEvent(new CustomEvent('flow:issue-releases', { detail: { issueId: issue.id, releaseIds: next } }))
     }))
-    await onChanged?.()
+    if (onChanged) refreshAfterConfirmedWrite(onChanged)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : 'Could not update releases')
   }

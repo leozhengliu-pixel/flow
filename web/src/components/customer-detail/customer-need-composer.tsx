@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { ChevronDown, Paperclip, X, Check } from 'lucide-react'
@@ -80,7 +81,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
         await updateCustomerRequest(request.id, { body: text, sourceUrl: sourceUrl ?? '' })
         toast.success(t('Customer request updated'))
         onClose()
-        await onSaved(request.issueId ? [request.issueId] : [])
+        refreshAfterConfirmedWrite(async () => onSaved(request.issueId ? [request.issueId] : []))
         return
       }
       let issueId = issue?.id
@@ -106,7 +107,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
       else toast.success(t('Customer request added'))
       onClose()
-      await onSaved(issueId ? [issueId] : [])
+      refreshAfterConfirmedWrite(async () => onSaved(issueId ? [issueId] : []))
     } catch (error) {
       toast.error(t('Failed to save customer request'), { description: error instanceof Error ? error.message : undefined })
     } finally {

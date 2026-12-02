@@ -1,5 +1,8 @@
-import { expect, request as apiRequest, test, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test'
+import { expect, request as apiRequest, test, type APIRequestContext, type Page, type Request, type Response, type Route } from '@playwright/test'
 import crypto from 'node:crypto'
+import { seedFixtureIssues } from '../issue-list-fixture'
+import { createFixtureWorkspace } from '../workspace-fixture'
+import type { BootstrapData, Cycle, FlowDocument, Issue, Project, Release, ReleasePipeline, TeamPinnedResource } from '../../src/types/flow'
 
 // Document creation and Team resources against the real API with authentication on, as a workspace member who is
 // not the owner, in a public and a private team: no route mocks for these flows. Each create must reach the server
@@ -11,9 +14,9 @@ const API = process.env.FLOW_AUTH_CREATES_API ?? 'http://127.0.0.1:4193'
 const LOAD = 45_000
 
 type Team = { id: string; key: string }
-type Fixture = { workspace: string; email: string; password: string; publicTeam: Team; privateTeam: Team }
+type Fixture = { workspace: string; email: string; ownerState: Awaited<ReturnType<APIRequestContext['storageState']>>; password: string; publicTeam: Team; privateTeam: Team }
 
-async function call<T>(context: APIRequestContext, method: 'GET' | 'POST', path: string, data?: unknown, workspace?: string): Promise<T> {
+async function call<T>(context: APIRequestContext, method: 'GET' | 'POST' | 'PATCH', path: string, data?: unknown, workspace?: string): Promise<T> {
   const response = await context.fetch(`${API}${path}`, { method, data, headers: workspace ? { 'X-Workspace-Key': workspace } : {} })
   expect(response.status(), `${method} ${path}`).toBeLessThan(300)
   return response.status() === 204 ? undefined as T : await response.json() as T
@@ -21,7 +24,7 @@ async function call<T>(context: APIRequestContext, method: 'GET' | 'POST', path:
 
 /** Signs up (dev verification token), verifies and signs in: a real session in this request context. */
 async function account(name: string, email: string, password: string) {
-  const context = await apiRequest.newContext()
+  const context = await apiRequest.newContext({ baseURL: API })
   const registered = await call<{ verificationToken: string }>(context, 'POST', '/api/auth/register', { name, email, password })
   await call(context, 'POST', '/api/auth/verify-email', { token: registered.verificationToken })
   await call(context, 'POST', '/api/auth/login', { email, password })
@@ -33,18 +36,20 @@ let fixture: Fixture
 test.beforeAll(async () => {
   const run = crypto.randomBytes(4).toString('hex')
   const password = crypto.randomBytes(12).toString('base64url')
-  const owner = await account('Workspace Owner', `owner-${run}@example.test`, password)
+  const ownerEmail = `owner-${run}@example.test`
+  const owner = await account('Workspace Owner', ownerEmail, password)
   const workspace = `creates-${run}`
-  await call(owner, 'POST', '/api/workspaces', { name: 'Creates', urlKey: workspace, tutorial: false })
+  await createFixtureWorkspace(owner, 'Creates', workspace)
   const publicTeam = await call<Team>(owner, 'POST', `/api/workspaces/${workspace}/teams`, { name: 'Platform', key: `PL${run.slice(0, 3).toUpperCase()}` })
   const privateTeam = await call<Team>(owner, 'POST', `/api/workspaces/${workspace}/teams`, { name: 'Security', key: `SE${run.slice(0, 3).toUpperCase()}`, private: true })
   const email = `member-${run}@example.test`
   const member = await account('Team Member', email, password)
   const invitations = await call<Array<{ token: string }>>(owner, 'POST', `/api/workspaces/${workspace}/invitations`, { emails: [email], role: 'member', teamIds: [publicTeam.id, privateTeam.id] })
   await call(member, 'POST', '/api/invitations/accept', { token: invitations[0].token })
+  const ownerState = await owner.storageState()
   await owner.dispose()
   await member.dispose()
-  fixture = { workspace, email, password, publicTeam, privateTeam }
+  fixture = { workspace, email, ownerState, password, publicTeam, privateTeam }
 })
 
 /** Every API request of the page, its status and timing, kept for the failure report. */
@@ -170,6 +175,243 @@ test.describe('creates as a team member with authentication on', () => {
       await addLink(page, fixture.publicTeam, `https://example.com/${name.replace(/\W+/g, '-')}`)
       await expect(notice(page).filter({ hasText: /Could not create document/ })).toHaveCount(0)
       await page.unrouteAll({ behavior: 'ignoreErrors' })
+    })
+  }
+})
+
+const workspaceRead = (url: URL) => ['/api/bootstrap', '/api/issue-records/bootstrap'].includes(url.pathname)
+const retryable = (route: Route) => route.fulfill({ status: 503, headers: { 'Retry-After': '30' }, json: { error: 'Workspace snapshot is busy; retry later' } })
+
+type Write = readonly [method: 'POST' | 'PATCH' | 'PUT', path: string, status: number]
+
+async function confirmedWhileReadsAreDegraded(page: Page, mode: 'held' | '503', writes: Write[], complete: () => Promise<void>, expectRefresh = false) {
+  const requests = writes.map(() => [] as Request[])
+  const observe = (request: Request) => {
+    const index = writes.findIndex(([method, path]) => request.method() === method && new URL(request.url()).pathname === path)
+    if (index >= 0) requests[index].push(request)
+  }
+  const errors: string[] = []
+  const recordError = (error: Error) => errors.push(error.message)
+  let intercepted = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const intercept = async (route: Route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    intercepted++
+    if (mode === 'held') await gate
+    await retryable(route)
+  }
+  page.on('request', observe)
+  page.on('pageerror', recordError)
+  await page.route(workspaceRead, intercept)
+  try {
+    await complete()
+    if (expectRefresh) await expect.poll(() => intercepted).toBeGreaterThan(0)
+    await expect(page.locator('[data-flow-toast][data-kind="error"]')).toHaveCount(0)
+    const results = await Promise.all(requests.map(async (batch, index) => {
+      expect(batch, `${writes[index][0]} ${writes[index][1]}`).toHaveLength(1)
+      const response = await batch[0].response()
+      expect(response?.status()).toBe(writes[index][2])
+      return response!
+    }))
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+    await expect(page.locator('[data-flow-toast][data-kind="error"]')).toHaveCount(0)
+    for (const batch of requests) expect(batch).toHaveLength(1)
+    expect(errors).toEqual([])
+    return results
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+    page.off('request', observe)
+    page.off('pageerror', recordError)
+  }
+}
+
+test.describe('confirmed writes with degraded workspace reads', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+  let owner: APIRequestContext
+  let targetProject: Project
+  let targetIssue: Issue
+  let cycle: Cycle
+  let pipeline: ReleasePipeline
+  let release: Release
+  const candidates: Record<string, { id: string; name: string }> = {}
+
+  const read = <T,>(path: string) => call<T>(owner, 'GET', path, undefined, fixture.workspace)
+
+  test.beforeAll(async () => {
+    owner = await apiRequest.newContext({ baseURL: API, storageState: fixture.ownerState })
+    const { workspace, publicTeam } = fixture
+    const issues = await seedFixtureIssues(owner, workspace, publicTeam.id, Array.from({ length: 120 }, (_, index) => `Metadata fixture issue ${index + 1}`))
+    targetIssue = issues[0]
+    for (let index = 0; index < 12; index++) {
+      const project = await call<Project>(owner, 'POST', '/api/projects', { name: `Metadata fixture project ${index + 1}`, teamIds: [publicTeam.id] }, workspace)
+      if (!index) targetProject = project
+      await call(owner, 'POST', '/api/documents', { title: `Metadata fixture document ${index + 1}`, projectIds: [project.id], teamIds: [publicTeam.id] }, workspace)
+    }
+    await call(owner, 'PATCH', `/api/teams/${publicTeam.id}/cycle-settings`, { enabled: true, autoCreate: true, durationWeeks: 2, upcomingCount: 1 }, workspace)
+    cycle = (await read<BootstrapData>('/api/bootstrap')).cycles.find(item => item.teamId === publicTeam.id && item.status === 'current')!
+    expect(cycle?.id).toBeTruthy()
+    pipeline = await call(owner, 'POST', '/api/release-pipelines', { name: 'Deployments', type: 'scheduled', teamIds: [publicTeam.id], stages: ['Planned'], stageStatuses: { Planned: 'planned' } }, workspace)
+    release = await call(owner, 'POST', '/api/releases', { name: 'Release notes fixture', pipelineId: pipeline.id, stage: 'Planned', status: 'planned' }, workspace)
+    for (const mode of ['held', '503']) {
+      const name = `Candidate ${mode}`
+      const email = `${mode}-${workspace}@example.test`
+      const candidate = await account(name, email, fixture.password)
+      try {
+        const invitations = await call<Array<{ token: string }>>(owner, 'POST', `/api/workspaces/${workspace}/invitations`, { emails: [email], role: 'member', teamIds: [fixture.privateTeam.id] })
+        await call(candidate, 'POST', '/api/invitations/accept', { token: invitations[0].token })
+        const boot = await read<BootstrapData>('/api/bootstrap')
+        candidates[mode] = { id: boot.users.find(user => user.email === email)!.id, name }
+      } finally { await candidate.dispose() }
+    }
+  })
+
+  test.afterAll(async () => { await owner?.dispose() })
+
+  for (const mode of ['held', '503'] as const) {
+    test(`each core write completes with ${mode} workspace reads`, async ({ page }, testInfo) => {
+      const log = recordRequests(page)
+      try {
+        await page.context().addCookies(fixture.ownerState.cookies)
+        const { workspace, publicTeam: team } = fixture
+        const root = `/${workspace}`
+        const teamRoot = `${root}/team/${team.key}`
+        const projectRoute = `${root}/project/${targetProject.slugId}/overview`
+        const documentWrite: Write = ['POST', '/api/documents', 201]
+        const pinWrite: Write = ['POST', `/api/teams/${team.id}/resources`, 201]
+        const openEditor = async (button: ReturnType<Page['getByRole']>) => {
+          await button.click()
+          await expect(page).toHaveURL(/\/document\//)
+          await expect(page.getByRole('textbox', { name: 'Document content' })).toBeEditable()
+        }
+        const documentCount = async () => (await read<FlowDocument[]>('/api/documents')).length
+        const createDocumentOnce = async (button: ReturnType<Page['getByRole']>, also: Write[] = [], expectRefresh = true) => {
+          const before = await documentCount()
+          const [created] = await confirmedWhileReadsAreDegraded(page, mode, [documentWrite, ...also], () => openEditor(button), expectRefresh)
+          const document = await created.json() as FlowDocument
+          expect(new URL(page.url()).pathname).toBe(`${root}/document/${document.slugId}`)
+          expect(await documentCount()).toBe(before + 1)
+          return document
+        }
+
+        await test.step('document from Documents', async () => {
+          await page.goto(`${teamRoot}/documents`)
+          const button = page.getByRole('button', { name: 'New document', exact: true }).first()
+          await expect(button).toBeEnabled({ timeout: LOAD })
+          await createDocumentOnce(button)
+        })
+        await test.step('document from Team resources', async () => {
+          await openResourceMenu(page, team)
+          const document = await createDocumentOnce(page.getByRole('menuitem', { name: 'New document', exact: true }), [pinWrite])
+          const pins = await read<{ resources: TeamPinnedResource[] }>(`/api/teams/${team.id}/resources`)
+          expect(pins.resources.filter(pin => pin.resourceId === document.id)).toHaveLength(1)
+        })
+        await test.step('document from Project Overview', async () => {
+          await page.goto(projectRoute)
+          await page.getByRole('button', { name: 'Add document or link…' }).click()
+          const doc = await createDocumentOnce(page.getByRole('menuitem', { name: 'Create new document…' }))
+          expect((await read<Project>(`/api/projects/${targetProject.id}`)).resources.filter(item => item.id === doc.id)).toHaveLength(1)
+        })
+        await test.step('document from Cycle details', async () => {
+          await page.goto(`${teamRoot}/cycle/${cycle.number}`)
+          const details = page.getByRole('button', { name: 'Open cycle details' })
+          await expect(page.getByRole('button', { name: /cycle details/ })).toBeVisible()
+          if (await details.isVisible()) await details.click()
+          await page.getByRole('button', { name: 'Add document or link…' }).click()
+          const doc = await createDocumentOnce(page.getByRole('button', { name: 'Create new document…' }), [['POST', `/api/cycles/${cycle.id}/resources`, 201]])
+          const boot = await read<BootstrapData>('/api/bootstrap')
+          expect(boot.cycles.find(item => item.id === cycle.id)?.resources.filter(item => item.documentId === doc.id)).toHaveLength(1)
+        })
+        await test.step('document from Release details', async () => {
+          await page.goto(`${root}/pipeline/${pipeline.slugId}/release/${release.slugId}/issues`)
+          await page.getByRole('button', { name: 'Add document or link…' }).click()
+          const doc = await createDocumentOnce(page.getByRole('menuitem', { name: 'Create new document…' }), [['PATCH', `/api/releases/${release.id}`, 200]])
+          expect((await read<Release>(`/api/releases/${release.id}`)).resources?.filter(item => item.documentId === doc.id)).toHaveLength(1)
+        })
+        await test.step('document from an issue', async () => {
+          await page.goto(`${root}/issue/${targetIssue.identifier}`)
+          await page.getByRole('button', { name: 'Issue options', exact: true }).click()
+          const doc = await createDocumentOnce(page.getByRole('option', { name: /^Add document/ }), [], false)
+          expect(doc.issueId).toBe(targetIssue.id)
+        })
+        await test.step('team and project links', async () => {
+          const link = `https://example.com/${mode}/runbook`
+          await openResourceMenu(page, team)
+          await page.getByRole('menuitem', { name: 'New link…', exact: true }).click()
+          const teamDialog = page.getByRole('dialog', { name: 'Add link to team' })
+          await teamDialog.getByLabel('URL').fill(link)
+          await confirmedWhileReadsAreDegraded(page, mode, [pinWrite], async () => {
+            await teamDialog.getByRole('button', { name: 'Add link', exact: true }).click()
+            await expect(teamDialog).toBeHidden()
+            await expect(page.locator(`a.team-resource-row[href="${link}"]`)).toHaveCount(1)
+          })
+          expect((await read<{ resources: TeamPinnedResource[] }>(`/api/teams/${team.id}/resources`)).resources.filter(item => item.url === link)).toHaveLength(1)
+
+          await page.goto(projectRoute)
+          await page.getByRole('button', { name: 'Add document or link…' }).click()
+          await page.getByRole('menuitem', { name: 'Add a link…' }).click()
+          const projectDialog = page.getByRole('dialog', { name: 'Add link to project' })
+          await projectDialog.getByLabel('URL').fill(link)
+          await confirmedWhileReadsAreDegraded(page, mode, [['POST', `/api/projects/${targetProject.id}/resources`, 201]], async () => {
+            await projectDialog.getByRole('button', { name: 'Add link', exact: true }).click()
+            await expect(projectDialog).toBeHidden()
+            await expect(page.locator(`.project-overview__resources a[href="${link}"]`)).toHaveCount(1)
+          })
+          expect((await read<Project>(`/api/projects/${targetProject.id}`)).resources.filter(item => item.url === link)).toHaveLength(1)
+        })
+        await test.step('create a project and issue', async () => {
+          const projectName = `Confirmed project ${mode}`
+          await page.goto(`${root}/projects/all`)
+          await page.getByRole('button', { name: 'New project', exact: true }).first().click()
+          const projectDialog = page.getByRole('dialog', { name: 'Create project', exact: true })
+          await projectDialog.getByRole('textbox', { name: 'Project name', exact: true }).fill(projectName)
+          await confirmedWhileReadsAreDegraded(page, mode, [['POST', '/api/projects', 201]], async () => {
+            await projectDialog.getByRole('button', { name: 'Create project', exact: true }).click()
+            await expect(projectDialog).toBeHidden()
+          })
+          expect((await read<BootstrapData>('/api/bootstrap')).projects.filter(item => item.name === projectName)).toHaveLength(1)
+
+          const issueTitle = `Confirmed issue ${mode}`
+          await page.goto(`${teamRoot}/all`)
+          await page.getByRole('button', { name: 'New issue', exact: true }).first().click()
+          const issueDialog = page.getByRole('dialog', { name: /(?:New|Create) issue/ })
+          await issueDialog.getByLabel('Issue title').fill(issueTitle)
+          await confirmedWhileReadsAreDegraded(page, mode, [['POST', '/api/issue-records', 201]], async () => {
+            await issueDialog.getByRole('button', { name: 'Create issue', exact: true }).click()
+            await expect(issueDialog).toBeHidden()
+          })
+          expect((await read<BootstrapData>('/api/bootstrap')).issues.filter(item => item.title === issueTitle)).toHaveLength(1)
+        })
+        await test.step('rename a team and add a member', async () => {
+          const name = `Platform ${mode}`
+          await page.goto(`${teamRoot}/overview`)
+          const title = page.getByRole('textbox', { name: 'Team name', exact: true })
+          await title.fill(name)
+          await confirmedWhileReadsAreDegraded(page, mode, [['PATCH', `/api/workspaces/${workspace}/teams/${team.id}`, 200]], async () => {
+            await title.press('Tab')
+            await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+          }, true)
+          expect((await read<BootstrapData>('/api/bootstrap')).teams.filter(item => item.name === name).map(item => item.id)).toEqual([team.id])
+
+          await page.goto(`${teamRoot}/members`)
+          await page.getByRole('button', { name: 'Add a member' }).click()
+          const members = page.getByRole('dialog', { name: /Add members to/ })
+          await members.getByRole('button', { name: 'Select members' }).click()
+          await page.getByRole('menuitemcheckbox', { name: candidates[mode].name }).click()
+          await page.keyboard.press('Escape')
+          await confirmedWhileReadsAreDegraded(page, mode, [['PUT', `/api/workspaces/${workspace}/teams/${team.id}/members/${candidates[mode].id}`, 204]], async () => {
+            await members.getByRole('button', { name: 'Add members', exact: true }).click()
+            await expect(members).toBeHidden()
+            await expect(page.getByRole('link', { name: new RegExp(candidates[mode].name) })).toHaveCount(1)
+          }, true)
+          const boot = await read<BootstrapData>('/api/bootstrap')
+          expect(boot.teamMembers.filter(item => item.teamId === team.id && item.userId === candidates[mode].id)).toHaveLength(1)
+        })
+      } finally {
+        await testInfo.attach('requests', { body: log.join('\n'), contentType: 'text/plain' })
+      }
     })
   }
 })

@@ -1,3 +1,4 @@
+import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import {
   Check,
   ChevronRight,
@@ -90,6 +91,7 @@ export function ImportExportSettings({
   const [includePrivate, setIncludePrivate] = useState(false);
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
   const inputRef = useRef<HTMLInputElement>(null);
+  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item);
   const warnings = useMemo(
     () => (job ? importMappingWarnings(job, mapping, data) : []),
     [data, job, mapping],
@@ -102,12 +104,12 @@ export function ImportExportSettings({
   );
   useEffect(() => {
     if (!queuedExports) return;
-    const timer = window.setTimeout(() => void onReload(), 700);
+    const timer = window.setTimeout(() => refreshAfterConfirmedWrite(onReload), 700);
     return () => window.clearTimeout(timer);
   }, [data.exportJobs, onReload, queuedExports]);
   useEffect(() => {
     if (!activeImports) return;
-    const timer = window.setInterval(() => void onReload(), 700);
+    const timer = window.setInterval(() => refreshAfterConfirmedWrite(onReload), 700);
     return () => window.clearInterval(timer);
   }, [activeImports, onReload]);
   const pick = async (file?: File) => {
@@ -144,7 +146,7 @@ export function ImportExportSettings({
         archivedAt: find("archived", "archived at", "archived_at"),
         parentId: find("parent issue", "parent", "parent id", "parent task"),
       });
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not parse import",
@@ -157,7 +159,7 @@ export function ImportExportSettings({
     setExporting(true);
     try {
       await createExport(format, admin && includePrivate);
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } finally {
       setExporting(false);
     }
@@ -273,16 +275,16 @@ export function ImportExportSettings({
                 disabled={!mapping.title}
                 onClick={() =>
                   void commitImport(job.id, mapping, data.teams[0].id).then(
-                    async (value) => {
+                    (value) => {
                       setJob(value);
-                      await onReload();
+                      refreshAfterConfirmedWrite(onReload);
                     },
                   )
                 }
               >{`Import ${job.rows?.length ?? 0} issues`}</button>
             </div>
           )}
-          {data.importJobs.slice(0, 5).map((item) => (
+          {importJobs.slice(0, 5).map((item) => (
             <div className="advanced-job" key={item.id}>
               {item.status === "completed" ? (
                 <Check size={14} />
@@ -304,7 +306,10 @@ export function ImportExportSettings({
               {(item.status === "running" || item.status === "mapping") && (
                 <button
                   className="settings-action"
-                  onClick={() => void cancelImport(item.id).then(onReload)}
+                  onClick={() => void cancelImport(item.id).then(value => {
+                    setJob(value);
+                    refreshAfterConfirmedWrite(onReload);
+                  }).catch(error => toast.error(error.message))}
                 >
                   <XCircle size={14} />
                   Cancel
@@ -318,8 +323,8 @@ export function ImportExportSettings({
                       void resumeImport(item.id).then((value) => {
                         setJob(value);
                         setMapping(value.mapping ?? {});
-                        return onReload();
-                      })
+                        refreshAfterConfirmedWrite(onReload);
+                      }).catch(error => toast.error(error.message))
                     }
                   >
                     <RotateCcw size={14} />
@@ -331,8 +336,8 @@ export function ImportExportSettings({
                       void retryImport(item.id).then((value) => {
                         setJob(value);
                         setMapping(value.mapping ?? {});
-                        return onReload();
-                      })
+                        refreshAfterConfirmedWrite(onReload);
+                      }).catch(error => toast.error(error.message))
                     }
                   >
                     <RotateCcw size={14} />
@@ -502,10 +507,10 @@ function MigrationAssistant({
       });
       setJob(updated);
       setApiToken("");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Migration failed");
-      await onReload();
+      refreshAfterConfirmedWrite(onReload);
     } finally {
       setBusy(false);
     }
@@ -756,9 +761,9 @@ function MigrationAssistant({
                     void rollbackMigration(
                       job.id,
                       target === "linear" ? apiToken : undefined,
-                    ).then(async (value) => {
+                    ).then((value) => {
                       setJob(value);
-                      await onReload();
+                      refreshAfterConfirmedWrite(onReload);
                     })
                   }
                 >
