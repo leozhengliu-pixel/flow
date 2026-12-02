@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/store"
 )
 
 // A workspace created at runtime with bounded metadata on is served
@@ -22,8 +24,8 @@ import (
 // settings, issues, ...) and the background passes that visited it failed
 // with "bounded metadata coverage is incomplete".
 //
-// The same script runs on a flag-off and a flag-on server over copies of one
-// seed: two workspaces are created through the HTTP API (onboarding with the
+// The same script runs on a flag-off and a flag-on server over equivalent
+// seed fixtures: two workspaces are created through the HTTP API (onboarding with the
 // tutorial issues, and the importer's tutorial-less creation), then each is
 // driven through the app's first steps. Every request status, every GET
 // response and every table row (generated ids, times and secrets masked, the
@@ -126,9 +128,14 @@ func newWorkspaceWrites(r *workspaceAccountSettingsRun) {
 		view := r.write("view-create", workspace, "POST", "/api/views", map[string]any{"name": "SW602 view", "resource": "issues", "scope": "workspace"}, 201)
 		r.name(workspace+"-view", rtID(view))
 		r.write("view-update", workspace, "PATCH", "/api/views/"+rtID(view), map[string]any{"name": "SW602 view renamed"}, 200)
+		events, stop := r.st.svc.realtime.subscribe(workspace)
+		defer stop()
 		loop := r.write("loop-create", workspace, "POST", "/api/loops", map[string]any{"name": "SW602 loop", "status": "published", "instructions": "Summarise the week."}, 201)
-		r.name(workspace+"-loop", rtID(loop))
-		r.write("loop-update", workspace, "PATCH", "/api/loops/"+rtID(loop), map[string]any{"name": "SW602 loop renamed"}, 200)
+		loopID := r.name(workspace+"-loop", rtID(loop))
+		// A rename can supersede the create's background contract write.
+		r.st.waitLoopContract(events, loopID, workspace+" loop-create")
+		r.write("loop-update", workspace, "PATCH", "/api/loops/"+loopID, map[string]any{"name": "SW602 loop renamed"}, 200)
+		r.st.waitLoopContract(events, loopID, workspace+" loop-update")
 	}
 }
 
@@ -187,25 +194,18 @@ func newWorkspaceRefusals(text string) []string {
 	return out
 }
 
-func newWorkspaceScenario(t *testing.T, seed string, bounded bool) (rtOutcome, map[string]string) {
+func newWorkspaceScenario(t *testing.T, config store.DatabaseConfig, name string, bounded bool) (rtOutcome, map[string]string) {
 	t.Helper()
-	name := "off"
-	if bounded {
-		name = "on"
-	}
-	path := filepath.Join(t.TempDir(), name+".db")
-	rtCopy(t, seed, path)
 	captured := newWorkspaceCapture(t)
-	st := rtOpen(t, path, bounded)
+	st := rtOpenDatabase(t, config, bounded)
 	st.svc.workspaceTutorial = true
 	run := &workspaceAccountSettingsRun{t: t, st: st, names: &rtRun{t: t, labels: map[string]string{}}}
 	newWorkspaceWrites(run)
-	rtSleep()
 	reads := newWorkspaceReads(run)
 	st.close()
 	// The restart: a flag-on start refuses a workspace the coverage check
 	// does not certify (rtOpen fails the test).
-	st = rtOpen(t, path, bounded)
+	st = rtOpenDatabase(t, config, bounded)
 	run.st = st
 	restarted := newWorkspaceReads(run)
 	st.close()
@@ -218,13 +218,29 @@ func newWorkspaceScenario(t *testing.T, seed string, bounded bool) (rtOutcome, m
 	if diff := rtDiffReads(reads, restarted, name+"-before-restart", name+"-after-restart"); len(diff) > 0 {
 		t.Errorf("%s: GET responses changed across the restart:\n%s", name, strings.Join(diff, "\n"))
 	}
-	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDump(t, path), labels: run.names.labels}, restarted
+	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDumpDatabase(t, config), labels: run.names.labels}, restarted
+}
+
+func newWorkspaceDatabases(t *testing.T) (store.DatabaseConfig, store.DatabaseConfig) {
+	t.Helper()
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "mysql" {
+		create := func() store.DatabaseConfig {
+			config := rtConfig("")
+			config.Driver, config.URL = "mysql", scratchWorkspaceMySQLURL(t, "differential")
+			rtSeedDatabase(t, config)
+			return config
+		}
+		return create(), create()
+	}
+	seed, clone := rtDatabases(t)
+	rtSeedDatabase(t, seed)
+	return clone(t, "off"), clone(t, "on")
 }
 
 func TestCreatedWorkspaceMatchesLegacy(t *testing.T) {
-	seed := rtSeed(t)
-	legacy, legacyRestarted := newWorkspaceScenario(t, seed, false)
-	bounded, boundedRestarted := newWorkspaceScenario(t, seed, true)
+	legacyDB, boundedDB := newWorkspaceDatabases(t)
+	legacy, legacyRestarted := newWorkspaceScenario(t, legacyDB, "off", false)
+	bounded, boundedRestarted := newWorkspaceScenario(t, boundedDB, "on", true)
 	rtCompare(t, legacy, bounded)
 	if diff := rtDiffReads(legacyRestarted, boundedRestarted, "off", "on"); len(diff) > 0 {
 		t.Errorf("GET responses after the restart differ:\n%s", strings.Join(diff, "\n"))

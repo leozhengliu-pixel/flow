@@ -196,17 +196,18 @@ func rtMask(line string) string {
 	return line
 }
 
-// rtDump renders every row of every table, masked and sorted, keyed by table.
-func rtDump(t *testing.T, path string) map[string][]string {
-	t.Helper()
-	return rtDumpDatabase(t, rtConfig(path))
-}
-
 func rtSQL(t *testing.T, config store.DatabaseConfig) *sql.DB {
 	t.Helper()
 	driver, dsn := "sqlite", config.Path
-	if config.Driver == "postgres" {
+	switch config.Driver {
+	case "postgres", "postgresql":
 		driver, dsn = "pgx", config.URL
+	case "mysql":
+		driver, dsn = "mysql", config.URL
+		if strings.Contains(dsn, "://") {
+			_, config := workspaceTestMySQLConfig(t, dsn)
+			dsn = config.FormatDSN()
+		}
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -215,13 +216,19 @@ func rtSQL(t *testing.T, config store.DatabaseConfig) *sql.DB {
 	return db
 }
 
+// rtDumpDatabase renders every row of every table, masked and sorted, keyed by table.
 func rtDumpDatabase(t *testing.T, config store.DatabaseConfig) map[string][]string {
 	t.Helper()
 	db := rtSQL(t, config)
 	defer db.Close()
 	tablesQuery := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
-	if config.Driver == "postgres" {
+	quote := `"`
+	switch config.Driver {
+	case "postgres", "postgresql":
 		tablesQuery = `SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename`
+	case "mysql":
+		tablesQuery = `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name`
+		quote = "`"
 	}
 	rows, err := db.Query(tablesQuery)
 	if err != nil {
@@ -241,7 +248,7 @@ func rtDumpDatabase(t *testing.T, config store.DatabaseConfig) map[string][]stri
 	}
 	out := map[string][]string{}
 	for _, table := range tables {
-		query := `SELECT * FROM "` + table + `"`
+		query := `SELECT * FROM ` + quote + table + quote
 		if table == "workspace_cache_revisions" {
 			query = `SELECT workspace_key,kind,SUM(revision) FROM workspace_cache_revisions GROUP BY workspace_key,kind`
 		}
@@ -377,8 +384,6 @@ type rtRun struct {
 	member *http.Client
 }
 
-func rtSleep() { time.Sleep(300 * time.Millisecond) }
-
 func (r *rtRun) name(label, id string) string {
 	if id != "" {
 		r.labels[id] = label
@@ -450,27 +455,27 @@ func rtString(m map[string]any, key string) string {
 	return v
 }
 
-func (r *rtRun) waitLoopContract(events <-chan domain.RealtimeEvent, loopID, step string) {
-	r.t.Helper()
+func (st *rtStack) waitLoopContract(events <-chan domain.RealtimeEvent, loopID, step string) {
+	st.t.Helper()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case event, ok := <-events:
 			if !ok {
-				r.t.Fatalf("%s: realtime closed before the loop contract was published", step)
+				st.t.Fatalf("%s: realtime closed before the loop contract was published", step)
 			}
 			if event.Type != "loop.output_contract" || event.AggregateID != loopID {
 				continue
 			}
-			journal, err := r.st.repo.RecordJournalEventSeq(r.t.Context(), event.ID)
+			journal, err := st.repo.RecordJournalEventSeq(st.t.Context(), event.ID)
 			if event.Seq <= 0 || journal == "" || journal == "0" || err != nil {
-				r.t.Fatalf("%s: loop contract event needs both cursors; event=%d journal=%q: %v", step, event.Seq, journal, err)
+				st.t.Fatalf("%s: loop contract event needs both cursors; event=%d journal=%q: %v", step, event.Seq, journal, err)
 			}
-			r.t.Logf("%s: loop.output_contract <loop> event=%d journal=%s", step, event.Seq, journal)
+			st.t.Logf("%s: loop.output_contract <loop> event=%d journal=%s", step, event.Seq, journal)
 			return
 		case <-timer.C:
-			r.t.Fatalf("%s: loop contract was not published", step)
+			st.t.Fatalf("%s: loop contract was not published", step)
 		}
 	}
 }
@@ -563,9 +568,9 @@ func rtWrites(r *rtRun) {
 	loopID := r.name("loop", rtID(loop))
 	// The rename supersedes the create's background extraction. Let each
 	// fallback commit before moving on so all modes exercise the same writes.
-	r.waitLoopContract(loopEvents, loopID, "loop-create")
+	r.st.waitLoopContract(loopEvents, loopID, "loop-create")
 	r.write("loop-update", admin, "PATCH", "/api/loops/"+loopID, map[string]any{"name": "RT loop renamed"}, 200)
-	r.waitLoopContract(loopEvents, loopID, "loop-update")
+	r.st.waitLoopContract(loopEvents, loopID, "loop-update")
 	loopRun := r.write("loop-run", admin, "POST", "/api/loops/"+loopID+"/runs", nil, 202)
 	r.name("loopRun", rtID(loopRun))
 

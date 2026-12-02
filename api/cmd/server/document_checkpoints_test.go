@@ -774,7 +774,13 @@ func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
 		"contentState": base64.StdEncoding.EncodeToString(ygo.EncodeStateAsUpdate(doc)),
 	}, db.key, http.StatusCreated)
 	path := address.URL + "/api/documents/" + base.ID
-	for _, suffix := range []string{"A", "B"} {
+	checkpointDB := rtSQL(t, config)
+	defer checkpointDB.Close()
+	setAcknowledgedAt := `UPDATE document_checkpoints SET first_at=?,updated_at=? WHERE receipt=?`
+	if config.Driver == "postgres" || config.Driver == "postgresql" {
+		setAcknowledgedAt = `UPDATE document_checkpoints SET first_at=$1,updated_at=$2 WHERE receipt=$3`
+	}
+	for i, suffix := range []string{"A", "B"} {
 		vector := ygo.EncodeStateVector(doc)
 		insert(uint64(len(base.Content)), suffix)
 		update, err := ygo.EncodeDiff(doc, vector)
@@ -799,12 +805,21 @@ func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
 		if editor.Receipt != receipt.Receipt {
 			t.Fatal("editor did not read the acknowledged receipt")
 		}
+		// Model two acknowledgements one second apart even when the large
+		// canonical fold and full read take longer than the history window.
+		at := base.CreatedAt.Add(time.Duration(i+1) * time.Second).UnixMilli()
+		if _, err := checkpointDB.ExecContext(t.Context(), setAcknowledgedAt, at, at, receipt.Receipt); err != nil {
+			t.Fatal(err)
+		}
 		saved := authRequest[domain.Document](t, owner, http.MethodGet, path+"?history=summary", nil, db.key, http.StatusOK)
 		if saved.Version != base.Version+1 || saved.Content != base.Content+suffix || !jsonEqual(saved.ContentData, rich(saved.Content)) {
 			t.Fatal("canonical fold changed the acknowledged content")
 		}
 		if len(saved.Revisions) != 2 {
 			t.Fatalf("within-window folds left %d revisions, want 2", len(saved.Revisions))
+		}
+		if !saved.Revisions[0].CreatedAt.Equal(time.UnixMilli(at)) {
+			t.Fatal("fold did not use the checkpoint acknowledgement time")
 		}
 		full := authRequest[domain.Document](t, owner, http.MethodGet, path, nil, db.key, http.StatusOK)
 		if full.Content != saved.Content || len(full.Revisions) != 2 || full.Revisions[0].Content != saved.Content ||

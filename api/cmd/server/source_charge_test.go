@@ -13,6 +13,8 @@ import (
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/store"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // A resident workspace holds one installed-source charge (128 KiB of
@@ -153,16 +155,31 @@ func chargeDatabase(t *testing.T) (store.DatabaseConfig, int) {
 		return rtConfig(path), 1
 	}
 	rtEnv(t)
-	parsed, err := url.Parse(os.Getenv("FLOW_TEST_DATABASE_URL"))
-	if err != nil || parsed.Scheme != "mysql" {
-		t.Fatalf("FLOW_TEST_DATABASE_URL %q is not a mysql:// URL", os.Getenv("FLOW_TEST_DATABASE_URL"))
+	return store.DatabaseConfig{Driver: "mysql", URL: scratchWorkspaceMySQLURL(t, "charge"), MaxOpenConns: 8, MaxIdleConns: 8}, 0
+}
+
+func workspaceTestMySQLConfig(t *testing.T, raw string) (*url.URL, *mysql.Config) {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "mysql" || parsed.Host == "" || parsed.User == nil {
+		t.Fatal("workspace test requires a MySQL FLOW_TEST_DATABASE_URL")
 	}
-	password, _ := parsed.User.Password()
-	admin, err := sql.Open("mysql", fmt.Sprintf("%s:%s@tcp(%s)/", parsed.User.Username(), password, parsed.Host))
+	config := mysql.NewConfig()
+	config.User = parsed.User.Username()
+	config.Passwd, _ = parsed.User.Password()
+	config.Net, config.Addr, config.DBName = "tcp", parsed.Host, strings.TrimPrefix(parsed.Path, "/")
+	return parsed, config
+}
+
+func scratchWorkspaceMySQLURL(t *testing.T, purpose string) string {
+	t.Helper()
+	parsed, config := workspaceTestMySQLConfig(t, os.Getenv("FLOW_TEST_DATABASE_URL"))
+	config.DBName = ""
+	admin, err := sql.Open("mysql", config.FormatDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("flow_sw602_charge_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("flow_sw602_%s_%d", purpose, time.Now().UnixNano())
 	if _, err := admin.ExecContext(t.Context(), "CREATE DATABASE `"+name+"` CHARACTER SET utf8mb4"); err != nil {
 		admin.Close()
 		t.Fatalf("create a scratch database: %v", err)
@@ -173,8 +190,8 @@ func chargeDatabase(t *testing.T) (store.DatabaseConfig, int) {
 		}
 		admin.Close()
 	})
-	parsed.Path = "/" + name
-	return store.DatabaseConfig{Driver: "mysql", URL: parsed.String(), MaxOpenConns: 8, MaxIdleConns: 8}, 0
+	parsed.Path, parsed.RawPath = "/"+name, ""
+	return parsed.String()
 }
 
 // chargeOpen is rtOpen on config: a flag-on server signed in as the
