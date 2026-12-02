@@ -1988,6 +1988,7 @@
     "TestScaleDocumentDirectoryEncodingLifetime": 14.68,
     "TestScaleDocumentDirectoryHTTPTable": 139.96,
     "TestScaleDocumentDirectoryUnknownDevelopmentWorkspace": 15.52,
+    "TestScaleDocumentPatchHTTPBudget": 1052.34,
     "TestScaleDocumentUpdateWorkBudget": 12.7,
     "TestScaleDownloadCancellationAndPanicRelease": 0.15,
     "TestScaleEnableBrowserCalendarMonth": 0,
