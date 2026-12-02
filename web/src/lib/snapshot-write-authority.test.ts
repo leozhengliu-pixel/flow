@@ -25,13 +25,14 @@ describe('write authority from the account answer', () => {
     expect(accountConfirmsWriteAuthority(account('u1', [{ id: 'w1', urlKey: 'acme' }]), { ...view, workspaceId: '' })).toBe(false)
   })
 
-  it('asks the server only for the held workspace, and only keeps an answer for an unchanged view', async () => {
+  it('asks the server only for the held workspace, and only keeps an answer for an unchanged view (else it asks again)', async () => {
     let current: HeldWorkspaceView | undefined = view
     let answer!: (value: AccountBootstrap) => void
     const fetchAccount = vi.fn(() => new Promise<AccountBootstrap>(resolve => { answer = resolve }))
     const check = createSnapshotWriteAuthorityCheck({ heldView: () => current, fetchAccount })
 
-    await expect(check('beta')).resolves.toBe(false)
+    // Not the held view: unanswered (asked again while writes wait), never a refusal.
+    await expect(check('beta')).rejects.toThrow()
     expect(fetchAccount).not.toHaveBeenCalled()
 
     const confirmed = check('acme')
@@ -42,10 +43,10 @@ describe('write authority from the account answer', () => {
     const stale = check('acme')
     current = { ...view, viewerId: 'u2' }
     answer(account('u1', [{ id: 'w1', urlKey: 'acme' }]))
-    await expect(stale).resolves.toBe(false)
+    await expect(stale).rejects.toThrow()
 
     current = undefined
-    await expect(check('acme')).resolves.toBe(false)
+    await expect(check('acme')).rejects.toThrow()
     expect(fetchAccount).toHaveBeenCalledTimes(2)
   })
 

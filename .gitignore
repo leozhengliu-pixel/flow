@@ -16,6 +16,7 @@ web/test-results-security/
 web/playwright-report-security/
 web/test-results-realtime/
 web/playwright-report-realtime/
+web/test-results-auth-creates/
 
 # Feature tour recordings: demo credentials, sessions and raw frames
 /scripts/feature-tour/.state/

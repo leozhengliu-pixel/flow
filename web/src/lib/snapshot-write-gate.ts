@@ -135,7 +135,10 @@ export function setSnapshotWriteAuthorityCheck(check: SnapshotWriteAuthorityChec
   if (check && held && [...waiters.values()].some(waiter => waiter.workspaceKey === held!.workspaceKey)) confirmWriteAuthority(held)
 }
 
-function confirmWriteAuthority(current: Held) {
+/** Waits before asking again after an unanswered authority check, while writes still wait (bounded by their wait). */
+export const SNAPSHOT_AUTHORITY_RETRY_MS = [1_000, 2_000, 4_000]
+
+function confirmWriteAuthority(current: Held, attempt = 0) {
   const check = authorityCheck
   if (!check || current.authority) return
   current.authority = 'checking'
@@ -146,8 +149,14 @@ function confirmWriteAuthority(current: Held) {
       if (confirmed) releaseSnapshotWrites(current.workspaceKey)
       else current.authority = 'refused'
     }, () => {
-      // Unreachable or busy: a later write (or the bootstrap) tries again.
-      if (held === current) current.authority = undefined
+      // Unreachable, busy, or the view was not settled yet: ask again shortly while a write still waits (each
+      // write keeps its own bounded wait), instead of leaving the waiting writes to the bootstrap alone.
+      if (held !== current) return
+      current.authority = undefined
+      const delay = SNAPSHOT_AUTHORITY_RETRY_MS[Math.min(attempt, SNAPSHOT_AUTHORITY_RETRY_MS.length - 1)]
+      setTimeout(() => {
+        if (held === current && !current.authority && [...waiters.values()].some(waiter => waiter.workspaceKey === current.workspaceKey)) confirmWriteAuthority(current, attempt + 1)
+      }, delay)
     })
 }
 

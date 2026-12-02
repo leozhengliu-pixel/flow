@@ -104,6 +104,12 @@ func teamOperationAllowed(settings domain.TeamSettings, permission, teamRole, wo
 	if teamRole == "owner" {
 		return true
 	}
+	if strings.TrimSpace(permission) == "" {
+		// A permission the team never stored (teams created before the setting existed, or by a path that did not
+		// store it) is the default the team settings show: "allMembers" (teamSettings). Reading the unset value as
+		// "nobody but owners" refused every member, e.g. pinning a link or document to Team resources.
+		permission = "allMembers"
+	}
 	if permission == "teamMembers" {
 		return teamRole == "member"
 	}

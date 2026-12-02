@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './api-client'
 import {
   cancelSnapshotWrites, heldSnapshotWorkspace, holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, retrySnapshotConfirmation,
-  setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck, SNAPSHOT_WRITE_WAIT_MS, SnapshotConfirmationTimeoutError, SnapshotUnconfirmedError, SnapshotWriteCancelledError,
+  setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck, SNAPSHOT_AUTHORITY_RETRY_MS, SNAPSHOT_WRITE_WAIT_MS, SnapshotConfirmationTimeoutError, SnapshotUnconfirmedError, SnapshotWriteCancelledError,
   snapshotWriteGate, snapshotWriteWaitState, subscribeSnapshotWriteWait,
 } from './snapshot-write-gate'
 
@@ -253,6 +253,51 @@ describe('snapshot write gate: cheaper write-authority confirmation', () => {
     expect((await second).status).toBe(200)
     expect(check).toHaveBeenCalledTimes(2)
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks again by itself after an unanswered check while a write still waits', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetch = vi.fn(async () => new Response('{}', { status: 201 }))
+      vi.stubGlobal('fetch', fetch)
+      // The account read is busy twice (as under load), then confirms: the waiting write goes out without another write.
+      const check = vi.fn<(key: string) => Promise<boolean>>().mockRejectedValueOnce(new TypeError('busy')).mockRejectedValueOnce(new TypeError('busy')).mockResolvedValueOnce(true)
+      setSnapshotWriteAuthorityCheck(check)
+      holdSnapshotWrites('acme')
+      const pending = documentPost()
+      await flush()
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(fetch).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_AUTHORITY_RETRY_MS[0])
+      expect(check).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_AUTHORITY_RETRY_MS[1])
+      expect(check).toHaveBeenCalledTimes(3)
+      expect((await pending).status).toBe(201)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      // Nothing waits any more: no further checks.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(check).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops asking once no write waits', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 201 })))
+      const check = vi.fn<(key: string) => Promise<boolean>>().mockRejectedValue(new TypeError('busy'))
+      setSnapshotWriteAuthorityCheck(check)
+      holdSnapshotWrites('acme')
+      const pending = documentPost()
+      await flush()
+      cancelSnapshotWrites()
+      await expect(pending).rejects.toBeInstanceOf(SnapshotWriteCancelledError)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(check).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ignores a confirmation that arrives after its hold was replaced', async () => {

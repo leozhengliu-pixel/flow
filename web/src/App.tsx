@@ -181,6 +181,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
+import { createProjectDocument, refreshAfterConfirmedWrite, withCreatedDocument } from '@/lib/confirmed-write';
 import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authority';
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
@@ -665,7 +666,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(current => current?.workspace.urlKey === workspaceKey ? { ...current, reviews } : current);
     if (changedIssueIds.length) await refreshIssuesById(workspaceKey, changedIssueIds);
   }, [refreshIssuesById]);
-  const reloadTeamMetadata = useCallback(async (workspaceKey: string) => { await reloadWorkspaceMetadata(workspaceKey); }, [reloadWorkspaceMetadata]);
+  // After a write the server confirmed: refresh the workspace metadata (and `also`, e.g. refetching the issues it
+  // touched) behind it. Resolves at once and never rejects, so a slow or busy (503) full bootstrap neither blocks
+  // the caller (navigation, closing a dialog) nor reports the confirmed write as failed.
+  const refreshBehindWrite = useCallback((workspaceKey: string, also?: () => Promise<unknown> | undefined): Promise<void> => {
+    refreshAfterConfirmedWrite(() => Promise.all([reloadWorkspaceMetadata(workspaceKey), also?.()]));
+    return Promise.resolve();
+  }, [reloadWorkspaceMetadata]);
   // Joining or leaving a team can reveal or hide that team's issues.
   const reloadTeamMembership = useCallback(async (workspaceKey: string, teamRef?: string) => {
     const match = (team: Team) => Boolean(teamRef) && (team.id === teamRef || team.key.toLowerCase() === teamRef!.toLowerCase());
@@ -674,6 +681,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const teamId = before?.id ?? next.teams.find(match)?.id;
     if (teamId) await refreshIssueScope(workspaceKey, teamIssueScope(teamId));
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
+  // A joined or left team is confirmed before this runs: its metadata and issues refresh behind the write.
+  const refreshMembershipBehindWrite = useCallback((workspaceKey: string, teamRef?: string): Promise<void> => {
+    refreshAfterConfirmedWrite(() => reloadTeamMembership(workspaceKey, teamRef));
+    return Promise.resolve();
+  }, [reloadTeamMembership]);
   // Loop changes only touch `data.loops`: refetch the small loops list instead
   // of the whole workspace bootstrap (which carries every issue).
   // A saved loop is applied synchronously so the page navigated to next (e.g.
@@ -3814,21 +3826,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     input: { type?: "link" | "document"; title?: string; url?: string },
   ) => {
     if (input.type === "document") {
-      const document = await run(
-        () =>
-          createDocument({
-            title: input.title ?? "",
-            projectIds: [projectId],
-          }),
-        "Could not create document",
-      );
-      const next = await reloadWorkspaceMetadata(data!.workspace.urlKey);
-      const resource = next.projects
-        .find((project) => project.id === projectId)
-        ?.resources.find((item) => item.id === document.id);
-      if (!resource) throw new Error("Document resource was not linked");
-      navigateTo(documentPath(next.workspace.urlKey, document));
-      return resource;
+      // The create response is the confirmation: record the document and its project link from it and open the
+      // editor at once. The workspace refresh runs behind it (a full metadata bootstrap on a large workspace can be
+      // slow or answer 503), and its failure never reports the created document as a failed create.
+      const workspaceKey = data!.workspace.urlKey;
+      return createProjectDocument({
+        projectId,
+        title: input.title,
+        workspaceKey,
+        untitled: translateTitle("Untitled"),
+        create: (document) => run(() => createDocument(document), "Could not create document"),
+        apply: (document, resource) => setData((current) => current?.workspace.urlKey === workspaceKey ? withCreatedDocument(current, document, resource) : current),
+        navigate: navigateTo,
+        refresh: () => reloadWorkspaceMetadata(workspaceKey),
+      });
     }
     if (!input.url) throw new Error("A link URL is required");
     const resource = await run(
@@ -4349,7 +4360,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const startCycle = async (cycle: Cycle) => {
     await run(() => startCycleRequest(cycle.id), "Could not start cycle");
-    await refreshCycleTransition(cycle.teamId);
+    // The cycle has started: refetching the moved issues needs the fresh cycles, so it runs behind the write.
+    refreshAfterConfirmedWrite(() => refreshCycleTransition(cycle.teamId));
   };
   const changeCycleSettings = async (
     teamId: string,
@@ -4787,7 +4799,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     toast.success("Workspace scheduled for deletion", {
       description: "You can cancel from Settings → Workspace → Danger zone.",
     });
-    await reloadWorkspaceMetadata(data.workspace.urlKey);
+    await refreshBehindWrite(data.workspace.urlKey);
   };
   const addTeam = async (input: {
     name: string;
@@ -4800,12 +4812,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     timezone?: string;
   }) => {
     if (!data) return;
-    await run(
-      () => createTeam(data.workspace.urlKey, input),
+    const workspaceKey = data.workspace.urlKey;
+    const team = await run(
+      () => createTeam(workspaceKey, input),
       "Could not create team",
     );
-    // A new team has no issues yet: its states, labels and settings are metadata.
-    await reloadWorkspaceMetadata(data.workspace.urlKey);
+    // A new team has no issues yet: its states, labels and settings are metadata. The reload stays awaited because
+    // the next screen is the new team's page, which reads that team's states, settings and membership from it. A
+    // failed reload never reports the created team as a failed create: the team is added from the create response
+    // and the refresh is tried again behind the navigation.
+    try {
+      await reloadWorkspaceMetadata(workspaceKey);
+    } catch {
+      setData((current) => current?.workspace.urlKey === workspaceKey && team?.id && !current.teams.some((item) => item.id === team.id)
+        ? { ...current, teams: [...current.teams, team] }
+        : current);
+      void refreshBehindWrite(workspaceKey);
+    }
   };
   const addCustomer = async (
     input: CustomerMutationInput & { name: string },
@@ -5580,8 +5603,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             // Settings edit metadata; label, state and team copies on loaded
             // issues are re-synced from it. Team settings (workflow states,
             // key, members) can rewrite or reveal that team's issues too.
+            // The save is confirmed before this runs: refresh behind it (refreshBehindWrite).
             const team = settingsRoute.teamKey ? data.teams.find((item) => item.key.toLowerCase() === settingsRoute.teamKey!.toLowerCase()) : undefined;
-            await refreshWorkspace(data.workspace.urlKey, team ? teamIssueScope(team.id) : undefined);
+            refreshAfterConfirmedWrite(() => refreshWorkspace(data.workspace.urlKey, team ? teamIssueScope(team.id) : undefined));
           }}
         />
       </Suspense></PeopleProvider>
@@ -5867,7 +5891,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   return withStore(
     <PeopleProvider users={data.users} viewerId={data.viewer.id} workspaceName={data.workspace.name} workspaceKey={data.workspace.urlKey} presence={realtime.connected ? realtime.presence : undefined} members={data.members} teams={data.teams} teamMembers={data.teamMembers} projects={data.projects} documents={data.documents} teamSettings={data.teamSettings}><ActiveTeamProvider><div className="app"><SkipToContent />
       <Sidebar
-        onReload={(teamId) => reloadTeamMembership(data.workspace.urlKey, teamId)}
+        onReload={(teamId) => refreshMembershipBehindWrite(data.workspace.urlKey, teamId)}
         account={account}
         data={data}
         page={page}
@@ -5946,8 +5970,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }
               onNavigate={navigateTo}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
-              onReload={() => reloadTeamMetadata(data.workspace.urlKey)}
-              onMembershipReload={() => reloadTeamMembership(data.workspace.urlKey, route.teamKey)}
+              onReload={() => refreshBehindWrite(data.workspace.urlKey)}
+              onMembershipReload={() => refreshMembershipBehindWrite(data.workspace.urlKey, route.teamKey)}
             />
           )}
         {(page === "loops" || (page === "team-overview" && route.kind === "team-loops")) && !loopsEnabled && (
@@ -6031,7 +6055,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               // Triage hands back the issue it settled; the other pages
               // (automations, diary, meetings, updates, labels) edit metadata.
               if (issue) replaceIssue(issue);
-              else await reloadWorkspaceMetadata(data.workspace.urlKey);
+              else await refreshBehindWrite(data.workspace.urlKey);
             }}
             onCreateIssue={() => {
               const triageTeam = triagePageTeam;
@@ -6198,7 +6222,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onReload={async (issueIds) => {
               // Approving an ask creates its issue (refetched by id); release,
               // draft and other ask edits only change workspace metadata.
-              await Promise.all([reloadWorkspaceMetadata(data.workspace.urlKey), issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined]);
+              await refreshBehindWrite(data.workspace.urlKey, () => issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined);
             }}
             onNavigate={(path) => navigateTo(path)}
             onResumeDraft={(draft: Draft) => {
@@ -6230,7 +6254,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onNavigate={navigateTo}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onReload={async (issueIds) => {
-                await Promise.all([reloadWorkspaceMetadata(data.workspace.urlKey), issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined]);
+                await refreshBehindWrite(data.workspace.urlKey, () => issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined);
               }}
             />
           )}
@@ -6323,7 +6347,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onReload={async (issueIds) => {
               // Customer data is metadata; requests that created or linked an
               // issue refetch just that issue (its customer count changed).
-              await Promise.all([reloadWorkspaceMetadata(data.workspace.urlKey), issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined]);
+              await refreshBehindWrite(data.workspace.urlKey, () => issueIds?.length ? refreshIssuesById(data.workspace.urlKey, issueIds) : undefined);
             }}
             onOpenResource={(type, id) => {
               if (type === "issue") {
@@ -6425,7 +6449,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onOpenCustomer={(customer) =>
               navigateTo(customerPath(data.workspace.urlKey, customer))
             }
-            onReload={(teamId) => reloadTeamMembership(data.workspace.urlKey, teamId)}
+            onReload={(teamId) => refreshMembershipBehindWrite(data.workspace.urlKey, teamId)}
           />
         )}
         {route.kind === "member-profile" &&
@@ -6514,7 +6538,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onUpdateSettings={(input) =>
               changeCycleSettings(cycleTeam.id, input)
             }
-            onReload={() => reloadTeamMetadata(data.workspace.urlKey)}
+            onReload={() => refreshBehindWrite(data.workspace.urlKey)}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
           />
         )}
@@ -6536,7 +6560,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateIssue={(context) => openCreateIssue({ ...context, teamId: cycleTeam.id, cycleId: selectedCycle.id })}
-              onReload={() => reloadTeamMetadata(data.workspace.urlKey)}
+              onReload={() => refreshBehindWrite(data.workspace.urlKey)}
               onNavigate={navigateTo}
             />
           )}
@@ -6625,9 +6649,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               initiative={selectedInitiative}
               initiatives={data.initiatives}
               data={data}
-              onReloadWorkspace={async () => {
-                await reloadWorkspaceMetadata(data.workspace.urlKey);
-              }}
+              onReloadWorkspace={() => refreshBehindWrite(data.workspace.urlKey)}
               documents={data.documents}
               initiativeUpdates={
                 data.initiativeUpdates[selectedInitiative.id] ?? []
@@ -6708,7 +6730,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onReload={async () => {
               // Pull request previews edit reviews; everything else in the
               // inbox arrives with the workspace metadata.
-              await Promise.all([reloadWorkspaceMetadata(data.workspace.urlKey), reloadReviews(data.workspace.urlKey)]);
+              await refreshBehindWrite(data.workspace.urlKey, () => reloadReviews(data.workspace.urlKey));
             }}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onOpenSettings={() => navigateTo(settingsPath(data.workspace.urlKey, data.viewerRole === "admin" ? "workspace" : "preferences"))}
@@ -7636,9 +7658,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onOpenDocumentHistory={(document) =>
                 navigateTo(`${documentPath(data.workspace.urlKey, document)}?history=1`)
               }
-              onReloadWorkspace={async () => {
-                await reloadWorkspaceMetadata(data.workspace.urlKey);
-              }}
+              onReloadWorkspace={() => refreshBehindWrite(data.workspace.urlKey)}
               onCreateMilestone={addProjectMilestone}
               onUpdateMilestone={changeProjectMilestone}
               onDeleteMilestone={removeProjectMilestone}
@@ -7749,8 +7769,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             initialIssuePicker={commandIssuePicker}
             initialReleasePicker={commandReleasePicker}
             releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: setReleaseComposer } : undefined}
-            onReleasesChanged={async () => { await reloadWorkspaceMetadata(data.workspace.urlKey); }}
-            documentHost={{ reload: async () => { await reloadWorkspaceMetadata(data.workspace.urlKey); }, navigate: navigateTo }}
+            onReleasesChanged={() => refreshBehindWrite(data.workspace.urlKey)}
+            documentHost={{ reload: () => refreshBehindWrite(data.workspace.urlKey), navigate: navigateTo }}
             onCreateIssue={() => openCreateIssue()}
             onCreateIssueFullscreen={() => openCreateIssue(undefined, { expanded: true })}
             onCreateLabel={() =>
@@ -7841,7 +7861,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             data={data}
             pipeline={releaseComposer}
             onClose={() => setReleaseComposer(undefined)}
-            onSaved={async () => { setReleaseComposer(undefined); await reloadWorkspaceMetadata(data.workspace.urlKey); }}
+            onSaved={() => { setReleaseComposer(undefined); return refreshBehindWrite(data.workspace.urlKey); }}
             onOpenRelease={(release) => navigateTo(releasePath(data.workspace.urlKey, releaseComposer.slugId, release.slugId))}
           />
         )}
@@ -7876,12 +7896,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             data={data}
             onCreate={addIssue}
             onCreateLabel={addIssueLabel}
-            onDraftSaved={async () => {
-              await reloadWorkspaceMetadata(data.workspace.urlKey);
-            }}
-            onDraftDeleted={async () => {
-              await reloadWorkspaceMetadata(data.workspace.urlKey);
-            }}
+            onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
+            onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
             onUpload={async (issueId, file) => {
               const attachment = await run(
                 () => uploadAttachment(issueId, file),

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -28,6 +28,8 @@ vi.mock('@/lib/api', async importOriginal => ({
 }))
 
 import { TeamOverviewPage } from './team-overview-page'
+import { ApiError } from '@/lib/api-client'
+import { toast } from '@/lib/toast'
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
@@ -708,4 +710,67 @@ describe('team overview', () => {
     expect(screen.getByText('Bob Beta', { selector: 'strong' })).toBeVisible()
     expect(screen.queryByText(wsATeammate.displayName)).not.toBeInTheDocument()
   })
+})
+
+// A create the server confirmed (201) is done, whatever the follow-up workspace refresh does: on a large or busy
+// workspace that refresh is a full metadata bootstrap that can hang or answer 503. Each action must open or keep
+// its result and never report the confirmed write as a failure.
+describe('team creates after a confirmed write, with a slow or busy refresh', () => {
+  const created: FlowDocument = { id: 'doc-new', title: '', slugId: 'untitled-1', content: '', creator: viewer, teamIds: ['team-1'], projectIds: [], subscriberIds: [], favorite: false, revisions: [], createdAt: '2026-09-07T00:00:00Z', updatedAt: '2026-09-07T00:00:00Z' }
+  const refreshes = {
+    'a refresh that never answers': () => vi.fn(() => new Promise<void>(() => {})),
+    'a refresh that answers 503': () => vi.fn(async () => { throw new ApiError('Workspace snapshot is busy; retry later', 503) }),
+  }
+  let errors: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    localStorage.clear()
+    window.history.replaceState(null, '', '/')
+    for (const mock of Object.values(api)) mock.mockReset().mockResolvedValue(undefined)
+    api.fetchTeamResources.mockResolvedValue({ resources: [], sections: [] })
+    api.createDocument.mockResolvedValue(created)
+    api.pinTeamResource.mockImplementation(async (teamId: string, input: Record<string, unknown>) => ({ id: 'resource-1', teamId, position: 0, createdAt: '', updatedAt: '', sectionId: '', resourceId: '', ...input }))
+    errors = vi.spyOn(toast, 'error')
+  })
+  afterEach(() => { errors.mockRestore() })
+
+  for (const [name, makeRefresh] of Object.entries(refreshes)) {
+    it(`Documents → New document opens the document with ${name}`, async () => {
+      const user = userEvent.setup(), onNavigate = vi.fn(), onReload = makeRefresh()
+      renderPage('documents', { documents: [] }, onReload, onNavigate)
+      await user.click(screen.getByRole('button', { name: 'Create document' }))
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(expect.stringContaining('/document/untitled-1')))
+      expect(api.createDocument).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(onReload).toHaveBeenCalled())
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(errors).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Create document' })).toBeEnabled()
+    })
+
+    it(`Team resources → New document opens and pins the document with ${name}`, async () => {
+      const user = userEvent.setup(), onNavigate = vi.fn(), onReload = makeRefresh()
+      renderPage('overview', { documents: [] }, onReload, onNavigate)
+      await user.click(await screen.findByRole('button', { name: 'Add resources' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'New document' }))
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(expect.stringContaining('/document/untitled-1')))
+      await waitFor(() => expect(api.pinTeamResource).toHaveBeenCalledWith('team-1', expect.objectContaining({ resourceType: 'document', resourceId: 'doc-new' })))
+      expect(api.createDocument).toHaveBeenCalledTimes(1)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(errors).not.toHaveBeenCalled()
+    })
+
+    it(`Team resources → New link… adds the link with ${name}`, async () => {
+      const user = userEvent.setup(), onReload = makeRefresh()
+      renderPage('overview', {}, onReload)
+      await user.click(await screen.findByRole('button', { name: 'Add resources' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'New link…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Add link to team' })
+      await user.type(within(dialog).getByRole('textbox', { name: 'URL' }), 'https://example.com/runbook')
+      await user.click(within(dialog).getByRole('button', { name: 'Add link' }))
+      await waitFor(() => expect(api.pinTeamResource).toHaveBeenCalledWith('team-1', expect.objectContaining({ resourceType: 'link', url: 'https://example.com/runbook' })))
+      expect(screen.queryByRole('dialog', { name: 'Add link to team' })).not.toBeInTheDocument()
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(errors).not.toHaveBeenCalled()
+    })
+  }
 })

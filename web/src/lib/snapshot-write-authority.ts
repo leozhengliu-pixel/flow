@@ -24,10 +24,12 @@ export function createSnapshotWriteAuthorityCheck(deps: {
 }): SnapshotWriteAuthorityCheck {
   return async workspaceKey => {
     const before = deps.heldView()
-    if (!before || before.workspaceKey !== workspaceKey) return false
+    // The held view is not on screen yet (or changed while the account was read): that is no refusal, so the
+    // check fails as unanswered and is asked again while writes wait. Only the account answer itself refuses.
+    if (!before || before.workspaceKey !== workspaceKey) throw new Error('The held workspace view is not settled')
     const account = await deps.fetchAccount()
     const after = deps.heldView()
-    if (!after || after.viewerId !== before.viewerId || after.workspaceId !== before.workspaceId || after.workspaceKey !== before.workspaceKey) return false
+    if (!after || after.viewerId !== before.viewerId || after.workspaceId !== before.workspaceId || after.workspaceKey !== before.workspaceKey) throw new Error('The held workspace view changed')
     return accountConfirmsWriteAuthority(account, before)
   }
 }
