@@ -63,7 +63,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database and workspace; the IDs come from the authorized outline.
 		"issue_scan.go": "dd147c46e1bad9c304a87f9968b4944171159f97463b741d523d74dc9940d7ba",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
-		"shared_result_cache.go":                 "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
+		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
+		// Document detail checks for a borrowed snapshot before refreshing the installed generation.
+		"document_detail_read.go":                "8383d1d2a7813de54e9278602d99e068999beb418e35516bd626443e59f9db2f",
 		"auth.go":                                "357497b30879cb6da4edd8d42cbf78c94f0ca31410117297f5b11da992eec240",
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
@@ -90,7 +92,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "1b4041a7a817aa40d1d17f850e3202164a6ca08b9065d888d53a84cc47c9c66d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
-		"metadata_copy_revision.go":                           "84af2b38aeffde655c3ff2c399176675d740d58850f5b30d81b022666a56e767",
+		"metadata_copy_revision.go":                           "05b25e27b4e7d29ca892027d0a30bf9f60895e7c9a6c58f5f1abba1921902b49",
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
@@ -116,7 +118,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "a376122eb7df56ddc45cd5a4e64e9c8a087e09b8c9dc49464cd2d6d96cc2d8e8",
-		"document_read.go":                                    "146ba4a887e7faddcfc7ae58475e30035d8697cf60eb6487acf9a2a344fcac7a",
+		"document_read.go":                                    "60e1d718e0560946dbe65847b1d45d8014c565232d5cbbd1c0198163b014c23b",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
 		"installed_resource_point_read.go":                    "9319881b329ca9df4eee2ce59e20e78838a9c5c0e4beaf5750b1a08ebf411ad1",
 		"issue_authorization_policy.go":                       "7e7c69be27eafff441911b6543d19185573dd1a3a40e84c239446b544e82054a",

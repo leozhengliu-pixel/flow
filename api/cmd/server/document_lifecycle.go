@@ -254,22 +254,32 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) documentDetailRead(r *http.Request, summary, wire bool) (*store.DocumentRead, error) {
-	userID := authUser(r).ID
+	return s.beginDocumentDetailRead(r, store.DocumentReadRequest{
+		Ref: r.PathValue("id"), Trash: true, Suffix: summary, ReadOnly: true,
+		Summary:  wire && documentRecordCredential(r) == nil,
+		WireBody: wire && documentEditorSnapshot(r), StreamJSON: s.streamDocumentDetail(r),
+	})
+}
+
+func (s *server) beginDocumentDetailRead(r *http.Request, request store.DocumentReadRequest) (*store.DocumentRead, error) {
+	workspace, userID := workspaceKey(r), authUser(r).ID
 	if s.authDisabled {
 		userID = ""
 	}
 	key := documentRecordCredential(r)
-	request := store.DocumentReadRequest{
-		Ref: r.PathValue("id"), Trash: true, Suffix: summary, ReadOnly: true,
-		Summary:  wire && key == nil,
-		WireBody: wire && documentEditorSnapshot(r), StreamJSON: s.streamDocumentDetail(r),
-	}
-	for attempt := 0; ; attempt++ {
-		read, err := s.store.BeginDocumentDetailRead(r.Context(), workspaceKey(r), userID, key, request)
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
-			return read, err
+	if key != nil {
+		request.RecheckCredential = func(ctx context.Context) (*domain.APIKey, error) {
+			user, checked, currentWorkspace, err := s.apiKeyForRequest(r.WithContext(ctx))
+			if err != nil {
+				return nil, err
+			}
+			if currentWorkspace != workspace || user.ID != userID {
+				return nil, store.ErrAuthForbidden
+			}
+			return checked, nil
 		}
 	}
+	return s.store.BeginDocumentDetailRead(r.Context(), workspace, userID, key, request)
 }
 
 // withDocumentVersions loads the bodies of a document's offloaded versions for

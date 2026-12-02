@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -11,25 +12,102 @@ import (
 
 // BeginDocumentDetailRead selects the document and its viewer policy from the
 // installed generation. Full detail and history summaries share this read.
-func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (_ *DocumentRead, err error) {
+func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (*DocumentRead, error) {
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		read, err := s.beginDocumentDetailRead(ctx, workspace, userID, key, request, stamp, epoch)
+		if !errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrAuthForbidden) || attempt == 3 {
+			return read, err
+		}
+		if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+			return nil, err
+		}
+		accessChangedReadHook(ctx, attempt)
+		current, currentEpoch, err := s.accessStampAndEpoch(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		if current.workspaceID != stamp.workspaceID {
+			return nil, ErrAuthForbidden
+		}
+		// SQL can get ahead of the installed generation, even on a usage
+		// write that leaves access alone. Select again under live policy.
+		if err := s.refreshDocumentDetailCopy(ctx, workspace, current); err != nil {
+			return nil, err
+		}
+		// Without the journal the revision also certifies the key's scope.
+		// The HTTP response still filters with the request's original key.
+		if key != nil && (currentEpoch != epoch || (epoch == "" && current != stamp)) {
+			if request.RecheckCredential == nil {
+				return nil, ErrAuthForbidden
+			}
+			checked, err := request.RecheckCredential(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !reflect.DeepEqual(resourceAccessCredential(key), resourceAccessCredential(checked)) {
+				return nil, ErrAuthForbidden
+			}
+		}
+		stamp, epoch = current, currentEpoch
+	}
+}
+
+func (s *SQLiteStore) refreshDocumentDetailCopy(ctx context.Context, workspace string, wanted copyStamp) error {
+	if !s.BoundedMetadataEnabled() {
+		return s.reloadWorkspaceCopy(ctx, workspace, false)
+	}
+	current := func() bool {
+		r := s.metadataResidency
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		source := r.logical[workspace]
+		if source == nil || source.behind.Load() {
+			return false
+		}
+		stamp := source.Stamp()
+		return stamp.workspaceID == wanted.workspaceID && stamp.revision >= wanted.revision
+	}
+	// Cover the entire reload, including journal repair and the fallback
+	// loader. Serializing just delta preparation still lets fallbacks pile up.
+	for range fullMutationAttempts {
+		if current() {
+			return nil
+		}
+		shared, err := s.awaitWorkspaceReload(ctx, "\x00bounded\x00"+workspace, func() error {
+			if current() {
+				return nil
+			}
+			return s.ReloadWorkspace(ctx, workspace)
+		})
+		if shared && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			continue
+		}
+		if err != nil || !shared || current() {
+			return err
+		}
+	}
+	return ErrResourceAccessChanged
+}
+
+func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest, stamp copyStamp, epoch string) (_ *DocumentRead, err error) {
 	owner := &ResourceRead{store: s}
-	read := &DocumentRead{owner: owner}
+	read := &DocumentRead{owner: owner, stamp: stamp, epoch: epoch}
 	defer func() {
 		if err != nil {
 			read.Close()
 		}
 	}()
 	if err = owner.reserve(ctx, 64<<10); err != nil {
-		return nil, err
-	}
-	read.stamp, read.epoch, err = s.accessStampAndEpoch(ctx, workspace)
-	if err != nil {
 		return nil, err
 	}
 	if !s.BoundedMetadataEnabled() {
@@ -52,13 +130,13 @@ func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch {
+	if stamp.workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
 	// Inline responses come from one installed generation. When the journal
 	// is available, its epoch protects authorization without rejecting writes
 	// to unrelated records such as API key usage telemetry.
-	if (r.WireSummary || epoch == "") && stamp != r.stamp {
+	if epoch != r.epoch || (r.WireSummary || epoch == "") && stamp != r.stamp {
 		return ErrResourceAccessChanged
 	}
 	return ctx.Err()

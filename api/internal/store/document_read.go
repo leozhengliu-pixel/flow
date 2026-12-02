@@ -44,6 +44,9 @@ type DocumentReadRequest struct {
 	// Data.Projects does not pay a scan of every project of the workspace.
 	// Proposed ProjectIDs are not affected: they are still selected.
 	SkipProjects bool
+	// RecheckCredential reauthenticates the request if a detail retry crosses
+	// an authorization epoch. The presented credential must still be usable.
+	RecheckCredential func(context.Context) (*domain.APIKey, error)
 }
 
 // DocumentRead owns native callback inputs as well as their response lifetime.

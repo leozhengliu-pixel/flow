@@ -17,6 +17,7 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "")
 	db := newScaleDatabase(t)
 	seed, found := db.repo.BootstrapFor(db.key)
 	if !found {
@@ -24,10 +25,6 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	}
 	owner := seed.Viewer
 	member := db.users[slices.IndexFunc(db.users, func(user domain.User) bool { return user.ID != owner.ID })]
-	_, token, err := db.repo.Login(t.Context(), member.Email, scalePassword)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const teamID, docID, previousSlug = "budget-team", "budget-document", "budget-previous-slug"
 	const privateTeamID = "budget-parent-0/private"
 	const issueTemplateID, hiddenIssueTemplateID, hiddenProjectTemplateID = "budget-issue-template", "budget-hidden-issue-template", "budget-hidden-project-template"
@@ -104,11 +101,20 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					handler := newHandler(service)
 					// Measure request work without asynchronous event deliveries.
 					<-service.backgroundWork().stop()
+					// Fixture setup can run past the session's activity write interval.
+					_, token, err := repo.Login(t.Context(), member.Email, scalePassword)
+					if err != nil {
+						t.Fatal(err)
+					}
 					detailPath := "/api/documents/" + previousSlug
 					teamPath := "/api/teams/" + teamID + "/settings"
+					observe := func(method, path, body string, status int, document bool) *httptest.ResponseRecorder {
+						t.Helper()
+						return observeDocumentTeamRequest(t, service, handler, db.config.Driver, db.key, token, method, path, body, status, document)
+					}
 					read := func(path string, document bool, status int) *httptest.ResponseRecorder {
 						t.Helper()
-						return observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodGet, path, "", status, document)
+						return observe(http.MethodGet, path, "", status, document)
 					}
 					doc := decodeSettingsRead[domain.Document](t, read(detailPath, true, http.StatusOK))
 					if doc.ID != docID || doc.Content != "selected body" || len(doc.Revisions) != 1 || doc.Revisions[0].Content != "historical body" {
@@ -126,11 +132,11 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					if settings.DefaultIssueTemplateForMembersID != issueTemplateID || settings.DefaultIssueTemplateForNonMembersID != "" || settings.DefaultProjectTemplateID != "" {
 						t.Fatal("settings did not filter default templates by visibility")
 					}
-					observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodHead, teamPath, "", http.StatusOK, false)
-					observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodPatch, "/api/teams/budget-parent-0%2Fprivate/settings", `{"description":"denied"}`, http.StatusForbidden, false)
+					observe(http.MethodHead, teamPath, "", http.StatusOK, false)
+					observe(http.MethodPatch, "/api/teams/budget-parent-0%2Fprivate/settings", `{"description":"denied"}`, http.StatusForbidden, false)
 					description := size + "-" + mode
 					patch := fmt.Sprintf(`{"description":%q}`, description)
-					observeDocumentTeamRequest(t, service, handler, db.key, token, http.MethodPatch, teamPath, patch, http.StatusOK, false)
+					observe(http.MethodPatch, teamPath, patch, http.StatusOK, false)
 					settings = decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
 					if settings.Description != description {
 						t.Fatal("team patch was not published")
@@ -141,7 +147,7 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	}
 }
 
-func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, workspace, session, method, path, body string, status int, document bool) *httptest.ResponseRecorder {
+func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, dialect, workspace, session, method, path, body string, status int, document bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	request.Header.Set("X-Workspace-Key", workspace)
@@ -164,7 +170,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, w
 		case strings.Contains(compact, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(compact, "FROM auth_users WHERE id=?"),
 			strings.Contains(compact, "FROM auth_session_security WHERE token_hash=?"), strings.Contains(compact, "r.field='identityProviders'"):
 		case document && (strings.Contains(compact, "FROM workspace_states CROSS JOIN record_journal_mode") || strings.Contains(compact, "FROM team_default_favorites d")):
-		case patch && teamSettingsPatchStatement(compact):
+		case patch && teamSettingsPatchStatement(compact, dialect):
 		default:
 			t.Errorf("%s %s accessed unrelated SQL: %s", method, path, compact)
 		}
@@ -187,11 +193,22 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, w
 	wantColdSlots := int64(0)
 	wantWriterMemberships := 0
 	if patch {
-		budget, wantWriterMemberships = 24, 1 // Includes the writer's scoped role and grant check, changed records and event.
+		wantWriterMemberships = 1
+		// SQLite flushes the journal and catalog in one SQL statement.
+		// PostgreSQL and MySQL flush the two changed records separately.
+		// MySQL also sequences events and clears capture state in separate statements.
+		budget = 24
+		switch dialect {
+		case "postgres", "postgresql":
+			budget = 50
+		case "mysql":
+			budget = 61
+		}
 		if s.store.BoundedMetadataEnabled() {
-			budget = 48 // Includes publication of the team and settings changes.
+			budget += 24 // Includes publication of the team and settings changes.
 			wantColdSlots = 1
 		}
+		t.Logf("%s %s used %d SQL statements on %s (budget %d)", method, path, statements, dialect, budget)
 	}
 	if statements > budget || memberships != 1 || workspaceRoles != 1 || writerMemberships != wantWriterMemberships {
 		t.Errorf("%s %s used %d statements (budget %d), %d workspace roles (want 1), %d team grants queries (want 1) and %d scoped writer checks (want %d)", method, path, statements, budget, workspaceRoles, memberships, writerMemberships, wantWriterMemberships)
@@ -219,7 +236,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, w
 	return w
 }
 
-func teamSettingsPatchStatement(query string) bool {
+func teamSettingsPatchStatement(query, dialect string) bool {
 	for _, prefix := range []string{
 		"SELECT payload FROM chat_integrations WHERE workspace_key=? LIMIT 2",
 		"SELECT json_extract(data, '$._flowCollections.teamSettings')",
@@ -243,6 +260,79 @@ func teamSettingsPatchStatement(query string) bool {
 		"SELECT record_key,CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END,CASE WHEN LENGTH(CAST(data AS BLOB))<=? THEN data END FROM workspace_metadata_records",
 		"SELECT COALESCE(MAX(head),0) FROM workspace_record_journal_heads WHERE workspace_id=?",
 	} {
+		if strings.HasPrefix(query, prefix) {
+			return true
+		}
+	}
+	if dialect != "sqlite" {
+		return portableTeamSettingsPatchStatement(query, dialect)
+	}
+	return false
+}
+
+func portableTeamSettingsPatchStatement(query, dialect string) bool {
+	// Journal flushes, bounded publication and scoped collection markers.
+	for _, prefix := range []string{
+		"SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key IN (",
+		"SELECT last_workspace_key,viewer FROM account_state WHERE id=1",
+		"SELECT enabled FROM record_journal_mode WHERE id=1",
+		"SELECT workspace_key,field,record_key,source FROM record_journal_dirty WHERE tx_id=?",
+		"SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?",
+		"UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?",
+		"UPDATE metadata_catalog_collections SET omissions=omissions+? WHERE workspace_key=? AND field=?",
+		"SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?",
+		"SELECT LENGTH(data),collection_order,SUBSTR(data,1,64) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
+		"SELECT SUBSTR(data,?,?) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
+		"INSERT INTO metadata_catalog(workspace_key,field,record_key,collection_order,version,body_bytes,summary,omitted,created_at,updated_at,archived)",
+		"DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field=? AND record_key IN (",
+		"INSERT INTO metadata_catalog_relations(workspace_key,field,record_key,relation,value_hash,value)",
+		"DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?",
+		"SELECT p.event_id,w.workspace_key FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=",
+		"SELECT workspace_id FROM workspace_states WHERE workspace_key=?",
+		"SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=",
+		"INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at)",
+		"INSERT INTO record_journal_events(event_id,journal_id,workspace_id)",
+		"DELETE FROM record_journal_event_pending WHERE tx_id=?",
+		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?",
+		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
+	} {
+		if strings.HasPrefix(query, prefix) {
+			return true
+		}
+	}
+	var prefixes []string
+	switch dialect {
+	case "postgres", "postgresql":
+		prefixes = []string{
+			"SELECT (flow_utf8(data)::jsonb #>> '{_flowCollections,teamSettings}'),",
+			"SELECT (flow_utf8(data)::jsonb #>> '{_flowCollections,teams}'),",
+			"SELECT MAX(OCTET_LENGTH(record_key)) FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"SELECT record_key,collection_order,OCTET_LENGTH(data),0 FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"SELECT record_key,0,CASE WHEN OCTET_LENGTH(data)<=? THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"SELECT pg_advisory_xact_lock(?,?)",
+			"WITH queued AS MATERIALIZED ( SELECT order_id,event_id FROM domain_event_sequencing WHERE workspace_id=?",
+		}
+	case "mysql":
+		prefixes = []string{
+			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teamSettings')),",
+			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teams')),",
+			"SELECT MAX(LENGTH(record_key)) FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"SELECT record_key,collection_order,LENGTH(data),0 FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"SELECT record_key,0,CASE WHEN LENGTH(data)<=? THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
+			"DELETE FROM record_journal_active WHERE tx_id=?",
+			"SET @flow_record_tx=''",
+			"SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND id IN (",
+			"SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND id IN (",
+			"SELECT q.order_id,q.event_id,e.id,e.seq,j.id,j.seq FROM domain_event_sequencing q",
+			"UPDATE domain_events SET seq=CASE id WHEN ? THEN CAST(? AS SIGNED) END WHERE seq IS NULL AND id IN (",
+			"UPDATE workspace_event_seq SET head=? WHERE workspace_id=?",
+			"DELETE FROM domain_event_sequencing WHERE order_id IN (",
+			"INSERT INTO workspace_record_journal_heads(workspace_id,head,pruned)",
+			"SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?",
+			"UPDATE record_journal SET seq=? WHERE id=? AND seq IS NULL",
+		}
+	}
+	for _, prefix := range prefixes {
 		if strings.HasPrefix(query, prefix) {
 			return true
 		}

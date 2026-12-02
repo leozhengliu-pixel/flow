@@ -2,13 +2,13 @@
   "source": "server/document_lifecycle.go",
   "unmigrated": 4,
   "consumers": {
-    "documentDetailRead": {
+    "beginDocumentDetailRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Shares one installed document selection and principal policy between full detail and summary in both metadata modes. The selected record owns its read lifetime through response encoding.",
+      "reason": "Shares one installed document selection and live principal policy across full detail, summary and checkpoint preflight in both metadata modes. Rechecks request credentials when a retry crosses an authorization epoch. The selected record owns its read lifetime through response encoding.",
       "accessors": ["BeginDocumentDetailRead"],
       "temperature": "hot",
-      "callers": ["getDocument", "scaleDocumentRead"]
+      "callers": ["documentDetailRead", "documentCheckpointReadBarrier"]
     },
     "changeDocumentSubscribers": {
       "owner": "P17",

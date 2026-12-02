@@ -17,10 +17,9 @@ const accessChangedReadAttempts = 8
 
 type accessChangedReadHookKey struct{}
 
-// WithAccessChangedReadHookForTesting runs hook in every attempt of a project and initiative queries
-// summary read made with ctx, after the attempt read the stored metadata
-// revision and before it checks the installed copy against it: a write the
-// hook commits then retires the snapshot. attempt counts from 1.
+// WithAccessChangedReadHookForTesting runs hook between reading the stored
+// revision and certifying a summary snapshot, or after a failed document
+// detail selection and before its refresh. attempt counts from 1.
 func WithAccessChangedReadHookForTesting(ctx context.Context, hook func(attempt int)) context.Context {
 	if !testing.Testing() {
 		return ctx

@@ -204,35 +204,41 @@ func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string,
 		if ok && wanted == (copyStamp{known.workspaceID, known.revision}) {
 			return nil
 		}
-		result := s.copyReloads.DoChan(key, func() (_ any, err error) {
-			// DoChan runs the loader in its own goroutine, outside the
-			// caller's panic recovery.
-			defer func() {
-				if recover() != nil {
-					err = errors.New("workspace reload failed")
-				}
-			}()
-			return nil, s.reloadWorkspaceCopyUnshared(ctx, workspace, repairHistory)
+		shared, err := s.awaitWorkspaceReload(ctx, key, func() error {
+			return s.reloadWorkspaceCopyUnshared(ctx, workspace, repairHistory)
 		})
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case loaded := <-result:
-			if loaded.Shared && ctx.Err() == nil && (errors.Is(loaded.Err, context.Canceled) || errors.Is(loaded.Err, context.DeadlineExceeded)) {
-				continue
-			}
-			if loaded.Err != nil || !loaded.Shared {
-				return loaded.Err
-			}
-			// A joined reload may have validated an earlier revision before
-			// this caller saw the peer's commit.
-			known, ok = s.copyRevisionOf(workspace)
-			if ok && known.workspaceID == wanted.workspaceID && known.revision >= wanted.revision {
-				return nil
-			}
+		if shared && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			continue
+		}
+		if err != nil || !shared {
+			return err
+		}
+		// A joined reload may have validated an earlier revision before
+		// this caller saw the peer's commit.
+		known, ok = s.copyRevisionOf(workspace)
+		if ok && known.workspaceID == wanted.workspaceID && known.revision >= wanted.revision {
+			return nil
 		}
 	}
 	return errMutationCopyStale
+}
+
+func (s *SQLiteStore) awaitWorkspaceReload(ctx context.Context, key string, reload func() error) (bool, error) {
+	result := s.copyReloads.DoChan(key, func() (_ any, err error) {
+		// DoChan runs the loader outside the caller's panic recovery.
+		defer func() {
+			if recover() != nil {
+				err = errors.New("workspace reload failed")
+			}
+		}()
+		return nil, reload()
+	})
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case loaded := <-result:
+		return loaded.Shared, loaded.Err
+	}
 }
 
 func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace string, repairHistory bool) error {

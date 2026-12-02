@@ -194,6 +194,7 @@ dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDiscussionRoutesDifferential
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
+dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary

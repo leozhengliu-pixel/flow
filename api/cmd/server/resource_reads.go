@@ -421,14 +421,22 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				writeSyncError(w, err)
 				return true
 			}
+			if err := read.ValidateDetail(r.Context()); err != nil {
+				read.Close()
+				release()
+				if packed != nil {
+					packed.Close()
+				}
+				if errors.Is(err, store.ErrResourceAccessChanged) && attempt < 2 {
+					continue
+				}
+				writeSyncError(w, err)
+				return true
+			}
 			defer read.Close()
 			defer release()
 			if packed != nil {
 				defer packed.Close()
-			}
-			if err := read.ValidateDetail(r.Context()); err != nil {
-				writeSyncError(w, err)
-				return true
 			}
 			revision, epoch := "", ""
 			if documentEditorSnapshot(r) {

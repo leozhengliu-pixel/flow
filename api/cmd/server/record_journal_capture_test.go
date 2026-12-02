@@ -20,6 +20,10 @@ func TestRecordJournalCaptureCommand(t *testing.T) {
 	t.Setenv("FLOW_DATABASE_DRIVER", "sqlite")
 	t.Setenv("FLOW_DATABASE_PATH", filepath.Join(t.TempDir(), "capture.db"))
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	// The CLI forces both flags off for the lifetime of its process. Scope
+	// those changes to this test when calling it in-process.
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	t.Setenv("FLOW_METADATA_CATALOG", "on")
 	for _, action := range []string{"status", "resync"} {
 		stdout.Reset()
 		if code := recordJournalCaptureCommand([]string{action}, &stdout, stderr); code != 0 {

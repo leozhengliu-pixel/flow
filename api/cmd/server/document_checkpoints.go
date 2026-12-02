@@ -94,8 +94,7 @@ func (s *server) documentCheckpointReadBarrier(r *http.Request) error {
 		return err
 	}
 	if !s.authDisabled {
-		key := documentRecordCredential(r)
-		read, err := s.store.BeginDocumentDetailRead(ctx, workspace, authUser(r).ID, key, store.DocumentReadRequest{
+		read, err := s.beginDocumentDetailRead(r, store.DocumentReadRequest{
 			Ref: head.DocumentID, AuthorizationOnly: true,
 		})
 		if err != nil {

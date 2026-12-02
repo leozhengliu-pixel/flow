@@ -2,14 +2,6 @@
   "source": "server/document_checkpoints.go",
   "unmigrated": 0,
   "consumers": {
-    "documentCheckpointReadBarrier": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "The canonical read checks for pending edits and authorizes the document header before asking the bounded writer to fold the sequence.",
-      "accessors": ["BeginDocumentDetailRead"],
-      "temperature": "hot",
-      "callers": ["getDocument (server/document_lifecycle.go)"]
-    },
     "stageDocumentSnapshot": {
       "owner": "P21",
       "status": "reviewed",
