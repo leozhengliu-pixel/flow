@@ -52,6 +52,10 @@ type documentUpdateImageProfile struct {
 func (*documentUpdateImageProfile) kind() scopedImageWriteKind { return scopedImageDocumentUpdate }
 func (*documentUpdateImageProfile) extraFields() []string      { return []string{"documents", "favorites"} }
 
+// A linked document's edit patches the resources of its projects' rows in
+// place (documentUpdateCollection).
+func (*documentUpdateImageProfile) pointFields() []string { return []string{"projects"} }
+
 func (p *documentUpdateImageProfile) editorDocument(data domain.Bootstrap) string {
 	if p.documentIndex < 0 || p.documentIndex >= len(data.Documents) {
 		return p.request.Ref

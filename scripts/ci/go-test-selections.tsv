@@ -638,6 +638,7 @@ dialect	./cmd/server	TestScalePermissionSideEffectsDifferential
 dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePresencePermissionDifferential
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
+dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
 dialect	./cmd/server	TestScaleProjectUpdateDifferential
@@ -1485,6 +1486,7 @@ dialect	./internal/store	TestProjectDirectoryLiteral
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed
 dialect	./internal/store	TestProjectDisplayLegacyDifferential
+dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
 dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressLegacyDifferential
 dialect	./internal/store	TestProjectQueryCacheDifferential
@@ -1901,6 +1903,7 @@ dialect	./internal/store	TestScalePointCallbacksRejectUnavailableRequirements
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
+dialect	./internal/store	TestScaleProjectLinkedDocumentCreateBudget
 dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
 dialect	./internal/store	TestScalePulseLegacyFeedBoundary

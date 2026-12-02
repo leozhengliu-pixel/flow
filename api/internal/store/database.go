@@ -869,6 +869,7 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 			bytes += 16
 		}
 	}
+	observeSQLWriteBytes(ctx, bytes)
 	first := tx.writtenBytes == 0
 	if stageStatement != nil {
 		stageStatement.recordSQLInput(tx, query, args)

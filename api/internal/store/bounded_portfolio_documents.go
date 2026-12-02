@@ -22,7 +22,9 @@ func (s *SQLiteStore) UpdatePortfolioProject(ctx context.Context, workspace, id 
 	})
 }
 
-func (s *SQLiteStore) writePortfolioImage(ctx context.Context, workspace, event, id string, payload any, profile scopedImageWriteProfile, mutate func(*domain.Bootstrap) (string, error)) error {
+func (s *SQLiteStore) writePortfolioImage(ctx context.Context, workspace, event, id string, payload any, profile scopedImageWriteProfile, mutate func(*domain.Bootstrap) (string, error)) (err error) {
+	ctx, trace := startMutationTrace(ctx)
+	defer func() { trace.report(workspace, event, err) }()
 	ctx = withMutationAggregateID(ctx, id)
 	// The event transaction commits the staged audit, resetting it on retry.
 	ctx, _, callback := collectMutationAudit(ctx, workspace, mutate)
@@ -37,6 +39,9 @@ type portfolioProjectImage struct {
 }
 
 func (*portfolioProjectImage) kind() scopedImageWriteKind { return scopedImagePortfolioProject }
+
+// The project edit replaces its project's row at its ordinal.
+func (*portfolioProjectImage) pointFields() []string { return []string{"projects"} }
 func (*portfolioProjectImage) extraFields() []string {
 	return []string{"documents", "projectRelations"}
 }
@@ -339,6 +344,9 @@ type portfolioDocumentImage struct {
 
 func (*portfolioDocumentImage) kind() scopedImageWriteKind { return scopedImagePortfolioDocument }
 
+// Linking a document patches the resources of its projects' rows in place.
+func (*portfolioDocumentImage) pointFields() []string { return []string{"projects"} }
+
 func (p *portfolioDocumentImage) extraFields() []string {
 	if p.create != nil {
 		return []string{"documents"}
@@ -517,16 +525,23 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 	return scopedImageVisit(ctx, source, "projects", func(ordinal int, node metadataLogicalNode) error {
 		var matched bool
 		if p.create != nil {
-			if err := owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
-				matched = slices.Contains(projectIDs, value.Interface().(domain.Project).ID)
-				return nil
-			}); err != nil {
+			// The ID alone: a project header decode reads the whole record.
+			id, err := legacyMetadataRecordField(ctx, node, "ID")
+			if err != nil {
+				return err
+			}
+			for _, want := range projectIDs {
+				if matched, err = id.StringEqual(ctx, want); err != nil || matched {
+					break
+				}
+			}
+			if err != nil {
 				return err
 			}
 		} else {
 			// Include reverse resources even if the document no longer names
 			// their project. Trash records keep the original link and pins.
-			resources, err := issueHotField(ctx, node, "Resources")
+			resources, err := legacyMetadataRecordField(ctx, node, "Resources")
 			if err != nil {
 				return err
 			}
@@ -534,7 +549,7 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 				if matched {
 					return nil
 				}
-				id, err := issueHotField(ctx, resource, "ID")
+				id, err := legacyMetadataRecordField(ctx, resource, "ID")
 				if err != nil {
 					return err
 				}

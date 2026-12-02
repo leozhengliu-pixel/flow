@@ -59,6 +59,13 @@ type scopedImageDerivedAggregate interface {
 	validateAggregate(before, after domain.Bootstrap, aggregate string) error
 }
 
+// scopedImagePointFields is a profile whose image changes the rows of these
+// fields in place (an overlay at the selected ordinals, never an insertion,
+// removal or move): the metadata plan writes the changed rows as point rows.
+type scopedImagePointFields interface {
+	pointFields() []string
+}
+
 // scopedImageFullInputs is a profile told that the over-limit full image
 // writer, not the scoped transaction, prepares its inputs.
 type scopedImageFullInputs interface {
@@ -335,6 +342,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	written := false
 	checkCopy := s.metadataResidency.requireCoverage && (profile.kind() == scopedImageDocumentUpdate ||
 		profile.kind() == scopedImagePortfolioProject || eventType == "document.created")
+	// One point declaration for every attempt (legacy_metadata_point_rows.go).
+	var pointRequest *legacyMetadataPointRequest
+	if point, ok := profile.(scopedImagePointFields); ok {
+		pointRequest = newLegacyMetadataPointRequest(point.pointFields())
+	}
 	apply := func(ctx context.Context) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
@@ -697,6 +709,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			slices.Sort(progress.projects)
 		}
 		persistContext := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, profile.extraFields())
+		persistContext = withLegacyMetadataPointFields(persistContext, pointRequest)
 		if documentUpdate && fold == nil && len(payloadRaw) >= packedFullDocumentMin {
 			persistContext = context.WithValue(persistContext, largeFullDocumentSaveKey{}, true)
 		}

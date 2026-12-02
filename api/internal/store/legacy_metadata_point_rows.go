@@ -1,0 +1,286 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"sync/atomic"
+)
+
+// legacyMetadataPointFieldsKey names the record-backed array fields a scoped
+// image writer changes in place: the callback image keeps every row of the
+// field at its ordinal and changes a few of them (the project rows a document
+// link adds a resource to). For such a field the metadata plan reads the rows
+// whose frames changed instead of the identity and order of every row of the
+// collection, and writes them as point rows (pointHeaders).
+type legacyMetadataPointFieldsKey struct{}
+
+// legacyMetadataPointRequest is one write's declaration, shared by its
+// attempts. An attempt whose point rows the fast path cannot write marks it
+// refused and runs again; the later attempts plan those fields completely.
+type legacyMetadataPointRequest struct {
+	fields  []string
+	refused atomic.Bool
+}
+
+func newLegacyMetadataPointRequest(fields []string) *legacyMetadataPointRequest {
+	return &legacyMetadataPointRequest{fields: fields}
+}
+
+func withLegacyMetadataPointFields(ctx context.Context, request *legacyMetadataPointRequest) context.Context {
+	if request == nil || len(request.fields) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, legacyMetadataPointFieldsKey{}, request)
+}
+
+func legacyMetadataPointRequestFrom(ctx context.Context) *legacyMetadataPointRequest {
+	request, _ := ctx.Value(legacyMetadataPointFieldsKey{}).(*legacyMetadataPointRequest)
+	return request
+}
+
+func legacyMetadataPointFields(ctx context.Context) []string {
+	request := legacyMetadataPointRequestFrom(ctx)
+	if legacyMetadataPointPlansOff.Load() || request == nil || request.refused.Load() {
+		return nil
+	}
+	return request.fields
+}
+
+// legacyMetadataPointPlansOff plans every declared point field with the
+// complete header plan: differential tests compare both plans.
+var legacyMetadataPointPlansOff atomic.Bool
+
+// legacyMetadataPointPlans counts the point fields planned (tests).
+var legacyMetadataPointPlans atomic.Int64
+
+// legacyMetadataPointRefusedForTesting makes the fast path refuse every point
+// field: the refused attempt's write runs again with the complete plan.
+var legacyMetadataPointRefusedForTesting atomic.Bool
+
+// legacyMetadataPointRowsMax bounds the rows a point plan reads. A callback
+// that changed more rows than this takes the complete header plan.
+const legacyMetadataPointRowsMax = 64
+
+// pointHeaders plans a declared point field from the rows the callback image
+// changed. It answers false, having planned nothing, when the field is not
+// one it can plan exactly as headers would; headers then plans it.
+//
+// The plan equals the header plan of the same field:
+//
+//   - both sides hold the same number of rows, and every row but the changed
+//     ones is a verbatim copy of the stored row at its ordinal (the same frame
+//     origin), so the order is unchanged and those rows are equal;
+//   - each changed row keeps its native ID, a valid record key;
+//   - the field holds one stored record row per image row (no inline
+//     prefix), so the rows hold distinct record keys and the IDs of the
+//     copied rows differ from the changed rows' IDs (headers would otherwise
+//     fall back to the full field writer for a duplicate).
+//
+// A point field is then written by the array fast path only (writeArray):
+// pointFastReady refuses it otherwise, and the write runs again with the
+// complete plan.
+func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMetadataWriteField) (bool, error) {
+	if f.before.typ != f.next.typ || f.before.typ.Kind() != reflect.Slice || updateMetadataField(f.field.name) {
+		return false, nil
+	}
+	if _, ok := f.before.typ.Elem().FieldByName("ID"); !ok {
+		return false, nil
+	}
+	for _, node := range []metadataLogicalNode{f.before, f.next} {
+		if node.blocked || node.unavailable || node.generic {
+			return false, nil
+		}
+		absent, err := node.isNil(ctx)
+		if err != nil || absent {
+			return false, err
+		}
+	}
+	// The before rows' origins, in ordinal order (header index reads).
+	unit := uint64(reflect.TypeFor[metadataLogicalNode]().Size())
+	var origins []metadataLogicalNode
+	err := f.before.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+		if len(origins) == cap(origins) {
+			grow := max(1024, len(origins))
+			if err := p.work.reserve(ctx, uint64(grow)*unit*2); err != nil {
+				return err
+			}
+			origins = append(make([]metadataLogicalNode, 0, len(origins)+grow), origins...)
+		}
+		origins = append(origins, metadataLogicalFrameOrigin(node))
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	var changed []int
+	var before, next []metadataLogicalNode
+	count, tooMany := 0, false
+	err = f.next.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		ordinal := int(key.Int())
+		count++
+		if ordinal >= len(origins) {
+			tooMany = true
+			return errMetadataAggregateStop
+		}
+		if metadataLogicalFrameOrigin(node) == origins[ordinal] {
+			return nil
+		}
+		if len(changed) == legacyMetadataPointRowsMax {
+			tooMany = true
+			return errMetadataAggregateStop
+		}
+		changed = append(changed, ordinal)
+		next = append(next, node)
+		return nil
+	})
+	if err != nil && !errors.Is(err, errMetadataAggregateStop) {
+		return false, err
+	}
+	if tooMany || count != len(origins) {
+		return false, nil
+	}
+	if len(changed) == 0 {
+		// Every row is a verbatim copy: the field did not change.
+		return true, nil
+	}
+	err = f.before.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		if len(before) < len(changed) && int(key.Int()) == changed[len(before)] {
+			before = append(before, node)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(before) != len(changed) {
+		return false, nil
+	}
+	// The stored image is its inline prefix and then its record rows, one per
+	// record key. As many rows as image rows leave no inline row and no
+	// repeated ID; a count that differs (an inline or mixed collection, or
+	// rows the stored image does not show) takes the complete plan.
+	var stored int64
+	if err := p.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, p.workspace, f.field.name).Scan(&stored); err != nil {
+		return false, err
+	}
+	if stored != int64(len(origins)) {
+		return false, nil
+	}
+	rows := make([]legacyMetadataWriteRow, 0, len(changed))
+	seen := map[string]bool{}
+	for i, ordinal := range changed {
+		var ids [2]string
+		for side, node := range []metadataLogicalNode{before[i], next[i]} {
+			idNode, err := legacyMetadataRecordField(ctx, node, "ID")
+			if err != nil {
+				return false, err
+			}
+			idWork := &ResourceRead{store: p.store}
+			id, _, full, err := p.headerID(ctx, idWork, idNode, "", false)
+			idWork.Close()
+			if err != nil || full {
+				return false, err
+			}
+			ids[side] = id
+		}
+		if ids[0] != ids[1] || seen[ids[0]] {
+			return false, nil
+		}
+		seen[ids[0]] = true
+		rows = append(rows, legacyMetadataWriteRow{id: ids[0], before: before[i], next: next[i], oldOrdinal: ordinal, ordinal: ordinal})
+	}
+	f.point = map[int]int{}
+	for i := range rows {
+		if err := p.retainHeaderRow(ctx, rows[i].id, rows[i].id, true); err != nil {
+			return false, err
+		}
+		for range 2 {
+			if err := p.retainHeaderOrder(ctx); err != nil {
+				return false, err
+			}
+		}
+		same, err := p.equal(ctx, rows[i].before, rows[i].next)
+		if err != nil {
+			return false, err
+		}
+		rows[i].changed = !same
+		f.changed = f.changed || rows[i].changed
+		f.point[rows[i].oldOrdinal] = i
+		f.oldOrder = append(f.oldOrder, i)
+		f.order = append(f.order, i)
+	}
+	f.rows = rows
+	legacyMetadataPointPlans.Add(1)
+	return true, nil
+}
+
+// pointFastReady reports whether the array fast path writes a point field.
+// Its rows hold stored records at ascending orders unless a concurrent write
+// deleted or moved them during the rebase, or the stored collection is not
+// the record array its row count showed. The attempt then fails as a
+// concurrent write, and the write runs again with the complete plan.
+func (p *legacyMetadataWritePlan) pointFastReady(ctx context.Context, f *legacyMetadataWriteField, shapes map[string]string) error {
+	fast := shapes[f.field.name] == "array" && !legacyMetadataPointRefusedForTesting.Load()
+	if fast {
+		var err error
+		if fast, err = p.arrayFastReady(ctx, f); err != nil {
+			return err
+		}
+	}
+	if fast {
+		return nil
+	}
+	if request := legacyMetadataPointRequestFrom(ctx); request != nil {
+		request.refused.Store(true)
+	}
+	return fmt.Errorf("%w: the fast path cannot write the point rows of %s", ErrConcurrentWrite, f.field.name)
+}
+
+// pointChildren visits a point field's complete side: the stored side's rows
+// with each planned row at its ordinal (a row a rebase deleted is left out).
+func (n legacyMetadataWriteCollection) pointChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
+	base := n.field.before
+	if n.next {
+		base = n.field.next
+	}
+	ordinal := 0
+	return base.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		if index, ok := n.field.point[int(key.Int())]; ok {
+			row := n.field.rows[index]
+			if row.deleted {
+				return nil
+			}
+			node = row.before
+			if n.next {
+				node = row.next
+			}
+		}
+		err := visit(reflect.ValueOf(ordinal), metadataAggregateStoredNode{value: node})
+		ordinal++
+		return err
+	})
+}
+
+// legacyMetadataRecordField returns the named field of a typed record,
+// reading the frame headers of the fields before it only (issueHotField reads
+// every field header of the record). A generic JSON record, whose object may
+// repeat a key, is read as issueHotField reads it.
+func legacyMetadataRecordField(ctx context.Context, record metadataLogicalNode, name string) (metadataLogicalNode, error) {
+	if record.generic || record.typ == nil || record.typ.Kind() != reflect.Struct {
+		return issueHotField(ctx, record, name)
+	}
+	var result metadataLogicalNode
+	err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		if key.String() == name {
+			result = node
+			return errMetadataAggregateStop
+		}
+		return nil
+	})
+	if errors.Is(err, errMetadataAggregateStop) {
+		err = nil
+	}
+	return result, err
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"time"
 
@@ -39,6 +40,9 @@ type legacyMetadataWriteField struct {
 	reorder bool
 	// transition takes writeArrayTransition (legacyMetadataStreamedOrder).
 	transition bool
+	// point maps the ordinal of each planned row to its row when only the
+	// changed rows are planned (pointHeaders); nil for a complete plan.
+	point map[int]int
 }
 
 type legacyMetadataWritePlan struct {
@@ -178,8 +182,19 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 			continue
 		}
-		if err := plan.headers(ctx, f); err != nil {
-			return nil, err
+		// A declared point field the progress image does not rebuild plans
+		// only its changed rows (legacy_metadata_point_rows.go).
+		planned := false
+		if !progressBackfill && !(progressProjects && field.name == "projects") && slices.Contains(legacyMetadataPointFields(ctx), field.name) {
+			var err error
+			if planned, err = plan.pointHeaders(ctx, f); err != nil {
+				return nil, err
+			}
+		}
+		if !planned {
+			if err := plan.headers(ctx, f); err != nil {
+				return nil, err
+			}
 		}
 		if f.changed || progressProjects && field.name == "projects" {
 			plan.fields = append(plan.fields, f)
@@ -187,7 +202,10 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	}
 	planProjects := false
 	for _, field := range plan.fields {
-		planProjects = planProjects || field.field.name == "projects"
+		// Point project rows are those the callback wrote, and no project
+		// progress is rebuilt: the canonical rebuild would rewrite and
+		// compare every project of the workspace for nothing.
+		planProjects = planProjects || field.field.name == "projects" && field.point == nil
 	}
 	// Rebase the union in the original field/key order before any metadata
 	// row or root write. The callback-final directory is immutable here.
@@ -281,6 +299,12 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 				return nil, ErrConcurrentWrite
 			}
 			parentMaps = append(parentMaps, field)
+			continue
+		}
+		if field.point != nil {
+			if err := plan.pointFastReady(ctx, field, shapes); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		fast := false
@@ -1782,6 +1806,9 @@ func (n legacyMetadataWriteCollection) logicalMapEntries(ctx context.Context, vi
 	return nil
 }
 func (n legacyMetadataWriteCollection) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
+	if n.field.point != nil && n.parent == nil {
+		return n.pointChildren(ctx, visit)
+	}
 	if n.parent == nil && updateMetadataField(n.field.field.name) {
 		for _, parent := range n.field.parents {
 			if err := visit(reflect.ValueOf(parent), legacyMetadataWriteCollection{field: n.field, next: n.next, parent: &parent}); err != nil {
