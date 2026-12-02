@@ -224,7 +224,7 @@ export function NewProjectDialog({
     setDraft(current => applyProjectTemplateDraft(current, templateId, templates, { labels, leads, members, dependencies }, emptyDraft(resolvedDefaultStatus, defaultTeamId)))
   }
 
-  return <div aria-label={t('Create project')} aria-modal={open || undefined} aria-hidden={!open || undefined} inert={!open || undefined} className={`lp-new-project${agentOpen ? ' lp-new-project--agent-open' : ''}`} onKeyDown={event => { if (open) trapFocus(event, discardOpen ? '.lp-new-project__discard-dialog' : undefined) }} role="dialog">
+  return <div data-flow-write-wait-surface="" aria-label={t('Create project')} aria-modal={open || undefined} aria-hidden={!open || undefined} inert={!open || undefined} className={`lp-new-project${agentOpen ? ' lp-new-project--agent-open' : ''}`} onKeyDown={event => { if (open) trapFocus(event, discardOpen ? '.lp-new-project__discard-dialog' : undefined) }} role="dialog">
     <div data-flow-motion="backdrop" data-state={open ? 'open' : 'closed'} className="lp-new-project__backdrop" />
     <div ref={createMotionRef} data-flow-motion="create" data-state={open ? 'open' : 'closed'} aria-hidden={discardOpen || undefined} className="lp-new-project__panel" inert={discardOpen || undefined}>
     <form className="lp-new-project__form" onSubmit={submit} ref={panelRef}>

@@ -25,6 +25,8 @@
   text-align: left;
   pointer-events: auto;
 }
+/* A toast on its way out no longer takes clicks meant for what is underneath. */
+[data-sonner-toast][data-removed="true"] .flow-toast { pointer-events: none; }
 .flow-toast::after {
   content: "";
   position: absolute;
