@@ -189,13 +189,136 @@ func (s *server) getOrganization(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, organizationResponse{Workspace: data.Workspace, UserCount: active, TeamCount: len(data.Teams)})
 }
 
+// The team, user and workflow-state directories read only the caller's
+// projection of the policy fields (teams, team settings, team parents), the
+// live member directory and, for workflow states, the states collection.
+// With bounded metadata on they never decode the whole workspace: they reuse
+// a matching request handoff, else the installed generation's
+// ProjectedWorkspace (the literal PagedWorkspaceMetadata over those fields),
+// and in development the installed fields themselves. Key and preference
+// filters, ordering, filters and cursors are the shared writers' below.
+const (
+	publicDirectoryTeams  = "teams"
+	publicDirectoryUsers  = "users"
+	publicDirectoryStates = "states"
+)
+
+// publicDirectoryFields are the installed fields each development directory
+// reads; the workspace and viewer are always selected.
+var publicDirectoryFields = map[string][]string{
+	publicDirectoryTeams:  {"teams", "teamParents"},
+	publicDirectoryUsers:  {"users", "members"},
+	publicDirectoryStates: {"teams", "teamSettings", "states"},
+}
+
+func publicDirectoryError(w http.ResponseWriter, err error) {
+	switch {
+	case writeStoreReadUnavailable(w, err):
+	case errors.Is(err, store.ErrAuthForbidden):
+		writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
+	case errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrMetadataPageBudget):
+		writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Workspace snapshot is busy; retry later")
+	default:
+		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+	}
+}
+
+// boundedPublicDirectory is publicMetadata for one bounded directory. The
+// returned release must be called after the response is written.
+func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, kind string) (domain.Bootstrap, func(), bool) {
+	workspace := workspaceKey(r)
+	if workspace == "" && !s.authDisabled {
+		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "Select a workspace with the X-Workspace-Key header (API keys and OAuth tokens select it automatically)")
+		return domain.Bootstrap{}, nil, false
+	}
+	ctx := r.Context()
+	if s.authDisabled {
+		// Like the legacy accessor, the development read ignores cancellation.
+		ctx = context.WithoutCancel(ctx)
+	} else if data, handed := takePagedMetadata(r, workspace, authUser(r).ID); handed {
+		filterBootstrapForAPIKey(&data, r)
+		if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
+			issueRecordsError(w, err)
+			return domain.Bootstrap{}, nil, false
+		}
+		return data, func() {}, true
+	} else if !acquireProjection(r) {
+		if retryAfter, refused := projectionRefused(r); refused {
+			writeProjectionBusy(w, retryAfter)
+		}
+		return domain.Bootstrap{}, nil, false
+	}
+	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, workspace)
+	if err == nil && !found {
+		if s.authDisabled {
+			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
+			return domain.Bootstrap{}, nil, false
+		}
+		// PagedWorkspaceMetadata reports a missing workspace as forbidden.
+		err = store.ErrAuthForbidden
+	}
+	if err != nil {
+		publicDirectoryError(w, err)
+		return domain.Bootstrap{}, nil, false
+	}
+	if s.authDisabled {
+		selection, err := installed.Select(ctx, store.MetadataRecordScope{Fields: publicDirectoryFields[kind]})
+		if err != nil {
+			installed.Close()
+			publicDirectoryError(w, err)
+			return domain.Bootstrap{}, nil, false
+		}
+		data := selection.Data
+		data.ViewerRole = "admin"
+		return data, func() {
+			selection.Close()
+			installed.Close()
+		}, true
+	}
+	var collections []string
+	if kind == publicDirectoryStates {
+		collections = []string{"states"}
+	}
+	projected, err := installed.ProjectedWorkspace(ctx, authUser(r).ID, collections...)
+	if err != nil {
+		installed.Close()
+		publicDirectoryError(w, err)
+		return domain.Bootstrap{}, nil, false
+	}
+	release := func() {
+		projected.Close()
+		installed.Close()
+	}
+	data := projected.Data
+	filterBootstrapForAPIKey(&data, r)
+	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
+		release()
+		issueRecordsError(w, err)
+		return domain.Bootstrap{}, nil, false
+	}
+	return data, release, true
+}
+
 // GET /api/teams
 
 func (s *server) listTeamsConnection(w http.ResponseWriter, r *http.Request) {
+	if s.store.BoundedMetadataEnabled() {
+		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryTeams)
+		if !ok {
+			return
+		}
+		defer release()
+		writeTeamsConnection(w, r, data)
+		return
+	}
 	data, ok := s.publicMetadata(w, r)
 	if !ok {
 		return
 	}
+	writeTeamsConnection(w, r, data)
+}
+
+func writeTeamsConnection(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
 	archived := includeArchived(r)
 	items := slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool {
 		return !archived && (team.ArchivedAt != nil || team.RetiredAt != nil)
@@ -218,10 +341,23 @@ func (s *server) listTeamsConnection(w http.ResponseWriter, r *http.Request) {
 // GET /api/users
 
 func (s *server) listUsersConnection(w http.ResponseWriter, r *http.Request) {
+	if s.store.BoundedMetadataEnabled() {
+		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryUsers)
+		if !ok {
+			return
+		}
+		defer release()
+		writeUsersConnection(w, r, data)
+		return
+	}
 	data, ok := s.publicMetadata(w, r)
 	if !ok {
 		return
 	}
+	writeUsersConnection(w, r, data)
+}
+
+func writeUsersConnection(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
 	joined := map[string]time.Time{}
 	roles := map[string]string{}
 	for _, member := range data.Members {
@@ -250,10 +386,23 @@ func (s *server) listUsersConnection(w http.ResponseWriter, r *http.Request) {
 // GET /api/workflow-states
 
 func (s *server) listWorkflowStatesConnection(w http.ResponseWriter, r *http.Request) {
+	if s.store.BoundedMetadataEnabled() {
+		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryStates)
+		if !ok {
+			return
+		}
+		defer release()
+		writeWorkflowStatesConnection(w, r, data)
+		return
+	}
 	data, ok := s.publicMetadata(w, r)
 	if !ok {
 		return
 	}
+	writeWorkflowStatesConnection(w, r, data)
+}
+
+func writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
 	teams := visibleTeamSet(data)
 	filterTeams := queryValues(r, "teamId")
 	items := []domain.WorkflowState{}

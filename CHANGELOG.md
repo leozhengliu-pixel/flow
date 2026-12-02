@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fix `GET /api/teams`, `GET /api/users` and `GET /api/workflow-states` answering 503 after about 15 seconds with bounded metadata enabled (#275). These directories no longer wait for a whole-workspace decode: they read the caller's teams, team settings, member directory and workflow states from the installed metadata, keeping team visibility, workflow inheritance, filters and pagination unchanged.
 - Fix document and project creation waiting silently while a workspace shown from its cached copy retries its load. A change held for workspace confirmation now shows that it has not been sent yet, with Cancel and Retry now. It is sent once when the workspace is confirmed, and fails with a retryable error after 20 seconds instead of waiting forever. The Create project dialog shows the wait inline and lets you cancel it. (#274)
 - Default document checkpoints to on for MySQL and PostgreSQL after writer rollout confirmation. SQLite stays off by default and retains large full-save packing when upgrading from migration 38. Set `server.documents.checkpoints: false` in YAML or `documents.checkpoints: false` in Helm to roll back, and drain pending receipts before unpacking for a binary downgrade. [Document checkpoints](docs/document-checkpoints.md)
 - Reduce idle scheduler CPU by reusing the OAuth client registry for webhooks, reading only Pulse scheduling member fields, and selecting chat workspaces by their replay cursors.

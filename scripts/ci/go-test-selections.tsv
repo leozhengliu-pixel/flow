@@ -627,6 +627,8 @@ dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePresencePermissionDifferential
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
 dialect	./cmd/server	TestScaleProjectUpdateDifferential
+dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
+dialect	./cmd/server	TestScalePublicDirectoryDifferential
 dialect	./cmd/server	TestScalePublicLabelRecordDifferential
 dialect	./cmd/server	TestScalePublicResourceRecordHandlerDifferential
 dialect	./cmd/server	TestScalePublicResourceRecordNULIdentityDifferential

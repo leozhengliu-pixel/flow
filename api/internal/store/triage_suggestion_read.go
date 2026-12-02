@@ -322,8 +322,10 @@ func (r *ProjectedWorkspaceRead) ProjectionScope(ctx context.Context) (ViewerPro
 
 // projectedWorkspaceCollections are the complete collections a projected
 // workspace may request: each is selected whole, so every projection rule
-// and resource count reading it sees exactly the stored records.
-var projectedWorkspaceCollections = []string{"projects", "labels", "labelGroups", "initiatives"}
+// and resource count reading it sees exactly the stored records. The
+// projection's workflow-state filter reads only the states and the policy
+// fields, so a projection with "states" is exact for the states too.
+var projectedWorkspaceCollections = []string{"projects", "labels", "labelGroups", "initiatives", "states"}
 
 // ProjectedWorkspace runs the literal PagedWorkspaceMetadata for userID over
 // this generation's core and resident policy fields plus the named complete

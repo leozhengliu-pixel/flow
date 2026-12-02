@@ -1,6 +1,6 @@
 {
   "source": "server/public_api_resources.go",
-  "unmigrated": 8,
+  "unmigrated": 5,
   "consumers": {
     "getOrganization": {
       "owner": "P21",
@@ -140,38 +140,54 @@
         "GET /api/releases (server/main.go:556)"
       ]
     },
+    "boundedPublicDirectory": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Issue #275: the team, user and workflow-state directories no longer materialize PagedWorkspaceMetadata on the legacy-view lane. Bounded mode consumes a matching one-shot paged handoff first; otherwise it pins the installed generation and runs ProjectedWorkspace, the literal PagedWorkspaceMetadata over the core and resident policy fields (teams, team settings, team parents, workspace settings) plus, for workflow states, the complete states collection, with live member, team-membership, role and user rows. Every field the three writers read (Teams, TeamParents, TeamSettings, States, Users, Members, Viewer) is exact in that projection. The existing key and preference filters run unchanged. Development mode selects only the installed fields each directory reads. TestScalePublicDirectoryDifferential compares 1638 exact legacy/bounded HTTP pairs across owner, admin, member, guest and private sub-team principals, five credential shapes, filters, both pagination directions, inheritance, archived and retired teams, handoff, refusal, cancellation, development and a reloaded source, with no full decode or retained work. TestScalePublicDirectoriesIgnoreLegacyViewLane serves them with the legacy-view lane held in a large synthetic workspace and pins their SQL statement count.",
+      "accessors": ["takePagedMetadata", "BeginInstalledMetadataRead", "ProjectedWorkspace", "Select"],
+      "temperature": "hot",
+      "temperatureReason": "Shared bounded read of the public team, user and workflow-state directories.",
+      "callers": [
+        "server/public_api_resources.go:listTeamsConnection",
+        "server/public_api_resources.go:listUsersConnection",
+        "server/public_api_resources.go:listWorkflowStatesConnection"
+      ]
+    },
     "listTeamsConnection": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "Bounded mode returns early through boundedPublicDirectory (no publicMetadata, no legacy view); the archive filter, filter fields and createdAt/updatedAt cursors are the shared writeTeamsConnection. Flag-off output is literal publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperature": "hot",
+      "temperatureReason": "GET /api/teams is the public team directory.",
       "callers": [
         "GET /api/teams (server/public_api_routes.go:11)"
       ]
     },
     "listUsersConnection": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "Bounded mode returns early through boundedPublicDirectory; users, member roles and join times come from the live member directory the projection reads, with guest narrowing, and writeUsersConnection keeps the disabled filter, AppScopes redaction and joinedAt cursor. Flag-off output is literal publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperature": "hot",
+      "temperatureReason": "GET /api/users is the public user directory.",
       "callers": [
         "GET /api/users (server/public_api_routes.go:14)"
       ]
     },
     "listWorkflowStatesConnection": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "Bounded mode returns early through boundedPublicDirectory with the projected states collection; writeWorkflowStatesConnection keeps teamId filtering, sub-team workflow inheritance (statesForTeam), visible-team narrowing, position/name order and cursors. Flag-off output is literal publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperature": "hot",
+      "temperatureReason": "GET /api/workflow-states is the public workflow-state directory.",
       "callers": [
         "GET /api/workflow-states (server/public_api_routes.go:16)"
       ]

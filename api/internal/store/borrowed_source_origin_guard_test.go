@@ -134,7 +134,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"sync_requests.go":                                    "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":                               "73b9f8987cbfc1df8db7613cdffa7f828fb087b4e16dd6a11af2615086514d08",
 		"team_member_request.go":                              "131cbc4c25f0dc1a5c3d222f9427e21fb350efcf62880559a6310af2e11fc7ac",
-		"triage_suggestion_read.go":                           "83681e09dfbf29ea6c4888607bac7d7e97a37605bd1f7ef904f1f6941e65477f",
+		// The states collection is read from the same pinned installed source
+		// and carrier as the other projected collections (issue #275).
+		"triage_suggestion_read.go": "6d83f1744399f4c6a563d48c661822109ee2886efb77a12ced63078454da1e3b",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
 		"bounded_issue_lifecycle.go": "a61882da0ccd093f8e0ddc17ffc395bd845e1663a273bb28991385349d4a33b3",
 		// Attachment visibility binds its owned raw projection only inside its
