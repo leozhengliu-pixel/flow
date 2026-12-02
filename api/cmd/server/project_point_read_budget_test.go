@@ -23,7 +23,39 @@ import (
 type projectPointReadCost struct {
 	sql, handlerSQL         int
 	allocs, handlerAllocs   uint64
+	handlerDecodeAllocs     uint64 // handler allocations above projectPointRaceBufferBytes
 	elapsed, handlerElapsed time.Duration
+}
+
+// projectPointRaceBufferBytes is the largest fixed read buffer of the installed
+// source's framed reads: metadataLogicalCursor.child's 16-byte header (uint
+// reads 8 bytes, byte 1).
+//
+// Under -race those buffers live on the heap. syscall.Pread reports what it
+// read with internal/race.WriteRange, a bodyless linkname without
+// //go:noescape, so escape analysis lets every buffer that can reach
+// os.File.ReadAt escape, and the cursor's reads can (through
+// metadataLogicalStorage.ReadAt). `go build -race -gcflags=-m` reports "moved
+// to heap" for those three buffers; a plain build keeps them on the stack.
+// The updates handler finds the selected project's list in the installed
+// projectUpdates map by reading each entry's framed key and value headers
+// (MapEntries, no decoding), so a race build adds about three such allocations
+// per unrelated project (the windowed route visits the list twice: six) that
+// a plain build does not have. Decoding a record allocates its value, the
+// record struct, its strings and slices, in larger size classes.
+const projectPointRaceBufferBytes = 16
+
+// projectPointDecodeMallocs counts the allocations of the size classes above
+// projectPointRaceBufferBytes. ReadMemStats flushes every mcache first, so the
+// per-class counts are exact.
+func projectPointDecodeMallocs(stats *runtime.MemStats) uint64 {
+	var count uint64
+	for _, class := range stats.BySize {
+		if class.Size > projectPointRaceBufferBytes {
+			count += class.Mallocs
+		}
+	}
+	return count
 }
 
 // TestScaleProjectPointReadBudget measures project detail, updates (plain and
@@ -131,6 +163,7 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 				cost.handlerSQL += handlerStatements
 				cost.allocs += done.Mallocs - start.Mallocs
 				cost.handlerAllocs += done.Mallocs - authorized.Mallocs
+				cost.handlerDecodeAllocs += projectPointDecodeMallocs(&done) - projectPointDecodeMallocs(&authorized)
 				cost.elapsed += ended.Sub(began)
 				cost.handlerElapsed += ended.Sub(handlerBegan)
 			}
@@ -138,6 +171,7 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 			cost.handlerSQL /= runs
 			cost.allocs /= runs
 			cost.handlerAllocs /= runs
+			cost.handlerDecodeAllocs /= runs
 			cost.elapsed /= runs
 			cost.handlerElapsed /= runs
 			return cost
@@ -162,20 +196,29 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 			}
 		}
 		// The handler owns no work proportional to unrelated records; a small
-		// constant slack absorbs runtime bookkeeping between runs.
+		// constant slack absorbs runtime bookkeeping between runs. A plain
+		// build counts every handler allocation. A race build counts those
+		// above projectPointRaceBufferBytes: its framed-read buffers are heap
+		// allocations only the race instrumentation makes, while any decoded
+		// record still allocates above that size.
 		flatHandler := func(t *testing.T, name string, small, large projectPointReadCost) {
 			t.Helper()
 			if large.handlerSQL != small.handlerSQL {
 				t.Errorf("%s handler issued %d SQL statements, %d before", name, large.handlerSQL, small.handlerSQL)
 			}
-			if name != "detail" && large.handlerAllocs > small.handlerAllocs+small.handlerAllocs/20+64 {
-				t.Errorf("%s handler allocations grew from %d to %d", name, small.handlerAllocs, large.handlerAllocs)
+			before, after, kind := small.handlerAllocs, large.handlerAllocs, "allocations"
+			if raceDetector {
+				before, after, kind = small.handlerDecodeAllocs, large.handlerDecodeAllocs, fmt.Sprintf("allocations above %d bytes", projectPointRaceBufferBytes)
+			}
+			if name != "detail" && after > before+before/20+64 {
+				t.Errorf("%s handler %s grew from %d to %d", name, kind, before, after)
 			}
 		}
 		report := func(t *testing.T, phase, name string, small, large projectPointReadCost) {
-			t.Logf("%s %s: request SQL %d -> %d, allocations %d -> %d, time %s -> %s; handler SQL %d -> %d, allocations %d -> %d, time %s -> %s",
+			t.Logf("%s %s: request SQL %d -> %d, allocations %d -> %d, time %s -> %s; handler SQL %d -> %d, allocations %d -> %d (above %d bytes %d -> %d), time %s -> %s",
 				phase, name, small.sql, large.sql, small.allocs, large.allocs, small.elapsed, large.elapsed,
-				small.handlerSQL, large.handlerSQL, small.handlerAllocs, large.handlerAllocs, small.handlerElapsed, large.handlerElapsed)
+				small.handlerSQL, large.handlerSQL, small.handlerAllocs, large.handlerAllocs,
+				projectPointRaceBufferBytes, small.handlerDecodeAllocs, large.handlerDecodeAllocs, small.handlerElapsed, large.handlerElapsed)
 		}
 		baseline := measureAll(t)
 
