@@ -20,6 +20,12 @@ import (
 func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
+	// Re-audited with main's progress-history change merged: its document
+	// detail drops a project's progress fields from an owned response value.
+	// The document save's request trace (StartMutationTrace) derives the
+	// request context with stage timings only: no source, snapshot or origin.
+	// document_read.go's project closure compares project and resource IDs in
+	// place on the read's own source and walks that collection's child index.
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
@@ -73,7 +79,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "5a2aefbe2e7c39aa9c5e2e8c203f7f1229bc22b338fe46b79de33da44be59e0b",
+		"../../cmd/server/advanced_features.go":  "6e37a55b2905a9f3298f0cca9d6c9f0349c26726678c745c031ffc3a87100eff",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "518bfd9633b4cb36e4a1e70d3f668f6713e083a29a850c5b1d34cd1e92930619",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
@@ -121,7 +127,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "caca6a6974572bf3205f7dcf5280b54dd7ad502f75b761967281665259b90682",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "a376122eb7df56ddc45cd5a4e64e9c8a087e09b8c9dc49464cd2d6d96cc2d8e8",
-		"document_read.go":                                    "60e1d718e0560946dbe65847b1d45d8014c565232d5cbbd1c0198163b014c23b",
+		"document_read.go":                                    "8b76fbce83d1d4caeb986a4170457ae1e3ce578f784e4f7ef80303662ae00bf3",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
 		"installed_resource_point_read.go":                    "43ed3307c07d071da0a690578fe72c4c03c42fb47ab81809dd7776ebc3395fb6",
 		"issue_authorization_policy.go":                       "7e7c69be27eafff441911b6543d19185573dd1a3a40e84c239446b544e82054a",

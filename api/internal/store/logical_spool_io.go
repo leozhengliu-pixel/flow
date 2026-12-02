@@ -102,7 +102,26 @@ var (
 	metadataLogicalSpoolCounting  atomic.Bool
 	metadataLogicalSpoolReadBytes atomic.Int64
 	metadataLogicalSpoolReadCalls atomic.Int64
+	// metadataLogicalDecodedBytes counts the frame bytes decoded into native
+	// values (node.Value and the decoded image's records) while counting.
+	metadataLogicalDecodedBytes atomic.Int64
 )
+
+// MetadataReadCounts is what metadata operations read from the spool and
+// decoded since counting began (tests).
+type MetadataReadCounts struct {
+	SpoolReads, SpoolBytes, DecodedBytes int64
+}
+
+// CountMetadataReadsForTesting turns the spool read and decode counters on
+// and returns a function that reads them.
+func CountMetadataReadsForTesting() func() MetadataReadCounts {
+	metadataLogicalSpoolCounting.Store(true)
+	return func() MetadataReadCounts {
+		return MetadataReadCounts{SpoolReads: metadataLogicalSpoolReadCalls.Load(), SpoolBytes: metadataLogicalSpoolReadBytes.Load(),
+			DecodedBytes: metadataLogicalDecodedBytes.Load()}
+	}
+}
 
 // Tests pause a patch or a block read at these points to force the
 // interleavings invariant 3 covers; production never sets the hook.

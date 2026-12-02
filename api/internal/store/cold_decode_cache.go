@@ -119,9 +119,6 @@ type coldDecodedImage struct {
 	// Bootstrap readers can outlive eviction. Keep their shared work lease
 	// separate so a reader's release callback does not retain the entire image.
 	bootstrapWork *residentBootstrapWork
-	// display: whether the writers' display refresh changes nothing in
-	// the image (resident_document_write.go), checked once.
-	display residentDisplayChecks
 }
 
 type coldDecodeCache struct {
@@ -151,7 +148,7 @@ func ColdDecodeCacheStatsForTesting() map[string]int64 {
 	return map[string]int64{
 		"imageHits": coldDecodeImageHits.Load(), "imageBuilds": coldDecodeImageBuilds.Load(),
 		"fieldReuses": coldDecodeFieldReuses.Load(), "fieldDecodes": coldDecodeFieldDecodes.Load(),
-		"elementReuses": coldDecodeElementReuses.Load(), "elementDecodes": coldDecodeElementDecode.Load(), "elementSeeded": coldDecodeElementSeeded.Load(),
+		"elementReuses": coldDecodeElementReuses.Load(), "elementDecodes": coldDecodeElementDecode.Load(),
 		"evictions": coldDecodeEvictions.Load(), "cachedBytes": coldDecodeCachedBytes.Load(),
 	}
 }
@@ -270,13 +267,12 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 			coldDecodeFieldReuses.Add(1)
 			field = *before
 		} else {
-			seeds, _ := ctx.Value(coldDecodeSeedsKey{}).(coldDecodeSeeds)
 			fieldCtx := ctx
 			if observe != nil && observe.limit > 0 {
 				// A large collection stops at the budget record by record.
 				fieldCtx = context.WithValue(ctx, coldDecodeLimitKey{}, observe.limit-image.bytes)
 			}
-			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo, seeds[name])
+			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo)
 			if errors.Is(err, errColdImageOverLimit) && observe != nil {
 				observe.field(index, name, key, keyed, bytes, time.Since(started))
 				observe.bytes = image.bytes + bytes
@@ -399,28 +395,10 @@ func decodedMapBytes(count int, slotBytes uintptr) uint64 {
 // build bounded by the cache budget (buildColdDecodedImageObserved).
 type coldDecodeLimitKey struct{}
 
-// coldDecodeSeeds are decoded values a writer hands to the image of the
-// generation it wrote (withColdDecodeSeeds): per field name, per ordinal,
-// exactly the value the writer encoded as that record's frame.
-type coldDecodeSeeds map[string]map[int]reflect.Value
-
-type coldDecodeSeedsKey struct{}
-
-// withColdDecodeSeeds makes the image builds under ctx take seeds instead of
-// decoding the records they name. The caller guarantees that each seeded
-// ordinal of the source it builds holds a frame encoding that value.
-func withColdDecodeSeeds(ctx context.Context, seeds coldDecodeSeeds) context.Context {
-	return context.WithValue(ctx, coldDecodeSeedsKey{}, seeds)
-}
-
-var coldDecodeElementSeeded atomic.Int64
-
 // decodeColdField decodes one field. A large slice of records decodes record
 // by record, reusing the previous generation's value of every record whose
-// frame has the same origin, and taking the seeded value of a record the
-// writer of this generation encoded; any other field decodes whole, as
-// before.
-func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo bool, seed map[int]reflect.Value) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
+// frame has the same origin; any other field decodes whole, as before.
+func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo bool) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
 	whole := func() (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
 		// Value's cap is solely an integer representability check here.
 		// The cold slot, rather than HOT admission, owns the decoded graph.
@@ -468,16 +446,6 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 				appendValue(reused)
 				return nil
 			}
-			if seeded, found := seed[int(ordinal.Int())]; found && seeded.Type() == child.typ {
-				if project, ok := seeded.Interface().(domain.Project); ok && clearProjectProgressHistories(&project) {
-					seeded = reflect.ValueOf(project)
-				}
-				coldDecodeElementSeeded.Add(1)
-				element := coldDecodedElement{seeded, decodedValueBytes(seeded) + coldBoxedValueBytes(seeded)}
-				elements[key] = element
-				appendValue(element)
-				return nil
-			}
 		}
 		// The record decodes exactly as inside its collection (no
 		// admission check of its own, as materialize does).
@@ -486,6 +454,9 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 			return err
 		}
 		coldDecodeElementDecode.Add(1)
+		if metadataLogicalSpoolCounting.Load() {
+			metadataLogicalDecodedBytes.Add(child.size)
+		}
 		element := coldDecodedElement{decoded, decodedValueBytes(decoded)}
 		if keyed && !child.generic {
 			element.bytes += coldBoxedValueBytes(decoded)

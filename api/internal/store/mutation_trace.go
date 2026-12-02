@@ -36,7 +36,11 @@ type mutationStage struct {
 }
 
 type mutationTrace struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// outer: a write started inside a request's trace (StartMutationTrace)
+	// marks its stages in that trace, which reports them.
+	outer    *mutationTrace
+	attrs    []any
 	path     string
 	ctx      context.Context
 	start    time.Time
@@ -47,12 +51,33 @@ type mutationTrace struct {
 }
 
 func startMutationTrace(ctx context.Context) (context.Context, *mutationTrace) {
-	now := time.Now()
-	trace := &mutationTrace{start: now, last: now}
+	if outer := mutationTraceFrom(ctx); outer != nil {
+		return ctx, &mutationTrace{outer: outer}
+	}
+	return newMutationTrace(ctx, time.Now())
+}
+
+func newMutationTrace(ctx context.Context, began time.Time, attrs ...any) (context.Context, *mutationTrace) {
+	trace := &mutationTrace{start: began, last: began, attrs: attrs}
 	if telemetry.Enabled() {
 		trace.ctx = ctx
 	}
 	return context.WithValue(ctx, mutationTraceKey{}, trace), trace
+}
+
+// StartMutationTrace traces a write request that arrived at began: the
+// workspace writes it makes mark their stages in its trace, the handler marks
+// its own around them (TraceMutationStage), and report logs the request as
+// one slow workspace mutation (its stages from arrival to report) when it
+// took longer than the threshold. attrs are logged with it.
+func StartMutationTrace(ctx context.Context, began time.Time, attrs ...any) (context.Context, func(workspace, eventType string, err error)) {
+	ctx, trace := newMutationTrace(ctx, began, attrs...)
+	return ctx, trace.report
+}
+
+// TraceMutationStage ends the current stage of the request traced by ctx.
+func TraceMutationStage(ctx context.Context, stage string) {
+	traceMark(ctx, stage)
 }
 
 func mutationTraceFrom(ctx context.Context) *mutationTrace {
@@ -106,6 +131,9 @@ func (t *mutationTrace) mark(stage string) {
 }
 
 func (t *mutationTrace) report(workspace, eventType string, err error) {
+	if t.outer != nil {
+		return
+	}
 	if t.ctx != nil {
 		t.mu.Lock()
 		at := t.start
@@ -133,6 +161,7 @@ func (t *mutationTrace) report(workspace, eventType string, err error) {
 		stages = append(stages, "rest="+strconv.FormatInt(rest.Milliseconds(), 10)+"ms")
 	}
 	attrs := []any{"event", eventType, "workspace", workspace, "path", t.path, "total_ms", total.Milliseconds(), "lock_held_ms", t.lockHeld.Milliseconds(), "stages", strings.Join(stages, " ")}
+	attrs = append(attrs, t.attrs...)
 	if err != nil {
 		attrs = append(attrs, "error", err.Error())
 	}

@@ -778,30 +778,51 @@ func (r *DocumentRead) documentLegacyScope(ctx context.Context, request Document
 	return scope, selected, nil
 }
 
+// documentProjectMatch reports whether the project record node is one of
+// projectIDs or lists one of documentIDs as a resource, comparing the IDs in
+// place: only a matching project's ID is decoded (visit's id is empty
+// otherwise). Decoding every project's ID header read each project record
+// several times, most of a project-linking edit's authorization (#284).
 func (r *DocumentRead) documentProjectMatch(ctx context.Context, node metadataLogicalNode, projectIDs, documentIDs []string, visit func(string, bool) error) error {
-	return r.owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
-		id := value.Interface().(domain.Project).ID
-		match := slices.Contains(projectIDs, id)
-		if !match {
-			err := node.Children(ctx, func(key reflect.Value, resources metadataLogicalNode) error {
-				if key.String() != "Resources" {
-					return nil
+	match := false
+	for _, want := range projectIDs {
+		var err error
+		if match, err = documentPointStringEqual(ctx, node, "ID", want); err != nil {
+			return err
+		}
+		if match {
+			break
+		}
+	}
+	if !match {
+		resources, err := legacyMetadataRecordField(ctx, node, "Resources")
+		if err != nil {
+			return err
+		}
+		if resources.typ != nil {
+			err = r.owner.nativeArray(ctx, resources, func(_ int, resource metadataLogicalNode) error {
+				for _, want := range documentIDs {
+					found, err := documentPointStringEqual(ctx, resource, "ID", want)
+					if err != nil {
+						return err
+					}
+					if found {
+						match = true
+						return ErrMetadataIterationDone
+					}
 				}
-				return r.owner.nativeArray(ctx, resources, func(_ int, resource metadataLogicalNode) error {
-					return r.owner.withHeader(ctx, resource, []string{"ID"}, func(value reflect.Value) error {
-						if slices.Contains(documentIDs, value.Interface().(domain.ProjectResource).ID) {
-							match = true
-							return ErrMetadataIterationDone
-						}
-						return nil
-					})
-				})
+				return nil
 			})
 			if err != nil && !errors.Is(err, ErrMetadataIterationDone) {
 				return err
 			}
 		}
-		return visit(id, match)
+	}
+	if !match {
+		return visit("", false)
+	}
+	return r.owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
+		return visit(value.Interface().(domain.Project).ID, true)
 	})
 }
 
@@ -893,7 +914,16 @@ func (r *DocumentRead) visitDocumentProjects(ctx context.Context, ids, documents
 			return visit(ordinal, node, projects[ordinal].ID)
 		})
 	}
-	return r.owner.visitNative(ctx, "projects", func(ordinal int, node metadataLogicalNode) error {
+	// The collection's child index, not a sequential read of every project
+	// record's bytes (visitNative): a project's progress history makes its
+	// record large, and reading past it was most of this walk.
+	field, _, _ := metadataLogicalField("projects")
+	projects := r.owner.source.fields[field]
+	if projects.blocked || projects.typ.Kind() != reflect.Slice {
+		return ErrBoundedMetadataCoverage
+	}
+	err := projects.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		ordinal := int(key.Int())
 		return r.documentProjectMatch(ctx, node, ids, documents, func(id string, match bool) error {
 			if match {
 				return visit(ordinal, node, id)
@@ -901,6 +931,10 @@ func (r *DocumentRead) visitDocumentProjects(ctx context.Context, ids, documents
 			return nil
 		})
 	})
+	if errors.Is(err, ErrMetadataIterationDone) {
+		return nil
+	}
+	return err
 }
 
 func (r *DocumentRead) documentFavorites(ctx context.Context) error {

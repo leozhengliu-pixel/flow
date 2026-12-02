@@ -743,6 +743,14 @@ func (s *SQLiteStore) HoldResidentImageBuildForTesting(ctx context.Context, work
 	return s.metadataResidency.residentBuilds.lockContext(ctx, workspace)
 }
 
+// ForgetResidentImageForTesting drops workspace's cached decoded image: the
+// next build decodes the whole generation, as after a reload.
+func (s *SQLiteStore) ForgetResidentImageForTesting(workspace string) {
+	if testing.Testing() && s.metadataResidency != nil {
+		s.metadataResidency.forgetColdImage(workspace)
+	}
+}
+
 // ResidentImageForTesting returns the cached decoded image of workspace's
 // installed generation (nil when none is cached). Tests only read it.
 func (s *SQLiteStore) ResidentImageForTesting(ctx context.Context, workspace string) (*domain.Bootstrap, error) {

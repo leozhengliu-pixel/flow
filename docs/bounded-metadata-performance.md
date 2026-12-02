@@ -164,28 +164,42 @@ image) and derive the comparison, the row and both payloads from that one
 decoded pair, and do it before the lock, keeping under the lock only the
 version check, the SQL write and the install.
 
-### Document edits from the resident image (done)
+### Document edits from point reads (done)
 
-`resident_document_write.go`. The edit pins the installed
-generation and its shared image, runs the callback on inputs taken from
-the image and derives everything else from the before and after values of
-the records it changes: the rows (rebased onto the stored rows as the
-scoped writer rebases them), the previous values, the realtime payload,
-the next generation (only the changed records are new frames) and that
-generation's decoded image, seeded with the edit's own values so nothing
-is decoded again. All of it happens before the lock. Under the lock the
+`resident_document_write.go`, `document_point_write.go`. The edit pins
+the installed generation and reads from it, at their ordinals, only what
+the callback reads and what the edit may write: the authorization
+collections and the user directory, the document, its subscriptions and
+the projects it links or unlinks (the request's, the document's and those
+listing it as a resource). The other records are walked by frame header
+and compared by ID in place, never decoded. The callback runs on inputs
+taken from these reads, and everything else derives from the before and
+after values of the records it changes: the rows (rebased onto the stored
+rows as the scoped writer rebases them), the next generation (only the
+changed records are new frames), and the previous values and realtime
+payload, resolved in the pinned and next generations as the scoped writer
+resolves them. All of it happens before the lock. Under the lock the
 writer checks that the installed generation and the stored stamp are
 still the pinned ones and that the content rows it read are unchanged,
 then writes the rows, the viewer (when another principal edits), the
 event, commits and installs.
 
+The edit first took the generation's shared decoded image instead. A
+generation another write installed had no image yet, so the edit waited
+(up to 2 s) for the whole image to decode: 0.3 s with 400 projects with
+300-point histories, 1.7 s with 2,000, and the write then still ran. With
+point reads the same edits take 12-55 ms through the API at every size
+(SQLite), decode the same bytes at every size (38 KB for a body save) and
+build no image (#284; `TestScaleDocumentPatchHTTPBudget`).
+
 What else the outputs depend on, and how it stays exact:
 
 - The display refresh rewrites people embedded in members, projects,
   initiatives, updates, comments, activities and notifications with the
-  user directory's values. The resident write runs only when that refresh
-  changes nothing (checked once per image, and per edit for the loaded
-  content).
+  user directory's values. The point write runs only when that refresh
+  changes nothing: the scoped writer's own check of each record, remembered
+  per record frame and users frame so that an unchanged record is not read
+  again, and per edit for the loaded content.
 - Actor substitution stores the actor as the viewer and as its user
   record. The resident write requires the stored user record to equal the
   actor (no request attribution) and stores the viewer itself when it
@@ -203,8 +217,9 @@ merges its installed generation into the stored rows.
 In tests every resident edit also runs through the scoped writer up to
 its commit: the callback input, previous values, realtime payload, SQL
 state (records, search documents, blobs, content records, root, account)
-and next generation must be identical, and the seeded image must equal a
-fresh decode.
+and next generation must be identical. `TestDocumentPointWriteDifferential`
+compares the installed images, stored rows, journal, domain events and
+realtime events of the same edits made by both writers.
 
 ### Collection copies
 

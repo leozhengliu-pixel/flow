@@ -27,12 +27,16 @@ import (
 // edit's callback inputs, its row comparison, its stored rows and its webhook
 // and realtime payloads from the spool, streaming the document's body
 // several times, all under the workspace write lock. This path derives all of
-// them from one decoded pair instead: the edited records' values in the
-// shared decoded image of the installed generation the writer pinned
-// (residentImage), and the callback's result. Everything except the SQL write
+// them from point reads of the installed generation the writer pinned
+// (readDocumentPointBase, document_point_write.go: the document, the projects
+// it links or unlinks and the callback's authorization inputs, nothing else
+// decoded) and the callback's result. Everything except the SQL write
 // happens before the lock; under it the writer only checks that the stored
 // metadata is still the pinned generation, writes the changed rows and the
-// event, commits and installs the next generation.
+// event, commits and installs the next generation. It never decodes the
+// workspace image: before, it took the shared decoded image of the
+// generation, whose build after another write decoded every project and
+// document of the workspace and kept each edit waiting for it (#284).
 //
 // What the edit's outputs depend on besides the edited records, and how this
 // path stays exact:
@@ -42,12 +46,12 @@ import (
 //     the loaded comments, activities and notifications with the user
 //     directory's current values, and the scoped writer persists whatever it
 //     rewrote. This path runs only when that refresh changes nothing: the
-//     image check is computed once per generation (residentDisplayCurrent)
-//     and the loaded content is checked per edit.
+//     scoped writer's own check of each record (documentPointDisplayCurrent,
+//     remembered per record frame) and, for the loaded content, per edit.
 //   - Actor substitution (prepareLegacyActorImage) replaces the viewer and
 //     the actor's user record with the request's actor, and the scoped writer
-//     persists both. This path runs only when the stored viewer and the
-//     stored user equal the actor (Via aside, which is never stored).
+//     persists both. This path runs only when the stored user equals the
+//     actor (Via aside, which is never stored).
 //   - The callback reads the workspace's authorization collections, the user
 //     directory, the document, its subscriptions and linked projects, the
 //     document's comments, activities and notifications (SQL rows) and the
@@ -56,12 +60,15 @@ import (
 //     stamp; the content rows are read again under the lock and must be
 //     unchanged; an edit whose callback read a lookup takes the scoped
 //     writer.
+//   - The previous values and the realtime entity are resolved as the scoped
+//     writer resolves them (metadataAggregateResolve), in the pinned and the
+//     next generation.
 //
 // Anything else (favorites, notifications, issues, a document stored twice,
-// a stale or unknown generation, no image) takes the scoped writer, which
-// stays the reference: in tests (residentWriteVerify) every edit this path
-// makes is also run through the scoped writer up to its commit, and its
-// callback inputs, payloads, SQL rows and next generation must be identical.
+// a stale or unknown generation) takes the scoped writer, which stays the
+// reference: in tests (residentWriteVerify) every edit this path makes is
+// also run through the scoped writer up to its commit, and its callback
+// inputs, payloads, SQL rows and next generation must be identical.
 
 // residentWritesOff disables the resident document write (tests).
 var residentWritesOff atomic.Bool
@@ -108,6 +115,14 @@ func SetResidentWriteBeforeCommitForTesting(hook func()) func() {
 		residentWriteBeforeCommit.Store(&hook)
 	}
 	return func() { residentWriteBeforeCommit.Store(nil) }
+}
+
+// SetResidentWriteVerifyForTesting turns the resident write's reference
+// comparison on or off (budget tests measure the production path) and
+// returns a restore function.
+func SetResidentWriteVerifyForTesting(on bool) func() {
+	previous := residentWriteVerify.Swap(on)
+	return func() { residentWriteVerify.Store(previous) }
 }
 
 // SetResidentWritesForTesting turns the resident document write on or off
@@ -165,7 +180,7 @@ type residentDocumentEdit struct {
 	workspace string
 	eventType string
 	stored    *metadataLogicalSource
-	image     *coldDecodedImage
+	base      *documentPointBase
 	owner     *ResourceRead
 	profile   *documentUpdateImageProfile
 	keys      []string
@@ -179,8 +194,10 @@ type residentDocumentEdit struct {
 	realtime  json.RawMessage
 	users     []domain.User
 	candidate *metadataLogicalSource
-	next      *coldDecodedImage
 	shadow    *residentWriteShadow
+	// rebased: a change took a record another server committed beside
+	// the pinned generation (rebaseRecord).
+	rebased bool
 	// viewerChanged: the stored viewer is another principal; the edit
 	// stores the actor as the viewer.
 	viewerChanged bool
@@ -194,12 +211,12 @@ func (e *residentDocumentEdit) release() {
 	}
 }
 
-// writeResidentDocument makes the document edit from the resident image when
-// it can. handled is false when the edit is left to the scoped writer
+// writeResidentDocument makes the document edit from point reads of the
+// installed generation when it can. handled is false when the edit is left to the scoped writer
 // (nothing was written); otherwise err is the edit's outcome.
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
 	if residentWritesOff.Load() || s.metadataResidency == nil || residentWriteShadowFrom(ctx) != nil ||
-		ctx.Value(metadataTimestampOperationKey{}) != nil || len(request.scope.IssueIDs) != 0 || coldDecodeCacheBudget() <= 0 {
+		ctx.Value(metadataTimestampOperationKey{}) != nil || len(request.scope.IssueIDs) != 0 {
 		return false, nil
 	}
 	for attempt := 1; ; attempt++ {
@@ -260,6 +277,9 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 		traceMark(ctx, "prepare")
 		if residentWriteVerify.Load() {
 			err = edit.verify(ctx, payload)
+			// The reference run traced itself as the scoped writer.
+			traceStart(ctx, "resident")
+			traceMark(ctx, "verify")
 		}
 	}
 	if err == nil {
@@ -284,8 +304,9 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 	return true, "", err
 }
 
-// prepare pins the installed generation and its image, runs the callback on
-// inputs taken from the image and derives every output of the edit.
+// prepare pins the installed generation, reads the edit's base from it, runs
+// the callback on inputs taken from the base and derives every output of the
+// edit.
 func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool) error {
 	s := e.store
 	stored, err := s.retainMetadataLogicalSource(ctx, e.workspace)
@@ -294,7 +315,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	}
 	e.stored = stored
 	// The generation is released when the edit's outputs are: the
-	// callback's result may reference image values.
+	// callback's result may reference its values.
 	owner := &ResourceRead{store: s, source: stored}
 	e.owner = owner
 	if !registerMetadataOutputClose(ctx, owner.Close) {
@@ -312,24 +333,25 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	if err := owner.reserve(ctx, 128<<10); err != nil {
 		return err
 	}
-	image, ok, err := s.metadataResidency.residentImage(ctx, e.workspace, stored)
+	base, err := readDocumentPointBase(ctx, owner, stored, e.profile.request)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return residentFallback("no resident image")
-	}
-	e.image = image
-	if image.data.Workspace.ID == "" || image.data.Workspace.ID != stored.Stamp().workspaceID {
+	e.base = base
+	traceMark(ctx, "point_read")
+	if base.data.Workspace.ID == "" || base.data.Workspace.ID != stored.Stamp().workspaceID {
 		return residentFallback("workspace identity")
 	}
-	if !image.displayCurrent() {
+	if current, err := s.metadataResidency.documentPointDisplayCurrent(ctx, e.workspace, stored); err != nil {
+		return err
+	} else if !current {
 		return residentFallback("display refresh pending")
 	}
+	traceMark(ctx, "display_check")
 	actor, hasActor := actorFromContext(ctx)
 	actor = mutationInputActor(actor)
 	if hasActor {
-		user, viewer := residentActorState(image.data, actor)
+		user, viewer := residentActorState(base.data, actor)
 		if !user {
 			return residentFallback("actor differs from its stored user")
 		}
@@ -341,18 +363,18 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	var teams []string
 	applyRole := false
 	if hasActor {
-		role, teams, applyRole, err = s.boundedLegacyActorDirectory(ctx, image.data.Workspace.ID, actor.ID, owner)
+		role, teams, applyRole, err = s.boundedLegacyActorDirectory(ctx, base.data.Workspace.ID, actor.ID, owner)
 		if err != nil {
 			return err
 		}
 	}
-	selected, best := residentDocumentSelect(image.data.Documents, e.profile.request.Ref)
-	if best >= 0 && e.profile.request.ReadExistingIssue && image.data.Documents[best].IssueID != "" {
+	selected, found := base.selectedDocument()
+	if found && e.profile.request.ReadExistingIssue && selected.IssueID != "" {
 		return residentFallback("linked issue scope")
 	}
 	resource := e.profile.request.Ref
-	if best >= 0 {
-		resource = selected.ID
+	if base.best >= 0 {
+		resource = base.selectedID
 	}
 	e.keys = scopedResourceKeys(append(slices.Clone(e.profile.scope.Resources), resource), nil)
 
@@ -370,11 +392,11 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		return err
 	}
 	e.content = residentContentCopy(loaded)
-	if !residentContentDisplayCurrent(e.content, image.data.Users) {
+	if !residentContentDisplayCurrent(e.content, base.data.Users) {
 		return residentFallback("content display refresh pending")
 	}
 
-	data := e.inputs(image.data, actor, hasActor, selected, best)
+	data := e.inputs(actor, hasActor)
 	data.Issues = []domain.Issue{}
 	data.Comments, data.Activities = e.content.Comments, e.content.Activities
 	data.Notifications, data.NotificationDeliveries = e.content.Notifications, e.content.NotificationDeliveries
@@ -384,7 +406,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	if hasActor {
 		data.ViewerTeamIDs = teams
 	}
-	// The callback owns its inputs; the image is shared and never written.
+	// The callback owns its inputs; the base keeps the stored records.
 	data = exactCopyValue(reflect.ValueOf(data)).Interface().(domain.Bootstrap)
 	if err := reserveCycleScheduleClone(ctx, owner, data); err != nil {
 		return err
@@ -432,84 +454,60 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		return err
 	}
 	e.data, e.aggregate = data, aggregate
-	return e.outputs(ctx, payload, actor, hasActor, webhookEnabled)
+	return e.outputs(ctx, payload, webhookEnabled)
 }
 
 // inputs is the document callback's input as documentUpdateAttempt's
 // callbackInputs reads it from the displayed, actor-substituted source, here
-// taken from the image (whose display refresh and actor substitution change
-// nothing). Containers are shared with the image until the caller copies.
-func (e *residentDocumentEdit) inputs(image domain.Bootstrap, actor domain.User, hasActor bool, selected domain.Document, best int) domain.Bootstrap {
+// taken from the base (whose display refresh and actor substitution change
+// nothing). Containers are shared with the base until the caller copies.
+func (e *residentDocumentEdit) inputs(actor domain.User, hasActor bool) domain.Bootstrap {
+	base := e.base
 	var data domain.Bootstrap
-	source, target := reflect.ValueOf(image), reflect.ValueOf(&data).Elem()
+	source, target := reflect.ValueOf(base.data), reflect.ValueOf(&data).Elem()
 	for _, name := range documentUpdateCallbackFields {
 		index, _, _ := metadataLogicalField(name)
 		target.Field(index).Set(source.Field(index))
 	}
-	users := image.Users
+	users := base.data.Users
 	if hasActor {
 		data.Viewer = actor
-		users = residentActorUsers(image.Users, actor)
+		users = residentActorUsers(base.data.Users, actor)
 	}
 	e.users = users
 	for _, user := range users {
 		data.Users = append(data.Users, domain.User{ID: user.ID, Name: user.Name, Email: user.Email, App: user.App, Active: user.Active,
 			AppTeamIDs: user.AppTeamIDs, AppScopes: user.AppScopes, AppAllPublicTeams: user.AppAllPublicTeams})
 	}
-	for _, subscription := range image.PushSubscriptions {
-		data.PushSubscriptions = append(data.PushSubscriptions, domain.PushSubscription{UserID: subscription.UserID, Enabled: subscription.Enabled})
-	}
+	data.PushSubscriptions = base.data.PushSubscriptions
 	profile := e.profile
 	profile.documentIndex = -1
-	if image.Documents != nil {
+	if base.documentsPresent {
 		data.Documents = []domain.Document{}
 	}
-	if best >= 0 {
-		for ordinal, document := range image.Documents {
-			if document.ID != selected.ID {
-				continue
-			}
-			if ordinal == best {
-				profile.documentIndex = len(data.Documents)
-			}
-			data.Documents = append(data.Documents, document)
-			profile.documentOrdinals = append(profile.documentOrdinals, ordinal)
+	for _, record := range base.documents {
+		if record.ordinal == base.best {
+			profile.documentIndex = len(data.Documents)
 		}
+		data.Documents = append(data.Documents, record.value)
+		profile.documentOrdinals = append(profile.documentOrdinals, record.ordinal)
 	}
-	for _, subscription := range image.Subscriptions {
-		if best >= 0 && subscription.ResourceType == "document" && subscription.ResourceID == selected.ID {
-			data.Subscriptions = append(data.Subscriptions, domain.Subscription{ResourceType: subscription.ResourceType, ResourceID: subscription.ResourceID, UserID: subscription.UserID})
-		}
-	}
-	wanted := map[string]bool{}
-	for _, id := range profile.request.ProjectIDs {
-		wanted[id] = true
-	}
-	if profile.documentIndex >= 0 {
-		for _, id := range data.Documents[profile.documentIndex].ProjectIDs {
-			wanted[id] = true
-		}
-	}
-	if image.Projects != nil {
+	data.Subscriptions = base.subscriptions
+	if base.projectsPresent {
 		data.Projects = []domain.Project{}
 	}
-	for ordinal, project := range image.Projects {
-		match := wanted[project.ID]
-		if !match && best >= 0 {
-			match = slices.ContainsFunc(project.Resources, func(resource domain.ProjectResource) bool { return resource.ID == selected.ID })
-		}
-		if match {
-			data.Projects = append(data.Projects, domain.Project{ID: project.ID, Name: project.Name, TeamIDs: project.TeamIDs, Resources: project.Resources})
-			profile.projectOrdinals = append(profile.projectOrdinals, ordinal)
-		}
+	for _, record := range base.projects {
+		project := record.value
+		data.Projects = append(data.Projects, domain.Project{ID: project.ID, Name: project.Name, TeamIDs: project.TeamIDs, Resources: project.Resources})
+		profile.projectOrdinals = append(profile.projectOrdinals, record.ordinal)
 	}
 	return data
 }
 
 // outputs derives the changed rows, the payloads and the next generation from
-// the image's records and the callback's result.
-func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor domain.User, hasActor, webhookEnabled bool) error {
-	image, before, after := e.image.data, e.before, e.data
+// the base's records and the callback's result.
+func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, webhookEnabled bool) error {
+	base, before, after := e.base, e.before, e.data
 	if !reflect.DeepEqual(before.Favorites, after.Favorites) {
 		return residentFallback("favorites changed")
 	}
@@ -518,31 +516,23 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 		!reflect.DeepEqual(before.NotificationDeliveries, after.NotificationDeliveries) {
 		return residentFallback("records beside the document changed")
 	}
-	profile := e.profile
-	if len(profile.documentOrdinals) > 1 {
+	if len(e.profile.documentOrdinals) > 1 {
 		return residentFallback("document stored more than once")
 	}
-	documents := slices.Clone(image.Documents)
-	for index, ordinal := range profile.documentOrdinals {
+	for index, record := range base.documents {
 		if reflect.DeepEqual(before.Documents[index], after.Documents[index]) {
 			continue
 		}
 		next := after.Documents[index]
-		documents[ordinal] = next
-		e.changes = append(e.changes, residentRecordChange{field: "documents", id: next.ID, ordinal: ordinal, before: image.Documents[ordinal], after: next})
+		e.changes = append(e.changes, residentRecordChange{field: "documents", id: next.ID, ordinal: record.ordinal, before: record.value, after: next})
 	}
-	projects, cloned := image.Projects, false
-	for index, ordinal := range profile.projectOrdinals {
+	for index, record := range base.projects {
 		if reflect.DeepEqual(before.Projects[index].Resources, after.Projects[index].Resources) {
 			continue
 		}
-		if !cloned {
-			projects, cloned = slices.Clone(image.Projects), true
-		}
-		next := image.Projects[ordinal]
+		next := record.value
 		next.Resources = after.Projects[index].Resources
-		projects[ordinal] = next
-		e.changes = append(e.changes, residentRecordChange{field: "projects", id: next.ID, ordinal: ordinal, before: image.Projects[ordinal], after: next})
+		e.changes = append(e.changes, residentRecordChange{field: "projects", id: next.ID, ordinal: record.ordinal, before: record.value, after: next})
 	}
 	if len(e.changes) == 0 {
 		return residentFallback("no record changed")
@@ -556,32 +546,40 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 	if len(raw) >= packedFullDocumentMin && e.store.db.canPackFullDocument() {
 		return residentFallback("large document save")
 	}
-	// The aggregate's previous values and realtime entity, as flag-off
-	// computes them: before is the stored generation with the loaded
-	// content, after is the written generation with the callback's.
-	beforeImage := image
-	beforeImage.Issues = []domain.Issue{}
-	beforeImage.Comments, beforeImage.Activities = e.content.Comments, e.content.Activities
-	beforeImage.Notifications, beforeImage.NotificationDeliveries = e.content.Notifications, e.content.NotificationDeliveries
-	afterImage := image
-	afterImage.Documents, afterImage.Projects = documents, projects
-	if hasActor {
-		afterImage.Viewer, afterImage.Users = actor, e.users
+	// The next generation: the pinned one with the changed records
+	// replaced, every other frame shared.
+	next, err := e.generation(ctx)
+	if err != nil {
+		return err
 	}
-	afterImage.Issues, afterImage.Comments, afterImage.Activities = after.Issues, after.Comments, after.Activities
-	afterImage.Notifications, afterImage.NotificationDeliveries = after.Notifications, after.NotificationDeliveries
-	resolve := func(prior bool) (metadataAggregateNode, error) {
-		data := afterImage
-		if prior {
-			data = beforeImage
+	defer func() {
+		if next != nil {
+			next.Release()
 		}
-		if entity := nativeAggregateEntity(data, e.aggregate); entity != nil {
-			return metadataAggregateNativeNode{value: reflect.ValueOf(entity)}, nil
-		}
-		return nil, ctx.Err()
-	}
+	}()
+	traceMark(ctx, "generation")
+	// The aggregate's previous values and realtime entity, as the scoped
+	// writer resolves them: before is the pinned generation with the loaded
+	// content, after the next one with the callback's.
 	e.realtime = e.payload
 	if webhookEnabled || !oversizedDocumentUpdate(e.eventType, e.payload) {
+		priorImage, err := boundedDiscussionEventSource(ctx, e.stored, domain.Bootstrap{Issues: []domain.Issue{},
+			Comments: e.content.Comments, Activities: e.content.Activities, Notifications: e.content.Notifications, NotificationDeliveries: e.content.NotificationDeliveries})
+		if err != nil {
+			return err
+		}
+		defer priorImage.Release()
+		nextImage, err := boundedDiscussionEventSource(ctx, next, after)
+		if err != nil {
+			return err
+		}
+		defer nextImage.Release()
+		resolve := func(prior bool) (metadataAggregateNode, error) {
+			if prior {
+				return metadataAggregateResolve(ctx, metadataAggregateImage{Source: priorImage}, e.aggregate)
+			}
+			return metadataAggregateResolve(ctx, metadataAggregateImage{Source: nextImage}, e.aggregate)
+		}
 		publication, err := e.store.prepareMetadataAggregateResolvedOutputs(ctx, resolve, e.aggregate, webhookEnabled, e.payload, e.eventType, true)
 		if err != nil {
 			return err
@@ -589,6 +587,7 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 		e.previous, e.realtime = publication.PreviousValues, publication.RealtimePayload
 		e.owner.release = append(e.owner.release, publication.Close)
 	}
+	traceMark(ctx, "publication")
 	// The rows: each record rebased onto its stored row as the scoped
 	// writer rebases it under its lock (rebaseMetadata). The stored rows are
 	// read at the pinned generation's stamp; the commit proves the stamp
@@ -596,9 +595,23 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 	if err := e.rebase(ctx); err != nil {
 		return err
 	}
-	// The next generation: the pinned one with the changed records
-	// replaced (each field's changes are in ordinal order), every other
-	// frame shared.
+	if e.rebased {
+		// The generation holds the rebased records.
+		next.Release()
+		if next, err = e.generation(ctx); err != nil {
+			next = nil
+			return err
+		}
+	}
+	traceMark(ctx, "rebase")
+	e.candidate, err = metadataLogicalInstalledCandidate(ctx, next)
+	return err
+}
+
+// generation is the pinned generation with each change's record replaced at
+// its ordinal (each field's changes are in ordinal order) and, when the edit
+// changes it, the actor as the viewer.
+func (e *residentDocumentEdit) generation(ctx context.Context) (*metadataLogicalSource, error) {
 	nodes := map[string]*documentUpdateCollection{}
 	for _, change := range e.changes {
 		collection := nodes[change.field]
@@ -609,7 +622,7 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 		collection.ordinals = append(collection.ordinals, change.ordinal)
 		collection.nodes = append(collection.nodes, legacyMetadataWriteNativeRecord{value: reflect.ValueOf(change.after)})
 	}
-	next, err := e.stored.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+	return e.stored.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		if collection := nodes[name]; collection != nil {
 			return documentUpdateCollection{base: original, ordinals: collection.ordinals, nodes: collection.nodes}, true, nil
 		}
@@ -619,47 +632,6 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, actor d
 		}
 		return metadataAggregateStoredNode{value: original}, false, nil
 	})
-	if err != nil {
-		return err
-	}
-	defer next.Release()
-	if e.candidate, err = metadataLogicalInstalledCandidate(ctx, next); err != nil {
-		return err
-	}
-	traceMark(ctx, "generation")
-	return e.nextImage(ctx)
-}
-
-// nextImage builds the decoded image of the next generation before the lock:
-// the pinned image's values for every frame the next generation shares with
-// it, and the edit's own values for the records it replaced (seeded, never
-// decoded again). The commit makes it the resident image once the
-// generation is installed.
-func (e *residentDocumentEdit) nextImage(ctx context.Context) error {
-	seeds := coldDecodeSeeds{}
-	for _, change := range e.changes {
-		if seeds[change.field] == nil {
-			seeds[change.field] = map[int]reflect.Value{}
-		}
-		// The image is shared and immutable: it owns its copy.
-		seeds[change.field][change.ordinal] = exactCopyValue(reflect.ValueOf(change.after))
-	}
-	image, err := buildColdDecodedImage(withColdDecodeSeeds(ctx, seeds), e.candidate, e.image, nil, true)
-	if err != nil {
-		return err
-	}
-	if residentWriteVerify.Load() {
-		fresh, err := buildColdDecodedImage(ctx, e.candidate, nil, nil, false)
-		if err != nil {
-			return err
-		}
-		if field := residentBootstrapDifference(image.data, fresh.data); field != "" {
-			return fmt.Errorf("%w: the seeded image of the next generation differs from its decode in %s", ErrBoundedMetadataCoverage, field)
-		}
-	}
-	e.next = image
-	traceMark(ctx, "image")
-	return nil
 }
 
 // commit writes the prepared edit when the stored metadata are still the
@@ -735,10 +707,6 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 		outcome.written = true
 		if err := publication.Install(); err != nil {
 			return err
-		}
-		if e.next != nil {
-			// Kept only when the candidate is the installed generation.
-			s.metadataResidency.storeColdImage(e.workspace, e.next, coldDecodeCacheBudget())
 		}
 		traceMark(ctx, "commit")
 		return nil
@@ -876,6 +844,7 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 			if err := e.adoptRebasedRecord(ctx, work, change, kind, result); err != nil {
 				return err
 			}
+			e.rebased = true
 			releaseBase()
 			releaseOurs()
 			releaseBase, releaseOurs = nil, nil
@@ -938,8 +907,8 @@ func (e *residentDocumentEdit) writeViewer(ctx context.Context, tx *sqlTx) error
 	if !e.viewerChanged {
 		return nil
 	}
-	id := e.image.data.Workspace.ID
-	before := domain.Bootstrap{Workspace: domain.Workspace{ID: id}, Viewer: e.image.data.Viewer}
+	id := e.base.data.Workspace.ID
+	before := domain.Bootstrap{Workspace: domain.Workspace{ID: id}, Viewer: e.base.data.Viewer}
 	target := domain.Bootstrap{Workspace: domain.Workspace{ID: id}, Viewer: e.actor}
 	_, err := e.store.writeLegacyMetadataSlowFields(ctx, tx, e.workspace, before, target, []string{"viewer"}, newIssueReferences(domain.Bootstrap{Users: e.users}))
 	return err
@@ -1040,61 +1009,6 @@ func residentActorState(image domain.Bootstrap, actor domain.User) (user, viewer
 	index := slices.IndexFunc(image.Users, func(user domain.User) bool { return user.ID == actor.ID })
 	user = index >= 0 && reflect.DeepEqual(image.Users[index], actor)
 	return user, reflect.DeepEqual(image.Viewer, actor)
-}
-
-// residentDisplayChecks caches, per image, whether the display refresh of
-// refreshLegacyDisplayImage changes nothing in it.
-type residentDisplayChecks struct {
-	once    sync.Once
-	current bool
-}
-
-func (image *coldDecodedImage) displayCurrent() bool {
-	image.display.once.Do(func() { image.display.current = residentDisplayCurrent(image.data) })
-	return image.display.current
-}
-
-// residentDisplayCurrent reports whether refreshDisplayReferences (whose
-// literal pass refreshLegacyDisplayImage reproduces) leaves data unchanged.
-func residentDisplayCurrent(data domain.Bootstrap) bool {
-	users := make(map[string]domain.User, len(data.Users))
-	for _, user := range data.Users {
-		users[user.ID] = user
-	}
-	same := func(value domain.User) bool {
-		current, ok := users[value.ID]
-		return !ok || reflect.DeepEqual(current, value)
-	}
-	for _, member := range data.Members {
-		if !same(member.User) {
-			return false
-		}
-	}
-	for _, project := range data.Projects {
-		if project.Lead != nil && !same(*project.Lead) || project.Creator != nil && !same(*project.Creator) {
-			return false
-		}
-	}
-	for _, initiative := range data.Initiatives {
-		if !same(initiative.Creator) || initiative.Owner != nil && !same(*initiative.Owner) {
-			return false
-		}
-	}
-	for _, items := range data.ProjectUpdates {
-		for _, item := range items {
-			if !same(item.User) {
-				return false
-			}
-		}
-	}
-	for _, items := range data.InitiativeUpdates {
-		for _, item := range items {
-			if !same(item.User) {
-				return false
-			}
-		}
-	}
-	return residentContentDisplayCurrent(data, data.Users)
 }
 
 // residentContentDisplayCurrent: the display refresh changes none of the

@@ -208,6 +208,9 @@ type metadataResidency struct {
 	// per workspace (resident_generation.go).
 	residentBuilds residentImageBuilds
 	reloadBuilds   residentImageBuilds
+	// documentDisplay: per workspace, the records a document edit's display
+	// check found current (document_point_write.go).
+	documentDisplay map[string]*documentDisplayMemo
 }
 
 type metadataResidentCacheKey struct {

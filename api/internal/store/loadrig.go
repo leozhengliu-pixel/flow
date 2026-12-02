@@ -22,7 +22,6 @@ func LoadRigColdCounters() map[string]int64 {
 		counters["residentWrite."+key] = value
 	}
 	counters["copyRuns"], counters["copyRunFrames"] = metadataLogicalCopyRuns.Load(), metadataLogicalCopyRunFrames.Load()
-	counters["imageElementSeeded"] = coldDecodeElementSeeded.Load()
 	return counters
 }
 

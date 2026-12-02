@@ -480,6 +480,7 @@ dialect	./cmd/server	TestScaleDocumentCheckpointFoldBudget
 dialect	./cmd/server	TestScaleDocumentDirectoryEncodingLifetime
 dialect	./cmd/server	TestScaleDocumentDirectoryHTTPTable
 dialect	./cmd/server	TestScaleDocumentDirectoryUnknownDevelopmentWorkspace
+dialect	./cmd/server	TestScaleDocumentPatchHTTPBudget
 dialect	./cmd/server	TestScaleDocumentReadAuthorityChangedDuringResponse
 dialect	./cmd/server	TestScaleDocumentReadAuthorityDifferential
 dialect	./cmd/server	TestScaleDocumentReadAuthorityStaleInstalledSource
@@ -1080,6 +1081,7 @@ dialect	./internal/store	TestDocumentAuxiliaryTrashJSONHeaders
 dialect	./internal/store	TestDocumentAuxiliaryTypedTrashAdmission
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
+dialect	./internal/store	TestDocumentPointWriteDifferential
 dialect	./internal/store	TestDocumentProfileNativeMerge
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
@@ -1738,6 +1740,7 @@ dialect	./internal/store	TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation
 dialect	./internal/store	TestScaleDocumentDirectoryRevisionBodies
 dialect	./internal/store	TestScaleDocumentDirectorySourcesOrdinalsAndSearch
 dialect	./internal/store	TestScaleDocumentMarkersDecodeAndExpansionIsBounded
+dialect	./internal/store	TestScaleDocumentPointWriteBudget
 dialect	./internal/store	TestScaleDocumentReadSkipProjects
 dialect	./internal/store	TestScaleEnableRequiresBoundedRepair
 dialect	./internal/store	TestScaleEqualCollectionsKeepGeneratedReferenceBindings

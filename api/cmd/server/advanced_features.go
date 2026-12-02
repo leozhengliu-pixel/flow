@@ -565,19 +565,31 @@ func (s *server) documentEditRefused(r *http.Request, ref string) bool {
 
 func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	defer telemetry.Begin(r.Context(), telemetry.DocumentSave).End()
+	// A slow save is logged with the time of each stage from the request's
+	// arrival: authentication and authorization, the body, the edit check,
+	// the workspace write's own stages and what follows it.
+	ctx, report := store.StartMutationTrace(r.Context(), requestArrival(r), "request_id", serverRequestIDFrom(r.Context()), "route", "PATCH /api/documents/{id}")
+	r = r.WithContext(ctx)
+	var err error
+	defer func() { report(workspaceKey(r), "document.updated", err) }()
+	store.TraceMutationStage(ctx, "authorize")
 	var input documentInput
 	if !s.decodeDocumentBody(w, r, &input) {
+		err = errInvalid
 		return
 	}
 	telemetry.RecordDocumentBody(r.Context())
+	store.TraceMutationStage(ctx, "body")
 	id := r.PathValue("id")
 	if s.documentEditRefused(r, id) {
 		// The same answer the write callback gives, without queueing for the
 		// workspace write lock or loading the writer's image first.
-		respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+		err = store.ErrAuthForbidden
+		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	_, _ = s.applyDocumentUpdate(w, r, input, nil)
+	store.TraceMutationStage(ctx, "edit_check")
+	_, err = s.applyDocumentUpdate(w, r, input, nil)
 }
 
 type documentCheckpointInstall struct {
@@ -813,6 +825,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		updated = *document
 		return nil
 	})
+	store.TraceMutationStage(r.Context(), "write")
 	if err == nil && checkpoint != nil && unchanged {
 		return updated, s.store.ClearDocumentCheckpoint(r.Context(), checkpoint.head)
 	}
@@ -823,17 +836,21 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			if deleteErr := s.store.DeleteDocumentCollaborationUpdates(r.Context(), workspace, compactCollaborationID, input.DocumentUpdateIDs); deleteErr != nil {
 				log.Printf("compact collaboration updates document=%s: %v", compactCollaborationID, deleteErr)
 			}
+			store.TraceMutationStage(r.Context(), "compact_updates")
 		}
 		if replacedCollaborationID != "" {
 			s.realtime.broadcastDocumentConflict(workspace, replacedCollaborationID)
 			if deleteErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), workspace, replacedCollaborationID); deleteErr != nil {
 				log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
 			}
+			store.TraceMutationStage(r.Context(), "replace_collaboration")
 		}
 		if !unchanged && (input.TeamIDs != nil || input.ProjectIDs != nil || input.IssueID != nil) {
 			s.realtime.invalidateDocumentAccess(workspace, updated.ID)
+			store.TraceMutationStage(r.Context(), "invalidate_access")
 		}
 		s.dispatchNotificationEmails(r.Context(), workspace)
+		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
 		if errors.Is(err, errConflict) {
@@ -845,6 +862,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		} else {
 			respondMutation(w, nil, http.StatusOK, s.scaleDocumentResult(r, updated))
 		}
+		store.TraceMutationStage(r.Context(), "respond")
 	}
 	return updated, err
 }

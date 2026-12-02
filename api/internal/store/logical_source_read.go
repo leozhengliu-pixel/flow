@@ -129,6 +129,9 @@ func (n metadataLogicalNode) Value(ctx context.Context, maxBytes int) (reflect.V
 		return reflect.Value{}, err
 	}
 	defer n.source.Release()
+	if metadataLogicalSpoolCounting.Load() {
+		metadataLogicalDecodedBytes.Add(n.size)
+	}
 	return n.value(ctx, 0)
 }
 

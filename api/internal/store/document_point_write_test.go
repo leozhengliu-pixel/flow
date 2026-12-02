@@ -1,0 +1,383 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+// documentPointSeed adds projects with progress and scope histories and a
+// few documents (one linked to the first project) to f's workspace.
+func documentPointSeed(t *testing.T, f scaleFixture, projects, history int) {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
+	clock := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	for batch := 0; batch < projects; batch += 100 {
+		if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+			for i := batch; i < min(batch+100, projects); i++ {
+				points := make([]domain.ProjectProgressHistoryPoint, history)
+				for point := range points {
+					points[point] = domain.ProjectProgressHistoryPoint{Date: clock.AddDate(0, 0, point), Value: float64(point)}
+				}
+				id := fmt.Sprintf("project_point_%05d", i)
+				project := domain.Project{ID: id, Name: "Project " + id, Description: strings.Repeat("Unrelated description. ", 40),
+					TeamIDs: []string{}, ProgressHistory: points, ScopeHistory: points, CreatedAt: clock,
+					Resources: []domain.ProjectResource{{ID: id + "-link", ProjectID: id, Type: "link", Title: "Link", URL: "https://example.com/" + id, PinnedTeamIDs: []string{}, CreatedAt: clock}}}
+				if i == 0 {
+					project.Resources = append(project.Resources, domain.ProjectResource{ID: "document_point_linked", ProjectID: id, Type: "document", Title: "Linked",
+						URL: "/document/document_point_linked", PinnedTeamIDs: []string{}, CreatedAt: clock})
+				}
+				data.Projects = append(data.Projects, project)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 20 {
+			id := fmt.Sprintf("document_point_%02d", i)
+			data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: "slug-" + id, Title: "Other " + id,
+				Content: strings.Repeat("document body <>& ", 400), Creator: data.Viewer, Version: 1, CreatedAt: clock, UpdatedAt: clock})
+		}
+		data.Documents = append(data.Documents, domain.Document{ID: "document_point_linked", SlugID: "slug-linked", PreviousSlugIDs: []string{"slug-linked-before"},
+			Title: "Linked", ProjectIDs: []string{"project_point_00000"}, Creator: data.Viewer, Version: 1, CreatedAt: clock, UpdatedAt: clock})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// documentPointCompactProject is the differential's project whose progress
+// history is stored compact.
+const documentPointCompactProject = "project_point_00011"
+
+// documentPointStoredProject decodes a project's stored row.
+func documentPointStoredProject(t *testing.T, f scaleFixture, id string) domain.Project {
+	t.Helper()
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, f.data.Workspace.URLKey, id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var project domain.Project
+	if err := json.Unmarshal(raw, &project); err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+// documentPointEdit is one document PATCH as the API's callback makes it:
+// the document's fields, then its project resources synchronized with its
+// project links.
+type documentPointEdit struct {
+	ref, title, content string
+	projects            []string
+	favorite            bool
+}
+
+func documentPointWrite(repo *SQLiteStore, workspace string, edit documentPointEdit, at time.Time) func(context.Context) error {
+	return func(ctx context.Context) error {
+		ctx = WithMutationScope(ctx, MutationScope{Resources: []string{edit.ref}})
+		ctx = WithDocumentUpdateWrite(ctx, DocumentUpdateWriteRequest{Ref: edit.ref, ProjectIDs: edit.projects, ReadExistingIssue: edit.projects != nil})
+		payload := map[string]any{"title": edit.title, "content": edit.content, "projectIds": edit.projects}
+		return repo.MutateWorkspace(ctx, workspace, "document.updated", edit.ref, payload, func(data *domain.Bootstrap) error {
+			index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == edit.ref || document.SlugID == edit.ref })
+			if index < 0 {
+				for i, document := range data.Documents {
+					if slices.Contains(document.PreviousSlugIDs, edit.ref) {
+						index = i
+						break
+					}
+				}
+			}
+			if index < 0 {
+				return fmt.Errorf("document %s not supplied", edit.ref)
+			}
+			document := &data.Documents[index]
+			if edit.title != "" {
+				document.Title = edit.title
+			}
+			if edit.content != "" {
+				document.Content = edit.content
+			}
+			if edit.projects != nil {
+				for _, id := range edit.projects {
+					if !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == id }) {
+						return fmt.Errorf("project %s not supplied", id)
+					}
+				}
+				document.ProjectIDs = slices.Clone(edit.projects)
+			}
+			if edit.favorite {
+				document.Favorite = true
+				data.Favorites = append(data.Favorites, domain.Favorite{ID: "favorite-" + document.ID, ResourceType: "document", ResourceID: document.ID, CreatedAt: at})
+			}
+			document.UpdatedAt = at
+			document.Version++
+			for i := range data.Projects {
+				project := &data.Projects[i]
+				linked := slices.Contains(document.ProjectIDs, project.ID)
+				position := slices.IndexFunc(project.Resources, func(resource domain.ProjectResource) bool { return resource.ID == document.ID })
+				switch {
+				case linked && position < 0:
+					project.Resources = append(project.Resources, domain.ProjectResource{ID: document.ID, ProjectID: project.ID, Type: "document",
+						Title: document.Title, URL: "/document/" + document.ID, PinnedTeamIDs: []string{}, CreatedAt: at})
+				case !linked && position >= 0:
+					project.Resources = slices.Delete(project.Resources, position, position+1)
+				case linked:
+					project.Resources[position].Title = document.Title
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// documentPointView is f's bounded metadata view with its installed
+// generation loaded from SQL (so the generation knows its stored stamp).
+func documentPointView(t *testing.T, f scaleFixture) *SQLiteStore {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	if err := view.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func documentPointStats() (made, fallbacks int64) {
+	for key, value := range ResidentWriteStatsForTesting() {
+		if key == "made" {
+			made = value
+		} else if strings.HasPrefix(key, "fallback:") {
+			fallbacks += value
+		}
+	}
+	return made, fallbacks
+}
+
+// TestScaleDocumentPointWriteBudget measures a document's body save, title
+// edit, project link and project unlink as the workspace gains projects with
+// 60-point progress and scope histories (1, 400 and 2,000), with the decoded
+// workspace image dropped before each edit, as it is for a generation
+// another write installed. Each edit is a point write of the document's row
+// and the linked project's: it issues the same statements and writes the
+// same bytes at every size, decodes no unrelated record and builds no image.
+// Before, the edit waited up to 2 s for the image of the whole generation to
+// decode (#284). (The test view this package builds of a workspace does not
+// fit 2,000 projects with 300-point histories in its spool budget; the API
+// budget, TestScaleDocumentPatchHTTPBudget, measures those.)
+func TestScaleDocumentPointWriteBudget(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Cleanup(SetResidentWriteVerifyForTesting(false))
+	counts := CountMetadataReadsForTesting()
+	type cost struct {
+		projectLinkWriteCost
+		decoded                 int64
+		images, made, fallbacks int64
+	}
+	steps := []string{"body save", "title edit", "project link", "project unlink"}
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	measure := func(t *testing.T, projects int) map[string]cost {
+		f := journalScaleDatabase(t)
+		documentPointSeed(t, f, projects, 60)
+		workspace := f.data.Workspace.URLKey
+		view := documentPointView(t, f)
+		edits := func(ref string, round int) []documentPointEdit {
+			return []documentPointEdit{
+				{ref: ref, content: fmt.Sprintf("Saved body %d", round)},
+				{ref: ref, title: fmt.Sprintf("Renamed %d", round)},
+				{ref: ref, projects: []string{"project_point_00000"}},
+				{ref: ref, projects: []string{}},
+			}
+		}
+		for index, edit := range edits("document_point_01", 0) {
+			projectLinkWrite(t, documentPointWrite(view, workspace, edit, at.Add(time.Duration(index)*time.Minute)))
+		}
+		result := map[string]cost{}
+		for index, edit := range edits("document_point_02", 1) {
+			view.ForgetResidentImageForTesting(workspace)
+			before, images := counts(), ResidentImageStatsForTesting()["builds"]
+			made, fallbacks := documentPointStats()
+			c := cost{projectLinkWriteCost: projectLinkWrite(t, documentPointWrite(view, workspace, edit, at.Add(time.Duration(10+index)*time.Minute)))}
+			c.decoded = counts().DecodedBytes - before.DecodedBytes
+			c.images = ResidentImageStatsForTesting()["builds"] - images
+			madeAfter, fallbacksAfter := documentPointStats()
+			c.made, c.fallbacks = madeAfter-made, fallbacksAfter-fallbacks
+			result[steps[index]] = c
+		}
+		if view.WorkspaceMetadataDecodes() != 0 || view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("a document edit decoded the workspace or leaked work")
+		}
+		return result
+	}
+	sizes := []int{1, 400, 2000}
+	results := make([]map[string]cost, len(sizes))
+	for index, size := range sizes {
+		// Each size's fixture is released before the next one is seeded.
+		t.Run(fmt.Sprintf("%d-projects", size), func(t *testing.T) { results[index] = measure(t, size) })
+	}
+	if t.Failed() {
+		return
+	}
+	for _, step := range steps {
+		var line strings.Builder
+		for index, size := range sizes {
+			c := results[index][step]
+			fmt.Fprintf(&line, " | %d projects: SQL %d, written %d bytes, spool read %d bytes, decoded %d bytes, %s",
+				size, c.statements, c.written, c.read, c.decoded, c.elapsed.Round(time.Millisecond))
+		}
+		t.Logf("%s%s", step, line.String())
+		small := results[0][step]
+		for index, size := range sizes {
+			c := results[index][step]
+			if c.made != 1 || c.fallbacks != 0 || c.images != 0 {
+				t.Errorf("%s with %d projects: point writes %d, fallbacks %d, image builds %d", step, size, c.made, c.fallbacks, c.images)
+			}
+			if index == 0 {
+				continue
+			}
+			if c.statements != small.statements {
+				t.Errorf("%s issued %d SQL statements with %d projects, %d with %d", step, c.statements, size, small.statements, sizes[0])
+			}
+			// Only the event and journal sequence numbers can grow by a digit.
+			if c.written > small.written+256 {
+				t.Errorf("%s wrote %d bytes with %d projects, %d with %d", step, c.written, size, small.written, sizes[0])
+			}
+			if c.decoded > small.decoded+16<<10 {
+				t.Errorf("%s decoded %d bytes with %d projects, %d with %d", step, c.decoded, size, small.decoded, sizes[0])
+			}
+			if limit := 3*small.elapsed + 300*time.Millisecond; c.elapsed > limit {
+				t.Errorf("%s took %s with %d projects, %s with %d", step, c.elapsed, size, small.elapsed, sizes[0])
+			}
+		}
+	}
+}
+
+// TestDocumentPointWriteDifferential makes the same document edits through
+// the point write and through the scoped image writer (the exact full path it
+// falls back to): body and title edits, edits by slug and by a previous slug,
+// project links added and removed, a linked document's rename (its project
+// resource follows) and a favorite (which the point write leaves to the
+// scoped writer). The installed images, stored rows, record journal, domain
+// events and realtime events are identical.
+func TestDocumentPointWriteDifferential(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	edits := []documentPointEdit{
+		{ref: "document_point_03", content: "A new body"},
+		{ref: "document_point_03", title: "Renamed three"},
+		{ref: "slug-document_point_04", title: "Renamed by slug"},
+		{ref: "document_point_04", projects: []string{"project_point_00007"}},
+		{ref: "document_point_04", projects: []string{"project_point_00007", "project_point_00011"}, title: "Linked twice"},
+		{ref: "document_point_linked", title: "Linked renamed"},
+		{ref: "slug-linked-before", content: "Linked body by its previous slug"},
+		{ref: "document_point_linked", projects: []string{}},
+		{ref: "document_point_04", projects: []string{"project_point_00011"}},
+		{ref: "document_point_05", title: "Favorite", favorite: true},
+		{ref: "document_point_05", content: "After the favorite"},
+	}
+	modes := []string{"scoped", "point"}
+	var outcomes [][]any
+	for _, mode := range modes {
+		restore := SetResidentWritesForTesting(mode == "point")
+		f := journalScaleDatabase(t)
+		documentPointSeed(t, f, 40, 30)
+		workspace := f.data.Workspace.URLKey
+		// One linked and unlinked project keeps its progress history in
+		// the compact storage; the edits must keep it there.
+		if changed, err := f.rewriteProjectProgress(t.Context(), projectProgressRecord{workspace, documentPointCompactProject}, false); err != nil || !changed {
+			t.Fatalf("compact the project's progress history: %v %v", changed, err)
+		}
+		compactBefore := documentPointStoredProject(t, f, documentPointCompactProject)
+		if !compactBefore.ProgressHistoryCompact {
+			t.Fatal("the project's progress history is not stored compact")
+		}
+		repo := documentPointView(t, f)
+		var realtime []any
+		repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+			raw, _ := json.Marshal(event)
+			var value map[string]any
+			_ = json.Unmarshal(raw, &value)
+			for _, volatile := range []string{"id", "seq", "createdAt"} {
+				delete(value, volatile)
+			}
+			realtime = append(realtime, value)
+		})
+		made, fallbacks := documentPointStats()
+		var outcome []any
+		for index, edit := range edits {
+			if index%3 == 1 {
+				// Some edits find no decoded image of their generation.
+				repo.ForgetResidentImageForTesting(workspace)
+			}
+			projectLinkWrite(t, documentPointWrite(repo, workspace, edit, clock.Add(time.Duration(index)*time.Minute)))
+			if repo.WorkspaceMetadataDecodes() != 0 {
+				t.Fatal("a document edit hydrated the workspace", mode, index)
+			}
+			installed := scaleHotDocumentInstalled(t, repo, workspace)
+			outcome = append(outcome, installed)
+		}
+		madeAfter, fallbacksAfter := documentPointStats()
+		restore()
+		// Every edit but the favorite is a point write; the scoped mode
+		// makes none.
+		if mode == "point" && (madeAfter-made != int64(len(edits))-1 || fallbacksAfter-fallbacks != 1) || mode == "scoped" && madeAfter != made {
+			t.Fatalf("%s mode: point writes %d, fallbacks %d of %d edits (%v)", mode, madeAfter-made, fallbacksAfter-fallbacks, len(edits), ResidentWriteStatsForTesting())
+		}
+		compactAfter := documentPointStoredProject(t, f, documentPointCompactProject)
+		if !compactAfter.ProgressHistoryCompact || !reflect.DeepEqual(compactAfter.ProgressHistory, compactBefore.ProgressHistory) ||
+			!reflect.DeepEqual(compactAfter.ScopeHistory, compactBefore.ScopeHistory) || len(compactAfter.Resources) == len(compactBefore.Resources) {
+			t.Fatalf("%s mode: the compact project's row lost its storage or missed its link: compact %v, %d -> %d resources", mode, compactAfter.ProgressHistoryCompact, len(compactBefore.Resources), len(compactAfter.Resources))
+		}
+		outcome = append(outcome, scaleHotDocumentRows(t, f), projectLinkEvents(t, f), realtime, projectLinkJournal(t, f))
+		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		outcome = append(outcome, scaleHotDocumentInstalled(t, repo, workspace))
+		if repo.metadataResidency.work.used != 0 {
+			t.Fatal("a document edit leaked work", mode)
+		}
+		raw, err := json.Marshal(outcome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for name, value := range map[string]string{"<owner>": f.data.Viewer.ID, "<workspace-id>": f.data.Workspace.ID, "<workspace>": workspace, "<email>": f.data.Viewer.Email} {
+			if value != "" {
+				text = strings.ReplaceAll(text, value, name)
+			}
+		}
+		var normalized []any
+		if err := json.Unmarshal([]byte(text), &normalized); err != nil {
+			t.Fatal(err)
+		}
+		outcomes = append(outcomes, normalized)
+	}
+	for step := range outcomes[0] {
+		if !reflect.DeepEqual(outcomes[0][step], outcomes[1][step]) {
+			t.Fatalf("step %d differs between the scoped writer and the point write: %s", step, scaleHotDocumentDiff(outcomes[0][step], outcomes[1][step], ""))
+		}
+	}
+}
