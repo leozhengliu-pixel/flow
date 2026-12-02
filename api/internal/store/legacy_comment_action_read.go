@@ -31,12 +31,7 @@ func (s *SQLiteStore) LegacyIssueViewerPolicy(ctx context.Context, workspace, us
 		return data, err
 	}
 	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, membership.Teams
-	visible := make(map[string]bool, len(data.Teams))
-	for _, team := range data.Teams {
-		if teamVisibleToUser(data, team.ID, userID, role) {
-			visible[team.ID] = true
-		}
-	}
+	visible := visibleTeamSet(&data, userID, role)
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !visible[team.ID] })
 	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(member domain.TeamMember) bool { return !visible[member.TeamID] })
 	for id := range data.TeamSettings {

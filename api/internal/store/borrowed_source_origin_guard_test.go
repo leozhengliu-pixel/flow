@@ -60,7 +60,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_scan.go": "dd147c46e1bad9c304a87f9968b4944171159f97463b741d523d74dc9940d7ba",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go":                 "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
-		"auth.go":                                "e439f5684fff6a9ad414e43314142a471f951c386ed2db878f9284078d8d6139",
+		"auth.go":                                "357497b30879cb6da4edd8d42cbf78c94f0ca31410117297f5b11da992eec240",
 		"team_default_favorites.go":              "160beec6f9080397a9addddd55d7c0399ad2a755c2b9331ea7b1699811e9083e",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
@@ -90,7 +90,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "460e374d1cf4a0915d8887aa408d68a6bb79f6ae267c3ebfff2d1d298977de64",
+		"resource_access.go":                                  "cd48b2ec1e235d9a21328b9fc1c50c8f5feba1bef0571580b0ba7095c75db1ef",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "135ee7327543f7c5ce3400e115d24c570e7abe197670f2b5a58bd6f1495e9763",
@@ -114,10 +114,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_directory_read.go":                          "e8cb36749de45c1f7791c1fdf49da8b6cb2b20f25225d9a171e979188b299057",
 		"document_read.go":                                    "edae6e5d8b7db2c1a72f84ca727fd70896e685020177e110cd5f812dc17becdf",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
-		"installed_resource_point_read.go":                    "9ea5e51dc1e426ffe0a3fda73a001acfef726c1b07798498f79fee5ab3b16e9e",
-		"issue_authorization_policy.go":                       "54ee99fb352b668bf1449348dc05b8681a6f7b60da63c87eb84dacf103b98b1d",
+		"installed_resource_point_read.go":                    "9319881b329ca9df4eee2ce59e20e78838a9c5c0e4beaf5750b1a08ebf411ad1",
+		"issue_authorization_policy.go":                       "7e7c69be27eafff441911b6543d19185573dd1a3a40e84c239446b544e82054a",
 		"issue_authorization_rows.go":                         "c705222b1316d5919f8df6cb6b9c519fea7fa4224fe855112e940ebf8595d74a",
-		"issue_facet_read.go":                                 "de6294df06d5c3554bc70f2475ea0f118f3c59bc54737b6b56786d8bd68a915b",
+		"issue_facet_read.go":                                 "6b035599ddc4481ffec1904c08a464f8d500a2d32ded954354075493aa2b1bbf",
 		"legacy_discussion_write.go":                          "fb168bbffcffd0d3c616ed2aa0a42c50c036bfe58fd272a1d53758aecdd22f1b",
 		"legacy_event_policy_read.go":                         "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":                             "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
@@ -132,7 +132,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_read.go":                                    "e1a69d63861b5852e3ea335c82cf31feab6f3f72e24a1277f3c295bd17534c49",
 		"former_members.go":                                   "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":                                    "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
-		"team_resource_read.go":                               "73b9f8987cbfc1df8db7613cdffa7f828fb087b4e16dd6a11af2615086514d08",
+		"team_resource_read.go":                               "b955812cd1104f1cc7bc602ead1abffc6bb63f7cee89ebd08f70916e65537943",
 		"team_member_request.go":                              "131cbc4c25f0dc1a5c3d222f9427e21fb350efcf62880559a6310af2e11fc7ac",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
@@ -155,7 +155,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_mutation.go": "7f890bb5214c614c1bfaf5f8088c26f6bba386e2713b6d38647dcb6e8940280a",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
-		"legacy_comment_action_read.go": "894774ef15c193373601031cd2b5aa670334b39d0bbec90754a9c91a3c722372",
+		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",
 		// Borrows one issue write's policy inputs from the same database and
 		// workspace and returns an owned copy of only the named records.
 		"legacy_issue_write_authorization.go": "d41b19518097270d1a0e4dd7adcbcd23afb033ebbffc203843d2860147f88223",

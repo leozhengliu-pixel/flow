@@ -892,6 +892,109 @@ func (r *PulseRead) LoadUpdatePage(ctx context.Context, kind, sourceID string, o
 	return total, err
 }
 
+// LoadProjectHeader adds the ID and team IDs of the first installed project
+// whose ID matches, which is the record a lookup over the source snapshot's
+// projects finds. It reads no other project and stops at the match; a missing
+// project adds nothing. Off mode's snapshot already holds the project.
+func (r *PulseRead) LoadProjectHeader(ctx context.Context, id string) error {
+	if r.Snapshot == nil {
+		return errMetadataLogicalClosed
+	}
+	if r.source == nil {
+		return nil
+	}
+	err := r.field("projects").Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+		match, err := pulseRecordIDEqual(ctx, node, id)
+		if err != nil || !match {
+			return err
+		}
+		var project domain.Project
+		if err := r.project(ctx, node, reflect.ValueOf(&project).Elem(), []string{"ID", "TeamIDs"}); err != nil {
+			return err
+		}
+		r.Snapshot.Projects = append(r.Snapshot.Projects, project)
+		return errPulseFieldsRead
+	})
+	if errors.Is(err, errPulseFieldsRead) {
+		return nil
+	}
+	return err
+}
+
+// VisitUpdateBodies visits a source's updates in installed order without their
+// snapshots: no update listing returns a snapshot, and it is often the largest
+// part of an update. want, when not nil, selects installed positions; other
+// updates are skipped without being decoded. With lend, an update's work is
+// released when its visit returns and the visitor must not retain the value,
+// as with VisitUpdates; otherwise the read holds it until Close.
+func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string, want func(int) bool, lend bool, visit func(int, any) error) error {
+	if r.Snapshot == nil {
+		return errMetadataLogicalClosed
+	}
+	if visit == nil || kind != "project" && kind != "initiative" {
+		return ErrMetadataRecordQuery
+	}
+	if r.source == nil {
+		if kind == "project" {
+			for index, update := range r.Snapshot.ProjectUpdates[sourceID] {
+				if want == nil || want(index) {
+					update.Snapshot = nil
+					if err := visit(index, update); err != nil {
+						return err
+					}
+				}
+			}
+		} else {
+			for index, update := range r.Snapshot.InitiativeUpdates[sourceID] {
+				if want == nil || want(index) {
+					update.Snapshot = nil
+					if err := visit(index, update); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	return r.field(kind+"Updates").MapEntries(ctx, func(key, updates metadataLogicalNode) error {
+		match, err := key.StringEqual(ctx, sourceID)
+		if err != nil || !match {
+			return err
+		}
+		index := 0
+		return updates.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+			current := index
+			index++
+			if want != nil && !want(current) {
+				return nil
+			}
+			if lend {
+				start := len(r.releases)
+				defer func() {
+					for _, release := range r.releases[start:] {
+						release()
+					}
+					r.releases = r.releases[:start]
+				}()
+			}
+			value := reflect.New(node.typ).Elem()
+			if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+				if key.String() == "Snapshot" {
+					return nil
+				}
+				field, err := r.value(ctx, child)
+				if err == nil {
+					value.FieldByName(key.String()).Set(field)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			return visit(current, value.Interface())
+		})
+	})
+}
+
 // LoadSource replaces matching compact rule records with the complete installed
 // aggregate for a legacy realtime payload. Duplicates preserve installed order.
 func (r *PulseRead) LoadSource(ctx context.Context, kind, id string) error {

@@ -311,6 +311,10 @@ func redactPulseHistoryReferences(read *store.NotificationVisibilityRead, snapsh
 // listProjectUpdates serves a project's updates (newest first) for paged
 // clients, which no longer receive updates in the workspace bootstrap.
 func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.store.BoundedMetadataEnabled() && !s.authDisabled {
+		s.listSelectedProjectUpdates(w, r)
+		return
+	}
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return
@@ -381,6 +385,117 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updates)
+}
+
+// listSelectedProjectUpdates is listProjectUpdates with bounded metadata. It
+// opens the installed Pulse source without the workspace's teams, settings,
+// projects, initiatives, subscriptions or saved views, reads the selected
+// project's ID and teams, and decodes the project's updates without their
+// snapshots, which no listing returns. A windowed client's page streams the
+// history once into the continuation binding and encodes only the page's
+// updates. Selected-key reference and actor redaction is unchanged.
+func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Request) {
+	ctx, id := r.Context(), r.PathValue("id")
+	read, found, err := s.store.BeginPulseSourceRead(ctx, workspaceKey(r))
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	defer read.Close()
+	if err := read.LoadProjectHeader(ctx, id); err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	project := pulseProjectIn(read.Snapshot, id)
+	if project == nil {
+		writeError(w, http.StatusNotFound, "resource not found")
+		return
+	}
+	key, selected := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	selected = selected && apiKeyTeamRestrictionSelected(key)
+	partial := selected && slices.ContainsFunc(project.TeamIDs, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
+	var references *store.NotificationVisibilityRead
+	defer func() {
+		if references != nil {
+			references.Close()
+		}
+	}()
+	redact := func(update *domain.ProjectUpdate) error {
+		var err error
+		update.Diff, err = redactPulseHistoryReferences(references, read.Snapshot, update.Diff, partial)
+		if err != nil {
+			return err
+		}
+		store.RedactUserTeams(&update.User, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+		return nil
+	}
+	finish := func(w http.ResponseWriter) bool {
+		if references == nil {
+			return true
+		}
+		if err := references.FinishReferences(); err != nil {
+			pulseHistoryReferenceError(w, err)
+			return false
+		}
+		return true
+	}
+	if r.URL.Query().Get("window") != "1" {
+		updates := []domain.ProjectUpdate{}
+		if err := read.VisitUpdateBodies(ctx, "project", id, nil, false, func(_ int, value any) error {
+			updates = append(updates, value.(domain.ProjectUpdate))
+			return nil
+		}); err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		if selected {
+			var ok bool
+			if references, ok = s.pulseHistoryReferenceRead(w, r); !ok {
+				return
+			}
+			for index := range updates {
+				if err := redact(&updates[index]); err != nil {
+					pulseHistoryReferenceError(w, err)
+					return
+				}
+			}
+			if !finish(w) {
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, updates)
+		return
+	}
+	if selected {
+		var ok bool
+		if references, ok = s.pulseHistoryReferenceRead(w, r); !ok {
+			return
+		}
+	}
+	records := func(want func(int) bool, visit func(int, scaleUpdateRecord) error) error {
+		var visitErr error
+		err := read.VisitUpdateBodies(ctx, "project", id, want, true, func(index int, value any) error {
+			update := value.(domain.ProjectUpdate)
+			if selected {
+				if err := redact(&update); err != nil {
+					pulseHistoryReferenceError(w, err)
+					return errScaleUpdateWritten
+				}
+			}
+			visitErr = visit(index, scaleUpdateRecord{update.ID, update})
+			return visitErr
+		})
+		if err != nil && err != visitErr && !errors.Is(err, errScaleUpdateWritten) {
+			issueRecordsError(w, err)
+			return errScaleUpdateWritten
+		}
+		return err
+	}
+	s.scaleUpdateWindow(w, r, "projects", records, finish)
 }
 
 func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {

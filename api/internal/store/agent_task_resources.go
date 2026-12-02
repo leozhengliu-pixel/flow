@@ -173,12 +173,7 @@ func projectAgentTaskResource(ctx context.Context, userID string, data domain.Bo
 	if userID == "" {
 		data.ViewerRole = "admin"
 	} else {
-		teams := make(map[string]bool, len(data.Teams))
-		for _, team := range data.Teams {
-			if teamVisibleToUser(data, team.ID, userID, data.ViewerRole) {
-				teams[team.ID] = true
-			}
-		}
+		teams := visibleTeamSet(&data, userID, data.ViewerRole)
 		scope := viewerTeamScope(data, teams, userID, data.ViewerRole)
 		data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !teams[team.ID] })
 		// The bootstrap checks links against the visible team rows and the

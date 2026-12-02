@@ -39,7 +39,7 @@
     "listProjectUpdates": {
       "owner": "P16",
       "status": "reviewed",
-      "reason": "Keeps the existing owned pulseSourceRead and complete target LoadUpdates, stored snapshot stripping and project and initiative queries window/content-hash/detail path unchanged. Only the bounded selected-key branch replaces publicMetadata with the proven reference visibility predicate; the project's original source TeamIDs still determine partial aggregate redaction and update actor teams retain the selected-key intersection. Authority extraction finishes before window/JSON output and all handles remain open through encoding. Auth-disabled existence lookup uses a fresh existing compact Pulse source, matching the original second metadata read. TestScalePulseHistoryDifferential compares full versus mixed-team projects across the exact principal/key table, hidden/duplicate/missing/old-slug refs, actors, complete large histories/comments, nil/empty diffs and legacy cursors consumed in bounded mode. No new loading logic or primitive proof.",
+      "reason": "Bounded requests that are not auth-disabled delegate to listSelectedProjectUpdates, which reads only the selected project. Off mode and auth-disabled requests keep the existing owned pulseSourceRead and complete target LoadUpdates, stored snapshot stripping and project and initiative queries window/content-hash/detail path unchanged. Only the bounded selected-key branch replaces publicMetadata with the proven reference visibility predicate; the project's original source TeamIDs still determine partial aggregate redaction and update actor teams retain the selected-key intersection. Authority extraction finishes before window/JSON output and all handles remain open through encoding. Auth-disabled existence lookup uses a fresh existing compact Pulse source, matching the original second metadata read. TestScalePulseHistoryDifferential compares full versus mixed-team projects across the exact principal/key table, hidden/duplicate/missing/old-slug refs, actors, complete large histories/comments, nil/empty diffs and legacy cursors consumed in bounded mode. No new loading logic or primitive proof.",
       "accessors": [
         "publicMetadata"
       ],
@@ -48,6 +48,19 @@
       "callers": [
         "GET project/initiative updates -> listProjectUpdates/listInitiativeUpdates",
         "GET /api/projects/{id}/updates (server/main.go)"
+      ]
+    },
+    "listSelectedProjectUpdates": {
+      "owner": "P16",
+      "status": "reviewed",
+      "reason": "Bounded project update history for one project. BeginPulseSourceRead opens the installed Pulse source without projecting the workspace's teams, team settings, projects, initiatives, initiative relations, subscriptions or saved views; LoadProjectHeader reads the ID and team IDs of the first project whose ID matches, which is the record pulseProjectIn finds in the full source projection, so missing projects keep their 404. VisitUpdateBodies decodes the project's updates in installed order without their snapshots, which every listing strips. Plain clients receive the complete array; windowed clients stream every update once into the unchanged value-bound continuation digest and then encode only the selected update or the page's updates, so cursors stay interchangeable with legacy and earlier bounded cursors. Selected-key reference redaction still uses pulseHistoryReferenceRead with the project's team IDs for partial aggregates and the key's teams for actors, finishing reference authority before output; all reads stay open through encoding. TestScaleProjectPointReadsDifferential compares legacy, bounded and bounded re-resolved outputs through the real middleware for five principals, four credentials and public, mixed, private and nested-team projects, including pages, fragments, missing updates and revocation; TestScalePulseHistoryDifferential and TestScaleEnableUpdateTransferAndLegacyBytes keep their exact output and cursor checks; TestScaleProjectPointReadBudget holds SQL and handler allocations flat as unrelated projects and teams are added.",
+      "accessors": [
+        "BeginPulseSourceRead"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "GET /api/projects/{id}/updates populates the project view.",
+      "callers": [
+        "GET /api/projects/{id}/updates -> listProjectUpdates (server/main.go)"
       ]
     }
   }

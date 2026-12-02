@@ -166,12 +166,27 @@ func (s *server) deleteProjectRelation(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *server) projectHistory(w http.ResponseWriter, r *http.Request) {
+	s.resourceHistory(w, r, "project")
+}
+
+// resourceHistory serves a project's or initiative's audit history. The audit
+// log is admin-only, so the handler needs the workspace and the viewer's role,
+// not a projection. With bounded metadata it reuses the authority the point
+// authorization resolved for this request, validated live here; otherwise, or
+// when that authority is stale, it resolves access as before.
+func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind string) {
+	id := r.PathValue("id")
+	if s.store.BoundedMetadataEnabled() && !s.authDisabled {
+		if access, ok := requestPointResourceAuthority(r, kind+"s", id); ok && s.store.ValidateAccess(r.Context(), access) == nil {
+			writePage(w, r, s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id))
+			return
+		}
+	}
 	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	writePage(w, r, s.resourceAuditHistory(r, data, "project", id))
+	writePage(w, r, s.resourceAuditHistory(r, data.Workspace.ID, data.ViewerRole, kind, id))
 }
 
 func (s *server) listInitiativeRelations(w http.ResponseWriter, r *http.Request) {
@@ -323,12 +338,7 @@ func (s *server) deleteInitiativeRelation(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *server) initiativeHistory(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	writePage(w, r, s.resourceAuditHistory(r, data, "initiative", id))
+	s.resourceHistory(w, r, "initiative")
 }
 
 func (s *server) listDocumentDrafts(w http.ResponseWriter, r *http.Request) {

@@ -114,12 +114,7 @@ func (s *SQLiteStore) BeginIssueFacetRead(ctx context.Context, workspace, userID
 		if err := owner.reserve(ctx, uint64(len(policy.Teams))*4096+uint64(len(members))*1024+64<<10); err != nil {
 			return nil, err
 		}
-		allowed := map[string]bool{}
-		for _, team := range policy.Teams {
-			if teamVisibleToUser(policy, team.ID, userID, role) {
-				allowed[team.ID] = true
-			}
-		}
+		allowed := visibleTeamSet(&policy, userID, role)
 		scope = viewerTeamScope(policy, allowed, userID, role)
 		if (&resourceAccessPolicy{key: key}).selected() {
 			cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(key.TeamIDs), 0)

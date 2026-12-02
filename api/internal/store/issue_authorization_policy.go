@@ -150,12 +150,7 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	if err := r.owner.reserve(snapshot, cost); err != nil {
 		return err
 	}
-	allowed := make(map[string]bool, len(data.Teams))
-	for _, team := range data.Teams {
-		if teamVisibleToUser(data, team.ID, userID, role) {
-			allowed[team.ID] = true
-		}
-	}
+	allowed := visibleTeamSet(&data, userID, role)
 	scope := viewerTeamScope(data, allowed, userID, role)
 	r.projectionScope = ViewerProjectionScope{Teams: scope.Teams, Content: scope.Content}
 	filterBootstrapTeams(&data, scope, role == "guest")

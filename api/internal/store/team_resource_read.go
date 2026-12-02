@@ -77,12 +77,7 @@ func (s *SQLiteStore) BeginTeamResourceAuthorizationRead(ctx context.Context, wo
 		return nil, err
 	}
 	policy.TeamMembers = slices.Clone(members)
-	visible := map[string]bool{}
-	for _, team := range policy.Teams {
-		if teamVisibleToUser(policy, team.ID, userID, policy.ViewerRole) {
-			visible[team.ID] = true
-		}
-	}
+	visible := visibleTeamSet(&policy, userID, policy.ViewerRole)
 	// Replay the policy portions of projectBootstrapForUser before the
 	// server's later teamContentVisible check, including filtered ancestors.
 	policy.Teams = slices.DeleteFunc(policy.Teams, func(team domain.Team) bool { return !visible[team.ID] })

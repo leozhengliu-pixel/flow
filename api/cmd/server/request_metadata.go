@@ -28,6 +28,41 @@ func handOffResourceRead(r *http.Request, result *resourceReadHandoff) {
 	*r = *r.WithContext(context.WithValue(r.Context(), resourceReadHandoffKey{}, result))
 }
 
+// pointResourceAuthorityKey carries the authority that the bounded point
+// authorization of a project or initiative route resolved and checked. A read
+// subview that needs only the principal's workspace role (history) takes it
+// instead of resolving and projecting the same principal's access again. It is
+// keyed by workspace, user, credential and route resource, and the taker still
+// validates it live before use.
+type pointResourceAuthorityKey struct{}
+
+type pointResourceAuthority struct {
+	workspace, userID, kind, ref string
+	access                       store.AccessContext
+}
+
+func handOffPointResourceAuthority(r *http.Request, authority *pointResourceAuthority) {
+	*r = *r.WithContext(context.WithValue(r.Context(), pointResourceAuthorityKey{}, authority))
+}
+
+// requestPointResourceAuthority returns the handed-off authority when it was
+// resolved for this request's workspace, user, credential and resource. It is
+// not validated; callers call ValidateAccess before relying on it.
+func requestPointResourceAuthority(r *http.Request, kind, ref string) (store.AccessContext, bool) {
+	authority, ok := r.Context().Value(pointResourceAuthorityKey{}).(*pointResourceAuthority)
+	if !ok || authority == nil || authority.workspace != workspaceKey(r) || authority.userID != authUser(r).ID || authority.kind != kind || authority.ref != ref {
+		return store.AccessContext{}, false
+	}
+	var key *domain.APIKey
+	if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		key = &credential
+	}
+	if !authority.access.MatchesCredential(key) {
+		return store.AccessContext{}, false
+	}
+	return authority.access, true
+}
+
 // A viewer's workspace projection (PagedWorkspaceMetadata) is a deep copy of
 // the workspace metadata filtered for one user: tens of MiB in a large
 // workspace. resourceAllowed builds one to authorize a resource route, and the

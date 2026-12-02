@@ -61,12 +61,7 @@ func (s *SQLiteStore) BeginProjectedInstalledResourcePointRead(ctx context.Conte
 	}
 	native.Viewer, native.ViewerRole, native.TeamMembers = p.metadata.Viewer, p.metadata.ViewerRole, p.metadata.TeamMembers
 	p.metadata = native
-	allowed := map[string]bool{}
-	for _, team := range native.Teams {
-		if teamVisibleToUser(native, team.ID, p.principal, native.ViewerRole) {
-			allowed[team.ID] = true
-		}
-	}
+	allowed := visibleTeamSet(&native, p.principal, native.ViewerRole)
 	p.teams = viewerTeamScope(native, allowed, p.principal, native.ViewerRole)
 	data, err := read.installed(ctx, &p, kind, ref)
 	if err == nil {

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
 	"net/http"
 	"strconv"
 
@@ -28,20 +30,16 @@ type scaleUpdatePage struct {
 	AuthzEpoch string            `json:"authzEpoch"`
 }
 
-// Negotiation is explicit: without window=1 the existing handler returns its
-// original array, including its exact field redaction and ordering. Oversized
-// values use authenticated 32 KiB fragments, rather than truncated JSON fields.
-func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind string, values any) {
-	access, ok := s.syncAccess(w, r)
-	if !ok {
-		return
-	}
-	head, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
-	if err != nil {
-		writeSyncError(w, err)
-		return
-	}
-	revision := strconv.FormatInt(head, 10)
+// scaleUpdateVisitor visits an update history's response records in order.
+// want, when not nil, selects positions; the visitor skips the others without
+// decoding them. A record is lent to visit and must not be retained after it
+// returns. A visitor that has already written its own error response returns
+// errScaleUpdateWritten.
+type scaleUpdateVisitor func(want func(int) bool, visit func(int, scaleUpdateRecord) error) error
+
+var errScaleUpdateWritten = errors.New("update history error response written")
+
+func scaleUpdateValues(values any) scaleUpdateVisitor {
 	records := []scaleUpdateRecord{}
 	switch values := values.(type) {
 	case []domain.ProjectUpdate:
@@ -53,24 +51,70 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 			records = append(records, scaleUpdateRecord{v.ID, v})
 		}
 	}
-	binding, err := scaleUpdateBinding(kind, r.PathValue("id"), revision, records)
+	return func(want func(int) bool, visit func(int, scaleUpdateRecord) error) error {
+		for index, record := range records {
+			if want == nil || want(index) {
+				if err := visit(index, record); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func scaleUpdateVisitError(w http.ResponseWriter, err error) {
+	if !errors.Is(err, errScaleUpdateWritten) {
+		writeSyncError(w, err)
+	}
+}
+
+// Negotiation is explicit: without window=1 the existing handler returns its
+// original array, including its exact field redaction and ordering. Oversized
+// values use authenticated 32 KiB fragments, rather than truncated JSON fields.
+func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind string, values any) {
+	s.scaleUpdateWindow(w, r, kind, scaleUpdateValues(values), nil)
+}
+
+// scaleUpdateWindow serves one window or one update fragment of a history.
+// The continuation binding covers every record value, so the first visit
+// streams them all into the binding; only the selected update or the page's
+// records are visited again and encoded. finish, when not nil, runs after the
+// last visit and before output; it writes its own error response.
+func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind string, records scaleUpdateVisitor, finish func(http.ResponseWriter) bool) {
+	access, ok := s.updateWindowAccess(w, r, kind)
+	if !ok {
+		return
+	}
+	head, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
 	if err != nil {
 		writeSyncError(w, err)
 		return
 	}
-	if id := r.URL.Query().Get("update"); id != "" {
-		var raw []byte
-		for _, record := range records {
-			if record.id == id {
-				raw, err = json.Marshal(record.value)
-				break
-			}
+	revision := strconv.FormatInt(head, 10)
+	detail := r.URL.Query().Get("update")
+	binder := newScaleUpdateBinder()
+	total, found := 0, false
+	var raw []byte
+	var rawErr error
+	if err := records(nil, func(_ int, record scaleUpdateRecord) error {
+		total++
+		if detail != "" && !found && record.id == detail {
+			found = true
+			raw, rawErr = json.Marshal(record.value)
 		}
-		if len(raw) == 0 || err != nil {
+		return binder.add(record.value)
+	}); err != nil {
+		scaleUpdateVisitError(w, err)
+		return
+	}
+	binding := binder.binding(kind, r.PathValue("id"), revision)
+	if detail != "" {
+		if len(raw) == 0 || rawErr != nil {
 			writeError(w, http.StatusNotFound, "update not found")
 			return
 		}
-		binding += fmt.Sprintf(":%s:%x", id, sha256.Sum256(raw))
+		binding += fmt.Sprintf(":%s:%x", detail, sha256.Sum256(raw))
 		position, err := s.store.OpenScaleCursor(r.Context(), access, kind, binding, r.URL.Query().Get("cursor"))
 		if err != nil {
 			writeSyncError(w, err)
@@ -92,6 +136,9 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 				writeSyncError(w, err)
 				return
 			}
+		}
+		if finish != nil && !finish(w) {
+			return
 		}
 		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
 			writeSyncError(w, err)
@@ -118,10 +165,27 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 			return
 		}
 	}
-	page := scaleUpdatePage{Schema: 1, Items: []json.RawMessage{}, Details: map[string]bool{}, Total: len(records), Offset: offset, Revision: revision, AuthzEpoch: access.AuthzEpoch}
+	page := scaleUpdatePage{Schema: 1, Items: []json.RawMessage{}, Details: map[string]bool{}, Total: total, Offset: offset, Revision: revision, AuthzEpoch: access.AuthzEpoch}
+	type encoded struct {
+		id  string
+		raw []byte
+		err error
+	}
+	from, to := min(offset, total), min(offset+limit, total)
+	window := make([]encoded, 0, to-from)
+	if from < to {
+		if err := records(func(index int) bool { return index >= from && index < to }, func(_ int, record scaleUpdateRecord) error {
+			raw, err := json.Marshal(record.value)
+			window = append(window, encoded{record.id, raw, err})
+			return nil
+		}); err != nil {
+			scaleUpdateVisitError(w, err)
+			return
+		}
+	}
 	bytes := 2048
-	for _, record := range records[min(offset, len(records)):min(offset+limit, len(records))] {
-		raw, err := json.Marshal(record.value)
+	for _, record := range window {
+		raw, err := record.raw, record.err
 		if err != nil {
 			writeSyncError(w, err)
 			return
@@ -136,13 +200,16 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 		page.Items = append(page.Items, raw)
 		bytes += len(raw) + 1
 	}
-	page.HasMore = offset+len(page.Items) < len(records)
+	page.HasMore = offset+len(page.Items) < total
 	if page.HasMore {
 		page.NextCursor, err = s.store.SealScaleCursor(r.Context(), access, kind, binding, strconv.Itoa(offset+len(page.Items)))
 		if err != nil {
 			writeSyncError(w, err)
 			return
 		}
+	}
+	if finish != nil && !finish(w) {
+		return
 	}
 	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
 		writeSyncError(w, err)
@@ -151,16 +218,43 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 	s.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
 }
 
-func scaleUpdateBinding(kind, id, revision string, records []scaleUpdateRecord) (string, error) {
+// updateWindowAccess is the request's access for cursor sealing. A project or
+// initiative route reuses the authority its point authorization resolved when
+// it is still valid; otherwise it resolves access as syncAccess does.
+func (s *server) updateWindowAccess(w http.ResponseWriter, r *http.Request, kind string) (store.AccessContext, bool) {
+	if access, ok := requestPointResourceAuthority(r, kind, r.PathValue("id")); ok && s.store.ValidateAccess(r.Context(), access) == nil {
+		return access, true
+	}
+	return s.syncAccess(w, r)
+}
+
+// scaleUpdateBinder digests a history's record values one at a time, so a
+// binding never needs the whole history in memory.
+type scaleUpdateBinder struct {
+	digest  hash.Hash
+	encoder *json.Encoder
+}
+
+func newScaleUpdateBinder() *scaleUpdateBinder {
 	digest := sha256.New()
-	encoder := json.NewEncoder(digest)
+	return &scaleUpdateBinder{digest, json.NewEncoder(digest)}
+}
+
+func (b *scaleUpdateBinder) add(value any) error { return b.encoder.Encode(value) }
+
+func (b *scaleUpdateBinder) binding(kind, id, revision string) string {
+	return fmt.Sprintf("%s:%s:%s:%x", kind, id, revision, b.digest.Sum(nil))
+}
+
+func scaleUpdateBinding(kind, id, revision string, records []scaleUpdateRecord) (string, error) {
 	// The event head can advance between PulseFeed and this handler, or lag an
 	// unsequenced write. Bind the actual projected values as well as the head.
 	// Encode individual records so hashing does not buffer the entire history.
+	binder := newScaleUpdateBinder()
 	for _, record := range records {
-		if err := encoder.Encode(record.value); err != nil {
+		if err := binder.add(record.value); err != nil {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("%s:%s:%s:%x", kind, id, revision, digest.Sum(nil)), nil
+	return binder.binding(kind, id, revision), nil
 }

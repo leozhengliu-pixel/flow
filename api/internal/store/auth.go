@@ -1096,12 +1096,7 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 	for _, member := range data.Members {
 		data.Users = append(data.Users, member.User)
 	}
-	allowed := map[string]bool{}
-	for _, team := range data.Teams {
-		if teamVisibleToUser(data, team.ID, userID, role) {
-			allowed[team.ID] = true
-		}
-	}
+	allowed := visibleTeamSet(&data, userID, role)
 	if s.BoundedMetadataEnabled() {
 		if capture, _ := ctx.Value(collaborationProjectionCaptureKey{}).(*collaborationProjectionCapture); capture != nil {
 			if err := capture.capture(ctx, data, allowed); err != nil {
@@ -1905,24 +1900,95 @@ func OmitDirectoryExcludedTeams(data *domain.Bootstrap) {
 // do not bypass a restricted child. Retired and org-leaf teams stay out of
 // directory bootstrap unless the viewer is a direct member, including admins.
 func teamVisibleToUser(data domain.Bootstrap, teamID, userID, workspaceRole string) bool {
-	var team *domain.Team
+	return teamVisible(&data, nil, teamID, userID, workspaceRole)
+}
+
+// teamVisibilityIndex holds teamVisibleToUser's lookups for one policy
+// projection. Deciding every team of a workspace with the slice scans is
+// quadratic in the number of teams; the index makes it linear. Each map keeps
+// exactly what the scan finds: the first team row and first membership row
+// for an ID, and whether any row with a team ID is private.
+type teamVisibilityIndex struct {
+	teams   map[string]*domain.Team
+	private map[string]bool
+	roles   map[teamMemberKey]string
+}
+
+type teamMemberKey struct{ team, user string }
+
+// newTeamVisibilityIndex indexes data's teams and memberships. The index points
+// into data.Teams, so data must not change while the index is used.
+func newTeamVisibilityIndex(data *domain.Bootstrap) *teamVisibilityIndex {
+	index := &teamVisibilityIndex{teams: make(map[string]*domain.Team, len(data.Teams)), private: map[string]bool{}, roles: make(map[teamMemberKey]string, len(data.TeamMembers))}
 	for i := range data.Teams {
-		if data.Teams[i].ID == teamID {
-			team = &data.Teams[i]
-			break
+		if _, found := index.teams[data.Teams[i].ID]; !found {
+			index.teams[data.Teams[i].ID] = &data.Teams[i]
+		}
+		if data.Teams[i].Private {
+			index.private[data.Teams[i].ID] = true
 		}
 	}
+	for _, membership := range data.TeamMembers {
+		key := teamMemberKey{membership.TeamID, membership.UserID}
+		if _, found := index.roles[key]; !found {
+			index.roles[key] = membership.Role
+		}
+	}
+	return index
+}
+
+// visibleTeamSet is the set of data's teams that teamVisibleToUser admits for
+// the user, decided with one index for the whole projection.
+func visibleTeamSet(data *domain.Bootstrap, userID, workspaceRole string) map[string]bool {
+	index := newTeamVisibilityIndex(data)
+	allowed := make(map[string]bool, len(data.Teams))
+	for _, team := range data.Teams {
+		if teamVisible(data, index, team.ID, userID, workspaceRole) {
+			allowed[team.ID] = true
+		}
+	}
+	return allowed
+}
+
+func (index *teamVisibilityIndex) team(data *domain.Bootstrap, teamID string) *domain.Team {
+	if index != nil {
+		return index.teams[teamID]
+	}
+	for i := range data.Teams {
+		if data.Teams[i].ID == teamID {
+			return &data.Teams[i]
+		}
+	}
+	return nil
+}
+
+func (index *teamVisibilityIndex) privateTeam(data *domain.Bootstrap, teamID string) bool {
+	if index != nil {
+		return index.private[teamID]
+	}
+	return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID && team.Private })
+}
+
+func (index *teamVisibilityIndex) memberRole(data *domain.Bootstrap, teamID, userID string) (string, bool) {
+	if index != nil {
+		role, found := index.roles[teamMemberKey{teamID, userID}]
+		return role, found
+	}
+	for _, membership := range data.TeamMembers {
+		if membership.TeamID == teamID && membership.UserID == userID {
+			return membership.Role, true
+		}
+	}
+	return "", false
+}
+
+// teamVisible is teamVisibleToUser with an optional index; a nil index scans.
+func teamVisible(data *domain.Bootstrap, index *teamVisibilityIndex, teamID, userID, workspaceRole string) bool {
+	team := index.team(data, teamID)
 	if team == nil || team.ArchivedAt != nil {
 		return false
 	}
-	memberRole := ""
-	for _, membership := range data.TeamMembers {
-		if membership.TeamID == teamID && membership.UserID == userID {
-			memberRole = membership.Role
-			break
-		}
-	}
-	if memberRole != "" {
+	if memberRole, _ := index.memberRole(data, teamID, userID); memberRole != "" {
 		return true
 	}
 	if directoryExcludedTeam(*team) {
@@ -1936,13 +2002,8 @@ func teamVisibleToUser(data domain.Bootstrap, teamID, userID, workspaceRole stri
 	}
 	settings := data.TeamSettings[teamID]
 	access := strings.ToLower(strings.TrimSpace(settings.Access))
-	if access == "" {
-		for _, item := range data.Teams {
-			if item.ID == teamID && item.Private {
-				access = "private"
-				break
-			}
-		}
+	if access == "" && index.privateTeam(data, teamID) {
+		access = "private"
 	}
 	if workspaceRole == "guest" {
 		return false
@@ -1956,14 +2017,10 @@ func teamVisibleToUser(data domain.Bootstrap, teamID, userID, workspaceRole stri
 	for parent := settings.ParentTeamID; parent != "" && !seen[parent]; parent = data.TeamSettings[parent].ParentTeamID {
 		seen[parent] = true
 		parentSettings := data.TeamSettings[parent]
-		private := strings.EqualFold(parentSettings.Access, "private") || strings.EqualFold(parentSettings.Access, "restricted") && parentSettings.ParentTeamID == ""
-		for _, team := range data.Teams {
-			if team.ID == parent && team.Private {
-				private = true
-			}
-		}
+		private := strings.EqualFold(parentSettings.Access, "private") || strings.EqualFold(parentSettings.Access, "restricted") && parentSettings.ParentTeamID == "" || index.privateTeam(data, parent)
 		if private {
-			return slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool { return member.TeamID == parent && member.UserID == userID })
+			_, member := index.memberRole(data, parent, userID)
+			return member
 		}
 	}
 	return access != "restricted"

@@ -111,12 +111,7 @@ func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal st
 		return AccessContext{}, err
 	}
 	policy.scope = fmt.Sprintf("%x", sha256.Sum256(raw))
-	allowed := map[string]bool{}
-	for _, team := range data.Teams {
-		if teamVisibleToUser(data, team.ID, principal, role) {
-			allowed[team.ID] = true
-		}
-	}
+	allowed := visibleTeamSet(&data, principal, role)
 	policy.teams = viewerTeamScope(data, allowed, principal, role)
 	policy.settingsTeams = resourceSettingsTeams(data)
 	if s.db.journalReady.Load() {

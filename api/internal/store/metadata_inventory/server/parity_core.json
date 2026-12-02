@@ -232,14 +232,6 @@
         "GET /api/documents/{id}/history (server/main.go)"
       ]
     },
-    "initiativeHistory": {
-      "owner": "P16",
-      "status": "reviewed",
-      "reason": "Identity-only projection supplies workspace ID and live viewer role; resourceAuditHistory retains its admin check and SQL bounded audit query. TestScaleRecordWritesDifferential compares principal/key matrix and response shape; resource route authorization remains independent.",
-      "accessors": [
-        "workspaceData"
-      ]
-    },
     "listAIConversations": {
       "owner": "P21",
       "status": "unmigrated",
@@ -315,14 +307,6 @@
         "GET /api/releases/{id}/notes (server/main.go:849)"
       ]
     },
-    "projectHistory": {
-      "owner": "P16",
-      "status": "reviewed",
-      "reason": "Identity-only projection supplies workspace ID and live viewer role; existing admin check and bounded SQL audit query unchanged. TestScaleRecordWritesDifferential compares principal/key matrix and response shape without loading project bodies.",
-      "accessors": [
-        "workspaceData"
-      ]
-    },
     "publishDocumentDraft": {
       "owner": "P17",
       "status": "unmigrated",
@@ -346,6 +330,20 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "GET /api/releases/{id}/history (server/main.go:853)"
+      ]
+    },
+    "resourceHistory": {
+      "owner": "P16",
+      "status": "reviewed",
+      "reason": "Project and initiative history need only the workspace ID and the viewer's live workspace role; resourceAuditHistory keeps its admin check and SQL-bounded audit query by resource type and ID. With bounded metadata the handler takes the authority the point authorization resolved for the same workspace, user, credential and resource, validates it live with ValidateAccess, and reads no projection; a missing, mismatched or stale authority falls back to the identity-only workspaceDataScoped projection, which resolves access again. Off mode and auth-disabled requests keep that projection. TestScaleProjectPointReadsDifferential compares legacy, bounded and bounded re-resolved outputs through the real middleware across five principals and four credentials, requires fewer SQL statements with the handed-off authority, and revokes the authority (demotion, suspension) between authorization and handler; TestHistoryAuthorizationDifferential still covers project and initiative history routes.",
+      "accessors": [
+        "workspaceData"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "GET /api/projects/{id}/history and GET /api/initiatives/{id}/history populate the project and initiative views.",
+      "callers": [
+        "GET /api/projects/{id}/history -> projectHistory (server/main.go)",
+        "GET /api/initiatives/{id}/history -> initiativeHistory (server/main.go)"
       ]
     },
     "updateAgentActivity": {

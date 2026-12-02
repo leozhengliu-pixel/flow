@@ -628,6 +628,8 @@ dialect	./cmd/server	TestScalePermissionSideEffectsDifferential
 dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePresencePermissionDifferential
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
+dialect	./cmd/server	TestScaleProjectPointReadBudget
+dialect	./cmd/server	TestScaleProjectPointReadsDifferential
 dialect	./cmd/server	TestScaleProjectUpdateDifferential
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
 dialect	./cmd/server	TestScalePublicDirectoryDifferential
@@ -2087,6 +2089,7 @@ dialect	./internal/store	TestTeamProjectionTypedProperties
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors
+dialect	./internal/store	TestTeamVisibilityIndexDifferential
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits
 dialect	./internal/store	TestTimestampInputsForeignConcurrentAndCancellation

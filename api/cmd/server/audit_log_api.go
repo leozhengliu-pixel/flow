@@ -204,11 +204,11 @@ func (s *server) listAuditEntryTypes(w http.ResponseWriter, r *http.Request) {
 
 // resourceAuditHistory is a resource's audit entries, newest first, for
 // workspace admins (other viewers get none, as the audit log is admin-only).
-func (s *server) resourceAuditHistory(r *http.Request, data domain.Bootstrap, resourceType, resourceID string) []domain.AuditLogEntry {
-	if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
+func (s *server) resourceAuditHistory(r *http.Request, workspaceID, viewerRole, resourceType, resourceID string) []domain.AuditLogEntry {
+	if !s.authDisabled && !workspaceAdminRole(viewerRole) {
 		return []domain.AuditLogEntry{}
 	}
-	entries, err := s.store.ListAuditEntries(r.Context(), data.Workspace.ID, store.AuditQuery{ResourceTypes: []string{resourceType}, ResourceID: resourceID, Limit: auditListLimit})
+	entries, err := s.store.ListAuditEntries(r.Context(), workspaceID, store.AuditQuery{ResourceTypes: []string{resourceType}, ResourceID: resourceID, Limit: auditListLimit})
 	if err != nil {
 		return []domain.AuditLogEntry{}
 	}
