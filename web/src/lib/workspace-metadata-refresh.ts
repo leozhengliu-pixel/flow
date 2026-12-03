@@ -54,6 +54,10 @@ export function mergeWorkspaceMetadata(current: BootstrapData, next: BootstrapDa
     issueHistoryCursors: current.issueHistoryCursors,
     issueCollectionPaged: current.issueCollectionPaged,
     issueCollectionRevision: current.issueCollectionRevision,
+    // The paged projection omits update histories. Preserve the ones still in scope.
+    projectUpdates: next.issueCollectionPaged
+      ? Object.fromEntries(Object.entries(current.projectUpdates ?? {}).filter(([id]) => projects.has(id)))
+      : next.projectUpdates,
     // The metadata sends long chats as summaries: chats read whole keep their messages.
     agentSessions: mergeAgentSessions(current.agentSessions, next.agentSessions),
     // Development workspaces synthesize members only in the full bootstrap.

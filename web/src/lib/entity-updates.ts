@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
 /**
@@ -51,44 +52,86 @@ export function mergeEntityUpdates(current: BootstrapData, kind: EntityUpdatesKi
     : { ...current, initiativeUpdates: { ...(current.initiativeUpdates ?? {}), [id]: updates as InitiativeUpdate[] } }
 }
 
+type EntityUpdate = ProjectUpdate | InitiativeUpdate
+
+function entityUpdates(data: BootstrapData | null, kind: EntityUpdatesKind, id: string): EntityUpdate[] | undefined {
+  return kind === 'project' ? data?.projectUpdates?.[id] : data?.initiativeUpdates?.[id]
+}
+
+/** Apply only the changes that arrived locally while this particular read was pending. */
+function rebaseEntityUpdates<T extends EntityUpdate>(before: T[] | undefined, current: T[] | undefined, incoming: T[]): T[] {
+  if (before === current) return incoming
+  const expected = new Map(before?.map(update => [update.id, update]))
+  const held = new Set(current?.map(update => update.id))
+  const merged = new Map(incoming.filter(update => !expected.has(update.id) || held.has(update.id)).map(update => [update.id, update]))
+  for (const update of current ?? []) {
+    if (expected.get(update.id) !== update) merged.set(update.id, update)
+  }
+  return [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+export function projectUpdatesSnapshot(data: BootstrapData | null) {
+  if (!data || data.issueCollectionPaged) return undefined
+  return { workspaceId: data.workspace.id, viewerId: data.viewer.id, updates: data.projectUpdates }
+}
+
+/** Full bootstraps also carry updates and can complete after a confirmed write. */
+export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectUpdatesSnapshot>, current: BootstrapData | null, next: BootstrapData): BootstrapData {
+  if (!before || !current || next.issueCollectionPaged || current.issueCollectionPaged ||
+      current.workspace.id !== next.workspace.id || current.viewer.id !== next.viewer.id ||
+      before.workspaceId !== next.workspace.id || before.viewerId !== next.viewer.id || before.updates === current.projectUpdates) return next
+  const projectUpdates = { ...next.projectUpdates }
+  for (const { id } of next.projects) {
+    const baseline = before.updates?.[id]
+    const latest = current.projectUpdates?.[id]
+    if (baseline !== latest) projectUpdates[id] = rebaseEntityUpdates(baseline, latest, projectUpdates[id] ?? [])
+  }
+  return { ...next, projectUpdates }
+}
+
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
   const workspaceKey = data?.workspace.urlKey
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
-  const loaded = useRef(new Set<string>())
-  const inflight = useRef(new Set<string>())
-  const queue = useRef<{ kind: EntityUpdatesKind; id: string }[]>([])
-  const active = useRef(0)
+  const latest = useLatestRef(data)
 
   useEffect(() => {
-    loaded.current = new Set()
-    inflight.current = new Set()
-    queue.current = []
     if (!paged || !workspaceKey || !viewerId) return
-    let disposed = false
+    const controller = new AbortController()
+    const loaded = new Set<string>()
+    const inflight = new Set<string>()
+    const queue: { kind: EntityUpdatesKind; id: string }[] = []
+    let active = 0
     const pump = () => {
-      while (!disposed && active.current < MAX_CONCURRENT && queue.current.length) {
-        const next = queue.current.shift()!
+      while (!controller.signal.aborted && active < MAX_CONCURRENT && queue.length) {
+        const next = queue.shift()!
         const key = `${next.kind}:${next.id}`
-        active.current += 1
-        const load = next.kind === 'project' ? listProjectUpdates(next.id) : listInitiativeUpdates(next.id)
+        active += 1
+        const before = entityUpdates(latest.current, next.kind, next.id)
+        const load = next.kind === 'project'
+          ? listProjectUpdates(next.id, controller.signal, workspaceKey)
+          : listInitiativeUpdates(next.id, controller.signal, workspaceKey)
         void load.then(updates => {
-          if (disposed) return
-          loaded.current.add(key)
-          setData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? mergeEntityUpdates(current, next.kind, next.id, Array.isArray(updates) ? updates : []) : current)
+          if (controller.signal.aborted) return
+          loaded.add(key)
+          setData(current => {
+            if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== viewerId) return current
+            const rebased = rebaseEntityUpdates(before, entityUpdates(current, next.kind, next.id), Array.isArray(updates) ? updates : [])
+            return mergeEntityUpdates(current, next.kind, next.id, rebased as ProjectUpdate[] | InitiativeUpdate[])
+          })
         }).catch(() => undefined).finally(() => {
-          inflight.current.delete(key)
-          active.current = Math.max(0, active.current - 1)
+          inflight.delete(key)
+          active -= 1
           pump()
         })
       }
     }
     const enqueue = (kind: EntityUpdatesKind, id: string, force = false) => {
       const key = `${kind}:${id}`
-      if (inflight.current.has(key) || (!force && loaded.current.has(key))) return
-      inflight.current.add(key)
-      queue.current.push({ kind, id })
+      if (inflight.has(key) || (!force && loaded.has(key))) return
+      inflight.add(key)
+      queue.push({ kind, id })
     }
     const onRequest = (event: Event) => {
       const detail = (event as CustomEvent<Request>).detail
@@ -98,16 +141,16 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
-      if (!target || !loaded.current.has(`${target.kind}:${target.id}`)) return
+      if (!target || !loaded.has(`${target.kind}:${target.id}`)) return
       enqueue(target.kind, target.id, true)
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
     window.addEventListener('flow:pulse-activity', onActivity)
     return () => {
-      disposed = true
+      controller.abort()
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [paged, setData, viewerId, workspaceKey])
+  }, [latest, paged, setData, viewerId, workspaceKey])
 }

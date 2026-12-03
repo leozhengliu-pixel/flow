@@ -403,7 +403,7 @@ test.describe('mobile project activity', () => {
     expect((await request.put(`/api/subscriptions/project/${project.id}`, { headers, data: { events: ['projectChanges'] } })).ok()).toBe(true)
 
     await page.goto(`/${workspaceKey}/project/${project.slugId}/activity`)
-    await page.locator('.project-detail-page__toolbar-actions button[aria-label="Close project details"]').click()
+    await expect(page.getByRole('button', { name: 'Open project details', exact: true })).toBeVisible()
 
     const near = (actual: number | undefined, expected: number) => actual !== undefined && Math.abs(actual - expected) <= 1
     expect(await page.locator('.project-detail-page__header button[aria-label="Setup project notifications"] path').getAttribute('d')).toContain('13.8076')

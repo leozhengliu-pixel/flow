@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Honor the requested workspace and route after sign-in.
 - Keep team resource reloads scoped to the workspace where they started.
 - Load issue details when reopening a saved split view. On phones, tapping a row opens the issue and Back returns to the view.
+- Keep confirmed project updates visible while earlier reads finish. On phones, Activity opens with the composer accessible and project details closed.
 - Keep document edits from scanning unrelated project records in bounded workspaces. The store indexes project IDs and reciprocal document links with the installed metadata, so saves and link changes can find just the relevant project rows. The budget tests check spool reads and use median request times to resist runner noise.
 - Speed up the document PATCH and store point-write budget tests by importing their project fixtures directly. Both tests cover workspaces with 1, 400 and 2,000 projects and enforce their SQL, decoded-byte and elapsed-time budgets.
 - Return confirmed API and MCP edits from their write results. Project links, issue relations, trash expiry, chat settings and document restores no longer depend on a second workspace or history read. Email delivery, project suggestion cleanup and Redis event delivery can finish after the response. Agent-run MCP calls with an idempotency key can replay a saved result after a disconnect without repeating the write. Older revision bodies remain available from document history.

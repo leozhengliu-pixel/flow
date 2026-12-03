@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { applyRealtimePatch } from '@/store/apply-realtime-patch'
 import { completed, label, makeBootstrap, makeIssue, project, started } from '@/test/fixtures'
-import type { BootstrapData, Notification, Release } from '@/types/flow'
+import type { BootstrapData, Notification, ProjectUpdate, Release } from '@/types/flow'
 
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, syncIssueReferences, teamIssueScope } from './workspace-metadata-refresh'
 
@@ -40,6 +40,14 @@ describe('mergeWorkspaceMetadata', () => {
     expect(merged.notifications).toBe(current.notifications)
     expect(merged.issueCollectionPaged).toBeFalsy()
     expect(merged.projects[0].name).toBe('Renamed')
+  })
+
+  it('keeps update history for accessible projects when metadata omits it', () => {
+    const update = { id: 'update-1', projectId: project.id } as ProjectUpdate
+    const data = { ...current, projectUpdates: { [project.id]: [update], removed: [{ ...update, projectId: 'removed' }] } }
+    const merged = mergeWorkspaceMetadata(data, makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} }))
+    expect(merged.projectUpdates).toEqual({ [project.id]: [update] })
+    expect(mergeWorkspaceMetadata(data, makeBootstrap({ projectUpdates: {} })).projectUpdates).toEqual({})
   })
 
   it('names the issues of releases that just became released', () => {

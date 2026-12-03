@@ -362,7 +362,7 @@ async function fetchAllInboxNotifications(): Promise<BootstrapData['notification
 import { useWorkspaceRealtime } from "@/hooks/use-workspace-realtime";
 import { useRouteDocument } from "@/hooks/use-route-document";
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
-import { useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
+import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
 import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCES_UPDATED, type ResourcePreferences } from '@/lib/resource-preferences';
@@ -599,7 +599,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
-  const acceptBootstrap = useCallback((next:BootstrapData)=>{
+  const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
     if(next.viewer.id!==sessionViewerRef.current) return;
     const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
     const restored = localStoreCursor(checkpoint);
@@ -609,7 +609,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const replacesSnapshot = unconfirmedRef.current?.viewerId === next.viewer.id && unconfirmedRef.current.workspaceKey === next.workspace.urlKey;
     setData(current=>{
       const base = replacesSnapshot && current?.workspace.urlKey === next.workspace.urlKey ? withoutSnapshotIssues(current) : current;
-      const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,next);
+      const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(before,current,next));
       if (!merged.sync && !restored) writeNavigationCacheWhenIdle(next.viewer.id, next.workspace.urlKey, merged);
       return merged;
     });
@@ -620,6 +620,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // loaded issues instead of downloading every issue again; only issues a
   // release completion automation may have moved are refetched.
   const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchPagedBootstrap): Promise<BootstrapData> => {
+    const before = projectUpdatesSnapshot(dataRef.current);
     const next = await load(workspaceKey);
     if (next.viewer.id !== sessionViewerRef.current) return next;
     const loaded = dataRef.current;
@@ -627,7 +628,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(current => {
       if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== next.viewer.id) return current;
       if (current.issueCollectionPaged) return current.sync || next.sync ? next : mergeWorkspaceDirectory(current, next);
-      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, next));
+      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, rebaseBootstrapProjectUpdates(before, current, next)));
       // A metadata projection still carries the cached notifications; until a
       // real bootstrap confirms the snapshot it must not replace the cache.
       writeNavigationCacheWhenIdle(next.viewer.id, workspaceKey, merged);
@@ -749,7 +750,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Chat surfaces that hold their own copy (the floating chat, entity and loop panels) follow the reply from it.
     if (session) pushAgentSession(session);
   }, []);
-  const bootstrapRequest = useRef<BootstrapRequest | null>(null);
+  const bootstrapRequest = useRef<(BootstrapRequest & { projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
   useEffect(() => () => bootstrapRequest.current?.controller.abort(), []);
   const loadedBootstrapRequestKey = useRef(localStartup ? `${bootstrapRequestKey(localStartup.checkpoint.viewerId, localStartup.checkpoint.workspaceKey)}:local-store` : '');
   // A streamed bootstrap can be cut short (a queued request, a transient
@@ -936,7 +937,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!key) return;
     setError(false);
     try {
-      acceptBootstrap(await fetchRouteBootstrap(key));
+      const before = projectUpdatesSnapshot(dataRef.current);
+      acceptBootstrap(await fetchRouteBootstrap(key), before);
     } catch {
       setError(true);
     }
@@ -1241,7 +1243,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (bootstrapRequest.current?.key !== requestKey || bootstrapRequest.current.controller.signal.aborted) {
       bootstrapRequest.current?.controller.abort();
       bootstrapRequest.current?.release();
-      bootstrapRequest.current = createBootstrapRequest(requestKey, signal => fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal));
+      const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
+      bootstrapRequest.current = { ...createBootstrapRequest(requestKey, signal => fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal)), projectUpdatesBefore };
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
@@ -1262,7 +1265,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
           const base = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
-          const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,next), preview=initialIssueRef.current;
+          const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next)), preview=initialIssueRef.current;
           const withPreview=!next.sync && !restored && preview?.viewerId===account.viewer.id && preview?.key.startsWith(`${requestedWorkspaceKey}:`) && !preview.issue.isSummary
             ? {...merged,issues:mergeIssueRecords(merged.issues,[preview.issue])}
             : merged;
@@ -2119,6 +2122,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // Directory events of a paged workspace only change the slim metadata projection.
       const slim = action.kind === 'metadata' && Boolean(data.issueCollectionPaged);
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
+      const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
       try {
         [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
@@ -2139,7 +2143,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setData(current=>{
         if(current?.workspace.urlKey!==workspace || current.viewer.id!==viewerId)return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
-        const merged=current.sync || next.sync ? next : mergeWorkspaceDirectory(current,next,authorized);
+        const merged=current.sync || next.sync ? next : mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
         if(deletedWorkflowState){
           const replacement=next.states.find(state=>state.id===deletedWorkflowState.replacementStateId);
@@ -2460,8 +2464,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setIssueHistoryState({key:`${data.workspace.urlKey}:${selectedIssue.id}`,loading:false,error:false});
       return;
     }
+    const before = projectUpdatesSnapshot(data);
     const next = await fetchBootstrap(data.workspace.urlKey);
-    setData(current=>mergeWorkspaceDirectory(current,next));
+    setData(current=>current?.workspace.id === next.workspace.id && current.viewer.id === next.viewer.id
+      ? mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(before,current,next)) : current);
   };
   const updateSelected = async (input: IssueUpdateInput) => {
     if (!selectedIssue) return;
@@ -3781,7 +3787,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [id]: [update, ...(current.projectUpdates?.[id] ?? [])],
+              [id]: [update, ...(current.projectUpdates?.[id] ?? []).filter(item => item.id !== update.id)],
             },
             projects: current.projects.map((project) =>
               project.id === id

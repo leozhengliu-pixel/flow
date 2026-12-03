@@ -5,7 +5,7 @@ import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { makeBootstrap, project } from '@/test/fixtures'
 import type { BootstrapData, ProjectUpdate } from '@/types/flow'
-import { entityUpdatesEventTarget, requestEntityUpdates, useEntityUpdatesLoader } from './entity-updates'
+import { entityUpdatesEventTarget, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, requestEntityUpdates, useEntityUpdatesLoader } from './entity-updates'
 import { projectHasUpdates } from './project-has-updates'
 
 vi.mock('@/lib/api', async original => ({
@@ -50,6 +50,15 @@ describe('paged project/initiative updates', () => {
     const current = makeBootstrap({ issueCollectionPaged: true, projectUpdates: { [project.id]: [update], gone: [update] } })
     const next = makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })
     expect(mergeWorkspaceDirectory(current, next).projectUpdates).toEqual({ [project.id]: [update] })
+  })
+
+  it('keeps confirmed project update writes across an older full bootstrap', () => {
+    const removed = { ...update, id: 'removed' }
+    const before = makeBootstrap({ projectUpdates: { [project.id]: [removed] } })
+    const current = { ...before, projectUpdates: { [project.id]: [update] } }
+    expect(rebaseBootstrapProjectUpdates(projectUpdatesSnapshot(before), current, before).projectUpdates[project.id]).toEqual([update])
+    const revoked = { ...before, projects: [], projectUpdates: {} }
+    expect(rebaseBootstrapProjectUpdates(projectUpdatesSnapshot(before), current, revoked).projectUpdates).toEqual({})
   })
 
   it('reads the entity from realtime update events and falls back to health for "has updates"', () => {

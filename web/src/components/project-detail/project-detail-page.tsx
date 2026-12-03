@@ -1,4 +1,5 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useIsSplitView } from '@/components/split-view'
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as ContextMenu from "@radix-ui/react-context-menu";
@@ -94,10 +95,17 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     savedView,
   } = props;
   useRegisterCommandContext({ kind: "project", project, onUpdate: (input) => onUpdate(project.id, input) });
-  const [detailsOpen, setDetailsOpen] = useStoredBoolean(
+  const [storedDetailsOpen, setStoredDetailsOpen] = useStoredBoolean(
     `flow:project:${project.id}:details`,
     true,
   );
+  const compact = !useIsSplitView();
+  const activityOverlay = compact && tab === 'activity';
+  // On Activity the compact details panel covers the composer. Open it only on request.
+  const [activityDetailsOpen, setActivityDetailsOpen] = useState(false);
+  useResetOnChange([project.id, activityOverlay], () => setActivityDetailsOpen(false));
+  const detailsOpen = activityOverlay ? activityDetailsOpen : storedDetailsOpen;
+  const setDetailsOpen = activityOverlay ? setActivityDetailsOpen : setStoredDetailsOpen;
   const [insightsOpen, setInsightsOpen] = useState(false);
   const phone = usePhoneLayout();
   // "Show resolved comments" (while the description has resolved inline threads) takes the details panel's place.

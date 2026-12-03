@@ -4654,8 +4654,8 @@ export function fetchProjectProgressHistory(workspaceKey: string, projectId: str
   return request(`/api/projects/${encodeURIComponent(projectId)}/progress-history?${query}`, { signal, headers: { 'X-Workspace-Key': workspaceKey } });
 }
 /** One initiative's updates, newest first, with comments and reactions (paged workspaces). */
-export function listInitiativeUpdates(initiativeId: string, signal?: AbortSignal): Promise<InitiativeUpdate[]> {
-  return request(`/api/initiatives/${encodeURIComponent(initiativeId)}/updates`, { signal });
+export function listInitiativeUpdates(initiativeId: string, signal?: AbortSignal, workspaceKey?: string): Promise<InitiativeUpdate[]> {
+  return request(`/api/initiatives/${encodeURIComponent(initiativeId)}/updates`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) });
 }
 /** The diff the server would record if an update were posted now. */
 export function fetchUpdateDiffPreview(
