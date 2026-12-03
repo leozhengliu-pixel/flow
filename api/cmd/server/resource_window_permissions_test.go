@@ -173,7 +173,6 @@ func TestScalePermissionDifferentialResourceWindowPermissions(t *testing.T) {
 					}
 				})
 			}
-			t.Setenv("FLOW_INDEXED_READS", "on")
 			first := resourceAccessScaleRead(t, f, inherited, "", "GET", "/api/resource-windows/members?collection=users&limit=1", workspace)
 			var page store.RecordPage
 			_ = json.Unmarshal(first.Body.Bytes(), &page)

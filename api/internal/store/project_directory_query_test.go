@@ -100,7 +100,6 @@ func assert(t *testing.T, source *SQLiteStore, query ProjectRecordQuery, want Pr
 }
 
 func TestProjectDirectoryLiteral(t *testing.T) {
-	t.Setenv("FLOW_INDEXED_READS", "off")
 	projects := projectDirectoryQueryProjects(2)
 	values := map[string]domain.Bootstrap{"physical\x00": {Workspace: domain.Workspace{ID: "organization", URLKey: "logical"}, Projects: projects}}
 	legacy := &SQLiteStore{workspaces: values, lastWorkspaceKey: "physical\x00"}
@@ -126,13 +125,6 @@ func TestProjectDirectoryLiteral(t *testing.T) {
 				})
 			}
 		}
-	}
-	for _, mode := range []string{"off", "on", "shadow", "invalid"} {
-		t.Run("installed-mode-"+mode, func(t *testing.T) {
-			t.Setenv("FLOW_INDEXED_READS", mode)
-			query := ProjectRecordQuery{Workspace: "physical\x00", Admin: true, Archived: "all", IncludeTotal: true, Limit: 2}
-			assert(t, view, query, filterProjectDirectory(projects, query))
-		})
 	}
 	read, err := view.BeginProjectDirectoryQuery(t.Context(), ProjectRecordQuery{Workspace: "physical\x00", Admin: true, Archived: "all"})
 	if err != nil {
@@ -164,7 +156,6 @@ func TestProjectDirectoryLiteral(t *testing.T) {
 }
 
 func TestProjectDirectoryCurrentAndProjected(t *testing.T) {
-	t.Setenv("FLOW_INDEXED_READS", "off")
 	before := domain.Bootstrap{Projects: projectDirectoryQueryProjects(2)}
 	after := before
 	after.Projects = slices.Clone(before.Projects)
@@ -241,22 +232,16 @@ func TestProjectDirectoryCanonicalAndCatalog(t *testing.T) {
 	scaleFinish(t, s, workspace, "projects")
 	view := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), workspaces: map[string]domain.Bootstrap{}}
 	defer view.releaseMetadataLogicalSources()
-	for _, mode := range []string{"off", "on", "shadow"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_INDEXED_READS", mode)
-			for index, query := range projectDirectoryQueryQueries() {
-				query.Workspace, query.Limit, query.IncludeTotal = workspace, 2, true
-				want, err := s.queryProjectDirectoryAdapter(t.Context(), query)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Run(fmt.Sprint(index), func(t *testing.T) {
-					assert(t, view, query, want)
-				})
-			}
+	for index, query := range projectDirectoryQueryQueries() {
+		query.Workspace, query.Limit, query.IncludeTotal = workspace, 2, true
+		want, err := s.queryProjectDirectoryLegacy(t.Context(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(fmt.Sprint(index), func(t *testing.T) {
+			assert(t, view, query, want)
 		})
 	}
-	t.Setenv("FLOW_INDEXED_READS", "off")
 	tx, err := s.db.BeginTx(t.Context(), metadataReadOptions(s.dialect))
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +320,6 @@ func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_INDEXED_READS", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -444,7 +428,6 @@ func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
 }
 
 func TestProjectDirectoryCanonicalBodyBound(t *testing.T) {
-	t.Setenv("FLOW_INDEXED_READS", "off")
 	s, workspace := catalogScaleDatabase(t)
 	view := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), workspaces: map[string]domain.Bootstrap{}}
 	defer view.releaseMetadataLogicalSources()

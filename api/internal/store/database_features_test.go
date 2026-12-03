@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -25,7 +24,7 @@ func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []string{"unset", "", "on", "off"} {
-				for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_SYNC_V2"} {
+				for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL"} {
 					t.Setenv(flag, mode)
 					if mode == "unset" {
 						if err := os.Unsetenv(flag); err != nil {
@@ -41,7 +40,6 @@ func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
 					"FLOW_BOUNDED_METADATA": bounded,
 					"FLOW_RECORD_HYDRATION": RecordHydrationEnabled(ctx),
 					"FLOW_RECORD_JOURNAL":   repo.RecordJournalEnabled(),
-					"FLOW_SYNC_V2":          repo.SyncV2Enabled(),
 					"FLOW_METADATA_CATALOG": metadataCatalogAutoEnabled(bounded),
 				} {
 					if got != want {
@@ -73,7 +71,6 @@ func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
 	for flag, mode := range map[string]string{
 		"FLOW_RECORD_HYDRATION": "off",
 		"FLOW_RECORD_JOURNAL":   "off",
-		"FLOW_RECORD_PEER_SYNC": "shadow",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			t.Setenv(flag, mode)
@@ -101,9 +98,5 @@ func TestRetiredCatalogShadowKeepsBoundedStartup(t *testing.T) {
 	}
 	if metadataCatalogAutoEnabled(false) || !strings.Contains(logs.String(), "FLOW_METADATA_CATALOG=shadow is retired") {
 		t.Fatalf("retired catalog shadow changed the default or did not warn: %s", logs.String())
-	}
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")
-	if err := validateBoundedMetadataCoverage("sqlite"); !errors.Is(err, ErrBoundedMetadataCoverage) || !strings.Contains(err.Error(), "peer sync shadow mode requires bounded metadata off") {
-		t.Fatalf("explicit bounded metadata with peer sync shadow: %v", err)
 	}
 }

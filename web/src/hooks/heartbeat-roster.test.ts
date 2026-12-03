@@ -15,7 +15,11 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('heartbeat roster negotiation', () => {
   const open = () => renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'me', issueId: 'issue', route: '/acme/issue/ISS-1', onRemoteSync: async () => undefined }))
-  const presence = (type: string, clients: string[]) => state.message?.({ lastEventId: '', data: JSON.stringify({ type, payload: { presence: clients.map(clientId => ({ clientId })) } }) }, () => undefined)
+  const presence = (type: 'connected' | 'presence.updated', clients: string[]) => {
+    const id = type === 'connected' ? 'connected_test' : 'presence_test'
+    const event = { id, type, createdAt: new Date().toISOString(), payload: { presence: clients.map(clientId => ({ clientId })) } }
+    state.message?.({ data: JSON.stringify(event), lastEventId: id }, () => undefined)
+  }
 
   it('keeps initial and broadcast rosters after 204 and follows joins/moves/leaves', async () => {
     state.heartbeat.mockResolvedValue(undefined)

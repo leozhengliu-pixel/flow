@@ -246,7 +246,6 @@ func TestDocumentEventSourceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw104-document-")

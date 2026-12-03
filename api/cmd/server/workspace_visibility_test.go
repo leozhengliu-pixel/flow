@@ -32,9 +32,6 @@ type batchDFixture struct {
 
 func newBatchDFixture(t *testing.T) *batchDFixture {
 	t.Helper()
-	t.Setenv("FLOW_SYNC_MANIFEST", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{73}, 32)))
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))

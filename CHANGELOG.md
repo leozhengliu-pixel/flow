@@ -7,6 +7,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Remove `FLOW_SYNC_V2` from server environments. Clients negotiate Sync V2 against ready journal and authorization state, and deployments with unavailable journals continue serving the classic realtime feed.
+- Remove `FLOW_RECORD_PEER_SYNC=shadow` from deployment settings. Use `off` for classic Redis envelopes during rolling upgrades. Switch every replica together to use `on` for compact journal hints.
+- Remove `FLOW_SYNC_MANIFEST` from server environments. Sync manifests advertise capabilities according to current workspace readiness and viewer access.
+- Remove `FLOW_INDEXED_READS` from server environments. Record reads require current writer coverage, and project and initiative windows require a covered journal and a shared cursor key. The API retains its canonical directory reads when the catalog is unready.
+- Drop `VITE_APPLIED_REALTIME_CURSOR` from web builds. Reconnects resume from the last applied event, and tabs without a baseline recover one before advancing their cursor.
+- Drop `VITE_SYNC_V2` from web builds. Issue and document detail startup negotiates Sync V2 with the server. Deployments without the required capability still use the compatibility bootstrap.
+- Drop `VITE_PROJECT_QUERY_WINDOWS` from web builds. Project lists negotiate bounded windows, with the compatibility directory available when the server cannot serve them.
+- Drop `VITE_INITIATIVE_QUERY_WINDOWS` from web builds. Initiative lists use authorized windows when the journal covers the workspace and the server can sign window cursors.
+- Drop `VITE_PEOPLE_WINDOWS` from web builds. Members settings load the authorized people directory through resource windows when the server supports them.
+- Drop `VITE_PICKER_WINDOWS` from web builds. Pickers load authorized candidates and keep restricted assignee pools scoped to the control.
+- Drop `VITE_BOUNDED_BROWSER_CACHE` from web builds. Navigation snapshots use a 2 MiB cache budget and retained issue details use a 32 MiB budget outside the open editor.
 - Enable Private for team-filed documents by default. The document keeps its filing team and explicit shares. To block new team restrictions, set `server.documents.teamRestrictions: false` in YAML or `documents.teamRestrictions: false` in Helm. Saved restrictions continue to apply.
 - Let the assistant attach files from the current conversation to documents you can edit and insert file cards in open editors (#290).
 - Allow document owners to choose Private for team-filed documents when `server.documents.teamRestrictions` is enabled in YAML (`documents.teamRestrictions` in Helm). The document keeps its filing team and explicit shares. Turning the setting off blocks new team restrictions and continues to enforce saved ones.

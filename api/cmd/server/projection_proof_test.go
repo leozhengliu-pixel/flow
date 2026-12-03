@@ -48,7 +48,6 @@ func TestScaleQueuedProofSurvivesBodyWritesAndRejectsGrantChanges(t *testing.T) 
 }
 
 func TestScaleAPIDocumentProjectionMatchesLegacy(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		for _, team := range []string{f.data.Teams[0].ID, f.private} {

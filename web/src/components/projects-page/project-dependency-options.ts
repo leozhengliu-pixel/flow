@@ -53,7 +53,7 @@ export function useProjectWindowDependencyOptions(projects: ProjectDependencyOpt
         }
         if (!retainQueryWindowBytes(owner.current, cacheStringBytes(JSON.stringify(items)))) throw new ApiError('Dependency selection exceeds its byte budget', 501)
       }
-      const manifest = await fetchSyncManifest(client.manifest.core.workspace.urlKey, signal)
+      const manifest = await fetchSyncManifest(client.manifest.core.workspace.urlKey, signal, undefined, 'projects-page')
       if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
       if (!manifest.capabilities.includes('sync-v2')) { client.requestReset(true); return }
       if (!signal.aborted) setState({ client, items })

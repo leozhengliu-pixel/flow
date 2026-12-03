@@ -23,13 +23,9 @@ func TestScaleOffPreservesLegacyCoordination(t *testing.T) {
 		{"unset", "", "on", "on"},
 		{"unknown", "unknown", "on", "on"},
 		{"off", "off", "on", "on"},
-		{"shadow-journal-disabled-at-open", "shadow", "off", ""},
-		{"shadow-journal-off", "shadow", "off", "off"},
 		{"on-journal-disabled-at-open", "on", "off", ""},
 		{"on-journal-off", "on", "off", "off"},
-		{"shadow-journal-not-ready", "shadow", "off", "on"},
 		{"on-journal-not-ready", "on", "off", "on"},
-		{"shadow-journal-disabled", "shadow", "on", "off"},
 		{"on-journal-disabled", "on", "on", "off"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -208,8 +204,8 @@ func TestScaleUnavailableJournalLogsOnce(t *testing.T) {
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	s := &server{}
-	for _, mode := range []string{"shadow", "shadow", "on", "on"} {
-		t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	for range 2 {
 		if got := s.recordPeerSyncMode(); got != "off" {
 			t.Fatalf("unready journal mode = %q, want off", got)
 		}

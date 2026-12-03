@@ -43,11 +43,11 @@ describe('per-tab applied frontier', () => {
   beforeEach(() => { vi.useFakeTimers(); channels = new Map(); locks = new Locks(); Stream.all = []; disposers = [] })
   afterEach(async () => { disposers.forEach(dispose => dispose()); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers() })
 
-  function tab(userId = 'u1', schema = 2, appliedCursor = true, baseline: string | null = '40') {
+  function tab(userId = 'u1', schema = 2, baseline: string | null = '40') {
     const acks: Array<() => void> = []
     const messages: string[] = []
     const dispose = connectSharedRealtime({
-      workspaceKey: 'acme', userId, schema, appliedCursor, cursor: () => baseline ?? undefined,
+      workspaceKey: 'acme', userId, schema, cursor: () => baseline ?? undefined,
       url: cursor => `/events${cursor ? `?since=${cursor}` : ''}`,
       onMessage: (message, acknowledge) => {
         const type = JSON.parse(message.data).type
@@ -107,18 +107,20 @@ describe('per-tab applied frontier', () => {
     expect(Stream.all[2].url).toBe('/events?since=41')
   })
 
-  it('isolates account, schema and legacy protocol channel ownership', () => {
-    tab(); tab('u2'); tab('u1', 3); tab('u1', 2, false)
-    expect(Stream.all).toHaveLength(4)
-    expect(channels.size).toBe(4)
+  it('isolates account and wire schema channel ownership', () => {
+    tab(); tab('u2'); tab('u1', 3)
+    expect(Stream.all).toHaveLength(3)
+    expect(channels.size).toBe(3)
   })
 
-  it('keeps received-cursor reconnect semantics with the feature disabled', async () => {
-    tab('u1', 2, false)
+  it('resubscribes without a cursor when a fresh baseline has yet to apply', async () => {
+    const leader = tab('u1', 2, null)
     Stream.all[0].emit('41')
+    expect(leader.messages).toEqual(['resync', 'issue.updated'])
+    leader.acks[1]()
     Stream.all[0].onerror?.({})
     await vi.advanceTimersByTimeAsync(1000)
-    expect(Stream.all[1].url).toBe('/events?since=41')
+    expect(Stream.all[1].url).toBe('/events')
   })
 
   it('uses exact durable string sequences and keeps side-channel ids out of the cursor', async () => {
@@ -134,7 +136,7 @@ describe('per-tab applied frontier', () => {
 
   it('holds a joining follower live cursor behind recovery when live traffic precedes hello replay', async () => {
     const leader = tab()
-    const follower = tab('u1', 2, true, null)
+    const follower = tab('u1', 2, null)
     // No hello response has run yet: the first shared message is live traffic.
     Stream.all[0].emit('101')
     await vi.advanceTimersByTimeAsync(0)

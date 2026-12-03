@@ -78,12 +78,9 @@ describe('workspace refreshes keep chats read whole', () => {
     expect(mergeWorkspaceDirectory(current, otherWorkspace).agentSessions[0].messages).toEqual([])
   })
 
-  it('the persisted navigation cache holds marked summaries without messages or notes', () => {
+  it('keeps conversations and their bodies out of the persisted navigation cache', () => {
     const snapshot = toNavigationSnapshot(makeBootstrap({ agentSessions: [whole({ needsDetailRefresh: true })] }))
-    const [cached] = snapshot.agentSessions
-    expect(cached).toMatchObject({ id: 'chat', title: 'Release plan', messages: [], messagesOmitted: true })
-    expect(cached).not.toHaveProperty('feedback')
-    expect(cached).not.toHaveProperty('needsDetailRefresh')
+    expect(snapshot.agentSessions).toEqual([])
     expect(JSON.stringify(snapshot)).not.toContain('Here is the plan.')
   })
 })

@@ -71,10 +71,9 @@ for (const flags of [false, true]) {
         expect(response.status()).toBe(201)
         const doc = await response.json()
         expect((await request.patch(`/api/documents/${doc.id}`, { headers, data: { content: 'P20 current body survives metadata edits.' } })).ok()).toBe(true)
-        let manifests = 0, records = 0
+        let records = 0
         page.on('request', request => {
           const path = new URL(request.url()).pathname
-          if (path === '/api/sync/manifest') manifests++
           if (path === '/api/sync/records') records++
         })
         if (flags) {
@@ -133,10 +132,11 @@ for (const flags of [false, true]) {
         await page.keyboard.press('Escape')
 
         await page.locator('.document-title-actions [aria-haspopup="menu"]').click()
-        await page.getByRole('menuitem', { name: /^(People with access|有权访问的成员)$/ }).click()
-        await expect(page.locator('.document-access')).toBeVisible()
-        await expect(page.locator('.document-access footer button').last()).toBeDisabled()
-        await capture(page, `access-${suffix}`, page.locator('.document-access'))
+        await page.getByRole('menuitem', { name: /^(Share…|分享…)$/ }).click()
+        const sharing = page.locator('.document-share-popover')
+        await expect(sharing.getByRole('combobox', { name: /^(Add people|添加成员)$/ })).toBeEnabled()
+        await expect(sharing.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(creatorName)
+        await capture(page, `access-${suffix}`, sharing)
         await page.keyboard.press('Escape')
 
         await page.goto(`/${workspaceKey}/document/${doc.slugId}?history`)
@@ -184,13 +184,17 @@ for (const flags of [false, true]) {
         expect(memberIdentity.ok(), await memberIdentity.text()).toBe(true)
         core = await (await request.get('/api/bootstrap', { headers })).json()
         const memberName = core.members.find((member: { user: { id: string } }) => member.user.id === core.viewer.id).user.displayName
+        const peopleManifest = page.waitForResponse(response => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window'
+        })
         await page.goto(`/${workspaceKey}/settings/members`)
+        expect((await peopleManifest).ok()).toBe(true)
         await expect(page.locator('.settings-workspace-members')).toBeVisible()
         const search = page.locator('.settings-members-toolbar input').first()
         await search.fill(memberName.slice(0, 2))
         await expect(page.locator('.settings-members-directory')).toContainText(memberName)
         await capture(page, `people-${suffix}`)
-        expect(flags ? manifests > 0 : manifests === 0).toBe(true)
         expect((await request.patch('/api/account/settings', { headers, data: { language: width < 500 ? 'en-US' : 'zh-CN', interfaceTheme: width < 500 ? 'Dark' : 'Light' } })).ok()).toBe(true)
         await page.reload()
         await expect(page.locator('.settings-workspace-members')).toBeVisible()

@@ -105,13 +105,17 @@ for (const width of [1440, 390]) {
           await row.hover(); await row.focus()
           return page.locator('.document-subscribers')
         })
-        await pair('access-disabled', `document/${doc.slugId}`, async page => {
+        for (const entry of pages) {
+          await entry.page.route('**/api/documents/*/access', route => route.fulfill({ status: 501, json: {} }))
+        }
+        await pair('compatibility-access-disabled', `document/${doc.slugId}`, async page => {
           await expect(page.locator('.document-page')).toContainText('The saved current body.')
           await page.locator('.document-title-actions [aria-haspopup="menu"]').click()
-          await page.getByRole('menuitem', { name: /^(People with access|有权访问的成员)$/ }).click()
+          await page.getByRole('menuitem', { name: /^(Share…|分享…)$/ }).click()
           await expect(page.locator('.document-access footer button').last()).toBeDisabled()
           return page.locator('.document-access')
         })
+        for (const entry of pages) await entry.page.unroute('**/api/documents/*/access')
         await pair('history-current', `document/${doc.slugId}?history`, async page => {
           await expect(page.locator('.document-history-dialog')).toBeVisible()
           await expect(page.locator('.document-history-doc')).toContainText('saved current body')

@@ -21,7 +21,6 @@ services:
       FLOW_RECORD_JOURNAL: ${FLOW_RECORD_JOURNAL:-}
       # Empty inherits bounded startup preparation. Set on or off to override.
       FLOW_METADATA_CATALOG: ${FLOW_METADATA_CATALOG:-}
-      FLOW_SYNC_V2: ${FLOW_SYNC_V2:-}
       FLOW_METADATA_MEMORY_BYTES: ${FLOW_METADATA_MEMORY_BYTES:-}
       FLOW_REDIS_MODE: ${FLOW_REDIS_MODE:-disabled}
       FLOW_REDIS_URL: ${FLOW_REDIS_URL:-}

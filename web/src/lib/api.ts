@@ -1800,13 +1800,14 @@ export type DocumentSearchPage = { nodes: FlowDocument[]; pageInfo: { hasNextPag
 export function searchDocuments(
   options: { q?: string; teamId?: string; after?: string; first?: number } = {},
   signal?: AbortSignal,
+  workspaceKey?: string,
 ): Promise<DocumentSearchPage> {
   const query = new URLSearchParams({ first: String(options.first ?? 20), orderBy: "updatedAt" });
   if (options.after) query.set("after", options.after);
   if (options.teamId) query.set("teamId", options.teamId);
   const q = options.q?.trim();
   if (q) query.set("query", q);
-  return request(`/api/documents?${query}`, { signal });
+  return request(`/api/documents?${query}`, { signal, headers: workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined });
 }
 export function listDocumentPermissions(
   documentId: string,
@@ -1898,7 +1899,7 @@ export function updateDocument(
     documentUpdateIds?: string[];
   },
 ): Promise<FlowDocument> {
-  const summaries = import.meta.env.VITE_SYNC_V2 === 'true' && (import.meta.env.VITE_DOCUMENT_WINDOWS === 'true' || import.meta.env.VITE_TRASH_WINDOWS === 'true');
+  const summaries = import.meta.env.VITE_DOCUMENT_WINDOWS === 'true' || import.meta.env.VITE_TRASH_WINDOWS === 'true';
   const workspace = currentWorkspaceKey();
   return enqueueDocumentWrite(id, () => request(`/api/documents/${id}${summaries ? '?history=summary' : ''}`, {
     ...jsonRequest("PATCH", input),

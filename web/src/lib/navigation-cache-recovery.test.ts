@@ -4,13 +4,12 @@ import { makeBootstrap } from '@/test/fixtures'
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubEnv('VITE_BOUNDED_BROWSER_CACHE', 'true')
   localStorage.clear()
   clearNavigationCache()
 })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+afterEach(() => vi.useRealTimers())
 
-describe('scale-activate-a recovered navigation cache', () => {
+describe('navigation cache recovery', () => {
   it('repopulates only the bounded navigation DTO after a successful resync baseline', async () => {
     const data = makeBootstrap()
     writeNavigationCache(data.viewer.id, data.workspace.urlKey, data)
@@ -36,13 +35,16 @@ describe('scale-activate-a recovered navigation cache', () => {
     expect(readNavigationCache(data.viewer.id, data.workspace.urlKey)).toBeUndefined()
   })
 
-  it('leaves the legacy cache path unchanged with the bounded flag off', async () => {
-    vi.stubEnv('VITE_BOUNDED_BROWSER_CACHE', 'false')
+  it('ignores an older build snapshot and replaces it with navigation summaries', async () => {
     const data = makeBootstrap()
+    localStorage.setItem(`flow:navigation:${data.viewer.id}:${data.workspace.urlKey}`, JSON.stringify({
+      viewerId: data.viewer.id, workspaceKey: data.workspace.urlKey, data, updatedAt: new Date().toISOString(),
+    }))
+    expect(readNavigationCache(data.viewer.id, data.workspace.urlKey)).toBeUndefined()
     writeRecoveredNavigationCache(data.viewer.id, data.workspace.urlKey, data, navigationCacheGeneration())
     await vi.runAllTimersAsync()
-    expect(readNavigationCache(data.viewer.id, data.workspace.urlKey)).toBeUndefined()
-    writeNavigationCache(data.viewer.id, data.workspace.urlKey, data)
-    expect(readNavigationCache(data.viewer.id, data.workspace.urlKey)).toBeDefined()
+    expect(readNavigationCache(data.viewer.id, data.workspace.urlKey)).toMatchObject({
+      resourceDetailsOmitted: true, documents: [], projects: [], initiatives: [],
+    })
   })
 })

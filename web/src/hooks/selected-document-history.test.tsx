@@ -15,7 +15,7 @@ const data = makeBootstrap()
 const revisions: DocumentRevision[] = Array.from({ length: 100 }, (_, index) => ({ id: `version-${index}`, documentId: 'doc', title: `Version ${index}`, content: '', author: data.viewer, createdAt: '2026-11-11T12:00:00Z', _bodyOmitted: true }))
 const document = { id: 'doc', title: 'Current', content: 'Current body', revisions } as FlowDocument
 const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} account={null} session={null}>{children}</WorkspaceStoreProvider>
-const enable = () => { vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true') }
+const enable = () => { vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true') }
 const body = (id: string) => ({ ...revisions.find(revision => revision.id === id)!, content: `Body for ${id}`, _bodyOmitted: undefined })
 
 it('reads one selected version and only its comparison neighbor, keeping 100 headers', async () => {

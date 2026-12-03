@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,18 @@ import (
 
 var metadataUpgradeFlags = []string{
 	"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG",
-	"FLOW_SYNC_V2", "FLOW_SYNC_MANIFEST", "FLOW_INDEXED_READS", "FLOW_RECORD_PEER_SYNC",
+	"FLOW_RECORD_PEER_SYNC",
+}
+
+func unsetMetadataUpgradeFlag(t *testing.T, name string) {
+	t.Helper()
+	value, present := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	if present {
+		t.Cleanup(func() { _ = os.Setenv(name, value) })
+	}
 }
 
 func metadataUpgradeServer(t *testing.T, repo *store.SQLiteStore) *server {
@@ -165,7 +177,7 @@ func testMetadataUpgrade(t *testing.T) {
 	}
 	old = nil
 	for _, flag := range metadataUpgradeFlags {
-		unsetScaleActivateAEnv(t, flag)
+		unsetMetadataUpgradeFlag(t, flag)
 	}
 
 	// The first replica prepares the original database when enabled. The

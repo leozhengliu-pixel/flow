@@ -14,7 +14,6 @@ test.describe('upgrade from the startup snapshot', () => {
   let api: RunningApi
   test.beforeAll(async () => {
     api = await startApi({ env: {
-      FLOW_SYNC_V2: 'on', FLOW_SYNC_MANIFEST: 'on', FLOW_INDEXED_READS: 'on',
       FLOW_RECORD_JOURNAL: 'on', FLOW_RECORD_HYDRATION: 'on', FLOW_LOCAL_STORE: 'on',
     } })
   })
@@ -75,7 +74,8 @@ test.describe('upgrade from the startup snapshot', () => {
 
 test.describe('unconfirmed in-app workspace switch', () => {
   let api: RunningApi
-  test.beforeAll(async () => { api = await startApi({ env: { FLOW_SYNC_V2: 'off' } }) })
+  // Keep the navigation cache while forcing the network bootstrap.
+  test.beforeAll(async () => { api = await startApi({ env: { FLOW_RECORD_JOURNAL: 'off' } }) })
   test.afterAll(async () => { await api?.stop() })
 
   test('waits for destination write authority while the workspace bootstrap is held', async ({ page, context, playwright }) => {

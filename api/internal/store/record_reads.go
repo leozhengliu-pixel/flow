@@ -6,10 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
-	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -443,15 +441,4 @@ func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext
 		item.Omitted, item.Detail = true, &item.Key
 	}
 	return item, true, err
-}
-
-func indexedReadsMode() string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_INDEXED_READS"))) {
-	case "on", "1", "true":
-		return "on"
-	case "shadow":
-		return "shadow"
-	default:
-		return "off"
-	}
 }

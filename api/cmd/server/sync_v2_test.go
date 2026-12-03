@@ -425,7 +425,6 @@ func TestScaleTombstonesUseRecordedGrantsAndStringVersions(t *testing.T) {
 }
 
 func TestScaleRevokeWhileDeltaReadAndDurableReplay(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		principal := f.principals[4]
@@ -463,23 +462,23 @@ func TestScaleRevokeWhileDeltaReadAndDurableReplay(t *testing.T) {
 	}
 }
 
-func TestScaleOldServerAndRollbackWireFallback(t *testing.T) {
+func TestSyncWireFallbackWithoutJournal(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
-		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_SYNC_V2", mode)
-			request := f.principals[0].request(f.data.Workspace.URLKey)
-			request.Header.Set("X-Flow-Sync", "summary")
-			event := domain.RealtimeEvent{ID: "legacy-shape", Type: "issue.updated", AggregateID: f.open.ID, Payload: json.RawMessage(`{"title":"Title"}`)}
-			scaleEqualEvent(t, f.service, request, event)
-			w := httptest.NewRecorder()
-			f.service.syncChanges(w, request)
-			if w.Code != http.StatusNotFound {
-				t.Fatalf("unavailable journal advertised delta: %d", w.Code)
-			}
+		request := f.principals[0].request(f.data.Workspace.URLKey)
+		request.Header.Set("X-Flow-Sync", "summary")
+		event := domain.RealtimeEvent{ID: "legacy-shape", Type: "issue.updated", AggregateID: f.open.ID, Payload: json.RawMessage(`{"title":"Title"}`)}
+		w := httptest.NewRecorder()
+		if !f.service.writeProjectedRealtime(w, request, event) || !strings.Contains(w.Body.String(), `"type":"issue.updated"`) || !strings.Contains(w.Body.String(), f.open.ID) {
+			t.Fatalf("classic SSE event missing: %s", w.Body)
+		}
+		w = httptest.NewRecorder()
+		f.service.syncChanges(w, request)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("unavailable journal advertised delta: %d", w.Code)
 		}
 	}
 }
@@ -488,7 +487,6 @@ func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		access, err := repo.ResolveEventAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil)
@@ -565,7 +563,6 @@ func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	dbPath := t.TempDir() + "/sync-v2-large-org.db"
 	seedRepo, err := store.OpenSQLite(dbPath)
 	if err != nil {

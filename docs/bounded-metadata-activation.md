@@ -66,14 +66,17 @@ capture triggers. Use the rollback steps below before reintroducing an older
 binary.
 
 `FLOW_RECORD_PEER_SYNC` defaults to `off` and keeps the existing Redis event
-envelopes during rolling upgrades. Enable compact peer sync only in a
-separate fleet-wide switch. Stop catalog shadow workers on older replicas
-before starting bounded replicas because a shadow revisit resets completed
-checkpoints.
-The sync manifest and indexed reads remain opt-in, as in the accepted load
-profile. The browser local-store allowlist stays opt-in for the staged
-rollout. The shared Redis result tier remains opt-in because it was slower
-in mixed-load measurements. Shadow modes require explicit settings.
+envelopes during rolling upgrades. Before upgrading, move replicas using
+`on` to `off` together and replace any `shadow` values with `off`. Enable
+compact peer sync in a separate fleet-wide switch. Stop catalog shadow workers
+on older replicas before starting bounded replicas because a shadow revisit
+resets completed checkpoints.
+Drop `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
+deployment environments. Clients use the capabilities advertised for their
+workspace and viewer. Keep journal coverage and the same cursor-signing key
+on each replica to serve project and initiative windows. `FLOW_LOCAL_STORE`
+continues to control authority for the browser issue store. The shared Redis
+result tier remains opt-in.
 
 ### MySQL without trigger authority
 
@@ -207,10 +210,9 @@ recovery on the restarted replica before restoring traffic.
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
 | `FLOW_METADATA_CATALOG` | Set `off` to skip automatic preparation and keep existing catalog rows. Run `server metadata-prepare` to prepare explicitly. |
-| `FLOW_SYNC_V2` | Switch to `off` with the journal still on. Verify the legacy change feed and have clients refresh their snapshot before resuming with legacy cursors. |
-| `FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` | Set both to `off` to disable those endpoints and use compatibility reads. |
-| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync, sync v2 and any explicit startup preparation off first. Journal `off` removes the capture triggers. Re-enabling it requires another coverage repair. |
+| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync and any explicit startup preparation off first. Journal `off` removes the capture triggers, and clients reconnect with compatibility cursors. Re-enabling it requires another coverage repair. |
 | `FLOW_RECORD_HYDRATION` | Switch bounded metadata off first, then revert hydration and verify legacy reads and writes. |
+| `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
 
 ## Rehearsal evidence
 

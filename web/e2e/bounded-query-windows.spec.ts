@@ -10,8 +10,10 @@ async function directory(page: Page, request: APIRequestContext, workspace: stri
   const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
   expect((await request.patch('/api/account/settings', { headers, data: { timezone: timeZone } })).ok()).toBe(true)
   const source = await (await request.get('/api/bootstrap', { headers })).json()
-  const changes = await (await request.get('/api/realtime/changes', { headers })).json()
-  const head = String(changes.head)
+  // The synthetic window shares the real journal cursor used by the live stream.
+  const manifest = await request.get('/api/sync/manifest?surface=projects-page', { headers })
+  expect(manifest.ok()).toBe(true)
+  const { head } = await manifest.json() as { head: string }
   for (const field of ['users', 'teams', 'labels', 'labelGroups', 'projectStatuses', 'projectTemplates', 'projectRelations', 'initiatives', 'savedViews', 'favorites', 'favoriteFolders', 'subscriptions', 'agentSkills', 'invitations', 'customers', 'customerStatuses', 'customerTiers', 'customerRequests']) source[field] ??= []
   source.userSettings ??= {}
   source.teamSettings ??= {}
@@ -84,9 +86,9 @@ async function capture(page: Page, name: string, selector?: string) {
   await target.screenshot({ path: `${root}/shots/${name}.png`, animations: 'disabled', scale: 'css' })
 }
 
-for (const enabled of [false, true]) for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 390, height: 844 }]) for (const [theme, language] of [['Dark', 'en-US'], ['Light', 'zh-CN']]) {
-  test.describe(`query window flags ${enabled} ${viewport.width} ${theme}`, () => {
-    test.use({ browserQueryWindowsEnabled: enabled, viewport, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 })
+for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 390, height: 844 }]) for (const [theme, language] of [['Dark', 'en-US'], ['Light', 'zh-CN']]) {
+  test.describe(`query windows ${viewport.width} ${theme}`, () => {
+    test.use({ viewport, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 })
 
     test('projects and initiatives keep their layouts and explicit compatibility paths', async ({ page, request, workspaceKey }) => {
       test.setTimeout(120_000)
@@ -102,66 +104,60 @@ for (const enabled of [false, true]) for (const viewport of [{ width: 1440, heig
       // the first render the same 30 s the pager test's first load has.
       await expect.poll(() => fixture.calls.length, { timeout: 30_000 }).toBeGreaterThan(0)
       await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible({ timeout: 30_000 })
-      if (enabled) {
-        await expect(page.locator('.scale-p19-project-pager')).toContainText('23210')
-        expect(fixture.calls.some(url => url.searchParams.has('window'))).toBe(true)
-        const next = page.locator('.scale-p19-project-pager button').last()
-        await next.click()
-        await expect(page.getByText('Project 00100', { exact: true })).toBeVisible()
-        await page.locator('.scale-p19-project-pager button').first().click()
-        await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible()
-      } else await expect(page.locator('.scale-p19-project-pager')).toHaveCount(0)
-      await capture(page, `flags-${enabled}-projects-${viewport.width}-${theme}`)
-      if (enabled) {
-        const pager = page.locator('.scale-p19-project-pager')
-        await expect(pager.locator('button').first()).toBeDisabled()
-        await pager.locator('button').last().hover()
-        await capture(page, `pager-hover-${viewport.width}-${theme}`, '.scale-p19-project-pager')
-        await pager.locator('button').last().focus()
-        await capture(page, `pager-focus-${viewport.width}-${theme}`, '.scale-p19-project-pager')
-        await page.getByRole('row', { name: '项目', exact: true }).locator('.lp-project-row__health').click()
-        await expect(page.locator('.lp-project-updates-preview')).toContainText('Window-specific project update')
-        await capture(page, `updates-preview-${viewport.width}-${theme}`)
-        await page.keyboard.press('Escape')
-        await expect(page.locator('.lp-project-updates-preview')).toHaveCount(0)
-        await page.locator('.lp-projects__new-project').click()
-        const dependencies = page.locator('.lp-new-project-dependency-trigger')
-        await expect(dependencies).toBeVisible()
-        await dependencies.click()
-        await capture(page, `dependency-open-${viewport.width}-${theme}`)
-        await page.locator('.project-dependency-picker__direction').first().click()
-        const search = page.locator('.project-dependency-picker__project-search input')
-        await search.fill('22000')
-        const result = page.locator('.project-dependency-picker__project').filter({ hasText: 'Project 22000' })
-        await expect(result).toBeVisible()
-        await result.hover()
-        await result.focus()
-        const menuBounds = (await page.locator('.project-dependency-picker__projects').boundingBox())!
-        expect(menuBounds.x).toBeGreaterThanOrEqual(0)
-        expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(viewport.width)
-        const preview = page.locator('.project-dependency-picker__preview')
-        await expect(preview).toBeVisible()
-        const previewBounds = (await preview.boundingBox())!
-        expect(previewBounds.x).toBeGreaterThanOrEqual(0)
-        expect(previewBounds.x + previewBounds.width).toBeLessThanOrEqual(viewport.width)
-        await capture(page, `dependency-search-${viewport.width}-${theme}`)
-        await result.click()
-        await expect(dependencies).toContainText('Project 22000')
-        await capture(page, `dependency-selected-${viewport.width}-${theme}`)
-      }
+      await expect(page.locator('.scale-p19-project-pager')).toContainText('23210')
+      expect(fixture.calls.some(url => url.searchParams.has('window'))).toBe(true)
+      const next = page.locator('.scale-p19-project-pager button').last()
+      await next.click()
+      await expect(page.getByText('Project 00100', { exact: true })).toBeVisible()
+      await page.locator('.scale-p19-project-pager button').first().click()
+      await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible()
+      await capture(page, `projects-${viewport.width}-${theme}`)
+      const pager = page.locator('.scale-p19-project-pager')
+      await expect(pager.locator('button').first()).toBeDisabled()
+      await pager.locator('button').last().hover()
+      await capture(page, `pager-hover-${viewport.width}-${theme}`, '.scale-p19-project-pager')
+      await pager.locator('button').last().focus()
+      await capture(page, `pager-focus-${viewport.width}-${theme}`, '.scale-p19-project-pager')
+      await page.getByRole('row', { name: '项目', exact: true }).locator('.lp-project-row__health').click()
+      await expect(page.locator('.lp-project-updates-preview')).toContainText('Window-specific project update')
+      await capture(page, `updates-preview-${viewport.width}-${theme}`)
+      await page.keyboard.press('Escape')
+      await expect(page.locator('.lp-project-updates-preview')).toHaveCount(0)
+      await page.locator('.lp-projects__new-project').click()
+      const dependencies = page.locator('.lp-new-project-dependency-trigger')
+      await expect(dependencies).toBeVisible()
+      await dependencies.click()
+      await capture(page, `dependency-open-${viewport.width}-${theme}`)
+      await page.locator('.project-dependency-picker__direction').first().click()
+      const search = page.locator('.project-dependency-picker__project-search input')
+      await search.fill('22000')
+      const result = page.locator('.project-dependency-picker__project').filter({ hasText: 'Project 22000' })
+      await expect(result).toBeVisible()
+      await result.hover()
+      await result.focus()
+      const menuBounds = (await page.locator('.project-dependency-picker__projects').boundingBox())!
+      expect(menuBounds.x).toBeGreaterThanOrEqual(0)
+      expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(viewport.width)
+      const preview = page.locator('.project-dependency-picker__preview')
+      await expect(preview).toBeVisible()
+      const previewBounds = (await preview.boundingBox())!
+      expect(previewBounds.x).toBeGreaterThanOrEqual(0)
+      expect(previewBounds.x + previewBounds.width).toBeLessThanOrEqual(viewport.width)
+      await capture(page, `dependency-search-${viewport.width}-${theme}`)
+      await result.click()
+      await expect(dependencies).toContainText('Project 22000')
+      await capture(page, `dependency-selected-${viewport.width}-${theme}`)
       await page.goto(`/${workspaceKey}/initiatives/active`)
       await expect(page.getByText('P19 initiative', { exact: true }).first()).toBeVisible()
-      await expect(page.locator('.scale-p19-project-pager')).toHaveCount(enabled ? 1 : 0)
-      await capture(page, `flags-${enabled}-initiatives-${viewport.width}-${theme}`)
-      if (enabled) {
-        fixture.oldServer()
-        await page.goto(`/${workspaceKey}/projects/all`)
-        await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible()
-        await expect(page.locator('.scale-p19-project-pager')).toHaveCount(0)
-        await capture(page, `old-server-projects-${viewport.width}-${theme}`)
-      }
+      await expect(page.locator('.scale-p19-project-pager')).toHaveCount(1)
+      await capture(page, `initiatives-${viewport.width}-${theme}`)
+      fixture.oldServer()
+      await page.goto(`/${workspaceKey}/projects/all`)
+      await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible()
+      await expect(page.locator('.scale-p19-project-pager')).toHaveCount(0)
+      await capture(page, `old-server-projects-${viewport.width}-${theme}`)
     })
-    if (enabled) test('shows focus-visible and pressed pager states', async ({ page, request, workspaceKey }) => {
+    test('shows focus-visible and pressed pager states', async ({ page, request, workspaceKey }) => {
       const headers = { 'X-Workspace-Key': workspaceKey }
       expect((await request.patch('/api/account/settings', { headers, data: { language, interfaceTheme: theme } })).ok()).toBe(true)
       await directory(page, request, workspaceKey)
@@ -188,7 +184,7 @@ for (const enabled of [false, true]) for (const viewport of [{ width: 1440, heig
 }
 
 test.describe('query window navigation and control states', () => {
-  test.use({ browserQueryWindowsEnabled: true, viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false })
+  test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false })
   test('100 cross-page navigations retain a stable heap and preserve selected IDs', async ({ page, request, workspaceKey }, testInfo) => {
     test.setTimeout(process.env.FLOW_SCALE_P19_HEAP_SNAPSHOTS === 'true' ? 300_000 : 180_000)
     const fixture = await directory(page, request, workspaceKey)

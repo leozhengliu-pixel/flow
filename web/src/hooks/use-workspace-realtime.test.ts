@@ -41,12 +41,12 @@ describe('useWorkspaceRealtime', () => {
     vi.restoreAllMocks()
   })
 
-  it('opens one stream, syncs remote events, skips its own and presence echoes, and closes on unmount', async () => {
+  it('applies own and remote events in order, skips presence echoes, and closes on unmount', async () => {
     const onRemoteSync = vi.fn(async () => undefined)
     const onJournalActivity = vi.fn()
-    const { result, unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onJournalActivity, onRemoteSync }))
+    const { result, unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onJournalActivity, onRemoteSync }))
     expect(FakeEventSource.all).toHaveLength(1)
-    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged')
+    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged&since=evt_0')
     const stream = FakeEventSource.all[0]
     act(() => { stream.onopen?.() })
     expect(result.current.connected).toBe(true)
@@ -59,21 +59,22 @@ describe('useWorkspaceRealtime', () => {
     expect(result.current.presence).toEqual([{ clientId: 'other' }, { clientId: 'x' }])
     expect(onJournalActivity.mock.calls).toEqual([['u1', 'acme'], ['u1', 'acme']])
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-    expect(onRemoteSync.mock.calls).toEqual([[{
-      id: 'evt_2', type: 'comment.created', aggregateId: 'i1', clientId: 'someone-else', createdAt: '2026-01-01T00:00:00Z',
-    }]])
+    expect(onRemoteSync.mock.calls).toEqual([
+      [{ id: 'evt_1', type: 'issue.updated', aggregateId: 'i1', clientId: 'tab-self', createdAt: '2026-01-01T00:00:00Z' }],
+      [{ id: 'evt_2', type: 'comment.created', aggregateId: 'i1', clientId: 'someone-else', createdAt: '2026-01-01T00:00:00Z' }],
+    ])
     // The resume cursor ignores the per-connection handshake id.
-    expect(JSON.parse(localStorage.getItem('flow:realtime:acme') ?? '{}').cursor).toBe('evt_2')
+    expect(JSON.parse(localStorage.getItem('flow:realtime:applied:2:u1:acme') ?? '{}').cursor).toBe('evt_2')
     unmount()
     expect(stream.closed).toBe(true)
     expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme&issues=paged', expect.any(Blob))
   })
 
-  it('resumes from the stored cursor and reopens for another workspace on switch', async () => {
+  it('ignores the stored cursor and reopens for another workspace on switch', async () => {
     localStorage.setItem('flow:realtime:acme', JSON.stringify({ workspaceKey: 'acme', cursor: 'evt_9', updatedAt: 'x' }))
     const onRemoteSync = vi.fn(async () => undefined)
     const { rerender, unmount } = renderHook(({ workspaceKey }) => useWorkspaceRealtime({ workspaceKey, viewerId: 'u1', route: '/', onRemoteSync }), { initialProps: { workspaceKey: 'acme' } })
-    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged&since=evt_9')
+    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged')
     rerender({ workspaceKey: 'globex' })
     expect(FakeEventSource.all[0].closed).toBe(true)
     expect(FakeEventSource.all).toHaveLength(2)
@@ -111,7 +112,7 @@ describe('useWorkspaceRealtime', () => {
     window.addEventListener(AGENT_TASK_ACTIVITY_EVENT, onTask)
     window.addEventListener(CODING_SESSION_EVENT, onSession)
     try {
-      const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onRemoteSync }))
+      const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync }))
       const stream = FakeEventSource.all[0]
       act(() => {
         stream.emit('agent_t1_3', { type: 'agent_task.updated', aggregateId: 'i1', payload: { taskId: 't1' } })
@@ -134,13 +135,13 @@ describe('useWorkspaceRealtime', () => {
 
   it('resumes a dropped stream from the instance-tagged id and hands the server resync to the workspace sync', async () => {
     const onRemoteSync = vi.fn(async () => undefined)
-    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onRemoteSync }))
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_40~3f2a9c01d4e5', onRemoteSync }))
     const first = FakeEventSource.all[0]
     act(() => {
       first.onopen?.()
       // With several API instances the server tags stream ids with its instance.
       first.emit('connected_1', { type: 'connected', payload: { presence: [], cursor: 41 } })
-      first.emit('evt_41~3f2a9c01d4e5', { type: 'issue.updated', seq: 41, aggregateId: 'i1', clientId: 'other' })
+      first.emit('evt_41~3f2a9c01d4e5', { type: 'issue.updated', aggregateId: 'i1', clientId: 'other' })
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(100) })
     expect(onRemoteSync).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'issue.updated', aggregateId: 'i1' }))
@@ -164,7 +165,7 @@ describe('useWorkspaceRealtime', () => {
   it('applies a burst of self-contained issue patches in one task, but yields around events that fetch', async () => {
     const order: string[] = []
     const onRemoteSync = vi.fn(async (event: { id: string }) => { order.push(event.id) })
-    renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onRemoteSync }))
+    renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync }))
     const stream = FakeEventSource.all[0]
     const patch = (id: string) => stream.emit(id, { type: 'issue.updated', aggregateId: id, payload: { issue: { id, identifier: 'A-1' } }, clientId: 'other' })
     act(() => {

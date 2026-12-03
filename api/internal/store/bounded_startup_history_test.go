@@ -49,7 +49,6 @@ func startupHistoryFlags(t *testing.T, bounded string) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_CATALOG", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 }
 
 // timeStartupHistoryOpen opens a store and closes it again, returning how

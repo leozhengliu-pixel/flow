@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { ReactNode } from 'react'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
@@ -9,12 +9,10 @@ import type { Initiative, SyncManifest } from '@/types/flow'
 import { initiativeWindowEntries, useInitiativeWindow } from './initiative-window'
 import { projectHasUpdates } from '@/lib/project-has-updates'
 
-afterEach(() => vi.unstubAllEnvs())
 const initiative = (id: string) => ({ id, name: id, parentInitiativeIds: [], projectIds: [], contributingTeamIds: [], labelIds: [] }) as unknown as Initiative
-function scope(catalog: Initiative[], complete = true) {
-  vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_INITIATIVE_QUERY_WINDOWS', 'true')
+function scope(catalog: Initiative[], complete = true, capabilities = ['sync-v2']) {
   const core = makeBootstrap({ initiatives: catalog, projects: [], favorites: [], savedViews: [], subscriptions: [], userSettings: {}, projectTemplates: [], projectRelations: [], favoriteFolders: [], agentSkills: [], invitations: [], customers: [], customerStatuses: [], customerTiers: [], customerRequests: [], teamSettings: {}, settings: {} })
-  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2'], collections: Object.fromEntries(['user', 'team', 'label', 'savedView', 'favorite', 'initiative', 'project'].map(kind => [kind, { revision: '1', complete: kind === 'project' ? complete : true }])) }
+  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '0', capabilities, collections: Object.fromEntries(['user', 'team', 'label', 'savedView', 'favorite', 'initiative', 'project'].map(kind => [kind, { revision: '1', complete: kind === 'project' ? complete : true }])) }
   const client = new SyncClient(manifest, core.workspace.urlKey)
   client.surface = 'initiatives-page'
   const data = client.adapt()
@@ -53,9 +51,8 @@ describe('initiative windows', () => {
     const { data } = scope([initiative('a')], false)
     expect(initiativeCatalogSupported(data, data.sync!.collections)).toBe(false)
   })
-  it('leaves the legacy collection intact with the initiative page flag off', () => {
-    const { wrapper } = scope([initiative('a')])
-    vi.stubEnv('VITE_INITIATIVE_QUERY_WINDOWS', 'false')
+  it('uses the complete compatibility collection when there is no sync capability', () => {
+    const { wrapper } = scope([initiative('a')], true, [])
     const entries = Array.from({ length: 205 }, (_, index) => ({ kind: 'initiative' as const, initiative: initiative(`i-${index}`) }))
     const hook = renderHook(() => useInitiativeWindow(entries, 'all'), { wrapper })
     expect(hook.result.current.enabled).toBe(false)

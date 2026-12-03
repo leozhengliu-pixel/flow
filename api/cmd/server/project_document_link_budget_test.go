@@ -25,7 +25,7 @@ import (
 // document create read every project of the workspace several times and took
 // 10-28 s with about 4,600 projects; a team document took under 0.5 s.
 func TestScaleProjectLinkedDocumentHTTPBudget(t *testing.T) {
-	for _, name := range []string{"FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_SYNC_V2", "FLOW_INDEXED_READS", "FLOW_SYNC_MANIFEST", "FLOW_METADATA_CATALOG"} {
+	for _, name := range []string{"FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG"} {
 		t.Setenv(name, "on")
 	}
 	const target = "project-00000"

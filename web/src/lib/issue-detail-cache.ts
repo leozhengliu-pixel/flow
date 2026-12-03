@@ -1,6 +1,6 @@
 import type { BootstrapData, Issue } from '@/types/flow'
 import { mergeAgentSessions } from '@/lib/agent-session-merge'
-import { boundedBrowserCacheEnabled, cacheStringBytes, ISSUE_DETAIL_CACHE_MAX_BYTES } from '@/lib/realtime-cache-limits'
+import { cacheStringBytes, ISSUE_DETAIL_CACHE_MAX_BYTES } from '@/lib/realtime-cache-limits'
 
 const detailBytes = new WeakMap<Issue, number>()
 const openDetails = new Map<string, number>()
@@ -69,14 +69,13 @@ export function mergeIssueRecords(current: Issue[], incoming: Issue[], limit = 2
         description: previous.description, descriptionState: previous.descriptionState, documentContent: previous.documentContent,
         reactions: previous.reactions, subscriberIds: previous.subscriberIds,
       })
-    } else result.set(issue.id, boundedBrowserCacheEnabled() && issue.isSummary ? issueCacheSummary(issue) : !issue.isSummary && issue.needsDetailRefresh ? { ...issue, needsDetailRefresh: false } : issue)
+    } else result.set(issue.id, issue.isSummary ? issueCacheSummary(issue) : issue.needsDetailRefresh ? { ...issue, needsDetailRefresh: false } : issue)
   }
   for (const issue of current) {
     if (result.size >= limit) break
     if (!result.has(issue.id)) result.set(issue.id, issue)
   }
-  const issues = [...result.values()]
-  return boundedBrowserCacheEnabled() ? boundIssueDetails(issues) : issues
+  return boundIssueDetails([...result.values()])
 }
 
 /** Keep the authorized editor mounted when the journal publishes a list summary. */
@@ -114,7 +113,7 @@ export function mergeWorkspaceDirectory(current: BootstrapData | null, next: Boo
       relations: issue.relations?.filter(relation => !revoked(relation.relatedIssueId)),
     }))
   }
-  const keep = new Set(issues.filter(issue => !boundedBrowserCacheEnabled() || !issue.isSummary).map(issue => issue.id))
+  const keep = new Set(issues.filter(issue => !issue.isSummary).map(issue => issue.id))
   const retainHistory = <T,>(previous: Record<string,T> = {}, fresh: Record<string,T> = {}): Record<string,T> => ({
     ...Object.fromEntries(Object.entries(fresh).filter(([id]) => !issueIds.has(id) || keep.has(id))),
     ...Object.fromEntries(Object.entries(previous).filter(([id]) => keep.has(id))),

@@ -20,7 +20,6 @@ vi.mock('@/lib/query-window-api', async original => ({ ...await original<typeof 
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
 
 function scope(principal = 'member', epoch = 'epoch-1', workspace = 'workspace') {
-  vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'true')
   const core = makeBootstrap()
   core.viewer = { ...core.viewer, id: principal }
   core.workspace = { ...core.workspace, id: workspace, urlKey: workspace }

@@ -36,7 +36,6 @@ func scaleActivationHTTPPeers(t *testing.T, mode string) ([2]activationHTTPPeer,
 	}
 	t.Setenv("FLOW_RECORD_HYDRATION", recordMode)
 	t.Setenv("FLOW_RECORD_JOURNAL", recordMode)
-	t.Setenv("FLOW_SYNC_V2", recordMode)
 
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.LegacySmallWrites = mode == "legacy-small-writes"

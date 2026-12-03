@@ -1,11 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"log/slog"
 
 	"flow/api/internal/domain"
 )
@@ -35,39 +33,23 @@ func (s *SQLiteStore) QueryProjectDirectoryWithAccess(ctx context.Context, acces
 }
 
 func (s *SQLiteStore) queryProjectDirectoryAdapter(ctx context.Context, query ProjectRecordQuery) (ProjectRecordPage, error) {
-	mode := indexedReadsMode()
-	if mode == "off" {
-		return s.queryProjectDirectoryLegacy(ctx, query)
-	}
 	// The installed legacy copy includes display normalization and live counts.
 	// Keep using it until those overlays have their own indexed contracts.
-	if _, installed := s.projectSnapshot(query.Workspace); installed {
+	if _, installed := s.projectSnapshot(query.Workspace); installed || s.db == nil {
 		return s.queryProjectDirectoryLegacy(ctx, query)
 	}
 	status, err := s.MetadataCatalogStatus(ctx, query.Workspace, "projects")
-	if err != nil || !status.Ready && (mode != "shadow" || !status.Complete) {
+	if err != nil || !status.Ready {
 		return s.queryProjectDirectoryLegacy(ctx, query)
 	}
 	candidate, candidateErr := s.readProjectDirectoryCatalog(ctx, query)
 	if candidateErr == nil {
 		after, statusErr := s.MetadataCatalogStatus(ctx, query.Workspace, "projects")
-		if statusErr != nil || after.Revision != status.Revision || mode == "on" && !after.Ready {
-			candidateErr = ErrMetadataCatalogGap
+		if statusErr == nil && after.Revision == status.Revision && after.Ready {
+			return candidate, nil
 		}
 	}
-	if mode == "on" && candidateErr == nil {
-		return candidate, nil
-	}
-	legacy, err := s.queryProjectDirectoryLegacy(ctx, query)
-	if mode == "shadow" {
-		want, wantErr := json.Marshal(legacy)
-		got, gotErr := json.Marshal(candidate)
-		if err != nil || candidateErr != nil || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) {
-			// Do not log filters, resource identities, actors or record bodies.
-			slog.Warn("indexed project directory shadow difference")
-		}
-	}
-	return legacy, err
+	return s.queryProjectDirectoryLegacy(ctx, query)
 }
 
 // Preserve the old offset token and the canonical predicates, including

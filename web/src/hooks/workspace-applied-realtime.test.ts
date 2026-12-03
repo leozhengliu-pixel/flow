@@ -26,7 +26,6 @@ const checkpoints = () => Array.from({ length: localStorage.length }, (_, i) => 
 describe('applied workspace deliveries', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.stubEnv('VITE_APPLIED_REALTIME_CURSOR', 'true')
     localStorage.clear()
     Source.all = []
     vi.stubGlobal('EventSource', Source)
@@ -37,7 +36,7 @@ describe('applied workspace deliveries', () => {
 
   it('waits five seconds for apply and holds later immediate acknowledgements behind it', async () => {
     const onRemoteSync = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 5000)) })
-    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', onRemoteSync }))
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', baselineCursor: '40', onRemoteSync }))
     Source.all[0].emit('41')
     Source.all[0].emit('42', 'api_key.used')
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
@@ -65,8 +64,8 @@ describe('applied workspace deliveries', () => {
 
   it.each(['{broken', 'null', '[]', '{"id":"bad"}', '{"id":"bad","type":"issue.updated","payload":[]}', '{"id":"bad","type":"presence.updated","payload":{"presence":{}}}'])('recovers invalid JSON or event shape %s before checkpointing', async data => {
     let release!: () => void
-    const onRemoteSync = vi.fn(() => new Promise<void>(resolve => { release = resolve }))
-    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', onRemoteSync }))
+    const onRemoteSync = vi.fn((event: { type: string }) => event.type === 'resync' ? new Promise<void>(resolve => { release = resolve }) : Promise.resolve())
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', baselineCursor: '40', onRemoteSync }))
     Source.all[0].onmessage?.({ data, lastEventId: '41' })
     Source.all[0].emit('42', 'issue.updated', { clientId: 'self' })
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
@@ -81,7 +80,7 @@ describe('applied workspace deliveries', () => {
     let release!: () => void
     const onRemoteSync = vi.fn().mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('still offline'))
       .mockImplementation(() => new Promise<void>(resolve => { release = resolve }))
-    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', onRemoteSync }))
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', baselineCursor: '40', onRemoteSync }))
     Source.all[0].emit('41')
     Source.all[0].emit('42', 'notification.updated')
     await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
@@ -109,7 +108,6 @@ describe('applied workspace deliveries', () => {
   })
 
   it.each(['issue.permissions_updated', 'issue.unshared', 'team_member.deleted'])('invalidates revoked cached rows for %s while work is queued and checkpoints only after reconciliation', async type => {
-    vi.stubEnv('VITE_BOUNDED_BROWSER_CACHE', 'true')
     let release!: () => void
     let reconcile!: () => void
     const onRemoteSync = vi.fn((event: { id: string; type: string }) => event.type === 'resync' ? Promise.resolve() : new Promise<void>(resolve => {

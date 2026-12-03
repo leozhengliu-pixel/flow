@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func scaleNewFixture(t *testing.T, records int) peerScaleFixture {
 func TestScalePeerAllocation(t *testing.T) {
 	// Measure the original in-memory peer projection's incremental application.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for _, mode := range []string{"off", "shadow", "on"} {
+	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -238,6 +239,13 @@ func TestScaleRedisLossDuplicationAndReordering(t *testing.T) {
 			t.Fatal("peer published duplicated or reordered events")
 		}
 	}
+	for _, event := range events {
+		f.service.remoteEvents.push(f.workspace, event, true, func(string) {})
+	}
+	f.service.applyRemoteEvents(f.workspace)
+	if len(channel) != 0 || f.service.remoteEvents.consumer(f.workspace).eventCursor != events[2].Seq {
+		t.Fatal("stale Redis hints replayed an applied event or moved the cursor")
+	}
 	// No Redis notification at all; polling still installs and publishes.
 	lost := scaleRename(t, f, "lost publish")
 	f.redis.Close()
@@ -256,7 +264,7 @@ func TestScaleRedisLossDuplicationAndReordering(t *testing.T) {
 }
 
 func TestScaleFreshnessWithoutRedisAndFailureClosed(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	scaleRename(t, f, "commit without Redis")
@@ -290,23 +298,50 @@ func TestScaleReloadWaitReturnsTimeoutAndSharedError(t *testing.T) {
 	}
 }
 
-func TestScaleOldWriterAndTombstoneFallback(t *testing.T) {
+func TestPeerJournalOldWriterAndTombstone(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
+	consumer := f.service.remoteEvents.consumer(f.workspace)
+	baseline := strconv.FormatInt(consumer.cursor, 10)
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	scaleRename(t, f, "old writer")
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
+	old := scaleRename(t, f, "old writer")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	if _, err := f.writer.ReadCommittedChanges(t.Context(), consumer.workspaceID, baseline, 100, peerChangePageBytes); !errors.Is(err, store.ErrRecordJournalCoverage) {
+		t.Fatalf("old writer did not invalidate journal coverage: %v", err)
+	}
+	f.service.remoteEvents.push(f.workspace, old, true, func(string) {})
 	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil || scaleName(t, f) != "old writer" {
 		t.Fatalf("old writer was skipped: %v", err)
 	}
+	if remaining, err := f.writer.RepairRecordJournal(t.Context(), consumer.workspaceID); err != nil || remaining {
+		t.Fatalf("journal repair did not finish: remaining=%t error=%v", remaining, err)
+	}
+	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	before := strconv.FormatInt(consumer.cursor, 10)
+	var deleted domain.RealtimeEvent
+	f.writer.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { deleted = event })
 	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "project.deleted", "p11-project-0", nil, func(data *domain.Bootstrap) error {
 		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "p11-project-0" })
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	deleted.Seq = f.writer.DomainEventSeq(t.Context(), deleted.ID)
+	page, err := f.writer.ReadCommittedChanges(t.Context(), consumer.workspaceID, before, 100, peerChangePageBytes)
+	if err != nil || page.ResyncRequired || page.HasMore || len(page.Transactions) != 1 {
+		t.Fatalf("tombstone page was not a single committed transaction: %+v error=%v", page, err)
+	}
+	change := page.Transactions[0]
+	if len(change.Records) != 1 || len(change.Invalidations) != 0 || change.Records[0].Key != (store.RecordKey{Kind: "projects", ID: "p11-project-0"}) || !change.Records[0].Deleted || change.Records[0].Version == "" {
+		t.Fatalf("unexpected project tombstone: %+v", change)
+	}
+	channel, stop := f.service.realtime.subscribe(f.workspace)
+	defer stop()
+	f.service.remoteEvents.push(f.workspace, deleted, true, func(string) {})
 	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -314,12 +349,41 @@ func TestScaleOldWriterAndTombstoneFallback(t *testing.T) {
 	if !ok || len(data.Projects) != 0 {
 		t.Fatal("deleted project survived fallback")
 	}
+	if got := drainRealtime(channel); len(got) != 1 || got[0].ID != deleted.ID || got[0].Seq != deleted.Seq || got[0].Type != "project.deleted" {
+		t.Fatalf("expected one deletion event after install: %+v", got)
+	}
 	// Delayed old notifications are hints; they cannot resurrect the record.
-	f.service.remoteEvents.push(f.workspace, domain.RealtimeEvent{Seq: 1, Type: "project.updated"}, f.service.recordPeerSyncMode() != "off", func(string) {})
+	f.service.remoteEvents.push(f.workspace, old, true, func(string) {})
 	f.service.applyRemoteEvents(f.workspace)
 	data, _ = f.peer.WorkspaceMetadata(f.workspace)
-	if len(data.Projects) != 0 {
+	if len(data.Projects) != 0 || len(channel) != 0 || strconv.FormatInt(consumer.cursor, 10) != page.Next || consumer.eventCursor != deleted.Seq {
 		t.Fatal("old head resurrected a tombstone")
+	}
+}
+
+func TestPeerPrunedReplayResyncsAfterInstall(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := scaleNewFixture(t, 1)
+	channel, stop := f.service.realtime.subscribe(f.workspace)
+	defer stop()
+	first := scaleRename(t, f, "pruned project")
+	f.writer.SetChangeLogMinRows(0)
+	writer := &server{store: f.writer}
+	if _, err := writer.pruneDomainEvents(t.Context(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	last := scaleRename(t, f, "current project")
+	f.service.remoteEvents.push(f.workspace, last, true, func(string) {})
+	f.service.applyRemoteEvents(f.workspace)
+	got := drainRealtime(channel)
+	if scaleName(t, f) != "current project" || len(got) != 1 || got[0].Type != "workspace.resync_required" || got[0].Seq != 0 || len(got[0].Payload) != 0 {
+		t.Fatalf("pruned replay leaked an incomplete event sequence: %+v", got)
+	}
+	f.service.remoteEvents.push(f.workspace, first, true, func(string) {})
+	f.service.applyRemoteEvents(f.workspace)
+	if len(channel) != 0 || f.service.remoteEvents.consumer(f.workspace).eventCursor != last.Seq {
+		t.Fatal("stale hint changed replay after resync")
 	}
 }
 
@@ -331,7 +395,7 @@ func TestScaleFlagDefaultsToOff(t *testing.T) {
 	if mode := recordPeerSyncMode(); mode != "off" {
 		t.Fatalf("unset mode = %q, want off", mode)
 	}
-	for value, want := range map[string]string{"": "off", "unknown": "off", "off": "off", "0": "off", "false": "off", " on ": "on", "shadow": "shadow", " SHADOW ": "shadow", "ON": "on"} {
+	for value, want := range map[string]string{"": "off", "unknown": "off", "off": "off", "0": "off", "false": "off", " on ": "on", "shadow": "off", "ON": "on"} {
 		t.Setenv("FLOW_RECORD_PEER_SYNC", value)
 		if recordPeerSyncMode() != want {
 			t.Fatalf("mode %q != %q", recordPeerSyncMode(), want)

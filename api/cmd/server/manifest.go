@@ -15,7 +15,7 @@ func (s *server) manifestScaleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ready := s.syncV2Journal()
-	if !ready || !syncFlagEnabled("FLOW_INDEXED_READS") {
+	if !ready {
 		writeError(w, http.StatusNotImplemented, "Query windows are not ready")
 		return
 	}

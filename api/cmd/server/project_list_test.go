@@ -166,21 +166,16 @@ func TestProjectListDifferential(t *testing.T) {
 				})
 			}
 		}
-		for _, indexed := range []string{"off", "on"} {
-			t.Run("indexed-"+indexed, func(t *testing.T) {
-				t.Setenv("FLOW_INDEXED_READS", indexed)
-				f.matrix(t, compare)
-				for _, credential := range []struct {
-					name string
-					key  domain.APIKey
-				}{
-					{"app-unrestricted", domain.APIKey{ID: prefix + "app-all", Actor: "app", TeamRestriction: "all", Scopes: []string{"read"}}},
-					{"app-selected", domain.APIKey{ID: prefix + "app-selected", Actor: "app", TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read", "customer:read"}}},
-					{"app-selected-empty", domain.APIKey{ID: prefix + "app-empty", Actor: "app", TeamRestriction: "selected", TeamIDs: []string{}, Scopes: []string{"read", "customer:read"}}},
-				} {
-					t.Run(credential.name, func(t *testing.T) { compare(t, f.data.Viewer, &credential.key) })
-				}
-			})
+		f.matrix(t, compare)
+		for _, credential := range []struct {
+			name string
+			key  domain.APIKey
+		}{
+			{"app-unrestricted", domain.APIKey{ID: prefix + "app-all", Actor: "app", TeamRestriction: "all", Scopes: []string{"read"}}},
+			{"app-selected", domain.APIKey{ID: prefix + "app-selected", Actor: "app", TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read", "customer:read"}}},
+			{"app-selected-empty", domain.APIKey{ID: prefix + "app-empty", Actor: "app", TeamRestriction: "selected", TeamIDs: []string{}, Scopes: []string{"read", "customer:read"}}},
+		} {
+			t.Run(credential.name, func(t *testing.T) { compare(t, f.data.Viewer, &credential.key) })
 		}
 		selected := &domain.APIKey{ID: prefix + "edge-selected", TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read"}}
 		application := &domain.APIKey{ID: prefix + "edge-app", Actor: "app", TeamRestriction: "all", Scopes: []string{"read", "customer:read"}}

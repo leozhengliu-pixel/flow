@@ -52,7 +52,7 @@ export const test = workspaceTest.extend<object, { documentSyncURL: string }>({
     provider.stdout!.pipe(providerLog); provider.stderr!.pipe(providerLog)
     const api = spawn(binary, [], { cwd: path.join(web, '../api'), env: { ...process.env, GOMAXPROCS: '2', GOMEMLIMIT: '1536MiB', FLOW_AUTH_DISABLED: 'true', FLOW_DATABASE_PATH: path.join(scratch, 'flow.db'), FLOW_HTTP_ADDR: `127.0.0.1:${apiPort}`, FLOW_AGENT_ENABLED: 'true', FLOW_AGENT_PROTOCOL: 'openai-responses', FLOW_AGENT_BASE_URL: `http://127.0.0.1:${providerPort}`, FLOW_AGENT_MODEL: 'e2e-model', FLOW_AGENT_TOOLS_ENABLED: 'true', FLOW_AGENT_WRITE_TOOLS: 'true' }, stdio: ['ignore', 'pipe', 'pipe'] })
     api.stdout!.pipe(apiLog); api.stderr!.pipe(apiLog)
-    const vite = await createServer({ root: web, configFile: path.join(web, 'vite.config.ts'), logLevel: 'error', define: { 'import.meta.env.VITE_SYNC_V2': '"true"' }, server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: `http://127.0.0.1:${apiPort}`, ws: true } } } })
+    const vite = await createServer({ root: web, configFile: path.join(web, 'vite.config.ts'), logLevel: 'error', server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: `http://127.0.0.1:${apiPort}`, ws: true } } } })
     try {
       await ready(`http://127.0.0.1:${providerPort}/health`, provider)
       await ready(`http://127.0.0.1:${apiPort}/api/health`, api)

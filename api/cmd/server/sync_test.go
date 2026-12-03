@@ -16,7 +16,34 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
+func TestSyncManifestWithUncoveredWriter(t *testing.T) {
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			response := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest", workspace)
+			var manifest syncManifestResponse
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &manifest) != nil {
+				t.Fatalf("manifest status=%d", response.Code)
+			}
+			if slices.Contains(manifest.Capabilities, "sync-v2") || manifest.Collections["projects"].Ready {
+				t.Fatal("uncovered writer or incomplete sync protocol was advertised")
+			}
+			for path, want := range map[string]int{
+				"/api/sync/changes?after=0":        http.StatusNotFound,
+				"/api/sync/records?kind=projects":  http.StatusServiceUnavailable,
+				"/api/sync/records?kind=documents": http.StatusBadRequest,
+			} {
+				if got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace); got.Code != want {
+					t.Fatalf("%s status=%d, want %d", path, got.Code, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncManifestWithUnreadyCatalog(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -24,28 +51,17 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 			read := func(path string) *httptest.ResponseRecorder {
 				return resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
 			}
-			t.Setenv("FLOW_SYNC_MANIFEST", "")
-			t.Setenv("FLOW_INDEXED_READS", "")
-			if got := read("/api/sync/manifest"); got.Code != http.StatusNotFound {
-				t.Fatal("disabled manifest is not an old-server-compatible 404", got.Code)
-			}
+			t.Setenv("FLOW_LOCAL_STORE", "off")
 			for _, path := range []string{
 				"/api/sync/manifest?surface=local-store",
 				"/api/sync/manifest?surface=local-store&mode=issues",
 			} {
-				got := read(path)
-				if got.Code != http.StatusOK {
-					t.Fatalf("unsupported local-store probe returned %d", got.Code)
-				}
-				var response struct {
-					Schema       int      `json:"schema"`
-					Capabilities []string `json:"capabilities"`
-				}
-				if err := json.Unmarshal(got.Body.Bytes(), &response); err != nil {
-					t.Fatalf("unsupported local-store probe returned invalid JSON: %v", err)
-				}
-				if response.Schema != 2 || len(response.Capabilities) != 0 {
-					t.Fatalf("unsupported local-store probe advertised capabilities: %+v", response)
+				request := scaleSmallReadRequest(f, path)
+				request.Header.Set(localStoreHeader, f.data.Viewer.ID)
+				got := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(got, request)
+				if got.Code != http.StatusNotFound || got.Header().Get(localStoreHeader) != localStoreDisabledValue {
+					t.Fatalf("disabled local-store probe: %d", got.Code)
 				}
 			}
 			if !f.service.notificationStateReadRequest(httptest.NewRequest(http.MethodGet, "/api/notifications/state", nil)) {
@@ -54,7 +70,6 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 					t.Fatal("absent notification-state package changed the legacy notification route")
 				}
 			}
-			t.Setenv("FLOW_SYNC_MANIFEST", "on")
 			w := read("/api/sync/manifest")
 			if w.Code != http.StatusOK {
 				t.Fatal("manifest unavailable", w.Code, w.Body)
@@ -75,10 +90,6 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 			if w.Body.Len() > 256<<10 || w.Header().Get("Cache-Control") != "private, no-store" {
 				t.Fatal("manifest byte/cache budget violated")
 			}
-			if got := read("/api/sync/records?kind=projects"); got.Code != http.StatusNotFound {
-				t.Fatal("manifest flag enabled indexed reads")
-			}
-			t.Setenv("FLOW_INDEXED_READS", "on")
 			if got := read("/api/sync/records?kind=projects"); got.Code != http.StatusServiceUnavailable || strings.Contains(got.Body.String(), "p10-hidden") {
 				t.Fatal("unready index was served", got.Code)
 			}
@@ -86,10 +97,6 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 				if got := read("/api/sync/records?kind=projects&" + query); got.Code != http.StatusBadRequest {
 					t.Fatal("invalid page budget accepted", query, got.Code)
 				}
-			}
-			w = read("/api/sync/manifest")
-			if w.Code != http.StatusOK {
-				t.Fatal("manifest flag and readiness not independent")
 			}
 			t.Logf("manifest bytes=%d", w.Body.Len())
 			for _, kind := range []string{"projects", "initiatives"} {
@@ -104,7 +111,7 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 				}
 			}
 			if got := read("/api/sync/records?kind=projects"); got.Code != http.StatusServiceUnavailable {
-				t.Fatal("a complete shadow pass was treated as writer coverage")
+				t.Fatal("a complete backfill pass was treated as writer coverage")
 			}
 			request := scaleSmallReadRequest(f, "/api/sync/manifest")
 			statements := []string{}
@@ -125,7 +132,6 @@ func TestScaleManifestAndUnreadyRoutes(t *testing.T) {
 }
 
 func TestScaleBatchReadScopeAndBounds(t *testing.T) {
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -164,71 +170,104 @@ func TestScaleBatchReadScopeAndBounds(t *testing.T) {
 	}
 }
 
-func TestScaleLegacyConnectionsAndTokens(t *testing.T) {
-	for driver, repo := range scaleServerTestStores(t) {
-		t.Run(driver, func(t *testing.T) {
-			f := resourceAccessScaleFixture(t, repo)
-			workspace := f.data.Workspace.URLKey
-			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
-				for i := range 4 {
-					data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("p10-%d", i), Name: fmt.Sprintf("P10 %d", i), TeamIDs: []string{data.Teams[0].ID}, PreviousSlugIDs: []string{fmt.Sprintf("old-p10-%d", i)}})
-				}
-				data.Favorites = append(data.Favorites, domain.Favorite{ID: "p10-favorite-project", UserID: f.data.Viewer.ID, ResourceType: "project", ResourceID: "p10-0"})
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			paths := []string{"teams", "users", "workflow-states", "issue-labels", "cycles", "projects", "project-milestones", "initiatives", "documents", "customers", "customer-needs", "releases", "webhooks", "comments"}
-			for _, resource := range paths {
-				for _, order := range []string{"createdAt", "updatedAt"} {
-					path := "/api/" + resource + "?first=1&orderBy=" + order
-					if resource == "comments" {
-						path += "&projectId=p10-0"
-					}
-					t.Setenv("FLOW_INDEXED_READS", "off")
-					want := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
-					t.Setenv("FLOW_INDEXED_READS", "on")
-					got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
-					if want.Code != got.Code || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) {
-						t.Fatal("legacy connection changed", resource, order, want.Code, got.Code)
-					}
-					var page connection[json.RawMessage]
-					if want.Code == http.StatusOK && json.Unmarshal(want.Body.Bytes(), &page) == nil && page.PageInfo.EndCursor != nil {
-						for _, suffix := range []string{"&after=", "&before="} {
-							continuation := path + suffix + url.QueryEscape(*page.PageInfo.EndCursor)
-							if suffix == "&before=" {
-								continuation = strings.Replace(continuation, "first=1", "last=1", 1)
-							}
-							t.Setenv("FLOW_INDEXED_READS", "off")
-							want := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, continuation, workspace)
-							t.Setenv("FLOW_INDEXED_READS", "on")
-							got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, continuation, workspace)
-							if want.Code != got.Code || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) {
-								t.Fatal("legacy continuation changed", resource, order)
-							}
-						}
-						filterPath := path + "&filter=" + url.QueryEscape(`{"id":{"eq":"missing"}}`)
-						t.Setenv("FLOW_INDEXED_READS", "off")
-						want := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, filterPath, workspace)
-						t.Setenv("FLOW_INDEXED_READS", "on")
-						got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, filterPath, workspace)
-						if want.Code != got.Code || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) {
-							t.Fatal("legacy filter changed", resource)
-						}
-					}
-				}
-			}
-			for _, path := range []string{"/api/projects?limit=1&includeTotal=true", "/api/projects/old-p10-0", "/api/bootstrap?projection=project-list"} {
-				t.Setenv("FLOW_INDEXED_READS", "off")
-				want := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
-				t.Setenv("FLOW_INDEXED_READS", "on")
-				got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
-				if want.Code != http.StatusOK || got.Code != want.Code || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) {
-					t.Fatal("legacy directory/favorite/slug response changed", path, want.Code, got.Code)
-				}
-			}
-		})
+func TestProjectDirectoryConnectionsAndTokens(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := resourceAccessScaleFixture(t, repo)
+	workspace := f.data.Workspace.URLKey
+	created := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_directory", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = []domain.Project{}
+		for i, id := range []string{"directory-a", "directory-b", "directory-c"} {
+			data.Projects = append(data.Projects, domain.Project{
+				ID: id, Name: id, TeamIDs: []string{data.Teams[0].ID}, PreviousSlugIDs: []string{"old-" + id},
+				CreatedAt: created.Add(time.Duration(i) * time.Hour), UpdatedAt: created.Add(time.Duration(2-i) * time.Hour),
+			})
+		}
+		data.Favorites = append(data.Favorites, domain.Favorite{ID: "directory-favorite", UserID: f.data.Viewer.ID, ResourceType: "project", ResourceID: "directory-a"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var offset string
+	verify := func(t *testing.T, f scalePlatformFixture) {
+		read := func(path string, value any) {
+			t.Helper()
+			w := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
+			if err := json.Unmarshal(w.Body.Bytes(), value); w.Code != http.StatusOK || err != nil {
+				t.Fatalf("%s: status=%d, decode=%v", path, w.Code, err)
+			}
+		}
+		for _, order := range []struct{ field, first, last string }{
+			{"createdAt", "directory-c", "directory-a"}, {"updatedAt", "directory-a", "directory-c"},
+		} {
+			path := "/api/projects?orderBy=" + order.field
+			page := func(query string, ids []string, previous, next bool) connection[domain.Project] {
+				t.Helper()
+				var result connection[domain.Project]
+				read(path+query, &result)
+				got := make([]string, len(result.Nodes))
+				for i, node := range result.Nodes {
+					got[i] = node.ID
+				}
+				if !slices.Equal(got, ids) || result.PageInfo.HasPreviousPage != previous || result.PageInfo.HasNextPage != next {
+					t.Fatalf("%s%s: nodes=%v info=%+v", path, query, got, result.PageInfo)
+				}
+				return result
+			}
+			first := page("&first=1", []string{order.first}, false, true)
+			if first.PageInfo.EndCursor == nil {
+				t.Fatal("missing forward cursor")
+			}
+			last := page("&first=2&after="+url.QueryEscape(*first.PageInfo.EndCursor), []string{"directory-b", order.last}, true, false)
+			if last.PageInfo.StartCursor == nil {
+				t.Fatal("missing backward cursor")
+			}
+			page("&last=1&before="+url.QueryEscape(*last.PageInfo.StartCursor), []string{order.first}, false, true)
+			page("&first=1&filter="+url.QueryEscape(`{"id":{"eq":"directory-b"}}`), []string{"directory-b"}, false, false)
+		}
+		var page projectCustomerPage
+		read("/api/projects?limit=1&includeTotal=true", &page)
+		if page.Total != 3 || !page.HasMore || len(page.Items) != 1 || page.Items[0].ID != "directory-a" || page.NextCursor == "" {
+			t.Fatalf("first directory page: %+v", page.ProjectRecordPage)
+		}
+		if offset == "" {
+			offset = page.NextCursor
+		} else if page.NextCursor != offset {
+			t.Fatal("reopen changed the offset token")
+		}
+		read("/api/projects?limit=1&includeTotal=true&cursor="+url.QueryEscape(offset), &page)
+		if page.Total != 3 || !page.HasMore || len(page.Items) != 1 || page.Items[0].ID != "directory-b" {
+			t.Fatalf("directory continuation: %+v", page.ProjectRecordPage)
+		}
+		var project domain.Project
+		read("/api/projects/old-directory-a", &project)
+		if project.ID != "directory-a" || project.Name != "directory-a" {
+			t.Fatal("project alias selected a different record", project.ID)
+		}
+		var bootstrap domain.Bootstrap
+		read("/api/bootstrap?projection=project-list", &bootstrap)
+		if !slices.ContainsFunc(bootstrap.Favorites, func(favorite domain.Favorite) bool {
+			return favorite.ID == "directory-favorite" && favorite.ResourceID == "directory-a"
+		}) {
+			t.Fatal("project favorite missing from bootstrap")
+		}
+	}
+	t.Run("warm", func(t *testing.T) { verify(t, f) })
+	t.Run("reopened", func(t *testing.T) {
+		reopened, err := store.OpenDatabase(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		f.host = httptest.NewServer(newTestHandler(t, &server{store: reopened, uploadPath: t.TempDir()}))
+		defer f.host.Close()
+		verify(t, f)
+	})
 }
 
 func TestScaleSyncResponseBudget(t *testing.T) {
@@ -265,7 +304,6 @@ func TestScaleSyncResponseEncodingAdmission(t *testing.T) {
 }
 
 func TestScaleManifestAllocationWithBodyGrowth(t *testing.T) {
-	t.Setenv("FLOW_SYNC_MANIFEST", "on")
 	for _, scale := range []int{1, 10} {
 		for driver, repo := range scaleServerTestStores(t) {
 			t.Run(fmt.Sprintf("%s/body%d", driver, scale), func(t *testing.T) {

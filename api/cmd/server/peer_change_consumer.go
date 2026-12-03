@@ -25,8 +25,6 @@ func recordPeerSyncMode() string {
 		return "off"
 	case "on":
 		return "on"
-	case "shadow":
-		return "shadow"
 	default:
 		return "off"
 	}
@@ -105,9 +103,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		c.initialized = false
 		s.remoteEvents.clearClients(workspace)
-		if mode == "on" {
-			s.realtime.resetPeerReplay(workspace, 0)
-		}
+		s.realtime.resetPeerReplay(workspace, 0)
 		s.peerResync(workspace, "workspace-missing")
 		return nil
 	}
@@ -132,12 +128,10 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		c.eventCursor = state.EventHead
 		c.authzEpoch = state.AuthzEpoch
 		c.awaitingEvent, c.missingHintSeq = time.Time{}, 0
-		if mode == "on" {
-			if replaced {
-				s.realtime.resetPeerReplay(workspace, c.eventCursor)
-			} else {
-				s.realtime.followPeerReplay(workspace, c.eventCursor)
-			}
+		if replaced {
+			s.realtime.resetPeerReplay(workspace, c.eventCursor)
+		} else {
+			s.realtime.followPeerReplay(workspace, c.eventCursor)
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(state.Head, 10), Head: strconv.FormatInt(state.Head, 10)}
 		_, _ = s.store.ApplyCommittedPage(ctx, state.WorkspaceID, baseline)
@@ -149,9 +143,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		return nil
 	}
-	if mode == "on" {
-		s.realtime.followPeerReplay(workspace, c.eventCursor)
-	}
+	s.realtime.followPeerReplay(workspace, c.eventCursor)
 	authzChanged := c.authzEpoch != state.AuthzEpoch
 	if state.Current && state.Head == c.cursor && state.EventHead == c.eventCursor && !state.Pending && !authzChanged && c.awaitingEvent.IsZero() {
 		return nil
@@ -166,15 +158,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		if err != nil || through < c.cursor {
 			return store.ErrMetadataCursor
 		}
-		if mode == "on" {
-			_, err = s.store.ApplyCommittedPage(ctx, c.workspaceID, page)
-		} else {
-			var equivalent bool
-			equivalent, err = s.store.ShadowCommittedPage(ctx, c.workspaceID, page)
-			if err == nil && !equivalent {
-				log.Printf("Peer journal shadow differs workspace=%s after=%d next=%s", workspace, c.cursor, page.Next)
-			}
-		}
+		_, err = s.store.ApplyCommittedPage(ctx, c.workspaceID, page)
 		if err != nil && !errors.Is(err, store.ErrPeerSnapshotRequired) && !errors.Is(err, store.ErrRecordJournalCoverage) {
 			return err
 		}
@@ -198,7 +182,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 	// The journal read can see a transaction after the state query sampled
 	// the event head. On external databases a commit can also be visible
 	// before its event is numbered. A later poll will replay these events.
-	eventPending := mode == "on" && (state.Pending || through > state.Head)
+	eventPending := state.Pending || through > state.Head
 	c.cursor = through
 	if authzChanged {
 		s.queuePeerSocketAccessCheck(workspace)
@@ -207,7 +191,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 	through = state.EventHead
 	if through == c.eventCursor {
 		unannounced := !state.Current || authzChanged || journalChanged
-		if mode == "on" && (eventPending || unannounced || !c.awaitingEvent.IsZero()) {
+		if eventPending || unannounced || !c.awaitingEvent.IsZero() {
 			if c.awaitingEvent.IsZero() {
 				c.awaitingEvent = time.Now()
 			}
@@ -235,17 +219,13 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		if events.ResyncRequired || len(events.Records) == 0 {
 			s.peerResync(workspace, "replay-unavailable")
-			if mode == "on" {
-				s.realtime.advancePeerReplay(workspace, through)
-			}
+			s.realtime.advancePeerReplay(workspace, through)
 			c.eventCursor = through
 			return nil
 		}
 		for _, record := range events.Records {
 			if domain.RoutineCredentialEvent(record.Event.Type) {
-				if mode == "on" {
-					s.realtime.advancePeerReplay(workspace, record.Seq)
-				}
+				s.realtime.advancePeerReplay(workspace, record.Seq)
 				c.eventCursor = record.Seq
 				continue
 			}
@@ -253,18 +233,10 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 			client, signaled := s.remoteEvents.takeClient(workspace, event.ID)
 			if !signaled {
 				if s.peerEventKnown(workspace, event) {
-					if mode == "on" {
-						s.realtime.advancePeerReplay(workspace, record.Seq)
-					}
+					s.realtime.advancePeerReplay(workspace, record.Seq)
 					c.eventCursor = record.Seq
 					c.missingHintSeq = 0
 					continue
-				}
-				if mode != "on" {
-					s.remoteEvents.clearClients(workspace)
-					s.peerResync(workspace, "client-hint-missing")
-					c.eventCursor = through
-					return nil
 				}
 				// A numbered SQL event can arrive before the live hint, for
 				// example when another writer numbered its transaction.

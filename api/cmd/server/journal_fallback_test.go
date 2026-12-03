@@ -12,7 +12,6 @@ import (
 )
 
 func TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, mode := range []string{"", "off", "shadow", "on"} {
 		t.Run("unready-"+mode, func(t *testing.T) {
 			// A store opened without journal support also represents an enabled
@@ -44,18 +43,10 @@ func TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions(t *testing.T) {
 				t.Cleanup(stop)
 			}
 			event := domain.RealtimeEvent{ID: "p12-journal-fallback", Type: "issue.updated", AggregateID: f.secret.ID, Payload: json.RawMessage(`{}`)}
-			t.Setenv("FLOW_SYNC_V2", "off")
-			legacy, handled, err := peer.sharedEventFrame(request, event)
-			legacy.Close()
-			if handled || err != nil {
-				t.Fatal("realtime delivery with Sync V2 off used shared projection without a journal")
-			}
-			t.Setenv("FLOW_SYNC_V2", "on")
-			scaleEqualEvent(t, peer, request, event)
 			frame, handled, err := peer.sharedEventFrame(request, event)
-			defer frame.Close()
-			if err != nil || !handled || !frame.Visible() {
-				t.Fatalf("journal unavailability dropped a visible event: handled=%v visible=%v err=%v", handled, frame.Visible(), err)
+			frame.Close()
+			if handled || err != nil {
+				t.Fatal("realtime delivery used shared projection without a ready journal")
 			}
 			writerResponse := httptest.NewRecorder()
 			if !peer.writeProjectedRealtime(writerResponse, request, event) || !strings.Contains(writerResponse.Body.String(), f.secret.ID) {
@@ -72,13 +63,8 @@ func TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			queuedResponse := httptest.NewRecorder()
-			if frame.WriteSSE(queuedResponse, "") || queuedResponse.Body.Len() != 0 {
-				t.Fatal("a queued fallback frame survived a peer's revocation")
-			}
-			fresh, handled, err := peer.sharedEventFrame(request, event)
-			defer fresh.Close()
-			if err != nil || !handled || fresh.Visible() {
-				t.Fatalf("fallback reused revoked access: handled=%v visible=%v err=%v", handled, fresh.Visible(), err)
+			if !peer.writeProjectedRealtime(queuedResponse, request, event) || queuedResponse.Body.Len() != 0 {
+				t.Fatal("fallback replayed a private event after revocation")
 			}
 		})
 	}

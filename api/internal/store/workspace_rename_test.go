@@ -94,7 +94,7 @@ func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
 	// The synthetic rows below bypass the writers and the record journal, so
 	// this test keeps the flags-off store it always ran with; renames with the
 	// journal on are covered by the journal rename tests.
-	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_SYNC_V2"} {
+	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL"} {
 		t.Setenv(flag, "off")
 	}
 	ctx := context.Background()

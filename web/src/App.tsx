@@ -379,7 +379,7 @@ import { useExitPresence } from '@/components/ui/motion';
 
 import { PeopleProvider } from '@/components/property/people-provider'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
-import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, syncV2Enabled, SyncResetRequired } from '@/lib/sync-client'
+import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncSurface } from '@/lib/sync-client'
 import { clearLocalStores, clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
@@ -478,7 +478,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [baseData, visibleEdits]);
   // Label pickers read each group's type (single- or multi-select) from the workspace's label groups.
   useLayoutEffect(() => { registerLabelGroups(data?.labelGroups) }, [data?.labelGroups]);
-  const [syncFallback, setSyncFallback] = useState('');
+  const [syncFallback, setSyncFallback] = useState<{ workspaceKey: string; viewerId: string; surface?: SyncSurface }>();
   const sessionViewerRef=useRef(session?.user.id);
   sessionViewerRef.current=session?.user.id;
   const dataRef=useRef(baseData);
@@ -583,7 +583,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const unsubscribe = syncClient.subscribe(() => {
       if (!syncClient.disposed && resourceWindowStale(syncClient)) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
       if (syncClient.disposed) {
-        if (syncClient.legacyRequired) setSyncFallback(syncClient.manifest.core.workspace.urlKey);
+        if (syncClient.legacyRequired) setSyncFallback({ workspaceKey: syncClient.manifest.core.workspace.urlKey, viewerId: syncClient.manifest.viewerId, surface: syncClient.surface });
         clearNavigationCache(syncClient.manifest.viewerId, syncClient.manifest.core.workspace.urlKey);
         initialIssueRef.current = null;
         setInitialIssue(null);
@@ -841,6 +841,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
+  const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
   const localIssueRoute = localStoreRoute(route);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
@@ -851,8 +852,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return rememberTrashRetention(restored);
       }
     }
-    return fetchResourceSurfaceBootstrap(workspaceKey, syncFallback === workspaceKey ? undefined : syncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet);
-  }, [account, localIssueRoute, syncSurface, syncFallback]);
+    return fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet);
+  }, [account, localIssueRoute, syncSurface, useSyncSurface]);
   const { t: translateTitle, locale } = useI18n();
   const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
   useEffect(() => {
@@ -958,7 +959,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!startupRequest.current) {
       startupRequest.current = takeStartup(
         { fetchSession: fetchAuthSession, fetchAccount: fetchAccountBootstrap, fetchBootstrap: fetchRouteBootstrap },
-        { requestedWorkspaceKey: requestedWorkspaceKey ?? "", isRoot: route.kind === "root", projection: bootstrapProjection, skipSpeculative: localIssueRoute || undefined },
+        { requestedWorkspaceKey: requestedWorkspaceKey ?? "", isRoot: route.kind === "root", routeKey: location.pathname + location.search, projection: bootstrapProjection, skipSpeculative: localIssueRoute || undefined },
       );
       const speculative = startupRequest.current.speculative;
       if (speculative) {
@@ -1192,7 +1193,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return;
     }
     const baseRequestKey = bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection);
-    const requestKey = localIssueRoute ? `${baseRequestKey}:local-store` : syncBootstrapRequestKey(baseRequestKey, syncFallback === requestedWorkspaceKey ? undefined : syncSurface);
+    const requestKey = localIssueRoute ? `${baseRequestKey}:local-store` : syncBootstrapRequestKey(baseRequestKey, useSyncSurface);
     // An in-workspace detail uses its authorized record and history loaders.
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
@@ -1214,7 +1215,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
       const waitForAuthority = localIssueRoute || localStoreEnabled() && hasLocalStore(account.viewer.id, requestedWorkspace.id);
-      const cachedNavigation = waitForAuthority || !localStoreEnabled() || syncV2Enabled() && syncSurface ? undefined : readNavigationCache(account.viewer.id, requestedWorkspaceKey);
+      const cachedNavigation = waitForAuthority || !localStoreEnabled() || syncSurface ? undefined : readNavigationCache(account.viewer.id, requestedWorkspaceKey);
       if (loadedWorkspaceKey !== requestedWorkspaceKey && cachedNavigation?.viewer.id === account.viewer.id && cachedNavigation.workspace.urlKey === requestedWorkspaceKey) {
         // The workspace is shown from its cached snapshot until this bootstrap confirms it.
         holdSnapshotWrites(requestedWorkspaceKey);
@@ -1293,7 +1294,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             dropUnconfirmed();
           }
-          if (syncV2Enabled() && [401, 403].includes(error.status)) {
+          if ([401, 403].includes(error.status)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             const rejected = syncClientFor(dataRef.current);
             if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
@@ -1327,7 +1328,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setError(true);
       });
     return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
-  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, fetchRouteBootstrap, localIssueRoute, syncSurface, syncFallback, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);

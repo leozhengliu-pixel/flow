@@ -1,7 +1,7 @@
 import { fetchBootstrap, getDocument } from '@/lib/api'
 import { ApiError, request } from '@/lib/api-client'
 import { findTrashedDocument } from '@/components/documents/document-trash'
-import { fetchSurfaceBootstrap, syncClientFor, syncV2Enabled, SyncProtocolUnavailable, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
+import { fetchSurfaceBootstrap, syncClientFor, SyncProtocolUnavailable, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
 import type { AppRoute } from '@/lib/app-routes'
 import type { BootstrapData, Comment, DocumentRevision, FlowDocument, SyncPageRequest, TrashEntry, User, WorkspaceMember } from '@/types/flow'
 import type { QueryWindow } from '@/lib/query-window-store'
@@ -9,7 +9,7 @@ import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { modelRecordKind } from '@/lib/sync-wire'
 import { createResourceClient, fetchResourceDocument, readResourceCollection, readResourceDirectory, resourceEndpointUnavailable } from '@/lib/resource-window-transport'
 
-export type ResourceSurface = 'documents' | 'trash' | 'people' | 'pickers'
+type ResourceSurface = 'documents' | 'trash'
 const documentRefreshes = new WeakMap<SyncClient, Promise<BootstrapData>>()
 
 export function resourceRefreshPending(client?: SyncClient): boolean {
@@ -17,14 +17,7 @@ export function resourceRefreshPending(client?: SyncClient): boolean {
 }
 
 export function resourceWindowEnabled(surface: ResourceSurface): boolean {
-  if (!syncV2Enabled()) return false
-  const flags = {
-    documents: import.meta.env.VITE_DOCUMENT_WINDOWS,
-    trash: import.meta.env.VITE_TRASH_WINDOWS,
-    people: import.meta.env.VITE_PEOPLE_WINDOWS,
-    pickers: import.meta.env.VITE_PICKER_WINDOWS,
-  }
-  return flags[surface] === 'true'
+  return (surface === 'documents' ? import.meta.env.VITE_DOCUMENT_WINDOWS : import.meta.env.VITE_TRASH_WINDOWS) === 'true'
 }
 
 export function resourceSyncSurface(route: AppRoute): SyncSurface | undefined {
@@ -32,7 +25,7 @@ export function resourceSyncSurface(route: AppRoute): SyncSurface | undefined {
   if (route.kind === 'issue') return 'issue-detail'
   if (route.kind === 'team-documents' && resourceWindowEnabled('documents')) return 'document-directory'
   if (route.kind === 'team-archive' && route.tab.startsWith('recently-deleted') && resourceWindowEnabled('trash')) return 'trash-directory'
-  if ((route.kind === 'workspace-members' || route.kind === 'settings' && route.page === 'members') && resourceWindowEnabled('people')) return 'people-directory'
+  if (route.kind === 'workspace-members' || route.kind === 'settings' && route.page === 'members') return 'people-directory'
   return undefined
 }
 
@@ -79,7 +72,10 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
 }
 
 export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
-  const enabled = surface === 'document-detail' && (resourceWindowEnabled('documents') || resourceWindowEnabled('trash')) || surface === 'document-directory' && resourceWindowEnabled('documents') || surface === 'trash-directory' && resourceWindowEnabled('trash') || surface === 'people-directory' && resourceWindowEnabled('people')
+  const enabled = surface === 'people-directory' ||
+    surface === 'document-detail' && (resourceWindowEnabled('documents') || resourceWindowEnabled('trash')) ||
+    surface === 'document-directory' && resourceWindowEnabled('documents') ||
+    surface === 'trash-directory' && resourceWindowEnabled('trash')
   if (enabled) {
     for (let attempt = 0; attempt < 3; attempt++) {
       let client: SyncClient | undefined

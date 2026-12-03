@@ -134,7 +134,6 @@ func scaleEqualEvent(t *testing.T, s *server, r *http.Request, event domain.Real
 }
 
 func TestScalePermissionDifferentialEventSource(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := newScaleFixture(t, repo)
@@ -181,7 +180,6 @@ func TestScalePermissionDifferentialEventSource(t *testing.T) {
 }
 
 func TestScaleSourceFramesAreImmutableAndRevocationIsFresh(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		member := f.principals[4]
@@ -338,20 +336,12 @@ func TestScaleConcurrentProjection(t *testing.T) {
 	}
 }
 
-func TestScaleFlagsAndFallback(t *testing.T) {
+func TestSyncSummaryNegotiationRequiresJournal(t *testing.T) {
 	s := &server{}
-	// Unset follows the database default, which is on for every driver (a nil store is SQLite).
-	for value, want := range map[string]bool{"": true, "off": false, "shadow": false, "invalid": false, "on": true, "true": true, "1": true} {
-		t.Setenv("FLOW_SYNC_V2", value)
-		if s.store.SyncV2Enabled() != want {
-			t.Fatalf("flag %q", value)
-		}
-	}
-	t.Setenv("FLOW_SYNC_V2", "off")
 	r := scaleRequest("workspace", domain.User{})
 	r.Header.Set("X-Flow-Sync", "summary")
 	if s.negotiatedSummaryRequest(r) {
-		t.Fatal("summary negotiation bypassed rollback")
+		t.Fatal("summary negotiation bypassed journal readiness")
 	}
 	if strings.Contains(string(mustJSON(t, emptySyncTransaction("tx", "9007199254740993"))), `"seq":9007199254740993`) {
 		t.Fatal("sequence lost its string wire type")

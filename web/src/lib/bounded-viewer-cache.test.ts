@@ -5,7 +5,7 @@ import { mergeIssueRecords, retainOpenIssueDetail } from './issue-detail-cache'
 import { makeBootstrap, makeIssue, project, viewer } from '@/test/fixtures'
 
 describe('bounded viewer caches', () => {
-  beforeEach(() => { vi.stubEnv('VITE_BOUNDED_BROWSER_CACHE', 'true'); vi.stubEnv('VITE_APPLIED_REALTIME_CURSOR', 'true'); localStorage.clear(); clearNavigationCache() })
+  beforeEach(() => { localStorage.clear(); clearNavigationCache() })
   afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
   it('isolates cursor records by viewer, workspace and schema and clears them with a session', async () => {

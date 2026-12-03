@@ -164,7 +164,7 @@ func withAgentBootstrapHeld(t *testing.T, handler http.Handler, workspace, token
 func agentStreamMemoryFixture(t *testing.T) (*store.SQLiteStore, domain.User, string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_HYDRATION", "FLOW_SYNC_V2", "FLOW_INDEXED_READS", "FLOW_SYNC_MANIFEST", "FLOW_METADATA_CATALOG"} {
+	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_HYDRATION", "FLOW_METADATA_CATALOG"} {
 		t.Setenv(flag, "on")
 	}
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)

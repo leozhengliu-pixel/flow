@@ -301,7 +301,7 @@ cmd_seed() {
   log "seeding $topology at scale $scale"
   # shellcheck disable=SC2046
   (cd "$HOME_DIR" && env $(db_env "$topology" seed) FLOW_LOADRIG_SEED=1 FLOW_LOADRIG_UPGRADE_SEED="${LOADRIG_UPGRADE_SEED:-0}" FLOW_LOADRIG_OUT="$DATA/$topology-out" FLOW_LOADRIG_SCALE="$scale" \
-    FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on FLOW_SYNC_V2=on FLOW_WORKSPACE_TUTORIAL=off \
+    FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on FLOW_WORKSPACE_TUTORIAL=off \
     GOMAXPROCS="${GOMAXPROCS_SEED:-4}" GOMEMLIMIT="${GOMEMLIMIT_SEED:-3GiB}" \
     "$BIN/loadrig.test" -test.run '^TestLoadRigSeed$' -test.v -test.timeout 4h) 2>&1 | tee "$REPORTS/seed-$topology.log" | grep -E '^(=== RUN|--- |\s+loadrig_seed_test.go|PASS|FAIL|ok|panic)' | cut -c1-300 >&2 || true
   [ -f "$DATA/$topology-out/fixture.json" ] || die "seed failed"
@@ -397,7 +397,7 @@ cmd_start() {
   local feature_env=()
   case "$flag" in
     on|off)
-      feature_env=(FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on FLOW_SYNC_V2=on
+      feature_env=(FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on
         FLOW_RECORD_SPOOL_MAX_BYTES=268435456 FLOW_WORKSPACE_TUTORIAL=off "FLOW_BOUNDED_METADATA=$flag")
       ;;
     default) ;;

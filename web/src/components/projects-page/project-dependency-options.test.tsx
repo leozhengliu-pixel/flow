@@ -10,12 +10,11 @@ import type { ProjectDependencyValue } from './project-dependency-picker'
 
 const api = vi.hoisted(() => ({ listProjectRecords: vi.fn(), fetchSyncManifest: vi.fn() }))
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...api }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
+afterEach(() => vi.resetAllMocks())
 
-function scope() {
-  vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'true')
+function scope(capabilities = ['sync-v2']) {
   const core = makeBootstrap({ projects: [] })
-  const manifest: SyncManifest = { schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2'], collections: {} }
+  const manifest: SyncManifest = { schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities, collections: {} }
   const client = new SyncClient(manifest, core.workspace.urlKey)
   const data = client.adapt()
   api.fetchSyncManifest.mockResolvedValue(manifest)
@@ -35,12 +34,12 @@ describe('dependency selection windows', () => {
     expect(hook.result.current.options[0].previewData).toMatchObject({ summary: project.summary, status: project.status.name, team: 'Test team', member: 'Viewer' })
     expect(JSON.stringify(hook.result.current.options[0])).not.toContain('bodybodybody')
     expect(api.listProjectRecords.mock.calls[0][0]).toMatchObject({ limit: 100, filter: [{ field: 'project', operator: 'is', values: ['outside'] }] })
+    expect(api.fetchSyncManifest).toHaveBeenCalledWith('workspace', expect.any(AbortSignal), undefined, 'projects-page')
     expect(values).toEqual([{ projectId: 'outside', type: 'blocked_by' }])
   })
 
-  it('keeps the legacy options and makes no request with the page flag off', () => {
-    const { wrapper } = scope()
-    vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'false')
+  it('keeps compatibility options when the server cannot provide a project window', () => {
+    const { wrapper } = scope([])
     const options = [{ id: 'known', label: 'Known', disabled: true }]
     const values: ProjectDependencyValue[] = [{ projectId: 'outside', type: 'blocks' }]
     const hook = renderHook(() => useProjectWindowDependencyOptions(options, values), { wrapper })

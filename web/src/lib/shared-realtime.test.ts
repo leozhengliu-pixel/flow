@@ -123,10 +123,9 @@ describe('shared realtime stream', () => {
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
       userId: user,
-      appliedCursor: localCursor ? true : undefined,
       url: cursor => `/api/realtime/events?workspace=${workspace}${cursor ? `&since=${cursor}` : ''}`,
       cursor: () => stored ?? cursors[workspace],
-      onMessage: message => messages.push(message),
+      onMessage: (message, acknowledge) => { messages.push(message); acknowledge() },
       onStatus: connected => status.push(connected),
       onRole: role => roles.push(role),
       localStore: localCursor ? { name: `flow-sync:${user}:${workspace}`, cursor: async () => localCursor, onDisconnect: () => {} } : undefined,
@@ -196,9 +195,9 @@ describe('shared realtime stream', () => {
     stream.emit('evt_2', { type: 'comment.created', aggregateId: 'i1' })
     await settle()
     for (const tab of tabs) {
-      expect(types(tab)).toEqual(['issue.updated', 'comment.created'])
-      expect(tab.messages.map(message => message.lastEventId)).toEqual(['evt_1', 'evt_2'])
-      expect(JSON.parse(tab.messages[0].data).clientId).toBe('tab-a')
+      expect(types(tab)).toEqual(['resync', 'issue.updated', 'comment.created'])
+      expect(tab.messages.map(message => message.lastEventId)).toEqual(['', 'evt_1', 'evt_2'])
+      expect(JSON.parse(tab.messages[1].data).clientId).toBe('tab-a')
       expect(tab.status.at(-1)).toBe(true)
     }
     tabs.forEach(tab => tab.dispose())
@@ -222,16 +221,16 @@ describe('shared realtime stream', () => {
     expect(late.roles).toEqual([])
     expect(late.status.at(-1)).toBe(true)
     const ids = late.messages.map(message => message.lastEventId)
-    expect(ids[0]).toBe('presence_1')
-    expect(ids).toEqual(['presence_1', 'evt_1', 'evt_2'])
+    expect(types(late)).toEqual(['resync', 'presence.updated', 'issue.updated', 'issue.updated'])
+    expect(ids).toEqual(['', 'presence_1', 'evt_1', 'evt_2'])
     // The existing leader and followers do not receive the replay twice.
     expect(first.messages.filter(message => message.lastEventId === 'evt_1')).toHaveLength(1)
 
-    // Events older than the replay window are not replayed: the new tab loaded a fresh snapshot.
+    // A new tab recovers its baseline and receives only the live roster.
     await settle(SHARED_REPLAY_WINDOW_MS + 1)
     const later = openTab()
     await settle()
-    expect(later.messages.map(message => message.lastEventId)).toEqual(['presence_1'])
+    expect(later.messages.map(message => message.lastEventId)).toEqual(['', 'presence_1'])
     ;[first, late, later].forEach(tab => tab.dispose())
   })
 
@@ -280,9 +279,10 @@ describe('shared realtime stream', () => {
     await settle()
     leader.crash()
     await settle(100)
-    // The promoted tab and its follower both saw it, once each.
+    FakeStream.live()[0].open()
+    await settle()
     const resyncCounts = [follower, other].map(tab => types(tab).filter(type => type === 'resync').length)
-    expect(resyncCounts.sort()).toEqual([1, 1])
+    expect(resyncCounts).toEqual([2, 2])
     expect(FakeStream.live()).toHaveLength(1)
     ;[follower, other].forEach(tab => tab.dispose())
   })
@@ -359,7 +359,7 @@ describe('shared realtime stream', () => {
     FakeStream.live()[0].open()
     FakeStream.live()[0].emit('evt_1', { type: 'issue.updated' })
     await settle()
-    expect([a, b, c].map(tab => tab.messages.length).sort()).toEqual([0, 0, 1])
+    expect([a, b, c].map(types)).toEqual([['resync', 'issue.updated'], [], []])
     ;[a, b, c].forEach(tab => tab.dispose())
   })
 
@@ -404,7 +404,7 @@ describe('shared realtime stream', () => {
     })
     expect(FakeStream.live()).toHaveLength(1)
     FakeStream.live()[0].emit('evt_1', { type: 'issue.updated' })
-    expect(events).toHaveLength(1)
+    expect(events.map(message => JSON.parse(message.data).type)).toEqual(['resync', 'issue.updated'])
     dispose()
     expect(FakeStream.live()).toHaveLength(0)
   })
@@ -418,7 +418,7 @@ describe('shared realtime stream', () => {
     const dispose = connectSharedRealtime({
       workspaceKey: 'acme', userId: 'u',
       url: cursor => `/api/realtime/events?workspace=acme${cursor ? `&since=${cursor}` : ''}`,
-      onMessage: () => undefined, onStatus: connected => status.push(connected),
+      onMessage: (_message, acknowledge) => acknowledge(), onStatus: connected => status.push(connected),
       env: { locks: undefined, createChannel: () => undefined, createStream: url => new KeepaliveStream(url) },
     })
     const first = FakeStream.live()[0] as KeepaliveStream
@@ -469,7 +469,7 @@ describe('shared realtime stream', () => {
       FakeStream.live()[0].open()
       FakeStream.live()[0].emit('evt_1', { type: 'issue.updated' })
       await settle()
-      tabs.forEach(tab => expect(tab.messages.map(message => message.lastEventId)).toEqual(['evt_1']))
+      tabs.forEach(tab => expect(tab.messages.map(message => message.lastEventId)).toEqual(['', 'evt_1']))
       tabs.forEach(tab => tab.dispose())
     })
 

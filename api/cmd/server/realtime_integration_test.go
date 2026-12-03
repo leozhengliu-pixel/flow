@@ -12,7 +12,6 @@ import (
 
 func TestScaleRealtimeUsesJournalCursor(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)

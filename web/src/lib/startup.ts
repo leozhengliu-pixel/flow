@@ -23,6 +23,7 @@ export interface StartupInput {
   /** Workspace in the URL, or '' on the root route. */
   requestedWorkspaceKey: string
   isRoot: boolean
+  routeKey?: string
   projection?: BootstrapProjection
   skipSpeculative?: boolean
 }
@@ -82,7 +83,7 @@ export function beginStartup(deps: StartupDeps, input: StartupInput) {
 export function takeStartup(deps: StartupDeps, input: StartupInput) {
   const begun = early
   early = undefined
-  if (begun && begun.input.requestedWorkspaceKey === input.requestedWorkspaceKey && begun.input.isRoot === input.isRoot && begun.input.projection === input.projection && begun.input.skipSpeculative === input.skipSpeculative) return begun.startup
+  if (begun && begun.input.requestedWorkspaceKey === input.requestedWorkspaceKey && begun.input.isRoot === input.isRoot && begun.input.routeKey === input.routeKey && begun.input.projection === input.projection && begun.input.skipSpeculative === input.skipSpeculative) return begun.startup
   if (begun) {
     begun.startup.speculative?.controller.abort()
     begun.startup.speculative?.release()

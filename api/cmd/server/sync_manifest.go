@@ -7,9 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
-	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -33,19 +31,6 @@ type syncManifestResponse struct {
 
 type syncManifestJournalHeadReader interface {
 	RecordJournalHead(context.Context, string) (string, error)
-}
-
-func syncFlagEnabled(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "on", "1", "true":
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *server) syncV2CapabilityAdvertised(journalReady, coreReady bool) bool {
-	return journalReady && coreReady && s.store.SyncV2Enabled() && syncFlagEnabled("FLOW_SYNC_MANIFEST") && syncFlagEnabled("FLOW_INDEXED_READS")
 }
 
 func syncReadRequest(r *http.Request) bool {
@@ -93,18 +78,7 @@ func (s *server) syncManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("surface") == "local-store" {
-		if !syncFlagEnabled("FLOW_SYNC_MANIFEST") {
-			s.writeSyncJSON(w, r, struct {
-				Schema       int      `json:"schema"`
-				Capabilities []string `json:"capabilities"`
-			}{Schema: 2, Capabilities: []string{}}, 4096)
-			return
-		}
 		s.localStoreManifest(w, r)
-		return
-	}
-	if !syncFlagEnabled("FLOW_SYNC_MANIFEST") {
-		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if r.URL.Query().Has("surface") {
@@ -153,16 +127,15 @@ func (s *server) syncManifest(w http.ResponseWriter, r *http.Request) {
 			writeSyncError(w, err)
 			return
 		}
-		ready := status.Ready && syncFlagEnabled("FLOW_INDEXED_READS")
-		collectionsReady = collectionsReady && ready
-		result.Collections[kind] = syncManifestCollection{Ready: ready, Revision: status.Revision}
+		collectionsReady = collectionsReady && status.Ready
+		result.Collections[kind] = syncManifestCollection{Ready: status.Ready, Revision: status.Revision}
 	}
-	if collectionsReady && s.syncV2CapabilityAdvertised(journalReady && journalHead != "", len(core.Omitted) == 0) {
+	if collectionsReady && journalReady && journalHead != "" && len(core.Omitted) == 0 {
 		result.Head = journalHead
 		result.Capabilities = []string{"sync-v2"}
 	}
 	// Incomplete core collections or an uncovered journal keep clients on the
-	// legacy bootstrap, including during rolling upgrades and explicit rollback.
+	// compatibility bootstrap, including during rolling upgrades.
 	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
 		writeSyncError(w, err)
 		return

@@ -38,8 +38,6 @@ const ids = () => captured.data!.groups.flatMap(group => group.projects.map(proj
 beforeEach(() => {
   localStorage.clear()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.stubEnv('VITE_SYNC_V2', 'true')
-  vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'true')
   api.listProjectRecords.mockImplementation(async (query: { cursor?: string; limit?: number }) => {
     const start = Number(query.cursor ?? 0)
     return { items: Array.from({ length: query.limit ?? 100 }, (_, index) => ({ ...project, id: `p-${start + index}`, name: `Project ${start + index}`, position: start + index })), total: 23210, hasMore: true, nextCursor: String(start + 100) }
@@ -53,13 +51,12 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('ProjectsPage integration', () => {
-  it('keeps legacy seed and append behavior exactly when the page flag is off', async () => {
-    vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'false')
+  it('appends exactly the next directory page when capability negotiation falls back', async () => {
     const data = makeBootstrap({ projects: [] })
     const mounted = render(page(data))
-    await waitFor(() => expect(ids()).toHaveLength(100))
+    await waitFor(() => expect(ids()).toEqual(Array.from({ length: 100 }, (_, index) => `p-${index}`)))
     await act(async () => { await captured.data!.onLoadMore!() })
-    expect(ids()).toHaveLength(200)
+    expect(ids()).toEqual(Array.from({ length: 200 }, (_, index) => `p-${index}`))
     expect(api.listProjectRecords.mock.calls[0][0].includeTotal).toBeUndefined()
     expect(api.fetchSyncManifest).not.toHaveBeenCalled()
     mounted.unmount()
@@ -70,7 +67,6 @@ describe('ProjectsPage integration', () => {
   })
 
   it('lists active projects only: archived projects stay in the archive', async () => {
-    vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'false')
     const data = makeBootstrap({ projects: [] })
     render(page(data))
     await waitFor(() => expect(ids()).toHaveLength(100))

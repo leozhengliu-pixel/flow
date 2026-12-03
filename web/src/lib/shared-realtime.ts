@@ -18,7 +18,7 @@
  * frontier. A promoted follower never borrows another tab's checkpoint.
  */
 
-import { APPLIED_CURSOR_SCHEMA, appliedRealtimeCursorEnabled } from '@/lib/realtime-cache-limits'
+import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { holdRealtimeLease, storageChannel } from './realtime-storage'
 
@@ -63,10 +63,9 @@ export interface SharedRealtimeOptions {
   /** Session owner. Tabs of different users never share a stream. */
   userId?: string
   schema?: number
-  appliedCursor?: boolean
   /** Builds the stream URL for an optional resume cursor. */
   url(cursor?: string): string
-  /** Legacy checkpoint, or a caller-owned applied baseline in applied mode. */
+  /** Caller-owned baseline for the subscribed workspace. */
   cursor?(): string | undefined
   onMessage(message: RealtimeMessage, acknowledge: RealtimeAcknowledge): void
   onAppliedCursor?(cursor: string): void
@@ -158,11 +157,9 @@ class SharedRealtime {
   private keepalives = false
   private cursor?: string
   private initialSince?: string
-  private readonly appliedCursor: boolean
   private generation = 0
   private baselineStarted = false
   private pending: Array<{ cursor?: string; done: boolean }> = []
-  private sawStream = false
   private connectedNow = false
   private presence?: RealtimeMessage
   private replay: Array<{ at: number; bytes: number; message: RealtimeMessage }> = []
@@ -178,12 +175,11 @@ class SharedRealtime {
 
   constructor(options: SharedRealtimeOptions) {
     this.options = options
-    this.appliedCursor = options.appliedCursor ?? appliedRealtimeCursorEnabled()
     this.env = { ...defaultEnv(), ...options.env }
-    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, this.appliedCursor ? options.schema ?? APPLIED_CURSOR_SCHEMA : undefined)
+    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA)
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
-    if (this.appliedCursor) this.initialSince = options.cursor?.()
+    this.initialSince = options.cursor?.()
   }
 
   start() {
@@ -308,12 +304,6 @@ class SharedRealtime {
       })
       return
     }
-    if (!this.appliedCursor) this.initialSince = this.cursor ?? this.options.cursor?.()
-    if (!this.appliedCursor && this.sawStream && !this.initialSince) {
-      // We followed a live stream but never saw a resumable id, so events may
-      // have been missed during the handover. Ask every tab for a snapshot.
-      this.accept({ data: JSON.stringify({ id: `resync_${Date.now()}`, type: 'resync', createdAt: new Date().toISOString() }), lastEventId: '' }, true)
-    }
     if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
     this.connect()
   }
@@ -348,7 +338,7 @@ class SharedRealtime {
       this.post({ k: 'status', from: this.tabId, connected: true })
       // Subscribe first, then recover the baseline. A disk cursor alone is
       // never evidence that this tab holds the entities through that cursor.
-      if (this.appliedCursor && !this.cursor && !this.initialSince) this.accept(this.resyncMessage(), true)
+      if (!this.cursor && !this.initialSince) this.accept(this.resyncMessage(), this.baselineStarted)
     }
     const fail = () => {
       if (this.stream !== stream) return
@@ -392,8 +382,8 @@ class SharedRealtime {
   // ---- delivery --------------------------------------------------------
 
   private accept(message: RealtimeMessage, broadcast: boolean) {
-    const position = this.appliedCursor ? appliedMessagePosition(message) : undefined
-    if (this.appliedCursor && !this.baselineStarted) {
+    const position = appliedMessagePosition(message)
+    if (!this.baselineStarted) {
       this.baselineStarted = true
       // A live broadcast can precede the leader's hello replay. Recover once
       // before acknowledging either, so that a late replay cannot fall behind
@@ -401,17 +391,9 @@ class SharedRealtime {
       const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.initialSince)
       if (!ownedLeaderBaseline && position?.type !== 'resync' && position?.type !== 'workspace.resync_required') this.accept(this.resyncMessage(), false)
     }
-    this.sawStream = true
-    // `connected_*` is a per-connection handshake id that the server cannot
-    // replay from; never use it as a resume point.
-    if (!this.appliedCursor && message.lastEventId && !message.lastEventId.startsWith('connected_')) this.cursor = message.lastEventId
     if (presenceMessage.test(message.data)) this.presence = message
-    else this.remember(message)
+    else if (position?.type !== 'resync') this.remember(message)
     if (broadcast) this.post({ k: 'msg', from: this.tabId, data: message.data, lastEventId: message.lastEventId })
-    if (!this.appliedCursor) {
-      this.options.onMessage(message, () => undefined)
-      return
-    }
     const cursor = position?.cursor
     // Sparse numeric sequences are valid: continuity refers to deliveries,
     // including ignored messages, rather than every integer in the journal.
@@ -492,7 +474,7 @@ class SharedRealtime {
       case 'status':
         if (this.role !== 'leader') {
           this.options.onStatus(wire.connected)
-          if (this.appliedCursor && wire.connected && !this.baselineStarted) this.accept(this.resyncMessage(), false)
+          if (wire.connected && !this.baselineStarted) this.accept(this.resyncMessage(), false)
         }
         return
       case 'beat':

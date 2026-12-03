@@ -31,7 +31,7 @@ describe('document and revision scope', () => {
   })
 
   it('does not reuse history bodies after a workspace or viewer change, or accept an aborted history response', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     let data = makeBootstrap()
     const revision = { id: 'rev', documentId: document.id, title: 'Old', content: '', createdAt: '2026-11-11', author: base.viewer, _offloaded: { content: { key: 'revision-body', size: 100 } } } satisfies DocumentRevision
     const source = { ...document, revisions: [revision] }
@@ -52,7 +52,7 @@ describe('document and revision scope', () => {
   })
 
   it('loads omitted revision lists only when history is enabled', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     api.request.mockResolvedValue({ nodes: [{ id: 'history', content: 'Earlier body' }] })
     const { revisions: _revisions, ...summary } = document
     const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={base} session={null} account={null}>{children}</WorkspaceStoreProvider>
@@ -64,7 +64,7 @@ describe('document and revision scope', () => {
   })
 
   it('shows fetched history when the document initially omitted its revision list', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     api.request.mockResolvedValue({ nodes: [{ id: 'old', documentId: document.id, title: 'Earlier', content: 'Earlier body', author: base.viewer, createdAt: '2026-11-11T00:00:00Z' }] })
     const { revisions: _revisions, ...summary } = document
     render(<I18nProvider><WorkspaceStoreProvider data={base} session={null} account={null}><DocumentHistoryDialog document={summary as unknown as FlowDocument} open onOpenChange={vi.fn()} onRestore={vi.fn()}/></WorkspaceStoreProvider></I18nProvider>)
@@ -72,7 +72,7 @@ describe('document and revision scope', () => {
   })
 
   it('keeps current actor redaction while reusing immutable revision bodies', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const revision = { id: 'old', documentId: document.id, title: 'Earlier', content: '', author: teammate, createdAt: '2026-11-11T00:00:00Z', _offloaded: { content: { key: 'body', size: 100 } } } satisfies DocumentRevision
     const source = { ...document, revisions: [revision] }
     api.request.mockResolvedValue({ nodes: [{ ...revision, _offloaded: undefined, content: 'Earlier body', botActor: { name: 'Old attribution' } }] })
@@ -87,7 +87,7 @@ describe('document and revision scope', () => {
   })
 
   it('releases history bodies on close and fetches them again on reopening', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const revision = { id: 'old', documentId: document.id, title: 'Earlier', content: '', author: teammate, createdAt: '2026-11-11T00:00:00Z', _offloaded: { content: { key: 'body', size: 100 } } } satisfies DocumentRevision
     const source = { ...document, revisions: [revision] }
     api.request.mockResolvedValue({ nodes: [{ ...revision, _offloaded: undefined, content: 'Earlier body' }] })
@@ -101,7 +101,7 @@ describe('document and revision scope', () => {
   })
 
   it('loads newly offloaded revisions while the history view stays open', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const revision = { id: 'old', documentId: document.id, title: 'Earlier', content: '', author: teammate, createdAt: '2026-11-11T00:00:00Z', _offloaded: { content: { key: 'body', size: 100 } } } satisfies DocumentRevision
     const source = { ...document, revisions: [revision] }
     api.request.mockResolvedValueOnce({ nodes: [{ ...revision, _offloaded: undefined, content: 'Earlier body' }] })

@@ -191,7 +191,7 @@ func TestScaleFailedApplyKeepsCursorAndPublishesNothing(t *testing.T) {
 }
 
 func TestScaleAuthorizationStopsOnFreshnessError(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 0)
 	if err := f.peer.Close(); err != nil {

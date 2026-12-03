@@ -145,13 +145,9 @@ func boundedMetadataRequested(driver string) bool {
 		return false
 	}
 	// A manual opt-in still goes through the startup guard. Implicit
-	// activation respects disabled dependencies and peer sync shadow mode.
+	// activation respects disabled dependencies.
 	return strings.TrimSpace(os.Getenv(setting)) != "" ||
-		recordHydrationEnabled(driver) && recordJournalMode(driver) == "on" && !peerSyncShadowEnabled()
-}
-
-func peerSyncShadowEnabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_RECORD_PEER_SYNC")), "shadow")
+		recordHydrationEnabled(driver) && recordJournalMode(driver) == "on"
 }
 
 func validateBoundedMetadataCoverage(driver string) error {
@@ -180,9 +176,6 @@ func validateBoundedMetadataCoverage(driver string) error {
 	}
 	if !recordHydrationEnabled(driver) || recordJournalMode(driver) != "on" {
 		return fmt.Errorf("%w: record hydration and the record journal must both be on", ErrBoundedMetadataCoverage)
-	}
-	if peerSyncShadowEnabled() {
-		return fmt.Errorf("%w: peer sync shadow mode requires bounded metadata off", ErrBoundedMetadataCoverage)
 	}
 	return nil
 }

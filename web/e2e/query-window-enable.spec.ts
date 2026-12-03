@@ -41,9 +41,9 @@ async function capture(page: Page, name: string, selector?: string) {
   await (selector ? page.locator(selector) : page).screenshot({ path: `${root}/shots/${name}.png`, animations: 'disabled', scale: 'css' })
 }
 
-for (const enabled of [false, true]) for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 390, height: 844 }]) {
-  test.describe(`query windows with server flags=${enabled} width=${viewport.width}`, () => {
-    test.use({ browserQueryWindowsEnabled: enabled, serverQueryWindowsEnabled: enabled, viewport, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 })
+for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 390, height: 844 }]) {
+  test.describe(`query windows width=${viewport.width}`, () => {
+    test.use({ viewport, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 })
     test('preserves project, timeline, initiative, filter and selection workflows', async ({ page, request, workspaceKey }) => {
       test.setTimeout(180_000)
       const language = viewport.width < 500 ? 'zh-CN' : 'en-US'
@@ -55,20 +55,19 @@ for (const enabled of [false, true]) for (const viewport of [{ width: 1440, heig
       page.on('pageerror', error => failures.push(error.message))
       await page.goto(`/${workspaceKey}/projects/all`)
       const first = page.getByRole('row', { name: '项目', exact: true })
-      // This fixture starts a cold Vite server for each flag and viewport pair.
+      // Each viewport starts a cold Vite server.
       await expect(first).toBeVisible({ timeout: 30_000 })
       if (viewport.width > 1000) await expect(page.locator('.sidebar-section-teams')).toContainText(fixture.team.name)
-      if (enabled) {
-        await expect(page.locator('.scale-p19-project-pager')).toContainText('/ 8')
-        expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
-        expect((await request.patch(`/api/projects/${fixture.projects[0].id}`, { headers: { 'X-Workspace-Key': workspaceKey }, data: { name: 'Renamed 项目' } })).ok()).toBe(true)
-        await expect(page.getByRole('row', { name: 'Renamed 项目', exact: true })).toBeVisible()
-        expect((await request.patch(`/api/projects/${fixture.projects[0].id}`, { headers: { 'X-Workspace-Key': workspaceKey }, data: { name: '项目' } })).ok()).toBe(true)
-        await expect(first).toBeVisible()
-      }
+      await expect(page.locator('.scale-p19-project-pager')).toContainText('/ 8')
+      expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
+      expect((await request.patch(`/api/projects/${fixture.projects[0].id}`, { headers: { 'X-Workspace-Key': workspaceKey }, data: { name: 'Renamed 项目' } })).ok()).toBe(true)
+      await expect(page.getByRole('row', { name: 'Renamed 项目', exact: true })).toBeVisible()
+      await expect(first).toHaveCount(0)
+      expect((await request.patch(`/api/projects/${fixture.projects[0].id}`, { headers: { 'X-Workspace-Key': workspaceKey }, data: { name: '项目' } })).ok()).toBe(true)
+      await expect(first).toBeVisible()
       await first.press('Space')
       await expect(page.getByRole('toolbar')).toBeVisible()
-      if (enabled) await capture(page, `enable-project-selection-${viewport.width}`)
+      await capture(page, `project-selection-${viewport.width}`)
 
       await setDisplay(page, workspaceKey, { ordering: 'Name', grouping: 'Priority' })
       await expect(page.locator('.lp-project-row').first()).toBeVisible()
@@ -78,35 +77,31 @@ for (const enabled of [false, true]) for (const viewport of [{ width: 1440, heig
 
       await page.goto(`/${workspaceKey}/projects/all?status=${fixture.started.id}`)
       await expect(page.locator('.lp-project-row')).toHaveCount(4)
-      if (enabled) await expect(page.locator('.scale-p19-project-pager')).toContainText('/ 4')
+      await expect(page.locator('.scale-p19-project-pager')).toContainText('/ 4')
 
       await setDisplay(page, workspaceKey, { layout: 'timeline', ordering: 'Name', grouping: 'Status' })
       await expect(page.locator('.lp-project-timeline')).toBeVisible()
       await expect(page.locator('.lp-project-timeline__bar').first()).toBeVisible()
-      if (enabled) {
-        expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
-        await capture(page, `enable-timeline-${viewport.width}`)
-      }
+      expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
+      await capture(page, `timeline-${viewport.width}`)
 
       await setDisplay(page, workspaceKey, {})
       await page.getByRole('row', { name: '项目', exact: true }).locator('.lp-project-row__health').click()
       const updates = page.locator('.lp-project-updates-preview')
       await expect(updates).toContainText('Window update 24')
-      if (enabled) {
-        const pager = updates.locator('.scale-p19-project-pager')
-        await expect(pager).toContainText('1–20 / 25')
-        await expect(pager.locator('button').first()).toBeDisabled()
-        await pager.locator('button').last().hover()
-        await page.keyboard.press('Tab')
-        await pager.locator('button').last().focus()
-        expect(await pager.locator('button').last().evaluate(element => element.matches(':focus-visible'))).toBe(true)
-        await capture(page, `enable-update-pager-focus-${viewport.width}`, '.lp-project-updates-preview .scale-p19-project-pager')
-        await pager.locator('button').last().click()
-        await expect(pager).toContainText('21–25 / 25')
-        await expect(updates).toContainText('Window update 00')
-        await expect(pager.locator('button').last()).toBeDisabled()
-        await capture(page, `enable-updates-${viewport.width}`)
-      }
+      const updatePager = updates.locator('.scale-p19-project-pager')
+      await expect(updatePager).toContainText('1–20 / 25')
+      await expect(updatePager.locator('button').first()).toBeDisabled()
+      await updatePager.locator('button').last().hover()
+      await page.keyboard.press('Tab')
+      await updatePager.locator('button').last().focus()
+      expect(await updatePager.locator('button').last().evaluate(element => element.matches(':focus-visible'))).toBe(true)
+      await capture(page, `update-pager-focus-${viewport.width}`, '.lp-project-updates-preview .scale-p19-project-pager')
+      await updatePager.locator('button').last().click()
+      await expect(updatePager).toContainText('21–25 / 25')
+      await expect(updates).toContainText('Window update 00')
+      await expect(updatePager.locator('button').last()).toBeDisabled()
+      await capture(page, `updates-${viewport.width}`)
       await page.keyboard.press('Escape')
       await page.goto(`/${workspaceKey}/initiatives/active`)
       await expect(page.locator('.li-row').first()).toContainText('Initiative 000')
@@ -114,23 +109,41 @@ for (const enabled of [false, true]) for (const viewport of [{ width: 1440, heig
       await expect(page.locator('.li-row').first().locator('.li-project-count__value')).toContainText('/ 8')
       await page.locator('.li-row').first().press('Space')
       await expect(page.getByRole('toolbar')).toBeVisible()
-      if (enabled) {
-        const pager = page.locator('.scale-p19-project-pager')
-        await expect(pager).toContainText('/ 105')
-        await pager.locator('button').last().click()
-        await expect(page.locator('.li-row').first()).toContainText('Initiative 100')
-        await expect(page.getByRole('toolbar')).toBeVisible()
-        if (viewport.width < 500) {
-          const bulk = (await page.getByRole('toolbar').boundingBox())!
-          const navigation = (await pager.boundingBox())!
-          expect(bulk.y + bulk.height).toBeLessThanOrEqual(navigation.y)
-        }
-        await capture(page, `enable-initiative-selection-${viewport.width}`)
-        await pager.locator('button').first().click()
-        await expect(page.locator('.li-row').first()).toContainText('Initiative 000')
-        expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
+      const initiativePager = page.locator('.scale-p19-project-pager')
+      await expect(initiativePager).toContainText('/ 105')
+      await initiativePager.locator('button').last().click()
+      await expect(page.locator('.li-row').first()).toContainText('Initiative 100')
+      await expect(page.getByRole('toolbar')).toBeVisible()
+      if (viewport.width < 500) {
+        const bulk = (await page.getByRole('toolbar').boundingBox())!
+        const navigation = (await initiativePager.boundingBox())!
+        expect(bulk.y + bulk.height).toBeLessThanOrEqual(navigation.y)
       }
+      await capture(page, `initiative-selection-${viewport.width}`)
+      await initiativePager.locator('button').first().click()
+      await expect(page.locator('.li-row').first()).toContainText('Initiative 000')
+      expect(requests.some(url => new URL(url).pathname === '/api/bootstrap')).toBe(false)
       expect(failures).toEqual([])
     })
   })
 }
+
+test.describe('query windows with an unready journal', () => {
+  test.use({ journalReady: false })
+  test('loads the compatibility directories after a real 501', async ({ page, request, workspaceKey }) => {
+    const headers = { 'X-Workspace-Key': workspaceKey }
+    const core = await (await request.get('/api/bootstrap', { headers })).json()
+    expect((await request.post('/api/projects', { headers, data: { name: 'Compatibility project', teamIds: [core.teams[0].id] } })).status()).toBe(201)
+    expect((await request.post('/api/initiatives', { headers, data: { name: 'Compatibility initiative', status: 'active' } })).status()).toBe(201)
+    for (const [route, surface, name] of [
+      ['projects/all', 'projects-page', 'Compatibility project'],
+      ['initiatives/active', 'initiatives-page', 'Compatibility initiative'],
+    ]) {
+      const unavailable = page.waitForResponse(response => new URL(response.url()).searchParams.get('surface') === surface)
+      await page.goto(`/${workspaceKey}/${route}`)
+      expect((await unavailable).status()).toBe(501)
+      await expect(page.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 30_000 })
+      await expect(page.locator('.scale-p19-project-pager')).toHaveCount(0)
+    }
+  })
+})

@@ -28,7 +28,7 @@ func TestAcceptanceSeed(t *testing.T) {
 		t.Fatal("the acceptance seed requires a disposable server database")
 	}
 	config.FixtureProfile, config.FixturePassword = "", ""
-	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_JOURNAL", "FLOW_RECORD_HYDRATION", "FLOW_METADATA_CATALOG", "FLOW_SYNC_V2"} {
+	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_JOURNAL", "FLOW_RECORD_HYDRATION", "FLOW_METADATA_CATALOG"} {
 		t.Setenv(flag, "off")
 	}
 	t.Setenv("FLOW_AUTH_DISABLED", "false")

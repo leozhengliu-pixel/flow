@@ -1,14 +1,13 @@
 import { supersedingEntityKey } from '@/lib/realtime-entity-sync'
 import type { RealtimeEvent } from '@/types/flow'
 import type { RealtimeAcknowledge } from '@/lib/shared-realtime'
-import { appliedRealtimeCursorEnabled } from '@/lib/realtime-cache-limits'
 
 const maxEvents = 256
 const maxBytes = 4 * 1024 * 1024
 
-function fullIssueReplacement(event: RealtimeEvent, applied: boolean) {
+function fullIssueReplacement(event: RealtimeEvent) {
   const entity = event.payload?.issue ?? event.payload?.entity
-  return event.type === 'issue.updated' && entity && typeof entity === 'object' && 'identifier' in entity && 'state' in entity && (!applied || 'description' in entity && !('isSummary' in entity && entity.isSummary))
+  return event.type === 'issue.updated' && entity && typeof entity === 'object' && 'identifier' in entity && 'state' in entity && 'description' in entity && !('isSummary' in entity && entity.isSummary)
 }
 
 function olderReplacement(incoming: RealtimeEvent, previous: RealtimeEvent) {
@@ -32,7 +31,6 @@ export interface QueuedRealtimeDelivery {
 export class RealtimeEventQueue {
   private items: QueuedRealtimeDelivery[] = []
   private bytes = 0
-  private readonly applied = appliedRealtimeCursorEnabled()
 
   get length() { return this.items.length }
 
@@ -52,10 +50,10 @@ export class RealtimeEventQueue {
     // Full entity replacements supersede earlier pending replacements for the
     // same entity. Remove and append so cross-entity and delete ordering stays
     // intact. Partial payloads and comments must not be collapsed.
-    if (event.aggregateId && fullIssueReplacement(event, this.applied)) {
+    if (event.aggregateId && fullIssueReplacement(event)) {
       const last = this.items.findLastIndex(item => item.event.aggregateId === event.aggregateId)
       const previous = this.items[last]
-      if (previous && fullIssueReplacement(previous.event, this.applied) && (!this.applied || !olderReplacement(event, previous.event))) {
+      if (previous && fullIssueReplacement(previous.event) && !olderReplacement(event, previous.event)) {
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)
@@ -63,11 +61,11 @@ export class RealtimeEventQueue {
     }
     // A document, project or initiative event carries the entity as the server holds it when it is sent, so a
     // later one replaces a pending one (an autosave burst of a large document must not overflow into a resync).
-    const entityKey = this.applied && this.summary(event) ? undefined : supersedingEntityKey(event)
+    const entityKey = this.summary(event) ? undefined : supersedingEntityKey(event)
     if (entityKey) {
       const last = this.items.findLastIndex(item => supersedingEntityKey(item.event) === entityKey)
       const previous = this.items[last]
-      if (previous && (!this.applied || !this.summary(previous.event) && !olderReplacement(event, previous.event)) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
+      if (previous && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)

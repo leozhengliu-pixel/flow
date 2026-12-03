@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +21,7 @@ const (
 )
 
 func (s *server) syncV2RealtimeEnabled() bool {
-	// Default starts without capture keep the legacy realtime path.
-	return s.store.SyncV2Enabled() && (strings.TrimSpace(os.Getenv("FLOW_SYNC_V2")) != "" ||
-		s.store.RecordJournalEnabled() && s.store.RealtimeEpochsReady())
+	return s.store.RecordJournalEnabled() && s.store.RealtimeEpochsReady()
 }
 
 type committedChangeReader interface {
@@ -33,7 +30,7 @@ type committedChangeReader interface {
 
 func (s *server) syncV2Journal() (committedChangeReader, bool) {
 	journal, ok := any(s.store).(committedChangeReader)
-	return journal, ok && s.store.SyncV2Enabled() && s.store.RecordJournalEnabled() && s.store.RecordJournalReady()
+	return journal, ok && s.store.RecordJournalEnabled() && s.store.RecordJournalReady()
 }
 
 func (s *server) negotiatedSummaryRequest(r *http.Request) bool {

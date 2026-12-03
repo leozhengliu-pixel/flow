@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleRealtimeBurstWaitsForProjectionBudget(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_REALTIME_BUDGET_BYTES", "50331648")
 	for driver, repo := range scaleServerTestStores(t) {

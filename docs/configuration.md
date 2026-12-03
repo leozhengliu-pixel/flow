@@ -804,12 +804,8 @@ automatically at startup for all three drivers.
 | `FLOW_RECORD_HYDRATION` | `on` on SQLite, MySQL, and PostgreSQL | Loads selected metadata records for scoped reads and writes. |
 | `FLOW_RECORD_JOURNAL` | `on` on SQLite, MySQL, and PostgreSQL | Captures record changes and authorization epochs. A MySQL start without trigger authority falls back to legacy metadata and sync until trigger creation succeeds. Set `off` consistently across replicas because it removes database triggers. |
 | `FLOW_METADATA_CATALOG` | Automatic with bounded metadata | Completes journal repair and missing catalog checkpoints at startup. `on` requests preparation even with bounded metadata off. `off` skips startup preparation. The retired `shadow` value logs a warning and uses the default. |
-| `FLOW_SYNC_V2` | `on` on SQLite, MySQL, and PostgreSQL | Enables negotiated sync v2 when the journal covers the workspace. |
-| `FLOW_SYNC_MANIFEST` | `off` | Opt-in sync capability manifests. The accepted bounded load profile leaves this off. |
-| `FLOW_INDEXED_READS` | `off` | Opt-in permission-bound indexed reads when coverage is ready. The accepted bounded load profile leaves this off. |
-| `FLOW_RECORD_PEER_SYNC` | `off` | Uses the existing Redis event envelopes. Compact journal peer sync changes the cross-replica protocol and requires a fleet-wide switch. |
+| `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
-| Shadow modes | `off` | Peer sync and record access comparisons require an explicit setting. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. With bounded metadata off, issue bootstrap and resource reads share half the target for workspace projections. See [all tier overrides](bounded-metadata.md#tuning). |
 
 Remove `FLOW_SQLITE_SNAPSHOT_POOL` and `FLOW_NARROW_MUTATION_VERIFY` from
@@ -817,6 +813,14 @@ your deployment environment. Flow ignores both retired variables. Remove
 `FLOW_METADATA_CATALOG=shadow` and use automatic startup preparation, or run
 `server metadata-prepare` before activation and check for `ready: true`.
 See the [upgrade and rollback runbook](bounded-metadata-activation.md).
+
+Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
+process environments, `server.env` in YAML, and Helm environment entries. Flow
+ignores these overrides. Sync V2 needs a ready journal and a current
+authorization epoch. Project and initiative query windows also need a shared
+cursor-signing key. Resource windows need record hydration. Clients use the
+compatibility reads when the server lacks the required capability. Replace
+`FLOW_RECORD_PEER_SYNC=shadow` with `off` before a rolling upgrade.
 
 Servers that start at the same time on one database take turns with the
 startup work (schema migrations, index backfills, seed rows, built-in
@@ -3063,8 +3067,15 @@ that one oversized record can be returned to ensure forward progress. Follow
 `nextCursor` rather than assuming every page contains the requested row count.
 Cursor checkpoints do not serialize workspace snapshots into localStorage.
 
-The local issue store is available when the server has `FLOW_SYNC_V2`,
-`FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` and `FLOW_RECORD_JOURNAL` on.
+Remove `VITE_SYNC_V2`, `VITE_APPLIED_REALTIME_CURSOR`,
+`VITE_BOUNDED_BROWSER_CACHE`, `VITE_PROJECT_QUERY_WINDOWS`,
+`VITE_INITIATIVE_QUERY_WINDOWS`, `VITE_PEOPLE_WINDOWS` and
+`VITE_PICKER_WINDOWS` from web build environments. The browser negotiates
+server capabilities, resumes realtime from its last applied event, and keeps
+navigation snapshots and issue details within their cache budgets.
+
+The local issue store needs a browser session, a covered record journal and
+current workspace authority.
 A local issue workspace can seed and resume up to 512 visible issues. Larger
 collections use the bounded browser cache and server paging.
 

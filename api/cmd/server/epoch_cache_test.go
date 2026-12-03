@@ -18,7 +18,6 @@ import (
 )
 
 func TestScaleEpochContextsReuseAcrossEvents(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -101,7 +100,6 @@ func TestScaleEpochAuthorityMatchesSeparateReads(t *testing.T) {
 func TestScaleStaleSourceBuildSkipsProjection(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	for _, bounded := range []string{"off", "on"} {
 		t.Run(bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
@@ -197,7 +195,6 @@ func TestScaleEpochReadSealsBeforeReadingAuthority(t *testing.T) {
 }
 
 func TestScaleEpochCacheStillRejectsQueuedTeamMoves(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -218,7 +215,6 @@ func TestScaleEpochCacheStillRejectsQueuedTeamMoves(t *testing.T) {
 }
 
 func TestScaleEpochCacheRetainsKeyExpiry(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -263,7 +259,6 @@ func TestScaleEpochCacheRetainsKeyExpiry(t *testing.T) {
 }
 
 func TestScaleEpochLiveCohortDoesNotReadAuthorityPerViewer(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -317,7 +312,6 @@ func TestScaleEpochLiveCohortDoesNotReadAuthorityPerViewer(t *testing.T) {
 }
 
 func TestScaleEpochCacheRejectsPeerRevocationWithoutAnInvalidation(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	writer, err := store.OpenDatabase(config)
@@ -354,7 +348,6 @@ func TestScaleEpochCacheRejectsPeerRevocationWithoutAnInvalidation(t *testing.T)
 }
 
 func TestScaleEpochCacheRejectsCredentialScopeEdits(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -392,7 +385,6 @@ func TestScaleEpochCacheRejectsCredentialScopeEdits(t *testing.T) {
 }
 
 func TestScaleEpochDeliveryIgnoresAnOlderPageSnapshot(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)

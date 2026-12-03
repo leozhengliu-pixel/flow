@@ -16,9 +16,6 @@ func enableLocalStoreShadowTest(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SYNC_V2", "on")
-	t.Setenv("FLOW_SYNC_MANIFEST", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	t.Setenv("FLOW_LOCAL_STORE", "")
 }
 

@@ -23,9 +23,13 @@ const api = vi.hoisted(() => ({
 }))
 const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 const layout = vi.hoisted(() => ({ phone: false }))
+const directory = vi.hoisted(() => ({ loadResourceMembers: vi.fn() }))
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => layout.phone }))
 vi.mock('@/lib/toast', () => ({ toast: toasts }))
 vi.mock('@/lib/resource-preferences', () => ({ refreshResourcePreferences: api.refreshResourcePreferences }))
+vi.mock('@/lib/resource-window-adapters', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/resource-window-adapters')>(), ...directory,
+}))
 
 vi.mock('@/components/documents/collaborative-editor', () => ({
   CollaborativeEditor: ({ value }: { value: string }) => <div aria-label="Document content" className="flow-prosemirror">{value.split('\n\n').filter(Boolean).map(text => <p key={text}>{text}</p>)}</div>,
@@ -82,6 +86,7 @@ describe('DocumentPage header', () => {
     layout.phone = false
     localStorage.clear()
     Object.values(api).forEach(mock => mock.mockReset())
+    directory.loadResourceMembers.mockReset()
     api.refreshResourcePreferences.mockResolvedValue(undefined)
     api.addFavorite.mockResolvedValue(undefined)
     api.addSubscription.mockResolvedValue(undefined)
@@ -350,16 +355,31 @@ describe('DocumentPage header', () => {
     api.listDocumentPermissions.mockResolvedValue([{ id: 'owner-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: viewer.id, role: 'owner' }])
     api.replaceDocumentPermissions.mockResolvedValue([{ id: 'owner-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { id: 'editor-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: teammate.id, role: 'editor' }])
     shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
-    renderPage({ dataOverrides: { members: [{ user: viewer, role: 'owner', status: 'active' }, { user: teammate, role: 'member', status: 'active' }] as never } })
+    directory.loadResourceMembers.mockResolvedValue([{ user: viewer, role: 'owner', status: 'active' }, { user: teammate, role: 'member', status: 'active' }])
+    const { data } = renderPage({ dataOverrides: { members: [] } })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: 'Document options' }))
     await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
     expect(await screen.findByRole('heading', { name: 'People with access' })).toBeVisible()
+    expect(directory.loadResourceMembers).toHaveBeenCalledWith(data, expect.any(AbortSignal))
     await user.click(screen.getByRole('combobox', { name: 'Access for Teammate' }))
     await user.click(screen.getByRole('option', { name: 'Can edit' }))
     expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.replaceDocumentPermissions).toHaveBeenCalledWith(flowDocument.id, [{ subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { subjectType: 'user', subjectId: teammate.id, role: 'editor' }]))
+  })
+
+  it('keeps the compatibility Share dialog closed if the directory read is refused', async () => {
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
+    directory.loadResourceMembers.mockRejectedValue(new ApiError('access revoked', 403))
+    renderPage()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('access revoked'))
+    expect(screen.queryByRole('heading', { name: 'People with access' })).not.toBeInTheDocument()
+    expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
   })
 
   it.each([false, true])('opens the Share popover from Share… when the server has share state (phone: %s)', async phone => {

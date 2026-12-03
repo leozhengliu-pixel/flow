@@ -17,7 +17,7 @@ Non-goals: offline editing for long periods, peer-to-peer sync, changing the ser
 | --- | --- | --- |
 | Change log | `domain_events` with a gap-free per-workspace `seq` (`api/internal/store/change_log.go`), kept at least 7 days / 10,000 rows | the delta source |
 | Change cursor | bootstrap sends `X-Flow-Change-Cursor`; `GET /api/realtime/changes?since=` replays, answers `resyncRequired` when the cursor is gone | the resume protocol |
-| Sync v2 | manifest (`schema`, `viewerId`, `authzEpoch`, `head`, `collections`), `GET /api/sync/records`, `POST /api/sync/batch`, `GET /api/sync/changes` (behind `VITE_SYNC_V2`) | per-entity record transport |
+| Sync v2 | negotiated manifest (`schema`, `viewerId`, `authzEpoch`, `head`, `collections`), `GET /api/sync/records`, `POST /api/sync/batch`, `GET /api/sync/changes` | per-entity record transport |
 | Realtime | SSE stream, one leader tab per origin/workspace/viewer rebroadcasting (`shared-realtime.ts`) | live deltas |
 | Bounded metadata | server never materialises a whole workspace per request; projections behind a read gate that answers 503 + `Retry-After` | the reason partial bootstrap must exist |
 | Snapshot paint | one JSON blob per viewer+workspace in IndexedDB, retired when the store became the default | the entry removes the old database and its index on upgrade |

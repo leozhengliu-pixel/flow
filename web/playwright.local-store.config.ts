@@ -32,7 +32,7 @@ const apiServer = {
     FLOW_DATABASE_DRIVER: 'sqlite', FLOW_DATABASE_PATH: join(scratch, 'flow.db'),
     FLOW_STORAGE_LOCAL_PATH: join(scratch, 'uploads'), FLOW_HTTP_ADDR: `127.0.0.1:${apiPort}`,
     TMPDIR: scratch,
-    FLOW_SYNC_V2: 'on', FLOW_RECORD_HYDRATION: 'on', FLOW_RECORD_JOURNAL: 'on', FLOW_SYNC_MANIFEST: 'on', FLOW_INDEXED_READS: 'on',
+    FLOW_RECORD_HYDRATION: 'on', FLOW_RECORD_JOURNAL: 'on',
     FLOW_BOUNDED_METADATA: process.env.FLOW_BOUNDED_METADATA ?? 'off',
     ...(dist ? { FLOW_STATIC_PATH: dist, FLOW_SECURITY_CSP: 'enforce' } : {}),
     ...(visualResume ? { FLOW_AGENT_ENABLED: 'true', FLOW_AGENT_PROTOCOL: 'openai-responses', FLOW_AGENT_BASE_URL: providerURL, FLOW_AGENT_MODEL: 'e2e-model' } : {}),

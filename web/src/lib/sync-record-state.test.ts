@@ -345,11 +345,9 @@ describe('bounded detail loader', () => {
 
 describe('window revisions and fallback', () => {
   it('keeps manifest detail requests separate from complete legacy snapshots and other surfaces', () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true')
-    expect(syncBootstrapRequestKey('viewer:workspace:full', 'document-detail')).not.toBe(syncBootstrapRequestKey('viewer:workspace:full'))
-    expect(syncBootstrapRequestKey('viewer:workspace:full', 'document-detail')).not.toBe(syncBootstrapRequestKey('viewer:workspace:full', 'issue-detail'))
-    vi.stubEnv('VITE_SYNC_V2', 'false')
-    expect(syncBootstrapRequestKey('viewer:workspace:full', 'document-detail')).toBe('viewer:workspace:full')
+    expect(syncBootstrapRequestKey('viewer:workspace:full')).toBe('viewer:workspace:full')
+    expect(syncBootstrapRequestKey('viewer:workspace:full', 'document-detail')).toBe('viewer:workspace:full:sync:document-detail')
+    expect(syncBootstrapRequestKey('viewer:workspace:issue-detail', 'issue-detail')).toBe('viewer:workspace:issue-detail:sync:issue-detail')
   })
   it('rejects mixed revisions and bounds stored windows', () => {
     const windows = new QueryWindowStore(2)
@@ -361,29 +359,41 @@ describe('window revisions and fallback', () => {
     expect(windows.get({ kind: 'document' })).toBeUndefined()
   })
 
-  it('serves exactly the legacy object with the flag off, an unmigrated surface, or no capability', async () => {
+  it('serves exactly the compatibility snapshot for an unmigrated surface or absent capability', async () => {
     const original = makeBootstrap()
     const legacy = vi.fn(async () => original)
     const fetch = vi.fn(async () => new Response(JSON.stringify({ ...manifest(), capabilities: [] }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
-    vi.stubEnv('VITE_SYNC_V2', 'false')
-    expect(await fetchSurfaceBootstrap('workspace', 'document-detail', legacy)).toBe(original)
-    expect(fetch).not.toHaveBeenCalled()
-    vi.stubEnv('VITE_SYNC_V2', 'true')
     expect(await fetchSurfaceBootstrap('workspace', undefined, legacy)).toBe(original)
     expect(fetch).not.toHaveBeenCalled()
     expect(await fetchSurfaceBootstrap('workspace', 'document-detail', legacy)).toBe(original)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('installs the negotiated detail baseline and replays from the manifest cursor', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(manifest()))
+      .mockResolvedValueOnce(Response.json(changes({ next: '102', head: '102', transactions: [
+        { txId: 'create', seq: '101', upserts: [row('101', 'detail', { id: 'doc-1', title: 'Created', content: 'Body' })], removals: [], invalidations: [] },
+        { txId: 'update', seq: '102', upserts: [row('102', 'detail', { id: 'doc-1', title: 'Updated', content: 'New body' })], removals: [], invalidations: [] },
+      ] })))
+    vi.stubGlobal('fetch', fetch)
+    const legacy = vi.fn()
+    const data = await fetchSurfaceBootstrap('workspace', 'document-detail', legacy)
+    expect(fetch.mock.calls[0][0]).toBe('/api/sync/manifest')
+    expect(fetch.mock.calls[1][0]).toBe('/api/sync/changes?after=100&limit=100&maxBytes=262144')
+    expect(data.documents).toEqual([{ id: 'doc-1', title: 'Updated', content: 'New body' }])
+    expect(data.sync).toMatchObject({ surface: 'document-detail', authzEpoch: 'epoch-1', head: '102' })
+    expect(legacy).not.toHaveBeenCalled()
   })
 
   it.each([404, 405, 501])('falls back against an old server (%i)', async status => {
-    vi.stubEnv('VITE_SYNC_V2', 'true')
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status })))
     const original = makeBootstrap()
     expect(await fetchSurfaceBootstrap('workspace', 'issue-detail', async () => original)).toBe(original)
   })
 
   it.each([404, 405, 501])('falls back if catch-up reaches an old replica after a new manifest (%i)', async status => {
-    vi.stubEnv('VITE_SYNC_V2', 'true')
     const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(manifest()), { status: 200 })).mockResolvedValueOnce(new Response('{}', { status }))
     vi.stubGlobal('fetch', fetch)
     const original = makeBootstrap()
@@ -391,11 +401,10 @@ describe('window revisions and fallback', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
-  it('does not turn a permission refusal into a legacy read', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true')
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })))
+  it.each([401, 403])('propagates a manifest permission refusal (%i)', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status })))
     const legacy = vi.fn()
-    await expect(fetchSurfaceBootstrap('workspace', 'document-detail', legacy)).rejects.toBeInstanceOf(ApiError)
+    await expect(fetchSurfaceBootstrap('workspace', 'document-detail', legacy)).rejects.toMatchObject({ status })
     expect(legacy).not.toHaveBeenCalled()
   })
 })

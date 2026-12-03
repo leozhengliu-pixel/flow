@@ -33,7 +33,7 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 	if binary == "" {
 		t.Skip("set SCALE_ACTIVATE_B1_OLD_API to the saved starting-main test binary")
 	}
-	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC", "FLOW_SYNC_V2", "FLOW_SYNC_MANIFEST", "FLOW_INDEXED_READS"} {
+	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC"} {
 		mode := "off"
 		if flag == "FLOW_RECORD_JOURNAL" || consumers {
 			mode = "on"
@@ -80,8 +80,8 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 	command.Env = append(os.Environ(),
 		"SCALE_ACTIVATE_A_CHILD=1", "SCALE_ACTIVATE_A_DATABASE="+config.Path,
 		"SCALE_ACTIVATE_A_REDIS="+redis.Addr(), "SCALE_ACTIVATE_A_DIRECTORY="+directory,
-		"FLOW_RECORD_JOURNAL=off", "FLOW_RECORD_PEER_SYNC=off", "FLOW_SYNC_V2=off",
-		"FLOW_SYNC_MANIFEST=off", "FLOW_INDEXED_READS=off", "FLOW_RECORD_HYDRATION=off",
+		"FLOW_RECORD_JOURNAL=off", "FLOW_RECORD_PEER_SYNC=off",
+		"FLOW_RECORD_HYDRATION=off",
 		"FLOW_BOUNDED_METADATA=off", "GOMAXPROCS=4", "GOMEMLIMIT=1536MiB")
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output
@@ -137,10 +137,10 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 			}
 		}
 	}
-	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC", "FLOW_SYNC_V2", "FLOW_SYNC_MANIFEST", "FLOW_INDEXED_READS"} {
+	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC"} {
 		t.Setenv(flag, "off")
 	}
-	if service.recordPeerSyncMode() != "off" || service.store.SyncV2Enabled() {
+	if _, ready := service.syncV2Journal(); service.recordPeerSyncMode() != "off" || ready {
 		t.Fatal("explicit rollback did not restore legacy coordination")
 	}
 	rolledBack := authRequest[domain.Document](t, f.admin, http.MethodGet, host.URL+"/api/documents/"+document.ID, nil, workspace, http.StatusOK)

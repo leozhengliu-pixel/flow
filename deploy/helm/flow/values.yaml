@@ -262,14 +262,17 @@ config:
   appUrl: "http://flow.example.com"
   logLevel: info
   logFormat: json
-  # Bounded metadata, hydration, the journal, and Sync V2 default to "on"
-  # on SQLite, MySQL, and PostgreSQL. Bounded startup prepares
-  # the catalog. Use config.env to override the defaults. See the upgrade and
+  # Bounded metadata, hydration and the journal default to "on" on SQLite,
+  # MySQL and PostgreSQL. Bounded startup prepares the catalog. See the upgrade and
   # rollback steps in docs/bounded-metadata-activation.md before changing fleet flags.
   # Drop FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
   # FLOW_METADATA_CATALOG=shadow from config.env and any extraEnv or extraEnvFrom
   # sources. Use server metadata-prepare for an explicit preparation report.
-  # Peer journal sync, the result cache, and local-store rollout are opt-in.
+  # Remove FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from
+  # config.env, config.file.server.env, extraEnv and external ConfigMaps.
+  # Use FLOW_RECORD_PEER_SYNC=off during rolling upgrades. Switch all replicas
+  # together to "on" for compact journal hints. Drop the retired "shadow" value.
+  # FLOW_LOCAL_STORE=off on all replicas withdraws browser local-store authority.
   env: {}
   # The YAML configuration file (docs/configuration.md, "Configuration file";
   # a full example is examples/config.yaml in this chart). It is rendered as

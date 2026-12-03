@@ -285,16 +285,11 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     if (accessBusy) return
     setAccessBusy(true)
     try {
-      if (!resourceWindowEnabled('pickers')) {
-        setPermissions(await listDocumentPermissions(document.id))
-        setAccessOpen(true)
-        return
-      }
       const client = syncClientFor(data)
       const signal = client?.requestSignal() ?? new AbortController().signal
       const [permissions, members] = await Promise.all([
         listDocumentPermissions(document.id),
-        resourceWindowEnabled('pickers') ? loadResourceMembers(data, signal) : Promise.resolve(data.members),
+        loadResourceMembers(data, signal),
       ])
       if (signal.aborted) return
       setPermissions(permissions)

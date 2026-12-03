@@ -18,7 +18,6 @@ func TestScaleHotDocumentReadHTTPMatrix(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-document-http-")
@@ -154,7 +153,6 @@ func TestScaleHotDocumentReadEncodingLifetime(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := idgen.New("p21-document-lifetime-")
@@ -253,7 +251,6 @@ func TestScaleHotDocumentReadBatch50(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := idgen.New("p21-document-batch-")

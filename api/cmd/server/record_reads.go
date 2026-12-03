@@ -17,10 +17,6 @@ func (s *server) syncRecords(w http.ResponseWriter, r *http.Request) {
 	if s.scaleRecords(w, r) {
 		return
 	}
-	if !syncFlagEnabled("FLOW_INDEXED_READS") {
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	}
 	if r.URL.Query().Has("window") {
 		s.scaleWindow(w, r)
 		return
@@ -62,10 +58,6 @@ func syncPageNumber(raw string, fallback, low, high int) (int, error) {
 }
 
 func (s *server) syncBatch(w http.ResponseWriter, r *http.Request) {
-	if !syncFlagEnabled("FLOW_INDEXED_READS") {
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	}
 	access, ok := s.syncAccess(w, r)
 	if !ok {
 		return

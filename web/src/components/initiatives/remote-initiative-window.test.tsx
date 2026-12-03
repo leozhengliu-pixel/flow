@@ -10,11 +10,10 @@ import type { Initiative, SyncManifest } from '@/types/flow'
 const api = vi.hoisted(() => ({ readQueryWindow: vi.fn(), fetchSyncManifest: vi.fn() }))
 vi.mock('@/lib/query-window-api', async original => ({ ...await original<typeof import('@/lib/query-window-api')>(), ...api }))
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), fetchSyncManifest: api.fetchSyncManifest }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
-function scope() {
-  vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_INITIATIVE_QUERY_WINDOWS', 'true')
+afterEach(() => vi.resetAllMocks())
+function scope(capabilities = ['sync-v2', 'query-windows-v1']) {
   const core = makeBootstrap({ initiatives: [], projects: [] })
-  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2', 'query-windows-v1'], collections: {}, core }
+  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities, collections: {}, core }
   const client = new SyncClient(manifest, core.workspace.urlKey)
   api.fetchSyncManifest.mockResolvedValue(manifest)
   const data = client.adapt()
@@ -53,11 +52,23 @@ describe('remote initiative windows', () => {
     expect(signal.aborted).toBe(true)
     expect(hook.result.current.page?.items[0].id).toBe('current')
   })
-  it('does not issue window reads with the page flag off', async () => {
-    const { wrapper } = scope()
-    vi.stubEnv('VITE_INITIATIVE_QUERY_WINDOWS', 'false')
+  it('requires the query-window capability even on a Sync V2 server', () => {
+    const { wrapper } = scope(['sync-v2'])
     const hook = renderHook(() => useRemoteInitiativeWindow({ schema: 1 }, new Set()), { wrapper })
     expect(hook.result.current.enabled).toBe(false)
     expect(api.readQueryWindow).not.toHaveBeenCalled()
+  })
+
+  it('drops both the page and selected rows on epoch revocation', async () => {
+    const { wrapper, client } = scope()
+    api.readQueryWindow.mockResolvedValueOnce(result('initial')).mockResolvedValueOnce({ ...result('restricted'), authzEpoch: 'revoked' })
+    const selected = new Set(['initial'])
+    const hook = renderHook(({ view }) => useRemoteInitiativeWindow({ schema: 1, view }, selected), { wrapper, initialProps: { view: 'active' } })
+    await waitFor(() => expect(hook.result.current.selectedItems.map(item => item.id)).toEqual(['initial']))
+    hook.rerender({ view: 'planned' })
+    await waitFor(() => expect(client.disposed).toBe(true))
+    hook.rerender({ view: 'planned' })
+    expect(hook.result.current.page).toBeUndefined()
+    expect(hook.result.current.selectedItems).toEqual([])
   })
 })

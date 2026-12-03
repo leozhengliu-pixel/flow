@@ -42,7 +42,6 @@ func sharedCacheReplicas(t *testing.T, flag string, opTimeout time.Duration) (*m
 	path := filepath.Join(t.TempDir(), "shared-cache.db")
 	rtCopy(t, seed, path)
 	t.Setenv("FLOW_BOUNDED_METADATA", flag)
-	t.Setenv("FLOW_SYNC_V2", "on")
 	redisServer := miniredis.RunT(t)
 	uploads := t.TempDir()
 	count := 3

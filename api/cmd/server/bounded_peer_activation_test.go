@@ -16,7 +16,6 @@ func TestScaleBoundedPeerActivation(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Setenv("FLOW_METADATA_CATALOG", "off")
-	t.Setenv("FLOW_SYNC_V2", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	open := func() *store.SQLiteStore {
 		t.Helper()
@@ -51,7 +50,7 @@ func TestScaleBoundedPeerActivation(t *testing.T) {
 	writer, peer := open(), open()
 	receiver := &server{store: peer, realtime: newRealtimeHub()}
 	if !writer.BoundedMetadataEnabled() || !peer.BoundedMetadataEnabled() ||
-		receiver.recordPeerSyncMode() != "on" || !receiver.store.SyncV2Enabled() {
+		receiver.recordPeerSyncMode() != "on" || !receiver.syncV2RealtimeEnabled() {
 		t.Fatal("replicas did not activate the full flag set")
 	}
 	if err := receiver.syncPeerWorkspace(t.Context(), workspace); err != nil {

@@ -52,8 +52,7 @@ func (s *server) publishRedisRealtime(ctx context.Context, mode, workspace strin
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if mode == "on" && event.Seq > 0 {
-		// Shadow preserves the old envelope for mixed-version readers. Once
-		// all peers consume SQL, Redis carries only the durable head hint.
+		// A fleet using SQL replay publishes only the durable head hint.
 		if raw, err := s.store.RecordJournalEventSeq(ctx, event.ID); err == nil {
 			if head, err := strconv.ParseInt(raw, 10, 64); err == nil && head > 0 {
 				event = domain.RealtimeEvent{ID: event.ID, Seq: head, Type: peerHeadEventType, ClientID: event.ClientID, CreatedAt: event.CreatedAt}

@@ -71,7 +71,7 @@ func TestRealtimeReceiptDoesNotWaitForRedisPublish(t *testing.T) {
 }
 
 func TestScaleCompactHeadAndMixedReaderEnvelope(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	event := scaleRename(t, f, "compact hint")
@@ -102,14 +102,14 @@ func TestScaleCompactHeadAndMixedReaderEnvelope(t *testing.T) {
 		t.Fatal("Redis listener did not subscribe")
 	}
 	service := &server{store: f.writer, coordinator: sender, realtime: newRealtimeHub()}
-	for _, mode := range []string{"shadow", "on"} {
+	for _, mode := range []string{"off", "on"} {
 		t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
 		service.publishRealtime(f.workspace, event)
 		select {
 		case envelope := <-envelopes:
-			if mode == "shadow" {
+			if mode == "off" {
 				if envelope.Event.Type != event.Type || !bytes.Equal(envelope.Event.Payload, event.Payload) || envelope.Event.Seq != event.Seq {
-					t.Fatal("shadow changed the legacy Redis envelope")
+					t.Fatal("classic peer mode changed the Redis envelope")
 				}
 			} else {
 				journal, err := f.writer.RecordJournalEventSeq(t.Context(), event.ID)

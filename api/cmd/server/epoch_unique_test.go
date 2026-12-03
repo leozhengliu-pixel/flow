@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleEpochTwoThousandCredentialContextsRemainReusable(t *testing.T) {
-	t.Setenv("FLOW_SYNC_V2", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)

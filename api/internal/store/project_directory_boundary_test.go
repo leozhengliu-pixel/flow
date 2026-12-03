@@ -121,7 +121,7 @@ func TestProjectDirectoryLegacyBoundary(t *testing.T) {
 			"project_query.go:QueryProjectDirectory": 1,
 		},
 		"queryProjectDirectoryLegacy": {
-			"directory_reads.go:queryProjectDirectoryAdapter": 4,
+			"directory_reads.go:queryProjectDirectoryAdapter": 3,
 		},
 	}
 	got := map[string]map[string]int{}

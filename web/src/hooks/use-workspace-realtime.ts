@@ -5,11 +5,11 @@ import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
 import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
-import { loadRealtimeCursor, saveRealtimeCursor } from '@/lib/realtime-cache'
+import { saveRealtimeCursor } from '@/lib/realtime-cache'
 import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
-import { APPLIED_CURSOR_SCHEMA, appliedRealtimeCursorEnabled, boundedBrowserCacheEnabled } from '@/lib/realtime-cache-limits'
+import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -49,12 +49,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   // cursor must not tear down an active stream or release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
-  const appliedCursor = syncV2 || baselineCursor !== undefined || !!localWorkspaceId || appliedRealtimeCursorEnabled()
   const cursorSchema = syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
-  const presenceViewerId = appliedCursor ? viewerId : undefined
-  const boundedCache = boundedBrowserCacheEnabled()
-
-  useEffect(() => boundedCache ? retainOpenIssueDetail(issueId) : undefined, [boundedCache, issueId, workspaceKey, viewerId])
+  useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
   // reset here before subscribing.
@@ -63,7 +59,6 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
     const scope = viewerId && localWorkspaceId ? { viewerId, workspaceKey, workspaceId: localWorkspaceId } : undefined
     const outbox = scope && connectLocalOutbox(scope,
       () => journalRef.current?.(scope.viewerId, scope.workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
-    const clientId = realtimeClientId()
     let disposed = false
     let timer: number | undefined
     let syncing = false
@@ -75,7 +70,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       latestCursor = cursor
       window.clearTimeout(cursorTimer)
       cursorTimer = window.setTimeout(() => {
-        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, appliedCursor ? viewerId : undefined, cursorSchema)
+        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, viewerId, cursorSchema)
       }, 300)
     }
     // Consecutive self-contained entity patches (a bulk edit, an agent run) are applied in one task, so React
@@ -104,7 +99,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
               if (Array.isArray(labelIds)) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, labelIds: labelIds.filter((id): id is string => typeof id === 'string') } satisfies IssueQueryInvalidation }))
             }
             await syncRef.current(event)
-            if (appliedCursor && !disposed) queue.complete(delivery)
+            if (!disposed) queue.complete(delivery)
             const next = queue.peek()
             if (!canApplyRealtimePatch(event) || !next || !canApplyRealtimePatch(next)) break
           }
@@ -126,19 +121,17 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
     // it; every tab (leader or not) receives the same raw messages here.
     const onMessage = (message: RealtimeMessage, acknowledge: RealtimeAcknowledge) => {
       if (disposed) return
-      // `connected_*` ids are per-connection handshakes the server cannot resume from.
-      if (!appliedCursor && message.lastEventId && !message.lastEventId.startsWith('connected_')) checkpoint(message.lastEventId)
       let event: RealtimeEvent
       try {
         event = JSON.parse(message.data) as RealtimeEvent
-        if (appliedCursor && (!event || typeof event !== 'object' || typeof event.type !== 'string' || !event.type || typeof event.id !== 'string')) throw new Error('Invalid realtime event')
-        if (appliedCursor && event.payload != null && (typeof event.payload !== 'object' || Array.isArray(event.payload) || event.payload.presence !== undefined && !Array.isArray(event.payload.presence))) throw new Error('Invalid realtime payload')
+        if (!event || typeof event !== 'object' || typeof event.type !== 'string' || !event.type || typeof event.id !== 'string') throw new Error('Invalid realtime event')
+        if (event.payload != null && (typeof event.payload !== 'object' || Array.isArray(event.payload) || event.payload.presence !== undefined && !Array.isArray(event.payload.presence))) throw new Error('Invalid realtime payload')
       }
       catch {
-        if (appliedCursor) schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
+        schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
         return
       }
-      if (appliedCursor && /^(resync$|workspace\.resync_required$|.*permission|issue\.(shared|unshared)$|team_member\.|workspace_member\.|membership\.)/.test(event.type)) {
+      if (/^(resync$|workspace\.resync_required$|.*permission|issue\.(shared|unshared)$|team_member\.|workspace_member\.|membership\.)/.test(event.type)) {
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is
         // waiting on the network. Reconciliation below remains ordered.
@@ -173,14 +166,12 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
       journalRef.current?.(viewerId, workspaceKey)
-      if (!appliedCursor && event.clientId === clientId) { acknowledge(); return }
-      schedule(event, message.data.length, appliedCursor ? acknowledge : undefined)
+      schedule(event, message.data.length, acknowledge)
     }
     const disconnect = connectSharedRealtime({
       workspaceKey,
       userId: viewerId,
       schema: cursorSchema,
-      appliedCursor,
       localStore: scope && {
         name: localStoreOwnerName(scope),
         // EventSource does not expose an HTTP refusal. Check the journal
@@ -203,7 +194,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : (scope ? baselineRef.current : legacyBaseline) ?? (appliedCursor ? undefined : loadRealtimeCursor(workspaceKey)),
+      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) setConnected(connected) },
       onMessage,
@@ -217,13 +208,13 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, appliedCursor, cursorSchema, syncV2, syncCursor, legacyBaseline, localWorkspaceId])
+  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return
     const clientId = realtimeClientId()
     let active = true
-    const heartbeat = () => void updatePresence(clientId, issueId, route).then(rows => { if (Array.isArray(rows) && (!appliedCursor || active)) setPresence(rows) }).catch(() => undefined)
+    const heartbeat = () => void updatePresence(clientId, issueId, route).then(rows => { if (active && Array.isArray(rows)) setPresence(rows) }).catch(() => undefined)
     heartbeat()
     const timer = window.setInterval(heartbeat, 20_000)
     return () => {
@@ -232,7 +223,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       const body = new Blob([JSON.stringify({ clientId, issueId, route, active: false })], { type: 'application/json' })
       navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}&issues=paged`, body)
     }
-  }, [issueId, route, workspaceKey, appliedCursor, presenceViewerId])
+  }, [issueId, route, workspaceKey, viewerId])
 
   return { connected, presence, clientId: realtimeClientId() }
 }

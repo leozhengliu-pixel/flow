@@ -12,7 +12,7 @@ it('preserves the flag-off PATCH and opts into headers without filling an omitte
   const legacy = api.request.mock.calls[0]
   expect(legacy[0]).toBe('/api/documents/doc')
   expect(JSON.parse(legacy[1].body)).toEqual(input)
-  vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
+  vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
   await updateDocument('doc', input)
   expect(api.request.mock.calls[1][0]).toBe('/api/documents/doc?history=summary')
   expect(api.request.mock.calls[1][1]).toEqual(legacy[1])

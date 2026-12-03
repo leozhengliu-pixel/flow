@@ -33,8 +33,7 @@ func localStoreDisabled() bool {
 }
 
 func (s *server) localStoreAllowed(workspace string) bool {
-	return workspace != "" && !localStoreDisabled() && s.store.SyncV2Enabled() &&
-		syncFlagEnabled("FLOW_SYNC_MANIFEST") && syncFlagEnabled("FLOW_INDEXED_READS")
+	return workspace != "" && !localStoreDisabled()
 }
 
 func localStoreBrowserViewer(r *http.Request) string {

@@ -7,17 +7,16 @@ export function queryWindowCoreSupported(manifest: SyncManifest) {
 }
 
 export function projectWindowsEnabled(data: BootstrapData | null | undefined) {
-  return import.meta.env.VITE_SYNC_V2 === 'true' && import.meta.env.VITE_PROJECT_QUERY_WINDOWS === 'true' && data?.sync?.capabilities.includes('sync-v2') === true
+  return data?.sync?.capabilities.includes('sync-v2') === true
 }
 
 export function initiativeWindowsEnabled(data: BootstrapData | null | undefined) {
-  return import.meta.env.VITE_SYNC_V2 === 'true' && import.meta.env.VITE_INITIATIVE_QUERY_WINDOWS === 'true' && data?.sync?.capabilities.includes('sync-v2') === true
+  return data?.sync?.capabilities.includes('sync-v2') === true
 }
 
 export function queryWindowSyncSurface(kind: string) {
-  if (import.meta.env.VITE_SYNC_V2 !== 'true') return undefined
-  if (import.meta.env.VITE_PROJECT_QUERY_WINDOWS === 'true' && ['projects', 'team-projects', 'projects-new-view', 'projects-saved-view', 'team-projects-new-view', 'team-projects-saved-view'].includes(kind)) return 'projects-page' as const
-  if (import.meta.env.VITE_INITIATIVE_QUERY_WINDOWS === 'true' && ['initiatives', 'team-initiatives'].includes(kind)) return 'initiatives-page' as const
+  if (['projects', 'team-projects', 'projects-new-view', 'projects-saved-view', 'team-projects-new-view', 'team-projects-saved-view'].includes(kind)) return 'projects-page' as const
+  if (kind === 'initiatives' || kind === 'team-initiatives') return 'initiatives-page' as const
   return undefined
 }
 

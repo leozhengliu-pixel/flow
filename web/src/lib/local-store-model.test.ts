@@ -16,13 +16,11 @@ const page: SyncChanges = {
 
 describe('local store inputs', () => {
   it('defaults to the local store and requires the exact authority fields', () => {
-    vi.stubEnv('VITE_SYNC_V2', 'false')
     expect(localStoreEnabled()).toBe(true)
     const scope = { viewerId: 'viewer', workspaceId: 'workspace', authzEpoch: epoch, head: next }
     expect(localStoreAuthority(scope)).toEqual(scope)
     expect(localStoreAuthority({ ...scope, head: 17 })).toBeUndefined()
     expect(localStoreAuthority({ ...scope, authzEpoch: '' })).toBeUndefined()
-    vi.unstubAllEnvs()
   })
 
   it('records the entry build without the origin or query string', () => {

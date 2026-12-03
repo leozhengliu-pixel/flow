@@ -34,12 +34,11 @@ table runs COLD.
 
 | Variable | Needed for the flag | Notes |
 | --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when hydration and journaling are on and peer sync is outside `shadow` mode. |
+| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when hydration and journaling are on. |
 | `FLOW_RECORD_HYDRATION` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. Bounded record scopes keep unloaded values. |
 | `FLOW_RECORD_JOURNAL` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. The explicit modes are `off`, `shadow` and `on`. |
-| `FLOW_RECORD_PEER_SYNC` | must **not** be `shadow` | `off` (default) and `on` are accepted. |
+| `FLOW_RECORD_PEER_SYNC` | optional | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
 | `FLOW_METADATA_CATALOG` | complete catalog | Unset repairs the record journal and completes missing catalog checkpoints before bounded admission. |
-| `FLOW_SYNC_V2` | optional | Defaults to `on` on SQLite, MySQL, and PostgreSQL. It needs a ready record journal. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | optional | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
 
 `FLOW_METADATA_DIR` appears only in tests; it is not an operator setting.
@@ -49,19 +48,18 @@ table runs COLD.
 | Setting | State | Effect |
 | --- | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | `off` (default) | Uses Redis workspace versions and event envelopes for legacy reload and publication. Unrecognized values also select `off`. |
-| | `shadow` | Uses the SQL journal for freshness and peer replay while still sending legacy Redis envelopes. For eligible pages it compares a candidate journal apply with the compatibility snapshot and keeps the compatibility result. `Peer journal shadow differs` reports a mismatch. Pages that need a reload fall back without a comparison. |
 | | `on` | Installs a covered SQL journal page before publishing replayed events. Reloads on gaps or unsupported pages. Sends a compact Redis head hint when a durable event has a journal cursor. |
 | `FLOW_METADATA_CATALOG` | unset (default) | Completes missing checkpoints at startup when bounded metadata is enabled. |
 | | `on` | Runs the startup preparation even with bounded reads off. |
 | | `off` | Skips automatic preparation. Catalog reads and journal writes still use the persisted rows and checkpoints. |
 | | `shadow` (retired) | Logs a warning and uses the default startup behavior. |
 
-Peer sync needs a locally ready journal for either active mode and falls back
-to `off` when the journal is unavailable. Coordination must be configured to
-start the poller. Bounded startup requires journal mode `on` and rejects
-peer `shadow` because the comparison needs full workspace snapshots.
-The peer-sync tests cover mode guards, journal apply and fallback, missed or
-reordered Redis events, envelope compatibility and permission changes.
+Compact peer sync needs a locally ready journal and falls back to `off`
+when the journal is unavailable. Coordination must be configured to start the
+poller. Bounded startup requires journal mode `on`. Remove the retired peer
+`shadow` override and keep classic envelopes during a rolling upgrade. The
+peer tests cover duplicate and stale hints, pruned replay, event order and
+permission changes.
 
 Catalog **complete** is persisted coverage. Startup reuses completed
 checkpoints. Bounded admission checks canonical layout, phase-2
@@ -78,7 +76,7 @@ fleet cutover and rollback.
 
 1. Record hydration and the record journal are on:
    `FLOW_RECORD_HYDRATION=on` and `FLOW_RECORD_JOURNAL=on`.
-2. `FLOW_RECORD_PEER_SYNC` is `off` or `on`, never `shadow`. With
+2. `FLOW_RECORD_PEER_SYNC` is `off` or `on` across the fleet. With
    `FLOW_RECORD_PEER_SYNC=on` the journal must also be ready on that replica,
    or peer sync logs `Peer sync disabled: FLOW_RECORD_PEER_SYNC=on requires an
    enabled, ready record journal` and stays off.
@@ -199,7 +197,6 @@ startup with `bounded metadata coverage is incomplete` followed by one of:
 | a coverage review error | The consumer inventory in this build is inconsistent. | Report it; keep the flag off. |
 | a collaboration-engine runtime error | The pinned collaboration engine cannot be admitted in this process. | Report it with the error text; keep the flag off. |
 | `record hydration and the record journal must both be on` | `FLOW_RECORD_HYDRATION` is not on, or `FLOW_RECORD_JOURNAL` is not `on`. | Set both and let the journal repair finish. |
-| `peer sync shadow mode requires bounded metadata off` | Peer sync shadow mode conflicts with explicitly enabled bounded metadata. | Disable peer sync shadow mode or set `FLOW_BOUNDED_METADATA=off`. |
 
 Once the database is open, a workspace is admitted only if its data is
 covered. These errors use the same `bounded metadata coverage is incomplete`
@@ -424,13 +421,13 @@ scripts/loadrig/loadrig.sh pair pg2              # off, drive, stop, on, drive, 
 - Topologies include `sqlite` (one replica), `pg2` (two replicas on
   PostgreSQL) and `mysql2` (two replicas on MySQL 8.4). Both two-replica
   topologies use Redis coordination.
-- `seed` normally runs with hydration, journal and `FLOW_SYNC_V2` enabled and
+- `seed` normally runs with hydration and the journal enabled and
   completes the catalog. `LOADRIG_UPGRADE_SEED=1` creates a seed with the
   previous defaults and leaves its journal and catalog unprepared.
 - Each `start` uses a fresh copy. `start <topology> default` inherits the code
   defaults from the server. Clear feature overrides before starting it.
 - The explicit `on` and `off` profiles use `FLOW_RECORD_HYDRATION=on`,
-  `FLOW_RECORD_JOURNAL=on` and `FLOW_SYNC_V2=on`; `on` adds
+  `FLOW_RECORD_JOURNAL=on`. The `on` profile adds
   `FLOW_BOUNDED_METADATA=on` and prepares the journal and catalog at startup.
 - Settings include `SCALE`, `VUS`, `DURATION`, `WARMUP`, `THINK`, `MIX`,
   `MODEL`, `GOMAXPROCS_REPLICA` and `GOMEMLIMIT_REPLICA`; the script header

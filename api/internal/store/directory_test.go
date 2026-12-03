@@ -89,32 +89,30 @@ func TestScaleDirectoryUnreadyFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"", "off", "on", "shadow", "invalid"} {
-		t.Setenv("FLOW_INDEXED_READS", mode)
-		var bodies int
-		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-			if strings.Contains(query, "SELECT summary FROM metadata_catalog ") {
-				bodies++
-			}
-		})
+	var bodies int
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "SELECT summary FROM metadata_catalog ") {
+			bodies++
+		}
+	})
+	check := func() {
 		got, err := s.QueryProjectDirectory(ctx, q)
 		if err != nil {
 			t.Fatal(err)
 		}
 		scaleEqual(t, want, got)
-		if mode != "shadow" && bodies != 0 {
+		if len(got.Items) != 3 || got.Items[0].ID != projects[0].ID || got.Items[0].Name != "Canonical update from an old writer" {
+			t.Fatalf("stale directory: %+v", got)
+		}
+		if bodies != 0 {
 			t.Fatal("unready catalog was consulted for a served directory")
 		}
 	}
+	check()
 	if err := s.ResetMetadataCatalogBackfill(t.Context(), workspace, "projects"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_INDEXED_READS", "on")
-	got, err := s.QueryProjectDirectory(t.Context(), q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scaleEqual(t, want, got)
+	check()
 }
 
 func BenchmarkScaleCatalogDirectory(b *testing.B) {

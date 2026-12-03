@@ -23,7 +23,7 @@ import (
 
 func TestLegacyWritesAndRealtimeDoNotReadUnrelatedIssues(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_SYNC_V2", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "bounded.db")
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {

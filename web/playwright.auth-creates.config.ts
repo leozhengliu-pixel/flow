@@ -39,11 +39,8 @@ export default defineConfig({
         // Sign-up and invitation tokens come back in the responses instead of by email (local test host only).
         FLOW_DEV_AUTH_TOKENS: 'true',
         FLOW_WORKSPACE_TUTORIAL: 'off',
-        FLOW_SYNC_V2: 'on',
         FLOW_RECORD_JOURNAL: 'on',
         FLOW_RECORD_HYDRATION: 'on',
-        FLOW_INDEXED_READS: 'on',
-        FLOW_SYNC_MANIFEST: 'on',
         FLOW_BOUNDED_METADATA: 'on',
         FLOW_METADATA_CATALOG: 'on',
         FLOW_LOCAL_STORE: 'on',
@@ -55,7 +52,7 @@ export default defineConfig({
     {
       command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
       // The production web build for large workspaces: paged issues and the bounded browser cache.
-      env: { VITE_API_PROXY_TARGET: api, VITE_BOUNDED_BROWSER_CACHE: 'true' },
+      env: { VITE_API_PROXY_TARGET: api },
       url: `http://127.0.0.1:${webPort}`,
       timeout: 120_000,
       reuseExistingServer: false,

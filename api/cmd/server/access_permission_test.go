@@ -16,7 +16,7 @@ import (
 )
 
 func TestScalePermissionDifferentialAndQueuedRevocation(t *testing.T) {
-	for _, mode := range []string{"shadow", "on", "off"} {
+	for _, mode := range []string{"on", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")

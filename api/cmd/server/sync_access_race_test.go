@@ -99,13 +99,12 @@ func syncAccessRaceStores(t *testing.T, run func(t *testing.T, repo *store.SQLit
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
 			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			t.Setenv("FLOW_SYNC_V2", "on")
 			for driver, repo := range scaleServerTestStores(t) {
 				t.Run(driver, func(t *testing.T) {
 					if driver == "mysql" {
 						t.Logf("record journal capture: %s", repo.RecordJournalCapture())
 					}
-					if !repo.RecordJournalReady() || !repo.SyncV2Enabled() {
+					if !repo.RecordJournalReady() || !repo.RecordJournalEnabled() {
 						t.Fatal("record journal and Sync V2 must be ready")
 					}
 					run(t, repo)

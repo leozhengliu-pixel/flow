@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queryCoreSupported, queryWindowManifestMatches, projectWindowsEnabled, queryWindowSyncSurface } from './query-window-surfaces'
 import { makeBootstrap } from '@/test/fixtures'
 import { fetchSurfaceBootstrap, migratedSyncSignal } from '@/lib/sync-client'
+import { ApiError } from '@/lib/api-client'
 import type { SyncManifest } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), fetchSyncChanges: vi.fn() }))
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...api }))
-afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks() })
+afterEach(() => vi.resetAllMocks())
 
 describe('surface gates and compatibility', () => {
   it('keeps scheduled Pulse side effects on the bounded catch-up path only for migrated pages', () => {
@@ -15,20 +16,17 @@ describe('surface gates and compatibility', () => {
     expect(migratedSyncSignal('pulse.summary_scheduled', 'issue-detail')).toBe(false)
     expect(migratedSyncSignal('workspace.updated', 'projects-page')).toBe(false)
   })
-  it('leaves every legacy route and bootstrap untouched with either client flag off', async () => {
-    const legacy = vi.fn().mockResolvedValue(makeBootstrap())
-    for (const [sync, projects] of [['false', 'false'], ['true', 'false'], ['false', 'true']]) {
-      vi.stubEnv('VITE_SYNC_V2', sync); vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', projects)
-      expect(queryWindowSyncSurface('projects')).toBeUndefined()
-      const result = await fetchSurfaceBootstrap('workspace', queryWindowSyncSurface('projects'), legacy)
-      expect(result).toBe(await legacy.mock.results[0].value)
-      if (projects === 'false') expect(await fetchSurfaceBootstrap('workspace', 'projects-page', legacy)).toBe(result)
-    }
-    expect(api.fetchSyncManifest).not.toHaveBeenCalled()
+  it('negotiates project windows by route and falls back if the server lacks the endpoint', async () => {
+    const original = makeBootstrap()
+    const legacy = vi.fn().mockResolvedValue(original)
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Query windows unavailable', 501))
+    expect(queryWindowSyncSurface('team-projects-saved-view')).toBe('projects-page')
+    expect(queryWindowSyncSurface('project')).toBeUndefined()
+    expect(await fetchSurfaceBootstrap('workspace', queryWindowSyncSurface('projects'), legacy)).toBe(original)
+    expect(api.fetchSyncManifest).toHaveBeenCalledWith('workspace', undefined, undefined, 'projects-page')
   })
 
-  it('requires the sync capability, irrespective of arrays or client flags', () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'true')
+  it('requires the sync capability even when the bootstrap contains project rows', () => {
     expect(projectWindowsEnabled(makeBootstrap())).toBe(false)
     const data = makeBootstrap({ sync: { schema: 2, authzEpoch: 'epoch', head: '1', collections: {}, capabilities: [], revision: 0 } })
     expect(projectWindowsEnabled(data)).toBe(false)
@@ -53,7 +51,6 @@ describe('surface gates and compatibility', () => {
   })
 
   it('falls back when the sync core omits required project and initiative catalogs', async () => {
-    vi.stubEnv('VITE_SYNC_V2', 'true'); vi.stubEnv('VITE_PROJECT_QUERY_WINDOWS', 'true'); vi.stubEnv('VITE_INITIATIVE_QUERY_WINDOWS', 'true')
     const core = makeBootstrap()
     const manifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2'], collections: {}, core: { workspace: core.workspace, viewer: core.viewer, viewerRole: core.viewerRole } } as SyncManifest
     api.fetchSyncManifest.mockResolvedValue(manifest)
@@ -63,5 +60,12 @@ describe('surface gates and compatibility', () => {
     expect(await fetchSurfaceBootstrap('workspace', queryWindowSyncSurface('initiatives'), legacy)).toBe(core)
     expect(legacy).toHaveBeenCalledTimes(2)
     expect(api.fetchSyncChanges).not.toHaveBeenCalled()
+  })
+
+  it.each(['projects', 'team-initiatives'])('never reads a compatibility catalog after access to %s is refused', async kind => {
+    const legacy = vi.fn()
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace access revoked', 403))
+    await expect(fetchSurfaceBootstrap('workspace', queryWindowSyncSurface(kind), legacy)).rejects.toMatchObject({ status: 403 })
+    expect(legacy).not.toHaveBeenCalled()
   })
 })

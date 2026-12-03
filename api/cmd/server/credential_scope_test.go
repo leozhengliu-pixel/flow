@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +11,6 @@ import (
 )
 
 func TestScaleSyncAPIKeyTeamScopeRoutes(t *testing.T) {
-	t.Setenv("FLOW_SYNC_MANIFEST", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := apiKeyScopeFixture(t, repo)
@@ -95,24 +92,30 @@ func TestScaleSyncAPIKeyTeamScopeRoutes(t *testing.T) {
 					if empty.Code != http.StatusOK || json.Unmarshal(empty.Body.Bytes(), &batch) != nil || batch.Items == nil || len(batch.Items) != 0 || batch.AuthzEpoch == "" {
 						t.Fatal("empty read batch lost its credential or empty shape", empty.Code)
 					}
-					var previous []byte
-					for _, mode := range []string{"off", "on", "shadow"} {
-						t.Setenv("FLOW_INDEXED_READS", mode)
-						response := read(http.MethodGet, "/api/projects?includeTotal=true&limit=100", "")
-						var page projectCustomerPage
-						if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != spec.wantTotal {
-							t.Fatal("credential directory changed its scoped count", response.Code, page.Total)
+					response := read(http.MethodGet, "/api/projects?includeTotal=true&limit=100", "")
+					var page projectCustomerPage
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != spec.wantTotal {
+						t.Fatal("credential directory changed its scoped count", response.Code, page.Total)
+					}
+					want := []string{"scope-allowed-project", "scope-hidden-project", "scope-project"}
+					if spec.restriction == "selected" {
+						want = []string{"scope-allowed-project", "scope-project"}
+						if len(spec.teams) == 0 {
+							want = nil
 						}
-						if spec.restriction == "selected" && strings.Contains(response.Body.String(), "scope-hidden-") {
-							t.Fatal("indexed directory retained a hidden reference")
+						if strings.Contains(response.Body.String(), "scope-hidden-") {
+							t.Fatal("directory retained a hidden reference")
 						}
-						if previous != nil && !bytes.Equal(previous, response.Body.Bytes()) {
-							t.Fatal("indexed flag bypassed the credential projection")
-						}
-						previous = bytes.Clone(response.Body.Bytes())
+					}
+					var ids []string
+					for _, project := range page.Items {
+						ids = append(ids, project.ID)
+					}
+					slices.Sort(ids)
+					if !slices.Equal(ids, want) {
+						t.Fatalf("credential directory rows: got %v, want %v", ids, want)
 					}
 				})
-				t.Setenv("FLOW_INDEXED_READS", "on")
 			}
 		})
 	}

@@ -11,12 +11,8 @@ import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest,
 
 export type SyncSurface = 'issue-detail' | 'document-detail' | 'document-directory' | 'people-directory' | 'trash-directory' | 'projects-page' | 'initiatives-page'
 
-export function syncV2Enabled() {
-  return import.meta.env.VITE_SYNC_V2 === 'true'
-}
-
 export function syncBootstrapRequestKey(base: string, surface?: SyncSurface) {
-  return syncV2Enabled() && surface ? `${base}:sync:${surface}` : base
+  return surface ? `${base}:sync:${surface}` : base
 }
 export const SYNC_DETAIL_MAX_BYTES = 32 * 1024 * 1024
 export const SYNC_SUMMARY_MAX_BYTES = 16 * 1024 * 1024
@@ -438,8 +434,7 @@ export class SyncClient {
 
 /** Unconverted surfaces retain their complete legacy bootstrap. */
 export async function fetchSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
-  if (!syncV2Enabled() || !surface) return legacy()
-  if (surface === 'projects-page' && import.meta.env.VITE_PROJECT_QUERY_WINDOWS !== 'true' || surface === 'initiatives-page' && import.meta.env.VITE_INITIATIVE_QUERY_WINDOWS !== 'true') return legacy()
+  if (!surface) return legacy()
   let manifest: SyncManifest
   try { manifest = await fetchSyncManifest(workspaceKey, signal, quiet, surface === 'projects-page' || surface === 'initiatives-page' ? surface : undefined) }
   catch (error) {

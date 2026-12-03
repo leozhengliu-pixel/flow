@@ -24,9 +24,6 @@ func TestScaleActivateAOldAndNewBinariesShareCanonicalRecords(t *testing.T) {
 	if binary == "" {
 		t.Skip("set SCALE_ACTIVATE_A_OLD_API to the API built from the starting main commit")
 	}
-	t.Setenv("FLOW_SYNC_MANIFEST", "on")
-	t.Setenv("FLOW_INDEXED_READS", "on")
-	t.Setenv("FLOW_SYNC_V2", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver != "sqlite" {
@@ -65,7 +62,7 @@ func TestScaleActivateAOldAndNewBinariesShareCanonicalRecords(t *testing.T) {
 	command.Dir = directory
 	command.Env = append(os.Environ(),
 		"SCALE_ACTIVATE_A_CHILD=1", "SCALE_ACTIVATE_A_DATABASE="+config.Path, "SCALE_ACTIVATE_A_REDIS="+redis.Addr(), "SCALE_ACTIVATE_A_DIRECTORY="+directory,
-		"FLOW_SYNC_MANIFEST=off", "FLOW_INDEXED_READS=off", "FLOW_SYNC_V2=off", "FLOW_RECORD_HYDRATION=off",
+		"FLOW_RECORD_HYDRATION=off",
 		"GOMAXPROCS=4", "GOMEMLIMIT=1536MiB")
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output

@@ -1,12 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -51,7 +48,7 @@ func newProjectDirectoryQueryRead(ctx context.Context, s *SQLiteStore, query Pro
 }
 
 // BeginProjectDirectoryQuery preserves the raw directory adapter's cache,
-// current installed generation, indexed shadow and canonical fallback choices.
+// current installed generation, indexed read and canonical fallback choices.
 func (s *SQLiteStore) BeginProjectDirectoryQuery(ctx context.Context, query ProjectRecordQuery) (_ *ProjectDirectoryQueryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		page, err := s.QueryProjectDirectory(ctx, query)
@@ -62,8 +59,7 @@ func (s *SQLiteStore) BeginProjectDirectoryQuery(ctx context.Context, query Proj
 	}
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	mode := indexedReadsMode()
-	if mode == "off" {
+	if s.db == nil {
 		return s.legacyProjectDirectoryQueryOwned(ctx, query)
 	}
 	current, usable, err := s.projectDirectoryInstalledSource(ctx, query.Workspace)
@@ -77,43 +73,20 @@ func (s *SQLiteStore) BeginProjectDirectoryQuery(ctx context.Context, query Proj
 		return s.legacyProjectDirectoryQueryOwned(ctx, query)
 	}
 	status, statusErr := s.MetadataCatalogStatus(ctx, query.Workspace, "projects")
-	if statusErr != nil || !status.Ready && (mode != "shadow" || !status.Complete) {
+	if statusErr != nil || !status.Ready {
 		return s.legacyProjectDirectoryQueryOwned(ctx, query)
 	}
 	candidate, candidateErr := s.canonicalProjectDirectoryQueryOwned(ctx, query, true)
 	if candidateErr == nil {
 		after, err := s.MetadataCatalogStatus(ctx, query.Workspace, "projects")
-		if err != nil || after.Revision != status.Revision || mode == "on" && !after.Ready {
-			candidateErr = ErrMetadataCatalogGap
+		if err == nil && after.Revision == status.Revision && after.Ready {
+			return candidate, nil
 		}
-	}
-	if mode == "on" && candidateErr == nil {
-		return candidate, nil
 	}
 	if candidate != nil {
-		defer candidate.Close()
+		candidate.Close()
 	}
-	legacy, legacyErr := s.legacyProjectDirectoryQueryOwned(ctx, query)
-	if mode == "shadow" {
-		var want, got []byte
-		var wantErr, gotErr error
-		if legacy != nil && candidate != nil {
-			if reserveErr := legacy.reserveEncoding(ctx, legacy.Page); reserveErr != nil {
-				legacy.Close()
-				return nil, reserveErr
-			}
-			if reserveErr := candidate.reserveEncoding(ctx, candidate.Page); reserveErr != nil {
-				legacy.Close()
-				return nil, reserveErr
-			}
-			want, wantErr = json.Marshal(legacy.Page)
-			got, gotErr = json.Marshal(candidate.Page)
-		}
-		if legacyErr != nil || candidateErr != nil || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) {
-			slog.Warn("indexed project directory shadow difference")
-		}
-	}
-	return legacy, legacyErr
+	return s.legacyProjectDirectoryQueryOwned(ctx, query)
 }
 
 func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, access AccessContext, query ProjectRecordQuery) (*ProjectDirectoryQueryRead, error) {

@@ -13,6 +13,8 @@ bounded-activation	./cmd/server	TestIssueBootstrapFirstByteBound
 bounded-activation	./cmd/server	TestIssueBootstrapLegacyBoundaries
 bounded-activation	./cmd/server	TestIssueBootstrapOversizeResidentImage
 bounded-activation	./cmd/server	TestIssueBootstrapRegisteredRoutes
+bounded-activation	./cmd/server	TestPeerJournalOldWriterAndTombstone
+bounded-activation	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 bounded-activation	./cmd/server	TestPeerServerAcceptsInvitationToAWorkspaceCreatedOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerServesChangesMadeOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerSubscribesMemberWhoJoinedOnAnotherServer
@@ -53,7 +55,6 @@ bounded-activation	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 bounded-activation	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 bounded-activation	./cmd/server	TestScaleOffKeepsLegacyQueue
 bounded-activation	./cmd/server	TestScaleOffPreservesLegacyCoordination
-bounded-activation	./cmd/server	TestScaleOldWriterAndTombstoneFallback
 bounded-activation	./cmd/server	TestScalePeerAllocation
 bounded-activation	./cmd/server	TestScalePeerSyncReusesCurrentInstalledGeneration
 bounded-activation	./cmd/server	TestScalePermissionDifferentialAndQueuedRevocation
@@ -349,6 +350,8 @@ dialect	./cmd/server	TestOAuthMetadataDifferential
 dialect	./cmd/server	TestOAuthRequestUserLiteralDifferential
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
+dialect	./cmd/server	TestPeerJournalOldWriterAndTombstone
+dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalNotificationCardDifferential
 dialect	./cmd/server	TestPointDeletesDifferential
@@ -357,6 +360,7 @@ dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectRecordAuthorizationDifferential
@@ -531,7 +535,6 @@ dialect	./cmd/server	TestScaleFixturePreservesExistingState
 dialect	./cmd/server	TestScaleFixturePreservesUnrelatedAccount
 dialect	./cmd/server	TestScaleFlagAndNarrowRoutes
 dialect	./cmd/server	TestScaleFlagDefaultsToOff
-dialect	./cmd/server	TestScaleFlagsAndFallback
 dialect	./cmd/server	TestScaleFreshnessWithoutRedisAndFailureClosed
 dialect	./cmd/server	TestScaleGenerationConflictNoticeStillReachesOldEditors
 dialect	./cmd/server	TestScaleGuestGrantAndRevocation
@@ -602,7 +605,6 @@ dialect	./cmd/server	TestScaleLargeAIContextKeepsCompatibility
 dialect	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
 dialect	./cmd/server	TestScaleLargestLegalCollaborationUpdateReconnect
 dialect	./cmd/server	TestScaleLegacyCollaborativeDocumentSaveBudget
-dialect	./cmd/server	TestScaleLegacyConnectionsAndTokens
 dialect	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 dialect	./cmd/server	TestScaleLegacyIssueWritesReachRecordRoutes
 dialect	./cmd/server	TestScaleLiveFanoutMeasurements
@@ -611,7 +613,6 @@ dialect	./cmd/server	TestScaleLoopFeedbackDifferential
 dialect	./cmd/server	TestScaleLoopFinishDifferential
 dialect	./cmd/server	TestScaleMCPHTTPVisibility
 dialect	./cmd/server	TestScaleManifestAllocationWithBodyGrowth
-dialect	./cmd/server	TestScaleManifestAndUnreadyRoutes
 dialect	./cmd/server	TestScaleMeasurementsMeasure
 dialect	./cmd/server	TestScaleMeasurementsRecordSelectionMeasurement
 dialect	./cmd/server	TestScaleMetadataWriteHistoryProjection
@@ -628,8 +629,6 @@ dialect	./cmd/server	TestScaleOAuthDifferential
 dialect	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 dialect	./cmd/server	TestScaleOffKeepsLegacyQueue
 dialect	./cmd/server	TestScaleOffPreservesLegacyCoordination
-dialect	./cmd/server	TestScaleOldServerAndRollbackWireFallback
-dialect	./cmd/server	TestScaleOldWriterAndTombstoneFallback
 dialect	./cmd/server	TestScaleOlderDocumentSuffixLink
 dialect	./cmd/server	TestScalePaginatedCascadesDifferential
 dialect	./cmd/server	TestScaleParallelProjectEncodingDifferential
@@ -779,7 +778,11 @@ dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
+dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
+dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
+dialect	./cmd/server	TestSyncWireFallbackWithoutJournal
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential

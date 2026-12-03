@@ -70,8 +70,3 @@ func RecordHydrationEnabled(ctx context.Context) bool {
 	driver, _ := ctx.Value(databaseFeatureDriverKey{}).(string)
 	return recordHydrationEnabled(driver)
 }
-
-// SyncV2Enabled reports the setting. Serving also requires journal coverage.
-func (s *SQLiteStore) SyncV2Enabled() bool {
-	return metadataFeatureEnabled("FLOW_SYNC_V2", s.databaseDriver())
-}

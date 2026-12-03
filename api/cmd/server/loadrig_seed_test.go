@@ -75,7 +75,7 @@ func TestLoadRigSeed(t *testing.T) {
 	upgrade := os.Getenv("FLOW_LOADRIG_UPGRADE_SEED") == "1"
 	if upgrade {
 		writer = "legacy"
-		for _, flag := range []string{"FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG", "FLOW_SYNC_V2", "FLOW_SYNC_MANIFEST", "FLOW_INDEXED_READS"} {
+		for _, flag := range []string{"FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG"} {
 			t.Setenv(flag, "off")
 		}
 	}

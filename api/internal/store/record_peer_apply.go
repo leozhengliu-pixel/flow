@@ -58,33 +58,6 @@ func (s *SQLiteStore) ApplyCommittedPage(ctx context.Context, workspaceID string
 	return strconv.FormatInt(next, 10), nil
 }
 
-// ShadowCommittedPage prepares the same candidate without exposing it, reloads
-// through the compatibility path, and compares the resulting snapshots. The
-// compatibility result remains installed even when the comparison differs.
-func (s *SQLiteStore) ShadowCommittedPage(ctx context.Context, workspaceID string, page CommittedPage) (bool, error) {
-	if s.metadataResidency != nil {
-		return false, ErrBoundedMetadataCoverage
-	}
-	s.writeMu.Lock()
-	workspace, _, candidate, _, err := s.preparePeerPage(ctx, workspaceID, page)
-	s.writeMu.Unlock()
-	if err != nil {
-		return false, err
-	}
-	if err := s.ReloadWorkspace(ctx, workspace); err != nil {
-		return false, err
-	}
-	s.mu.RLock()
-	if candidate != nil {
-		OmitBootstrapProjectProgress(candidate)
-	}
-	equal := candidate == nil || reflect.DeepEqual(*candidate, s.workspaces[workspace])
-	s.mu.RUnlock()
-	// Establish the compatibility snapshot as the next incremental baseline.
-	_, err = s.ApplyCommittedPage(ctx, workspaceID, page)
-	return equal, err
-}
-
 func (s *SQLiteStore) preparePeerPage(ctx context.Context, workspaceID string, page CommittedPage) (string, int64, *domain.Bootstrap, copyStamp, error) {
 	fail := func(err error) (string, int64, *domain.Bootstrap, copyStamp, error) {
 		return "", 0, nil, copyStamp{}, err

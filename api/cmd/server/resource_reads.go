@@ -81,7 +81,7 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
 	if !scaleSyncRequest(r) {
 		return false
 	}
-	if !syncFlagEnabled("FLOW_SYNC_MANIFEST") || !syncFlagEnabled("FLOW_INDEXED_READS") || !store.RecordHydrationEnabled(r.Context()) {
+	if !store.RecordHydrationEnabled(r.Context()) {
 		writeError(w, http.StatusNotFound, "not found")
 		return true
 	}
@@ -228,10 +228,6 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 func (s *server) scaleRecords(w http.ResponseWriter, r *http.Request) bool {
 	if !scaleSyncRequest(r) {
 		return false
-	}
-	if !syncFlagEnabled("FLOW_INDEXED_READS") {
-		writeError(w, http.StatusNotFound, "not found")
-		return true
 	}
 	s.scalePage(w, r, r.URL.Query().Get("kind"))
 	return true
@@ -735,10 +731,6 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 	}
 	if !scaleSyncRequest(r) {
 		return false
-	}
-	if !syncFlagEnabled("FLOW_INDEXED_READS") {
-		writeError(w, http.StatusNotFound, "not found")
-		return true
 	}
 	access, ok := s.syncAccess(w, r)
 	if !ok {

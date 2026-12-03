@@ -1,13 +1,13 @@
 const flags = [
-  'FLOW_RECORD_JOURNAL', 'FLOW_RECORD_PEER_SYNC', 'FLOW_SYNC_V2',
-  'FLOW_SYNC_MANIFEST', 'FLOW_INDEXED_READS', 'FLOW_RECORD_HYDRATION',
+  'FLOW_RECORD_JOURNAL', 'FLOW_RECORD_PEER_SYNC',
+  'FLOW_RECORD_HYDRATION',
   'FLOW_PROJECT_RECORD_MUTATIONS', 'FLOW_INITIATIVE_RECORD_MUTATIONS',
   'FLOW_DOCUMENT_RECORDS', 'FLOW_TRASH_RECORDS',
   'FLOW_MCP_PROJECT_RECORDS', 'FLOW_MCP_ISSUE_RECORDS', 'FLOW_MCP_AGENT_RECORDS', 'FLOW_MCP_WRITE_RECORDS',
   'FLOW_INTERNAL_CHAT_RECORDS', 'FLOW_INTERNAL_CONVERSATION_RECORDS',
 ]
 
-export function scaleActivateB1Environment(): Record<string, string> {
+export function recordRolloutEnvironment(): Record<string, string> {
   const mode = process.env.SCALE_ACTIVATE_B1_MODE
   if (mode !== 'on' && mode !== 'off') return {}
   return {

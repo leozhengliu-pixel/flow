@@ -1,10 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RealtimeEventQueue } from './realtime-event-queue'
 import { makeIssue } from '@/test/fixtures'
 
 describe('coalesced completion barriers', () => {
-  beforeEach(() => { vi.stubEnv('VITE_APPLIED_REALTIME_CURSOR', 'true') })
-  afterEach(() => { vi.unstubAllEnvs() })
   const event = (id: string) => ({ id, type: 'issue.updated', aggregateId: 'issue-1', createdAt: '2026-11-11', payload: { issue: makeIssue({ title: id }) } })
 
   it('finishes every coalesced delivery only after the replacement succeeds', () => {

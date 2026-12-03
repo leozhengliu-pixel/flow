@@ -155,7 +155,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	var page store.ProjectRecordPage
 	var boundedPage *store.ProjectDirectoryQueryRead
 	indexed := false
-	if projected == nil && syncFlagEnabled("FLOW_INDEXED_READS") && !s.authDisabled {
+	if projected == nil && boundedProjects == nil && !s.authDisabled {
 		status, statusErr := s.store.MetadataCatalogStatus(r.Context(), query.Workspace, "projects")
 		indexed = statusErr == nil && status.Ready
 	}

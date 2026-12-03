@@ -1,7 +1,6 @@
 import { initializeLocalStore } from './lib/local-store-db'
 import { localStoreRoute, preloadLocalWorkspace, prepareLocalStartup, type LocalStartup } from './lib/local-store-resume'
 import { beginStartup } from './lib/startup'
-import type { fetchBootstrap } from './lib/api'
 import { fetchAccountBootstrap, fetchAuthSession } from './lib/api-startup'
 import { isProjectListRoute, parseAppRoute } from './lib/app-routes'
 
@@ -12,24 +11,31 @@ interface LocalStoreStartupOptions {
 }
 
 export function startLocalStoreStartup({ appReady, renderApp, routePreload }: LocalStoreStartupOptions) {
-  const route = parseAppRoute(window.location.pathname, window.location.search)
+  const { pathname, search } = window.location
+  const route = parseAppRoute(pathname, search)
   const localIssues = localStoreRoute(route)
   const workspaceKey = 'workspaceSlug' in route ? route.workspaceSlug ?? '' : ''
-  const startup = localIssues || import.meta.env.VITE_SYNC_V2 !== 'true'
-    ? beginStartup({
-      fetchSession: fetchAuthSession,
-      fetchAccount: fetchAccountBootstrap,
-      fetchBootstrap: (...args: Parameters<typeof fetchBootstrap>) => import('./lib/api').then(api => api.fetchBootstrap(...args)),
-    }, {
-      requestedWorkspaceKey: workspaceKey,
-      isRoot: route.kind === 'root',
-      projection: isProjectListRoute(route) ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined,
-      skipSpeculative: localIssues || undefined,
-    })
-    : undefined
+  const startup = beginStartup({
+    fetchSession: fetchAuthSession,
+    fetchAccount: fetchAccountBootstrap,
+    fetchBootstrap: async (key, projection, signal, quiet) => {
+      const [api, resources, queries] = await Promise.all([
+        import('./lib/api'), import('./lib/resource-window-adapters'), import('./lib/query-window-surfaces'),
+      ])
+      signal.throwIfAborted()
+      const surface = resources.resourceSyncSurface(route) ?? queries.queryWindowSyncSurface(route.kind)
+      return resources.fetchResourceSurfaceBootstrap(key, surface, () => api.fetchBootstrap(key, projection, signal, quiet), signal, quiet)
+    },
+  }, {
+    requestedWorkspaceKey: workspaceKey,
+    isRoot: route.kind === 'root',
+    routeKey: pathname + search,
+    projection: isProjectListRoute(route) ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined,
+    skipSpeculative: localIssues || undefined,
+  })
 
   initializeLocalStore()
-  const localStartup = startup && localIssues && workspaceKey && preloadLocalWorkspace(workspaceKey)
+  const localStartup = localIssues && workspaceKey && preloadLocalWorkspace(workspaceKey)
     ? prepareLocalStartup(startup.ready, workspaceKey).catch(() => undefined)
     : undefined
 

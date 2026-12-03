@@ -62,6 +62,18 @@ describe('startup ordering', () => {
     expect(value.fetchBootstrap).not.toHaveBeenCalled()
   })
 
+  it('cancels an early request when navigation changes the surface under the same projection', async () => {
+    rememberWorkspace(viewer.id, 'acme')
+    const first = deps(), next = deps()
+    const input = { requestedWorkspaceKey: 'acme', isRoot: false }
+    const early = beginStartup(first.value, { ...input, routeKey: '/acme/settings/members' })
+    const taken = takeStartup(next.value, { ...input, routeKey: '/acme/settings/general' })
+    expect(early.speculative?.controller.signal.aborted).toBe(true)
+    expect(next.value.fetchBootstrap).toHaveBeenCalledOnce()
+    await taken.ready
+    taken.speculative?.release()
+  })
+
   it('does not speculate when nothing was remembered', async () => {
     const { value } = deps()
     const { speculative, ready } = startStartup(value, { requestedWorkspaceKey: 'acme', isRoot: false })
