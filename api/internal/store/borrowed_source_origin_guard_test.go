@@ -183,6 +183,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Borrows one issue write's policy inputs from the same database and
 		// workspace and returns an owned copy of only the named records.
 		"legacy_issue_write_authorization.go": "d41b19518097270d1a0e4dd7adcbcd23afb033ebbffc203843d2860147f88223",
+		// Borrows the matching database and workspace snapshot only to build scoped authorization headers.
+		"issue_point_authorization.go": "428049a80d4a4bce3e7bcaaf60984f483cafdf65dbd3497222e26aabd3f5ca66",
 	}
 	want := map[string]int{
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,
