@@ -29,10 +29,9 @@ describe('API client contract', () => {
   beforeEach(() => {
     fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
-    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
     window.history.replaceState({}, '', '/workspace/issues/all')
   })
-  afterEach(() => vi.unstubAllEnvs())
+  afterEach(() => vi.unstubAllGlobals())
 
   it('strips server-owned default favorite fields even from full runtime objects', async () => {
     fetchMock.mockResolvedValue(response({ items: [] }))
@@ -64,11 +63,18 @@ describe('API client contract', () => {
     expect(new Headers(issueRequest.headers).get('Content-Type')).toBe('application/json')
   })
 
-  it('honors the explicit rollback for workspace bootstrap', async () => {
-    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
-    fetchMock.mockResolvedValue(response({ workspace: {} }))
-    await fetchBootstrap()
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/bootstrap')
+  it('loads the issue detail projection from the paged directory', async () => {
+    fetchMock.mockResolvedValue(response({ workspace: { id: 'workspace-1' }, issues: [], issueCollectionPaged: true, resourceDetailsOmitted: true }))
+    const { signal } = new AbortController()
+    await expect(fetchBootstrap('other-workspace', 'issue-detail', signal)).resolves.toMatchObject({
+      workspace: { id: 'workspace-1' }, issues: [], issueCollectionPaged: true, resourceDetailsOmitted: true,
+    })
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/issue-records/bootstrap')
+    const headers = new Headers(init.headers)
+    expect(headers.get('X-Workspace-Key')).toBe('other-workspace')
+    expect(headers.get('X-Flow-Projection')).toBe('issue-detail')
+    expect(init.signal).toBe(signal)
   })
 
   it('covers common issue, project, inbox, presence, and search endpoints', async () => {
@@ -123,6 +129,7 @@ describe('API client contract', () => {
   it('requests the project-list bootstrap and paged project directory explicitly', async () => {
     fetchMock.mockResolvedValueOnce(response({ workspace: {}, apiKeys: [] }))
     await fetchBootstrap('workspace', 'project-list')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/issue-records/bootstrap')
     const bootstrapHeaders = new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers)
     expect(bootstrapHeaders.get('X-Workspace-Key')).toBe('workspace')
     expect(bootstrapHeaders.get('X-Flow-Projection')).toBe('project-list')

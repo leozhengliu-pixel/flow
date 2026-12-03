@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Page, type Request } from '@playwright/test'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { readLocalRow, test } from './fixture'
@@ -93,7 +93,7 @@ async function heapBytes(page: Page, engine: string) {
   finally { await session.detach() }
 }
 
-test('retains no more JavaScript heap than the legacy list at 50,000 issues', async ({ browser, request, workspaceKey }, info) => {
+test('keeps a 50,000-issue workspace on paged reads across repeat visits', async ({ page, request, workspaceKey }, info) => {
   test.setTimeout(300_000)
   const headers = { 'X-Workspace-Key': workspaceKey }
   const { teams } = await (await request.get('/api/bootstrap', { headers })).json()
@@ -116,95 +116,35 @@ test('retains no more JavaScript heap than the legacy list at 50,000 issues', as
     }, { timeout: 30_000 }).toEqual(['completed', 5000])
   }
   const path = `/${workspaceKey}/team/${team.key.toLowerCase()}/all`
-  const measure = async (useLocal: boolean) => {
-    const context = await browser.newContext({ baseURL: info.project.use.baseURL, timezoneId: 'UTC', viewport: { width: 1440, height: 900 } })
-    await context.addInitScript(useLocal => {
-      // Choose the fallback before the service worker handles any requests.
-      // This also lets both variants assert which startup path ran.
-      const nativeFetch = window.fetch.bind(window)
-      window.fetch = (input, init) => {
-        if (typeof input === 'string') {
-          const url = new URL(input, location.href)
-          if (url.pathname === '/api/bootstrap' || url.pathname === '/api/issue-records/bootstrap') {
-            performance.mark('flow:test:workspace-bootstrap')
-            if (!useLocal) {
-              const headers = new Headers(init?.headers)
-              headers.delete('X-Flow-Local-Store')
-              return nativeFetch(input, { ...init, headers })
-            }
-          }
-          if (!useLocal && url.pathname === '/api/sync/manifest' && url.searchParams.get('mode') === 'issues') {
-            return Promise.resolve(new Response(null, { status: 404 }))
-          }
-        }
-        return nativeFetch(input, init)
-      }
-      window.EventSource = class extends EventSource {
-        constructor(url: string | URL, options?: EventSourceInit) {
-          super(url, options)
-          if (new URL(url, location.href).pathname === '/api/realtime/events') performance.mark('flow:test:confirmed-workspace')
-        }
-      }
-    }, useLocal)
-    let page = await context.newPage()
-    const statusCodes: { path: string; status: number }[] = []
-    context.on('response', response => {
-      const path = new URL(response.url()).pathname
-      if (['/api/bootstrap', '/api/issue-records/bootstrap', '/api/sync/manifest', '/api/sync/records'].includes(path) && !response.ok()) {
-        statusCodes.push({ path, status: response.status() })
-      }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const first = page.locator('[data-issue-row-id]').first()
+  for (let visit = 0; visit < 2; visit++) {
+    const fetched: string[] = []
+    const track = (request: Request) => fetched.push(new URL(request.url()).pathname)
+    page.on('request', track)
+    const manifest = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/sync/manifest' && url.searchParams.get('counts') === '1' && url.searchParams.get('mode') === 'issues'
     })
-    try {
-      const ready = async () => {
-        await expect(page.locator('[data-issue-row-id]').first()).toBeVisible({ timeout: 60_000 }).catch(error => {
-          console.log(`${useLocal ? 'Local' : 'Legacy'} issue list requests`, statusCodes.slice(-10))
-          throw error
-        })
-        await expect(page.locator('header').filter({ hasText: /^Backlog\s*50000$/ })).toBeVisible()
-      }
-      await page.goto(path, { waitUntil: 'domcontentloaded' })
-      await ready()
-      if (useLocal) {
-        await expect.poll(() => readLocalRow(page, 'workspace', '_meta')).toMatchObject({ resume: { issueCount: 50_000 } })
-        await expect.poll(() => page.evaluate(() => performance.getEntriesByName('flow:local-store:checksum-match').length), { timeout: 60_000 }).toBeGreaterThan(0)
-      }
-      // Preserve origin storage and discard the first document before reading
-      // the heap. A repeat visit gets the same data without a history entry.
-      await page.close()
-      page = await context.newPage()
-      await page.goto(path, { waitUntil: 'domcontentloaded' })
-      await ready()
-      // Realtime starts after authorization, including when the legacy list
-      // painted from a snapshot before its bootstrap finished.
-      await expect.poll(() => page.evaluate(() => performance.getEntriesByName('flow:test:confirmed-workspace').length), { timeout: 60_000 }).toBeGreaterThan(0)
-      const startup = await page.evaluate(() => ({
-        bootstraps: performance.getEntriesByName('flow:test:workspace-bootstrap').length,
-        resumes: performance.getEntriesByName('flow:local-store:resume').length,
-      }))
-      expect(startup.resumes).toBe(useLocal ? 1 : 0)
-      if (useLocal) expect(startup.bootstraps).toBe(0)
-      else expect(startup.bootstraps).toBeGreaterThan(0)
-      if (process.env.FLOW_LOCAL_STORE_PROFILE === '1') console.log(`Measuring ${useLocal ? 'local' : 'legacy'} list`)
-      const samples = []
-      // WebKit serializes a full object graph for each sample. Repeated
-      // snapshots perturb that page's heap and can exhaust the inspector.
-      const sampleCount = info.project.name === 'webkit' ? 1 : 3
-      for (let i = 0; i < sampleCount; i++) samples.push(await heapBytes(page, info.project.name))
-      if (useLocal) {
-        await page.locator('[data-issue-row-id]').first().click()
-        await expect(page.getByRole('textbox', { name: 'Issue title', exact: true })).toHaveText(/^Heap issue \d+$/)
-      }
-      return samples.sort((a, b) => a - b)[Math.floor(sampleCount / 2)]
-    } finally { await context.close() }
+    const directory = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
+    if (visit === 0) await page.goto(path, { waitUntil: 'domcontentloaded' })
+    else await page.reload({ waitUntil: 'domcontentloaded' })
+    expect(await (await manifest).json()).toMatchObject({ issueCount: 50_000 })
+    expect(await (await directory).json()).toMatchObject({ issueCollectionPaged: true, issues: [] })
+    await expect(first).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator('header').filter({ hasText: /^Backlog\s*50000$/ })).toBeVisible()
+    await expect.poll(() => readLocalRow(page, 'workspace', '_meta')).toMatchObject({ fullCollections: [] })
+    expect(await readLocalRow(page, 'workspace', '_meta')).not.toHaveProperty('resume')
+    expect(await readLocalRow(page, (await first.getAttribute('data-issue-row-id'))!)).toBeUndefined()
+    expect(fetched).toContain('/api/issue-records')
+    expect(fetched).not.toContain('/api/sync/records')
+    expect(fetched).not.toContain('/api/bootstrap')
+    page.off('request', track)
   }
-  // The legacy response can exceed the bounded server's read budget. Reuse
-  // a recorded measurement from the same browser and fixture in that mode.
-  const reference = process.env.FLOW_LOCAL_STORE_HEAP_REFERENCE
-  const legacy = reference ? Number(JSON.parse(reference)[info.project.name]) : await measure(false)
-  expect(legacy).toBeGreaterThan(0)
-  if (reference) console.log(`local-store ${info.project.name}: using recorded legacy heap (${legacy} B)`)
-  const local = await measure(true)
-  console.log(`local-store ${info.project.name}: 50,000 issues, retained JS heap ${legacy} B legacy, ${local} B local`)
-  expect(local).toBeGreaterThan(0)
-  expect(local).toBeLessThanOrEqual(legacy)
+  const bytes = await heapBytes(page, info.project.name)
+  console.log(`local-store ${info.project.name}: 50,000 issues, paged JS heap ${bytes} B`)
+  expect(bytes).toBeGreaterThan(0)
+  expect(bytes).toBeLessThan(96 * 1024 * 1024)
+  await first.click()
+  await expect(page.getByRole('textbox', { name: 'Issue title', exact: true })).toHaveText(/^Heap issue \d+$/)
 })

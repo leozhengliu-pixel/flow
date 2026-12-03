@@ -119,7 +119,6 @@ import {
   uploadAttachment,
   type AttachmentUploadOptions,
   ApiError,
-  fetchPagedBootstrap,
   getDocument,
   listDocumentComments,
   listDocumentDrafts,
@@ -404,7 +403,7 @@ import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
-import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedPlanningDirectory, loadedProjectListProjection, planningBootstrapProjection } from '@/lib/bootstrap-navigation'
+import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
@@ -423,7 +422,7 @@ function authReturnPath(value?: string | null) {
 }
 
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
-const realtimeMetadataBootstrap = createRealtimeCoalescer((workspaceKey: string) => fetchPagedBootstrap(workspaceKey))
+const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
 // Recipient inbox events are additive and may be rolled out after this adapter.
 const recipientInbox = inboxUnread as typeof inboxUnread & {
   configure?: (options?: { workspaceKey: string; viewerId: string; capabilities: readonly string[]; authzEpoch?: string }) => void;
@@ -619,7 +618,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // never rewrite issue records. Refresh the metadata projection and keep the
   // loaded issues instead of downloading every issue again; only issues a
   // release completion automation may have moved are refetched.
-  const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchPagedBootstrap): Promise<BootstrapData> => {
+  const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchBootstrap): Promise<BootstrapData> => {
     const before = projectUpdatesSnapshot(dataRef.current);
     const next = await load(workspaceKey);
     if (next.viewer.id !== sessionViewerRef.current) return next;
@@ -837,7 +836,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     "workspaceSlug" in route ? route.workspaceSlug : "";
   const loadedWorkspaceKey = data?.workspace.urlKey;
   const projectListProjection = isProjectListRoute(route);
-  const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : planningBootstrapProjection(route);
+  const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const localIssueRoute = localStoreRoute(route);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
@@ -1664,8 +1663,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setData(current => {
         if (current?.workspace.urlKey !== detailWorkspaceKey || current.viewer.id !== viewerId || !syncScopeMatches(current, syncClient)) return current;
         let issues: Issue[];
-        if (!current.issueCollectionPaged && (localCheckpointRef.current?.workspaceKey === detailWorkspaceKey ||
-          loadedPlanningDirectory(viewerId, detailWorkspaceKey, loadedBootstrapRequestKey.current))) {
+        if (!current.issueCollectionPaged && localCheckpointRef.current?.workspaceKey === detailWorkspaceKey) {
           const index = current.issues.findIndex(row => row.id === issue.id);
           issues = index < 0 ? [...current.issues, issue] : current.issues.map((row, i) =>
             i === index && (row.version ?? 0) <= (issue.version ?? 0) ? issue : row);
@@ -1693,7 +1691,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const historyLocation = historyNavigationKey ? location : undefined;
   const historyUnverified = Boolean(historyLocation && (verifiedHistory?.location !== historyLocation || verifiedHistory.key !== historyNavigationKey));
   const useNetworkHistory = Boolean(!historyLocalWorkspaceId && !historyIssueSummary && !historyLoaded &&
-    (data?.issueCollectionPaged || localCheckpointRef.current || loadedPlanningDirectory(historyViewerId, historyWorkspaceKey, loadedBootstrapRequestKey.current)));
+    (data?.issueCollectionPaged || localCheckpointRef.current));
   const relatedIssueKey=JSON.stringify([selectedIssue?.parentId,...(selectedIssue?.subIssueIds ?? [])].filter(Boolean));
   useEffect(() => {
     if (!historyViewerId || !historyWorkspaceKey || !historyIssueId || historyWorkspaceKey !== detailWorkspaceKey || detailAccessPending === detailWorkspaceKey ||
@@ -2446,9 +2444,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const refreshActivity = async (includeIssue = true) => {
     if (!data) return;
-    // Refresh just the open issue's history (and, in paged workspaces, the
-    // issue): a workspace bootstrap would download every issue again. A full
-    // snapshot still reloads for actions that can change other issues too.
+    // Use point reads for the open issue and its history. Workspaces restored
+    // from a complete local issue list can also refresh their directory below.
     if (selectedIssue && (data.issueCollectionPaged || historyScope || !includeIssue)) {
       const sequence=++historyRefreshSequence.current;
       const [issue,context] = await Promise.all([includeIssue ? fetchIssueRecord(selectedIssue.id) : Promise.resolve(undefined), loadLocalIssueHistory(selectedIssue.id,historyScope,undefined,undefined,true)]);

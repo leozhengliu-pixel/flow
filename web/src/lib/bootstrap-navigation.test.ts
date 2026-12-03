@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { BootstrapProjection } from './api'
-import { parseAppRoute } from './app-routes'
-import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection, planningBootstrapProjection } from './bootstrap-navigation'
+import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from './bootstrap-navigation'
 
 const current = {
   workspace: { urlKey: 'acme' },
@@ -9,26 +8,6 @@ const current = {
   resourceDetailsOmitted: false,
 }
 const fullKey = bootstrapRequestKey('viewer-1', 'acme')
-const projectScope = 'project-detail:first-name-0123456789ab' as const
-
-describe('planningBootstrapProjection', () => {
-  afterEach(() => vi.unstubAllEnvs())
-
-  it('uses the paged directory on a default build', () => {
-    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
-    expect(planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/issues'))).toBeUndefined()
-  })
-
-  it('keeps the exact project reference across tabs in the rollback build', () => {
-    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
-    const overview = planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/overview'))
-    expect(overview).toBe(projectScope)
-    expect(planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/issues'))).toBe(overview)
-    expect(planningBootstrapProjection(parseAppRoute('/acme/project/other-0123456789ab/issues'))).not.toBe(overview)
-    expect(planningBootstrapProjection(parseAppRoute('/acme/initiative/launch-0123456789ab/projects'))).toBe('initiative-detail')
-    expect(planningBootstrapProjection(parseAppRoute('/acme/projects/all'))).toBeUndefined()
-  })
-})
 
 describe('canReuseWorkspaceBootstrap', () => {
   it('reuses a complete workspace snapshot for an issue opened in place', () => {
@@ -70,13 +49,9 @@ function navigate(routes: Array<BootstrapProjection | undefined>, start?: { data
 }
 
 describe('bootstrapNavigationDecision', () => {
-  it('project page -> issue -> back to project loads once', () => {
-    expect(navigate([projectScope, 'issue-detail', projectScope])).toEqual(['fetch', 'reuse', 'skip'])
-  })
-
-  it('reuses a full directory for planning, and reloads when a scoped directory lacks details', () => {
-    expect(navigate([undefined, projectScope, 'initiative-detail', undefined])).toEqual(['fetch', 'reuse', 'reuse', 'skip'])
-    expect(navigate(['initiative-detail', projectScope, 'project-detail:another-project'])).toEqual(['fetch', 'fetch', 'fetch'])
+  it('keeps the directory across project tabs, an issue, Back and an initiative', () => {
+    // Project Overview, project Issues, issue detail, Back, initiative Projects.
+    expect(navigate([undefined, undefined, 'issue-detail', undefined, undefined])).toEqual(['fetch', 'skip', 'reuse', 'skip', 'skip'])
   })
 
   it('list page -> issue -> another page loads once, and an issue -> issue hop reuses again', () => {
@@ -113,9 +88,9 @@ describe('bootstrapRefreshProjection', () => {
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBeUndefined()
   })
 
-  it('preserves the reused snapshot scope during resync', () => {
-    expect(bootstrapRefreshProjection({ ...base, routeProjection: projectScope, loadedRequestKey: fullKey })).toBeUndefined()
-    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: bootstrapRequestKey('viewer-1', 'acme', projectScope) })).toBe(projectScope)
+  it('requires an issue detail refresh when the directory belongs to another viewer or workspace', () => {
+    expect(bootstrapRefreshProjection({ ...base, viewerId: 'viewer-2', routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBe('issue-detail')
+    expect(bootstrapRefreshProjection({ ...base, workspaceKey: 'other', routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBe('issue-detail')
   })
 
   it('keeps the route projection otherwise', () => {
@@ -132,7 +107,7 @@ describe('loadedProjectListProjection', () => {
     expect(loadedProjectListProjection('viewer-1', 'acme', projectListKey)).toBe(true)
     expect(loadedProjectListProjection('viewer-1', 'acme', `${projectListKey}:sync:projects`)).toBe(true)
     expect(loadedProjectListProjection('viewer-1', 'acme', fullKey)).toBe(false)
-    expect(loadedProjectListProjection('viewer-1', 'acme', bootstrapRequestKey('viewer-1', 'acme', projectScope))).toBe(false)
+    expect(loadedProjectListProjection('viewer-1', 'acme', bootstrapRequestKey('viewer-1', 'acme', 'issue-detail'))).toBe(false)
     expect(loadedProjectListProjection('viewer-1', 'other', projectListKey)).toBe(false)
     expect(loadedProjectListProjection('viewer-2', 'acme', projectListKey)).toBe(false)
     expect(loadedProjectListProjection('viewer-1', 'acme', '')).toBe(false)

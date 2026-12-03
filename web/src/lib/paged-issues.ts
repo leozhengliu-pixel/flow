@@ -1,4 +1,4 @@
-/** The explicit false build is the temporary rollback. */
+// The collaboration client still imports this while its socket path is being updated.
 export function pagedIssuesEnabled() {
-  return import.meta.env.VITE_PAGED_ISSUES !== 'false'
+  return true
 }

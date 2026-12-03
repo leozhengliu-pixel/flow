@@ -29,7 +29,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Speed up the document PATCH and store point-write budget tests by importing their project fixtures directly. Both tests cover workspaces with 1, 400 and 2,000 projects and enforce their SQL, decoded-byte and elapsed-time budgets.
 - Return confirmed API and MCP edits from their write results. Project links, issue relations, trash expiry, chat settings and document restores no longer depend on a second workspace or history read. Email delivery, project suggestion cleanup and Redis event delivery can finish after the response. Agent-run MCP calls with an idempotency key can replay a saved result after a disconnect without repeating the write. Older revision bodies remain available from document history.
 - Exchange a single-use email sign-in token only once, including when the browser replays the sign-in effect.
-- Load issues in pages by default in the web build so startup can open large workspaces without downloading every issue (#281, #283). Build with `VITE_PAGED_ISSUES=false` to roll back this release.
+- Always load issues in pages in the web build so startup can open large workspaces without downloading every issue (#281, #283). Remove the retired `VITE_PAGED_ISSUES` setting from Vite and Compose environments, Docker build arguments, and build scripts.
 - Insert the issue count literally in the translated project deletion confirmation.
 - Load the full issue before enabling description-based copy actions on rows from the local store.
 - Verify the workflow and project SQL work limits on the configured database, including MySQL, using isolated test workspaces.

@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { reloadDocument, test as workspace } from './fixture'
+import { readLocalRow, reloadDocument, test as workspace } from './fixture'
 
 const test = workspace.extend<{ shellOrigin: { url: string; disconnect: () => Promise<void> } }>({
   shellOrigin: async ({ baseURL }, provide) => {
@@ -45,7 +45,9 @@ test('activates the production app-shell worker alongside the local store', asyn
   expect(bootstrap.ok()).toBe(true)
   const { teams } = await bootstrap.json()
   const title = 'Production shell fixture'
-  expect((await request.post('/api/issues', { headers, data: { teamId: teams[0].id, title } })).status()).toBe(201)
+  const seeded = await request.post('/api/issues', { headers, data: { teamId: teams[0].id, title } })
+  expect(seeded.status()).toBe(201)
+  const { id } = await seeded.json()
   const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
   const caughtUp = page.waitForResponse(response => new URL(response.url()).searchParams.get('surface') === 'local-store' && new URL(response.url()).pathname === '/api/sync/changes')
   await page.goto(`${shellOrigin.url}/${workspaceKey}/team/${teams[0].key.toLowerCase()}/all`)
@@ -55,6 +57,8 @@ test('activates the production app-shell worker alongside the local store', asyn
   await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
   const checksumCount = () => page.evaluate(() => performance.getEntriesByName('flow:local-store:checksum-match').length)
   await expect.poll(checksumCount, { timeout: 15_000 }).toBeGreaterThan(0)
+  expect(await readLocalRow(page, id)).toMatchObject({ id, title })
+  expect(await readLocalRow(page, 'workspace', '_meta')).toMatchObject({ resume: { schema: 2, issueCount: 1 } })
   await reloadDocument(page)
   await expect(page.getByText(title, { exact: true })).toBeVisible()
   await expect.poll(checksumCount, { timeout: 15_000 }).toBeGreaterThan(0)
@@ -62,17 +66,14 @@ test('activates the production app-shell worker alongside the local store', asyn
   await page.evaluate(async () => { await (await navigator.serviceWorker.getRegistration())!.update() })
   await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
 
-  // The team route seeds the local store from the paged directory in either build.
-  // Activity uses the build's default bootstrap without local-store seeding.
+  // Activity opens the paged directory without seeding the issue store.
   const activity = await context.newPage()
   try {
-    const paged = process.env.FLOW_LOCAL_STORE_EXPECT_PAGED === '1'
-    const path = paged ? '/api/issue-records/bootstrap' : '/api/bootstrap'
-    const loaded = activity.waitForResponse(response => new URL(response.url()).pathname === path)
+    const loaded = activity.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
     await activity.goto(`${shellOrigin.url}/${workspaceKey}/my-issues/activity`)
     const response = await loaded
     expect(response.ok()).toBe(true)
-    expect(Boolean((await response.json()).issueCollectionPaged)).toBe(paged)
+    expect(await response.json()).toMatchObject({ issueCollectionPaged: true, issues: [] })
   } finally {
     await activity.close()
   }

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-session-events'
+import { updatePresence } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({
   realtimeClientId: () => 'tab-self',
@@ -26,7 +27,7 @@ class FakeEventSource {
 describe('useWorkspaceRealtime', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
+    vi.mocked(updatePresence).mockClear()
     localStorage.clear()
     FakeEventSource.all = []
     vi.stubGlobal('EventSource', FakeEventSource)
@@ -36,7 +37,6 @@ describe('useWorkspaceRealtime', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
-    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -56,11 +56,12 @@ describe('useWorkspaceRealtime', () => {
       stream.emit('presence_1', { type: 'presence.updated', payload: { presence: [{ clientId: 'other' }, { clientId: 'x' }] } })
       stream.emit('evt_2', { type: 'comment.created', aggregateId: 'i1', clientId: 'someone-else' })
     })
-    expect(result.current.presence).toHaveLength(2)
+    expect(result.current.presence).toEqual([{ clientId: 'other' }, { clientId: 'x' }])
     expect(onJournalActivity.mock.calls).toEqual([['u1', 'acme'], ['u1', 'acme']])
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-    expect(onRemoteSync).toHaveBeenCalledTimes(1)
-    expect(onRemoteSync).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt_2', type: 'comment.created' }))
+    expect(onRemoteSync.mock.calls).toEqual([[{
+      id: 'evt_2', type: 'comment.created', aggregateId: 'i1', clientId: 'someone-else', createdAt: '2026-01-01T00:00:00Z',
+    }]])
     // The resume cursor ignores the per-connection handshake id.
     expect(JSON.parse(localStorage.getItem('flow:realtime:acme') ?? '{}').cursor).toBe('evt_2')
     unmount()
@@ -81,12 +82,24 @@ describe('useWorkspaceRealtime', () => {
     expect(FakeEventSource.all[1].closed).toBe(true)
   })
 
-  it('uses the original stream and presence paths on the rollback build', () => {
-    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
-    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onRemoteSync: vi.fn() }))
-    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme')
+  it('refreshes issue presence and sends the inactive presence to the paged endpoint on leave', async () => {
+    const route = '/acme/issue/ACME-1'
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route, issueId: 'i1', onRemoteSync: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(vi.mocked(updatePresence).mock.calls).toEqual([['tab-self', 'i1', route], ['tab-self', 'i1', route]])
     unmount()
-    expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme', expect.any(Blob))
+    const calls = vi.mocked(navigator.sendBeacon).mock.calls
+    expect(calls).toEqual([['/api/realtime/presence?workspace=acme&issues=paged', expect.any(Blob)]])
+    const body = calls[0][1] as Blob
+    expect(body.type).toBe('application/json')
+    vi.useRealTimers()
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(body)
+    })
+    expect(JSON.parse(text)).toEqual({ clientId: 'tab-self', issueId: 'i1', route, active: false })
   })
 
   it('refreshes agent task panels and coding session views on a resync, not only the workspace', async () => {

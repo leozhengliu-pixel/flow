@@ -75,7 +75,7 @@ export default defineConfig({
     {
       command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
       url: webURL, timeout: 120_000, reuseExistingServer: false,
-      env: { VITE_PAGED_ISSUES: 'false', VITE_API_PROXY_TARGET: apiURL },
+      env: { VITE_API_PROXY_TARGET: apiURL },
     },
   ],
 })

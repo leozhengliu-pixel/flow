@@ -1,5 +1,4 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
-import { pagedIssuesEnabled } from './paged-issues';
 import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { clearLocalStores } from '@/lib/local-store-db'
@@ -410,7 +409,7 @@ export function setTeamMembership(
     jsonRequest("PUT", { member, role }),
   );
 }
-export type BootstrapProjection = 'project-list' | 'issue-detail' | 'initiative-detail' | `project-detail:${string}`
+export type BootstrapProjection = 'project-list' | 'issue-detail'
 
 export function fetchSyncManifest(workspaceKey: string, signal?: AbortSignal, quiet?: boolean, surface?: 'projects-page' | 'initiatives-page'): Promise<import('@/types/flow').SyncManifest> {
   return request<import('@/types/flow').SyncManifest>(`/api/sync/manifest${surface ? `?surface=${surface}` : ''}`, { headers: { 'X-Workspace-Key': workspaceKey }, signal, quiet }).then(modelManifest)
@@ -437,18 +436,6 @@ export function fetchSyncChanges(workspaceKey: string, after: string, signal?: A
 }
 
 export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
-  if (projection === 'issue-detail' || pagedIssuesEnabled()) return fetchPagedBootstrap(workspaceKey, projection, signal, quiet)
-  const headers: Record<string, string> = {}
-  if (workspaceKey) headers['X-Workspace-Key'] = workspaceKey
-  if (projection) headers['X-Flow-Projection'] = projection
-  const shadow = captureLocalStoreBootstrap(headers, projection)
-  return request<BootstrapData>(
-    "/api/bootstrap",
-    { headers, signal, quiet, onResponse: shadow?.observe },
-  ).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data);
-}
-
-export function fetchPagedBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
   const headers: Record<string, string> = {}
   if (workspaceKey) headers['X-Workspace-Key'] = workspaceKey
   if (projection) headers['X-Flow-Projection'] = projection
@@ -2867,7 +2854,7 @@ export function updatePresence(
   active = true,
 ): Promise<Presence[] | undefined> {
   return request(
-    pagedIssuesEnabled() ? '/api/realtime/presence?issues=paged' : '/api/realtime/presence',
+    '/api/realtime/presence?issues=paged',
     { ...jsonRequest("POST", { clientId, issueId, route, active }), headers: { "Content-Type": "application/json", "X-Flow-Presence": "minimal" } },
   );
 }
@@ -2905,7 +2892,7 @@ export async function createIssue(input: {
   nextOccurrenceAt?: string;
   icon?: string;
 }): Promise<Issue> {
-  return request(pagedIssuesEnabled() ? '/api/issue-records' : '/api/issues', {
+  return request('/api/issue-records', {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -2947,7 +2934,7 @@ export function updateIssue(
   issueId: string,
   input: IssueUpdateInput,
 ): Promise<Issue> {
-  const path = `${pagedIssuesEnabled() ? '/api/issue-records' : '/api/issues'}/${issueId}`;
+  const path = `/api/issue-records/${issueId}`;
   // Writes of one issue run in order, each sending the version the one
   // before it returned (see issue-mutation-queue).
   return queueIssueUpdate(issueId, path, input, (body) => request(path, jsonRequest("PATCH", body)));

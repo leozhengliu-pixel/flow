@@ -1,5 +1,5 @@
 import type { BootstrapData, Issue, SyncChanges } from '@/types/flow'
-import { fetchBootstrap, fetchPagedBootstrap } from './api'
+import { fetchBootstrap } from './api'
 import { ApiError, isConnectivityError, requestRetryingBusy } from './api-client'
 import { localStoreBootstrap } from './local-store-bootstrap'
 import { clearLocalStores, hasLocalStore, isLocalStoreQuotaError, LOCAL_STORE_BUDGET, localStorageBudget, localStoreGeneration, LocalStoreDB, onLocalStoreDisabled, recordLocalStoreVisit, retainedLocalAuthority, retainLocalStoreAuthority, type LocalCollections, type LocalMeta } from './local-store-db'
@@ -254,8 +254,7 @@ class ShadowRun {
   }
 
   private fetchBaseline(signal: AbortSignal) {
-    const fetch = this.pagedIssues ? fetchPagedBootstrap : fetchBootstrap
-    return fetch(this.workspaceKey, undefined, signal, true)
+    return fetchBootstrap(this.workspaceKey, undefined, signal, true)
   }
 
   private changes({ workspaceId, head, authzEpoch }: LocalStoreAuthority) {
@@ -525,8 +524,8 @@ class ShadowRun {
     if (compareLocalStoreSeq(scope.head, meta.head) < 0) throw new LocalStoreReset('journal-resync', 'Local store journal rewound')
     if (scope.head !== meta.head) { this.queued = true; return }
 
-    // There are no counts for these projections in the manifest yet. In the
-    // shadow phase, compare with a fresh legacy bootstrap at the same head.
+    // The manifest has no counts for these projections. Compare with a fresh
+    // directory bootstrap at the same head.
     const data = await this.fetchBaseline(signal)
     const capture = localStoreBootstrap(data)
     if (!capture || capture.authority.authzEpoch !== meta.authzEpoch || capture.authority.viewerId !== meta.viewerId ||

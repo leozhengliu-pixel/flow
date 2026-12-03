@@ -294,8 +294,8 @@ jobs:
           go build -p 1 -o "$RUNNER_TEMP/browser-build/bin/flow-e2e-api" ./cmd/server
           go build -p 1 -tags securitye2e -o "$RUNNER_TEMP/browser-build/bin/flow-security-fixture-api" ./cmd/server
 
-      - name: Build web app with the default issue loading mode
-        run: env -u VITE_PAGED_ISSUES npm run build
+      - name: Build web app
+        run: npm run build
 
       - name: Package shared browser build
         working-directory: ${{ github.workspace }}
@@ -387,19 +387,16 @@ jobs:
           # artifact still supplies the precompiled API binary, while Vite
           # serves the checked-out source tree.
           FLOW_E2E_WEB_MODE: dev
-        run: env -u VITE_PAGED_ISSUES npm run test:e2e -- --shard=${{ matrix.shard }}/4
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4
 
-      - name: Smoke test the local store on both issue loading modes
+      - name: Smoke test the local store with the production web build
         if: matrix.shard == 4
         working-directory: web
         env:
           FLOW_E2E_API_BIN: ${{ runner.temp }}/browser-build/bin/flow-e2e-api
           FLOW_LOCAL_STORE_ARTIFACTS: ${{ runner.temp }}/flow-local-store
-          FLOW_LOCAL_STORE_WEB_DIST: ${{ runner.temp }}/browser-rollback
-        run: |
-          FLOW_LOCAL_STORE_EXPECT_PAGED=1 FLOW_LOCAL_STORE_WEB_DIST="$RUNNER_TEMP/browser-build/dist" npx playwright test -c playwright.local-store.config.ts --project=chromium --workers=1
-          VITE_PAGED_ISSUES=false npm run build -- --outDir "$FLOW_LOCAL_STORE_WEB_DIST"
-          npx playwright test -c playwright.local-store.config.ts --project=chromium --workers=1
+          FLOW_LOCAL_STORE_WEB_DIST: ${{ runner.temp }}/browser-build/dist
+        run: npx playwright test -c playwright.local-store.config.ts --project=chromium --workers=1
 
       - name: Run telemetry browser tests
         if: matrix.shard == 1

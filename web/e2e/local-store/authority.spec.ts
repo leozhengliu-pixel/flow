@@ -46,17 +46,21 @@ test('purges revoked team, workspace and session access and excludes team-restri
     expect(response.status()).toBe(403)
     await route.fulfill({ response })
   })
-  await page.route('**/api/bootstrap', async route => {
+  await page.route('**/api/issue-records/bootstrap', async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), Authorization: `Bearer ${secret}` } })
     expect(response.status()).toBe(200)
     expect(response.headers()['x-flow-local-store']).toBeUndefined()
     await route.fulfill({ response })
   })
   const path = `/${workspaceKey}/team/${teams[0].key.toLowerCase()}/all`
-  const scopedBootstrap = page.waitForResponse(response => new URL(response.url()).pathname === '/api/bootstrap')
+  const scopedBootstrap = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
   await page.goto(path)
   // Explicitly confirm the scoped bootstrap made no durable grant in this origin.
-  expect((await scopedBootstrap).ok()).toBe(true)
+  const response = await scopedBootstrap
+  expect(response.ok()).toBe(true)
+  const scopedDirectory = await response.json()
+  expect(scopedDirectory.issueCollectionPaged).toBe(true)
+  expect(scopedDirectory.teams.map((team: { id: string }) => team.id)).toEqual([teams[0].id])
   expect(await databases(page)).toBe(0)
   await page.unrouteAll()
   await reloadDocument(page)

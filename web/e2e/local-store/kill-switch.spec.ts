@@ -28,7 +28,7 @@ test('operator opt-out deletes retained databases and uses network reads', async
   await page.addInitScript(() => Object.defineProperty(indexedDB, 'databases', { configurable: true, value: undefined }))
 
   const session = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/session')
-  const bootstrap = page.waitForResponse(response => new URL(response.url()).pathname === '/api/bootstrap')
+  const bootstrap = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
   await page.goto(`/${workspaceKey}/team/${team.key.toLowerCase()}/all`, { waitUntil: 'domcontentloaded' })
   expect((await session).headers()['x-flow-local-store']).toBe('disabled')
   expect((await bootstrap).ok()).toBe(true)
@@ -69,7 +69,7 @@ test('a running tab broadcasts the server opt-out to other tabs', async ({ page,
   const network = [page, other].map(tab => {
     const responses: number[] = []
     tab.on('response', response => {
-      if (new URL(response.url()).pathname !== '/api/bootstrap') return
+      if (new URL(response.url()).pathname !== '/api/issue-records/bootstrap') return
       if (!response.request().headers()['x-flow-local-store']) responses.push(response.status())
     })
     return responses

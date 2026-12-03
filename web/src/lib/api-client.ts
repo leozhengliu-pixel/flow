@@ -1,7 +1,6 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
 import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
-import { pagedIssuesEnabled } from './paged-issues'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
 const pageRealtimeClientId = crypto.randomUUID()
 
@@ -96,7 +95,7 @@ export type ApiRequestInit = RequestInit & {
 }
 
 export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...init }: ApiRequestInit = {}) {
-  if (pagedIssuesEnabled()) url = url.replace(/^\/api\/issues(?=\/|\?|$)/, '/api/issue-records')
+  url = url.replace(/^\/api\/issues(?=\/|\?|$)/, '/api/issue-records')
   const workspaceKey = currentWorkspaceKey()
   const headers = new Headers(init.headers)
   if (workspaceKey && !headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', workspaceKey)

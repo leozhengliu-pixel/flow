@@ -46,8 +46,6 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const project = await created.json() as Project
     const path = `/${workspaceKey}/project/${project.slugId}/activity`
     const updates = `/api/projects/${project.id}/updates`
-    const legacy = process.env.VITE_PAGED_ISSUES === 'false'
-    const readPath = legacy ? '/api/bootstrap' : updates
     await setAcceptanceAppearance(page, profile, workspaceKey)
     if (profile.locale === 'zh-CN') {
       const profileResponse = await request.patch('/api/account/profile', { headers, data: { username: 'acceptance-reviewer', displayName: '张 伟' } })
@@ -55,19 +53,9 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     }
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
-    let sendResync!: () => void
-    const resync = new Promise<void>(resolve => { sendResync = resolve })
-    let captureRead = !legacy
     let snapshotCaptured = false
-    if (legacy) {
-      await page.route('**/api/realtime/events?**', async route => {
-        await resync
-        const marker = { id: 'acceptance-resync', type: 'workspace.resync_required', createdAt: new Date().toISOString() }
-        await route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify(marker)}\n\n` })
-      }, { times: 1 })
-    }
-    await page.route(url => url.pathname === readPath, async route => {
-      if (route.request().method() !== 'GET' || !captureRead || snapshotCaptured) return route.continue()
+    await page.route(url => url.pathname === updates, async route => {
+      if (route.request().method() !== 'GET' || snapshotCaptured) return route.continue()
       const stale = await route.fetch()
       snapshotCaptured = true
       await held
@@ -75,17 +63,8 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     })
     try {
       await page.goto(path)
-      // This case isolates the read/write ordering even on builds with the phone overlay regression.
       await expect(page.locator('.project-activity__composer')).toBeVisible()
-      const close = page.getByRole('button', { name: /Close project details|关闭项目详情/ })
-      if (profile.phone && await close.count()) await close.click()
       await page.getByRole('tab', { name: /^(Update|更新)$/ }).click()
-      if (legacy) {
-        const changed = await request.patch(`/api/projects/${project.id}`, { headers, data: { name: 'Project status revised' } })
-        expect(changed.ok()).toBe(true)
-        captureRead = true
-        sendResync()
-      }
       await expect.poll(() => snapshotCaptured).toBe(true)
       const body = 'Delivered the first milestone.'
       await page.locator('.project-activity__editor .ProseMirror').fill(body)
@@ -96,11 +75,9 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await entry.getByRole('button', { name: /Open update menu|打开更新菜单/ }).click()
       const edit = page.getByRole('menuitem', { name: /^(Edit|编辑)$/ })
       await expect(edit).toBeVisible()
-      const old = page.waitForResponse(response => new URL(response.url()).pathname === readPath && response.request().method() === 'GET')
+      const old = page.waitForResponse(response => new URL(response.url()).pathname === updates && response.request().method() === 'GET')
       release()
-      const stale = await (await old).json()
-      expect(legacy ? stale.projectUpdates?.[project.id] ?? [] : stale).toEqual([])
-      if (legacy) await expect(page.locator('.project-detail-page__header')).toContainText('Project status revised')
+      expect(await (await old).json()).toEqual([])
       await edit.click({ timeout: 4000 })
       const input = page.locator('.project-activity__edit-body [contenteditable], .project-activity__edit-body[contenteditable]').first()
       await expect(input).toHaveText(body)
@@ -115,7 +92,6 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await page.reload()
       await expect(page.locator('.project-activity__update').filter({ hasText: revised })).toBeVisible()
     } finally {
-      sendResync()
       release()
     }
   })

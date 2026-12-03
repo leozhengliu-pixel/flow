@@ -3023,11 +3023,9 @@ estimate, due date, completion dates, template, and external source. Existing
 records are backfilled in checkpointed batches of 250 on upgrade. Allow this
 migration to finish before sending traffic to the upgraded instance.
 
-Vite, Docker and Docker Compose builds enable paged issue loading by default.
-For this release, set `VITE_PAGED_ISSUES=false` before rebuilding with Vite or
-Compose, or pass `--build-arg VITE_PAGED_ISSUES=false` to Docker, to restore
-the previous issue-loading behavior. Helm deploys the compiled web image.
-To roll back with Helm, deploy an image built with that argument.
+Web builds always use paged issue loading. Remove `VITE_PAGED_ISSUES` from
+Vite and Compose environments and Docker build arguments. Helm deploys the
+compiled web image.
 The browser retains at most 40 pages and an estimated 16 MiB of issue records,
 and reloads evicted pages using their cursors. Request `projection=list` to omit
 description and document state; these results have `isSummary: true` and must
@@ -3038,9 +3036,8 @@ Cursor checkpoints do not serialize workspace snapshots into localStorage.
 
 The local issue store is available when the server has `FLOW_SYNC_V2`,
 `FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` and `FLOW_RECORD_JOURNAL` on.
-With paged loading enabled, a local issue workspace can seed and resume up to
-512 visible issues. Larger collections use the bounded browser cache and
-server paging. The rollback build uses the local store's existing size budget.
+A local issue workspace can seed and resume up to 512 visible issues. Larger
+collections use the bounded browser cache and server paging.
 
 Set `FLOW_LOCAL_STORE=off` on every API replica to opt out of the local store.
 Open tabs learn about the change when they next check session or local-store

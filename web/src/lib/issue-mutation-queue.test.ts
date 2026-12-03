@@ -31,7 +31,7 @@ function fakeServer() {
     const path = new URL(url, 'http://flow.local').pathname
     const body = init.body ? JSON.parse(String(init.body)) : {}
     log.push({ method, path, body })
-    const single = path.match(/^\/api\/(?:issues|issue-records)\/([^/]+)$/)
+    const single = path.match(/^\/api\/issue-records\/([^/]+)$/)
     if (method === 'PATCH' && single) {
       const issue = issues.get(decodeURIComponent(single[1]))
       if (!issue) return reply({ error: 'issue not found' }, 404)
@@ -48,11 +48,11 @@ function fakeServer() {
       }
       return reply(result)
     }
-    if (method === 'POST' && /^\/api\/(?:issues|issue-records)\/batch$/.test(path)) {
+    if (method === 'POST' && path === '/api/issue-records/batch') {
       const updated = (body.issueIds as string[]).map(id => { const issue = issues.get(id)!; apply(issue, body.update); return view(issue) })
       return reply(updated)
     }
-    const reaction = path.match(/^\/api\/(?:issues|issue-records)\/([^/]+)\/reactions$/)
+    const reaction = path.match(/^\/api\/issue-records\/([^/]+)\/reactions$/)
     if (method === 'POST' && reaction) {
       const issue = issues.get(reaction[1])!
       const reactions = (issue.fields.reactions as string[] | undefined) ?? []
@@ -80,42 +80,32 @@ describe('issue writes from one tab', () => {
 
   beforeEach(() => {
     resetIssueMutationQueue()
-    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
     server = fakeServer()
     vi.stubGlobal('fetch', server.fetch)
     window.history.replaceState({}, '', '/workspace/issues/all')
   })
-  afterEach(() => {
-    vi.unstubAllEnvs()
-    vi.unstubAllGlobals()
-  })
+  afterEach(() => vi.unstubAllGlobals())
 
-  for (const paged of [false, true]) {
-    const route = paged ? '/api/issue-records' : '/api/issues'
-    it(`rapid edits of one issue on ${route} chain their versions and never conflict`, async () => {
-      vi.stubEnv('VITE_PAGED_ISSUES', paged ? undefined : 'false')
-      server.seed('issue-1', { stateId: 'todo', priority: 0 })
-      // Status, then priority, then labels, each from the screen's version 1,
-      // all before the first answer.
-      const results = await Promise.allSettled([
-        updateIssue('issue-1', { stateId: 'started', expectedVersion: 1 }),
-        updateIssue('issue-1', { priority: 2, expectedVersion: 1 }),
-        updateIssue('issue-1', { labelIds: ['bug'], expectedVersion: 1 }),
-      ])
-      expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled'])
-      const patches = server.patches('issue-1')
-      expect(patches.every(entry => entry.path === `${route}/issue-1`)).toBe(true)
-      // The two edits that waited for the first went as one request, based on
-      // the version the first returned.
-      expect(patches.map(entry => entry.body)).toEqual([
-        { stateId: 'started', expectedVersion: 1 },
-        { priority: 2, labelIds: ['bug'], expectedVersion: 2 },
-      ])
-      expect(server.issues.get('issue-1')).toEqual({ id: 'issue-1', version: 3, fields: { stateId: 'started', priority: 2, labelIds: ['bug'] } })
-      const last = (results[2] as PromiseFulfilledResult<Issue>).value
-      expect(last.version).toBe(3)
-    })
-  }
+  it('chains rapid edits in two paged issue requests and returns their saved versions', async () => {
+    server.seed('issue-1', { stateId: 'todo', priority: 0 })
+    const results = await Promise.all([
+      updateIssue('issue-1', { stateId: 'started', expectedVersion: 1 }),
+      updateIssue('issue-1', { priority: 2, expectedVersion: 1 }),
+      updateIssue('issue-1', { labelIds: ['bug'], expectedVersion: 1 }),
+    ])
+    const path = '/api/issue-records/issue-1'
+    expect(server.log).toEqual([
+      { method: 'PATCH', path, body: { stateId: 'started', expectedVersion: 1 } },
+      { method: 'PATCH', path, body: { priority: 2, labelIds: ['bug'], expectedVersion: 2 } },
+    ])
+    const fields = { stateId: 'started', priority: 2, labelIds: ['bug'] }
+    expect(server.issues.get('issue-1')).toEqual({ id: 'issue-1', version: 3, fields })
+    expect(results).toEqual([
+      { id: 'issue-1', version: 2, stateId: 'started', priority: 0 },
+      { id: 'issue-1', version: 3, ...fields },
+      { id: 'issue-1', version: 3, ...fields },
+    ])
+  })
 
   it('keeps chaining edits sent one after another while earlier ones are in flight', async () => {
     server.seed('issue-1', { priority: 0 })
