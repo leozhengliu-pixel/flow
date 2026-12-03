@@ -615,7 +615,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/account/data-exports/{id}/download": {
@@ -1227,7 +1232,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent-tasks": {
@@ -1275,7 +1285,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent-tasks/{id}": {
@@ -1362,6 +1377,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -1461,7 +1479,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent/activities/{id}": {
@@ -1569,7 +1592,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent/sessions/{id}": {
@@ -1775,6 +1803,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -1810,6 +1841,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -2060,6 +2094,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -2206,7 +2243,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent/skills": {
@@ -2254,7 +2296,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/agent/skills/{id}": {
@@ -2372,7 +2419,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/ai/conversations": {
@@ -2420,7 +2472,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/ai/conversations/{id}": {
@@ -2505,7 +2562,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/analytics/overview": {
@@ -2578,7 +2640,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/api-keys/{id}": {
@@ -2729,7 +2796,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/application-installations/{id}": {
@@ -3078,7 +3150,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/asks/{id}": {
@@ -4076,7 +4153,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "coding_environments_api.go"
+        "x-flow-source": "coding_environments_api.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/coding/environments/{id}": {
@@ -4198,6 +4280,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -4268,6 +4353,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -4338,6 +4426,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -4449,6 +4540,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -4633,7 +4727,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "coding_sessions_api.go"
+        "x-flow-source": "coding_sessions_api.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/coding/sessions/{id}": {
@@ -4905,6 +5004,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -4940,6 +5042,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -5496,7 +5601,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/custom-emojis/{id}": {
@@ -5760,7 +5870,12 @@
           "customers"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/customer-requests/{id}": {
@@ -5979,6 +6094,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -6063,7 +6181,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/customer-statuses/{id}": {
@@ -6181,7 +6304,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/customer-tiers/{id}": {
@@ -6456,7 +6584,12 @@
           "customers"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       },
       "put": {
         "description": "Matches an existing customer by id, then external id(s), then domain; merges domains and external ids. Creates the customer (201) when nothing matches; name is then required. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.",
@@ -7142,6 +7275,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -7280,6 +7416,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -7422,7 +7561,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/dashboards/{id}": {
@@ -7647,6 +7791,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -7870,7 +8017,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/document-templates/{id}": {
@@ -8210,7 +8362,12 @@
           "documents"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/documents/{id}": {
@@ -8674,6 +8831,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -8777,6 +8937,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -8904,6 +9067,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -9056,6 +9222,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -9183,6 +9352,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -9448,6 +9620,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -9594,6 +9769,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -9701,7 +9879,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/drafts/{id}": {
@@ -9925,7 +10108,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/exports/{id}": {
@@ -10055,7 +10243,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/favorite-folders/{id}": {
@@ -10361,7 +10554,12 @@
           "files"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "public_api_routes.go"
+        "x-flow-source": "public_api_routes.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/files/sign": {
@@ -10635,7 +10833,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/git-automations/{id}": {
@@ -10776,7 +10979,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/identity-providers/{id}": {
@@ -11104,7 +11312,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/initiatives": {
@@ -11311,7 +11524,12 @@
           "initiatives"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/initiatives/{id}": {
@@ -11595,6 +11813,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -11630,6 +11851,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -11757,6 +11981,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -11944,6 +12171,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12063,6 +12293,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12098,6 +12331,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12302,6 +12538,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -12608,6 +12847,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12702,6 +12944,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12745,6 +12990,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -12821,7 +13069,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/integration-deliveries/{id}/retry": {
@@ -13452,6 +13705,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -13713,6 +13969,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -14286,7 +14545,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "github_app.go"
+        "x-flow-source": "github_app.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/integrations/github-app/installations/{id}": {
@@ -15268,7 +15532,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/issue-records/{id}": {
@@ -15440,6 +15709,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -15559,6 +15831,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -15594,6 +15869,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -15707,6 +15985,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -15834,6 +16115,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16023,6 +16307,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16058,6 +16345,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16093,6 +16383,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16280,6 +16573,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16350,6 +16646,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16463,6 +16762,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16531,6 +16833,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -16961,7 +17266,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/issue-templates/{id}": {
@@ -17142,7 +17452,12 @@
           "issues"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/issues/{id}": {
@@ -17339,6 +17654,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -17566,6 +17884,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -17601,6 +17922,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -17829,6 +18153,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -18133,6 +18460,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18248,6 +18578,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -18383,6 +18716,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18418,6 +18754,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18605,6 +18944,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18640,6 +18982,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18753,6 +19098,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -18821,6 +19169,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -19066,7 +19417,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/jira/links/{id}": {
@@ -19219,7 +19575,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/label-groups/{id}": {
@@ -19370,7 +19731,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/labels/{id}": {
@@ -19621,7 +19987,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/loops/{id}": {
@@ -19741,6 +20112,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -19844,6 +20218,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -20059,6 +20436,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -20221,7 +20601,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/mcp/uploads/{token}": {
@@ -20304,7 +20689,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/meetings/{id}": {
@@ -20692,7 +21082,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/notification-deliveries": {
@@ -21102,7 +21497,12 @@
           "oauth-applications"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/oauth-applications/{id}": {
@@ -21553,6 +21953,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -22545,7 +22948,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "oauth_platform.go"
+        "x-flow-source": "oauth_platform.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/oauth-applications/manifest": {
@@ -22633,7 +23041,12 @@
           "oauth-applications"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "oauth_platform.go"
+        "x-flow-source": "oauth_platform.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/oauth-applications/manifest/validate": {
@@ -23181,7 +23594,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/posts/{id}": {
@@ -23402,7 +23820,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/project-statuses/{id}": {
@@ -23543,7 +23966,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/project-templates/{id}": {
@@ -23972,7 +24400,12 @@
           "projects"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/projects/{id}": {
@@ -24253,6 +24686,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -24288,6 +24724,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -24415,6 +24854,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -24564,6 +25006,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -25113,6 +25558,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -25232,6 +25680,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -25267,6 +25718,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -25471,6 +25925,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "requestBody": {
@@ -25774,6 +26231,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -25868,6 +26328,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -25911,6 +26374,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -26352,6 +26818,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -26441,7 +26910,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/push-subscriptions/{id}": {
@@ -26797,7 +27271,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/release-pipelines/{id}": {
@@ -27214,7 +27693,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/releases/{id}": {
@@ -27402,6 +27886,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -27714,6 +28201,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -27749,6 +28239,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -27784,6 +28277,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -27897,6 +28393,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -27932,6 +28431,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -28102,7 +28604,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/scim/tokens/{id}": {
@@ -28402,7 +28909,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/sla-rules/{id}": {
@@ -28729,7 +29241,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/target-branches/{id}": {
@@ -29195,6 +29712,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -29476,6 +29996,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30043,6 +30566,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30078,6 +30604,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30230,6 +30759,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30450,6 +30982,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30637,6 +31172,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30789,6 +31327,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -30941,6 +31482,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -31455,7 +31999,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/views/{id}": {
@@ -31575,6 +32124,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -31824,7 +32376,12 @@
           "webhooks"
         ],
         "x-flow-typed": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/webhooks/{id}": {
@@ -32325,6 +32882,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -32673,6 +33233,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -32790,6 +33353,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -33068,7 +33634,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/workflows/{id}": {
@@ -33155,6 +33726,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -33551,7 +34125,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/workspace/audit-log/types": {
@@ -33728,6 +34307,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -33940,7 +34522,12 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
+          }
+        ]
       }
     },
     "/api/workspaces/{workspaceKey}": {
@@ -34175,6 +34762,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -34362,6 +34952,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -34430,6 +35023,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -34678,6 +35274,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/idempotencyKey"
           }
         ],
         "responses": {
@@ -52387,6 +52986,16 @@
       }
     },
     "parameters": {
+      "idempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Use one unique key per create submission. Reuse it on retries to return the same entity. Public create receipts are retained for 24 hours.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
       "first": {
         "name": "first",
         "in": "query",

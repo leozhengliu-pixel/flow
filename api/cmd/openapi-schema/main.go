@@ -72,7 +72,7 @@ func main() {
 			scopes[scope] = "Application scope " + scope
 		}
 	}
-	output := map[string]any{"schemas": g.schemas, "operations": operations, "scopes": scopes, "webhooks": webhooks, "internalRoutes": publicapi.InternalRoutes}
+	output := map[string]any{"schemas": g.schemas, "operations": operations, "scopes": scopes, "webhooks": webhooks, "internalRoutes": publicapi.InternalRoutes, "createRoutes": publicapi.CreateRoutes}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(output); err != nil {

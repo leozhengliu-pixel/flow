@@ -2,7 +2,9 @@ import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-writ
 import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
+import { createRoutes } from './api-create-routes.generated'
 const pageRealtimeClientId = crypto.randomUUID()
+const createPath = new RegExp(`^(?:${createRoutes.map(route => route.split('/').map(segment => segment.startsWith('{') ? '[^/]+' : segment).join('/')).join('|')})$`)
 
 export class ApiError<T = unknown> extends Error {
   status: number
@@ -44,11 +46,43 @@ export function jsonRequest(method: string, input: unknown): RequestInit {
 }
 
 export async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
-	// A read the server turned away as busy (503 + Retry-After: its bounded projection gates for the bootstrap and
-	// for project, document and initiative reads) is tried again after the wait it names, a few times. Writes are not.
-	const method = (init?.method ?? 'GET').toUpperCase()
-	if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
-	return parseResponse<T>(await apiFetch(url, init))
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
+  if (init && isCreateRequest(url, method) && !(init.body instanceof ReadableStream)) {
+    return retryCreate<T>(url, createRequestInit(init))
+  }
+  return parseResponse<T>(await apiFetch(url, init))
+}
+
+function isCreateRequest(url: string, method?: string) {
+  return method?.toUpperCase() === 'POST' && createPath.test(url.split(/[?#]/, 1)[0])
+}
+
+function setCreateKey(headers: Headers) {
+  if (!headers.get('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID())
+}
+
+function createRequestInit(init: ApiRequestInit): ApiRequestInit {
+  const headers = new Headers(init.headers)
+  setCreateKey(headers)
+  // A retry must keep the original workspace even if the person navigated.
+  if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
+  return { ...init, headers }
+}
+
+async function retryCreate<T>(url: string, init: ApiRequestInit): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    let response: Response | undefined
+    try {
+      response = await apiFetch(url, init)
+      return await parseResponse<T>(response)
+    } catch (error) {
+      if (attempt >= 2 || init.signal?.aborted || !isConnectivityError(error)) throw error
+      const retryAfter = Number(response?.headers.get('Retry-After')) * 1000
+      if (retryAfter > 30_000) throw error
+      await abortableDelay(retryAfter > 0 ? retryAfter : 250 * 2 ** attempt, init.signal)
+    }
+  }
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal | null) {
@@ -67,6 +101,7 @@ function abortableDelay(ms: number, signal?: AbortSignal | null) {
  * the signal stops the wait.
  */
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
+  if (isCreateRequest(url, init.method)) init = createRequestInit(init)
   for (let attempt = 1; ; attempt++) {
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
@@ -98,6 +133,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   url = url.replace(/^\/api\/issues(?=\/|\?|$)/, '/api/issue-records')
   const workspaceKey = currentWorkspaceKey()
   const headers = new Headers(init.headers)
+  if (isCreateRequest(url, init.method)) setCreateKey(headers)
   if (workspaceKey && !headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', workspaceKey)
   headers.set('X-Client-ID', realtimeClientId())
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
@@ -129,6 +165,8 @@ function sendWithProgress(url: string, init: RequestInit, headers: Headers, onPr
       init.signal?.removeEventListener('abort', abort)
       const status = request.status
       const responseHeaders: Record<string, string> = { 'Content-Type': request.getResponseHeader('Content-Type') ?? 'application/json' }
+      const retryAfter = request.getResponseHeader('Retry-After')
+      if (retryAfter) responseHeaders['Retry-After'] = retryAfter
       const telemetryRoute = activeBrowserTelemetry() && request.getResponseHeader('Flow-Telemetry-Route')
       if (telemetryRoute) responseHeaders['Flow-Telemetry-Route'] = telemetryRoute
       resolve(new Response(status === 204 || status === 205 ? null : request.responseText, { status, headers: responseHeaders }))

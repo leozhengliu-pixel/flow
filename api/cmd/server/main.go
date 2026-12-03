@@ -1201,7 +1201,8 @@ func newHandler(s *server) http.Handler {
 
 	// A person's write is marked before authentication, whose authorization
 	// reads are part of its admission (write_admission.go).
-	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))))))))
+	api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
+	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))))))
 	securityConfig := appconfig.DefaultSecurityHeaders()
 	if s.securityHeaders != nil {
 		securityConfig = *s.securityHeaders
@@ -7636,7 +7637,8 @@ func (s *server) cors(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Access-Control-Allow-Origin", strings.TrimRight(origin, "/"))
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-Key, X-Client-ID")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-Key, X-Client-ID, Idempotency-Key, Mcp-Session-Id, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version, Retry-After")
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

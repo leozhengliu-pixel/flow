@@ -27,6 +27,16 @@ describe('requestRetryingBusy', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a create key when retrying a busy submit', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy('1')).mockResolvedValueOnce(ok({ id: 'doc-1' }))
+    const result = requestRetryingBusy('/api/documents', { method: 'POST', body: '{}' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(result).resolves.toEqual({ id: 'doc-1' })
+    const keys = fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'))
+    expect(keys[0]).toBeTruthy()
+    expect(keys).toEqual([keys[0], keys[0]])
+  })
+
   it('does not retry a 503 without Retry-After', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy())
     await expect(requestRetryingBusy('/api/issue-records/bootstrap')).rejects.toMatchObject({ status: 503 })
@@ -54,7 +64,7 @@ describe('requestRetryingBusy', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('retries a busy resource read (a project, document or initiative) but never a write', async () => {
+  it('retries a busy resource read and leaves PATCH requests single-attempt', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy('2')).mockResolvedValueOnce(ok({ id: 'project-1' }))
     const read = request<{ id: string }>('/api/projects/project-1')
     await vi.advanceTimersByTimeAsync(3000)
@@ -70,6 +80,34 @@ describe('requestRetryingBusy', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await assertion
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('create requests', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('uses one key per submit across a lost response and a 503', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('connection closed after commit'))
+      .mockResolvedValueOnce(busy('1'))
+      .mockResolvedValueOnce(ok({ id: 'doc-1' }))
+      .mockResolvedValueOnce(ok({ id: 'doc-2' }))
+    const init = { method: 'POST', body: '{"title":"Same title"}' }
+    const result = request('/api/documents', init)
+    await vi.advanceTimersByTimeAsync(1250)
+    await expect(result).resolves.toEqual({ id: 'doc-1' })
+    await expect(request('/api/documents', init)).resolves.toEqual({ id: 'doc-2' })
+
+    const keys = fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'))
+    expect(keys).toHaveLength(4)
+    expect(keys[0]).toBeTruthy()
+    expect(keys.slice(0, 3)).toEqual([keys[0], keys[0], keys[0]])
+    expect(keys[3]).toBeTruthy()
+    expect(keys[3]).not.toBe(keys[0])
   })
 })
 

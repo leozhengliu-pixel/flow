@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -151,6 +152,9 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				protocol = params.ProtocolVersion
 			}
 			w.Header().Set("MCP-Protocol-Version", protocol)
+			if actor.Run == nil {
+				w.Header().Set(mcpSessionHeader, rand.Text())
+			}
 			writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}}, "serverInfo": map[string]string{"name": "Flow", "version": version}, "instructions": "Manage Flow issues, projects, initiatives, cycles, documents, customers, releases, reviews, teams, views, loops, and comments."}})
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
@@ -251,9 +255,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
 			ctx = store.ContextWithActor(ctx, actor.User)
-			params.Arguments["__flowBaseURL"] = externalBaseURL(r)
-			result, err := s.callFlowTool(ctx, actor, tool.Name, params.Arguments)
-			s.writeMCPToolResult(w, r, request.ID, result, publicToolError(ctx, tool.Name, err))
+			s.callMCPPublicTool(w, r, request.ID, ctx, actor, tool, params.Arguments)
 		default:
 			s.writeMCPError(w, request.ID, -32601, "Method not found", nil)
 		}
@@ -288,7 +290,7 @@ func mcpToolAllowed(tool flowMCPTool, key domain.APIKey, readonly bool, args map
 				return false
 			}
 			for field := range args {
-				if field != "id" && field != "stage" {
+				if field != "id" && field != "stage" && field != "idempotencyKey" {
 					return false
 				}
 			}
@@ -600,9 +602,13 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		return
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if len(key) > 160 {
+	if len(key) > createKeyLimit {
 		s.writeMCPError(w, id, -32602, "Idempotency-Key is too long", nil)
 		return
+	}
+	if slices.Contains(mcpCreateTools, tool.Name) {
+		key = firstNonEmpty(key, stringArg(args, "idempotencyKey"))
+		delete(args, "idempotencyKey")
 	}
 	keyed := key != "" && tool.Access == "write"
 	if keyed {

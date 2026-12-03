@@ -63,13 +63,22 @@ const recurrenceRuleMaxLength = 120
 // value, and a test keeps the schema, the limit and the check in step: both
 // count characters (runes), so a value at the limit passes both and one
 // character over fails both. A nil check means the schema is the only check.
-var flowToolLengthLimits = map[string]map[string]textLimit{
-	"save_issue":                {"title": {domain.IssueTitleMaxLength, checkIssueTitle}, "icon": {issueIconMaxLength, checkIssueIcon}, "recurrence": {recurrenceRuleMaxLength, nil}},
-	"save_template":             {"name": {domain.IssueTitleMaxLength, checkTemplateName}, "title": {domain.IssueTitleMaxLength, checkIssueTitle}},
-	"prepare_attachment_upload": {"title": {domain.UploadTitleMaxLength, checkUploadTitle}, "subtitle": {domain.UploadTitleMaxLength, checkUploadTitle}, "contentType": {uploadContentTypeMaxLength, checkUploadContentType}},
-	"save_attachment":           {"title": {linkAttachmentTextMaxLength, checkLinkAttachmentText}, "subtitle": {linkAttachmentTextMaxLength, checkLinkAttachmentText}},
-	"save_team":                 {"key": {teamKeyMaxLength, checkNewTeamKey}},
-}
+var flowToolLengthLimits = func() map[string]map[string]textLimit {
+	limits := map[string]map[string]textLimit{
+		"save_issue":                {"title": {domain.IssueTitleMaxLength, checkIssueTitle}, "icon": {issueIconMaxLength, checkIssueIcon}, "recurrence": {recurrenceRuleMaxLength, nil}},
+		"save_template":             {"name": {domain.IssueTitleMaxLength, checkTemplateName}, "title": {domain.IssueTitleMaxLength, checkIssueTitle}},
+		"prepare_attachment_upload": {"title": {domain.UploadTitleMaxLength, checkUploadTitle}, "subtitle": {domain.UploadTitleMaxLength, checkUploadTitle}, "contentType": {uploadContentTypeMaxLength, checkUploadContentType}},
+		"save_attachment":           {"title": {linkAttachmentTextMaxLength, checkLinkAttachmentText}, "subtitle": {linkAttachmentTextMaxLength, checkLinkAttachmentText}},
+		"save_team":                 {"key": {teamKeyMaxLength, checkNewTeamKey}},
+	}
+	for _, name := range mcpCreateTools {
+		if limits[name] == nil {
+			limits[name] = make(map[string]textLimit)
+		}
+		limits[name]["idempotencyKey"] = textLimit{max: createKeyLimit}
+	}
+	return limits
+}()
 
 // textLimit is a character limit and the server check that enforces it.
 type textLimit struct {

@@ -74,6 +74,29 @@ describe('authentication and headers', () => {
   })
 })
 
+describe('create retries', () => {
+  it('reuses the key across a lost response and busy gateway, then uses a new key for a new call', async () => {
+    const receipts = new Map<string, { id: string }>()
+    const { client: flow, calls } = client((request, attempt) => {
+      const key = request.headers.get('Idempotency-Key')
+      expect(key).toBeTruthy()
+      if (!receipts.has(key!)) receipts.set(key!, { id: `doc_${receipts.size + 1}` })
+      if (attempt === 0) throw new TypeError('connection closed after commit')
+      if (attempt === 1) return envelope('UNAVAILABLE', 'busy gateway', 503)
+      if (attempt === 2) return new Response(null, { status: 408 })
+      return json(receipts.get(key!), { status: 201 })
+    }, { headers: { 'Idempotency-Key': 'client-default' }, retry: { retries: 3, sleep: async () => {} } })
+
+    const input = { title: 'Same title' }
+    await expect(flow.createDocument(input)).resolves.toEqual({ id: 'doc_1' })
+    expect(receipts.size).toBe(1)
+    expect(new Set(calls.map(call => call.headers.get('Idempotency-Key'))).size).toBe(1)
+    await expect(flow.createDocument(input)).resolves.toEqual({ id: 'doc_2' })
+    await expect(flow.createDocument(input, { headers: { 'idempotency-key': 'explicit-submit' } })).resolves.toEqual({ id: 'doc_3' })
+    expect(calls.at(-1)?.headers.get('Idempotency-Key')).toBe('explicit-submit')
+  })
+})
+
 describe('reading', () => {
   it('fetches an issue by identifier', async () => {
     const { client: flow, calls } = client(() => json(issue))

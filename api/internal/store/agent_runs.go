@@ -208,6 +208,7 @@ func (s *SQLiteStore) ensureAgentRuns(ctx context.Context) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS agent_run_idempotency ON agent_runs(workspace_key,idempotency_key)`,
 		`CREATE INDEX IF NOT EXISTS agent_run_token_run ON agent_run_tokens(run_id)`,
 		`CREATE INDEX IF NOT EXISTS agent_run_token_expiry ON agent_run_tokens(expires_at)`,
+		`CREATE INDEX IF NOT EXISTS agent_run_keys_created ON agent_run_keys(run_id,created_at)`,
 	} {
 		if s.dialect == "mysql" {
 			statement = strings.Replace(statement, " IF NOT EXISTS", "", 1)

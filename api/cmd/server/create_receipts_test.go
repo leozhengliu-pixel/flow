@@ -1,0 +1,317 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	appconfig "flow/api/internal/config"
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func newCreateReceiptFixture(t *testing.T) *mcpContractFixture {
+	t.Helper()
+	if driver := os.Getenv("FLOW_MCP_TEST_DATABASE_DRIVER"); driver != "" {
+		return scaleExternalFixture(t, driver, os.Getenv("FLOW_MCP_TEST_DATABASE_URL"))
+	}
+	return newMCPContractFixture(t)
+}
+
+func createReceiptWorkspace(t *testing.T, f *mcpContractFixture) domain.Bootstrap {
+	t.Helper()
+	data, ok := f.repository.BootstrapFor(f.data.Workspace.URLKey)
+	if !ok {
+		t.Fatal("receipt fixture workspace not found")
+	}
+	return data
+}
+
+func TestMCPCreateRetryAfterCommit(t *testing.T) {
+	f := newCreateReceiptFixture(t)
+	handler := newHandler(f.service)
+	post := func(ctx context.Context, session string, payload any) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", bytes.NewReader(mustJSON(t, payload)))
+		r.Header.Set("Authorization", "Bearer "+f.secret)
+		r.Header.Set("Content-Type", "application/json")
+		if session != "" {
+			r.Header.Set(mcpSessionHeader, session)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	initialize := func() string {
+		w := post(t.Context(), "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+		if session := w.Header().Get(mcpSessionHeader); w.Code == http.StatusOK && session != "" {
+			return session
+		}
+		t.Fatal("initialize did not supply a session ID")
+		return ""
+	}
+	for _, explicit := range []bool{false, true} {
+		name := "session"
+		if explicit {
+			name = "explicit"
+		}
+		t.Run(name, func(t *testing.T) {
+			before := len(createReceiptWorkspace(t, f).Documents)
+			args := map[string]any{"title": "MCP create retry"}
+			if explicit {
+				args["idempotencyKey"] = strings.Repeat("\u754c", createKeyLimit)
+			}
+			payload := func(id any) map[string]any {
+				return map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": "save_document", "arguments": args}}
+			}
+			session := initialize()
+			ctx := receiptCancelAfterCommit(t, f.repository, "document.created")
+			_ = post(ctx, session, payload(2)) // The disconnected client never reads this response.
+			if ctx.Err() == nil {
+				t.Fatal("create did not reach the commit event")
+			}
+			committed := createReceiptWorkspace(t, f).Documents
+			if len(committed) != before+1 {
+				t.Fatalf("first call persisted %d documents, want one", len(committed)-before)
+			}
+			id := committed[0].ID
+			requestID := 2
+			if explicit {
+				session, requestID = initialize(), 3
+			}
+			w := post(t.Context(), session, payload(requestID))
+			var receipt map[string]any
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt["id"] != float64(requestID) {
+				t.Fatalf("retry did not return a current RPC response: %d %s", w.Code, w.Body.String())
+			}
+			if result := mcpSuccessfulReceipt(t, receipt); result["id"] != id || len(createReceiptWorkspace(t, f).Documents) != before+1 {
+				t.Fatalf("retry returned %v, want the only created document %s", result["id"], id)
+			}
+			args["title"] = "Different submission"
+			w = post(t.Context(), session, payload(requestID))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "belongs to a different submission") {
+				t.Fatalf("reusing a key with different arguments did not fail: %d %s", w.Code, w.Body.String())
+			}
+			args["title"] = "MCP create retry"
+			nextID := any("2") // The string ID is distinct from 2 within the same session.
+			if explicit {
+				args["idempotencyKey"] = "new-create-document"
+				nextID = requestID
+			}
+			w = post(t.Context(), session, payload(nextID))
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
+				t.Fatalf("second submission failed: %d %s", w.Code, w.Body.String())
+			}
+			if result := mcpSuccessfulReceipt(t, receipt); result["id"] == id || len(createReceiptWorkspace(t, f).Documents) != before+2 {
+				t.Fatal("a distinct submission with identical arguments did not create a second document")
+			}
+		})
+	}
+}
+
+func TestHTTPAgentSessionRetryAfterCommit(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		path := "/api/agent/sessions"
+		if stream {
+			path += "/stream"
+		}
+		t.Run(path, func(t *testing.T) {
+			f := newCreateReceiptFixture(t)
+			var calls atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusBadGateway)
+			}))
+			defer provider.Close()
+			f.service.agent = appconfig.AgentConfig{Enabled: true, BaseURL: provider.URL, Model: "test"}
+			f.service.agentClient = provider.Client()
+			handler := newHandler(f.service)
+			post := func() *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"message":"Retry this submission"}`))
+				r.Header.Set("Authorization", "Bearer "+f.secret)
+				r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Idempotency-Key", "agent-session-submit")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w
+			}
+			sessionIDs := func() []string {
+				t.Helper()
+				var ids []string
+				if err := f.repository.ReadAgentHistory(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, func(sessions []domain.AgentSession) {
+					for _, session := range sessions {
+						ids = append(ids, session.ID)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return ids
+			}
+			_ = post()
+			ids := sessionIDs()
+			firstCalls := calls.Load()
+			if len(ids) != 1 || firstCalls == 0 {
+				t.Fatalf("first request stored %d sessions and made %d provider calls", len(ids), firstCalls)
+			}
+			w := post()
+			var replayed domain.AgentSession
+			if stream {
+				_, payload, _ := strings.Cut(w.Body.String(), "\ndata: ")
+				var event agentStreamEvent
+				if w.Code != http.StatusOK || json.Unmarshal([]byte(payload), &event) != nil || event.Type != "session.completed" || event.Session == nil {
+					t.Fatalf("expected a session replay event: %d %s", w.Code, w.Body)
+				}
+				replayed = *event.Session
+			} else if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &replayed) != nil {
+				t.Fatalf("expected a session replay: %d %s", w.Code, w.Body)
+			}
+			if replayed.ID != ids[0] || len(sessionIDs()) != 1 || calls.Load() != firstCalls {
+				t.Fatal("retry created another session or ran the model again")
+			}
+		})
+	}
+}
+
+func TestHTTPCreateRetryAfter503(t *testing.T) {
+	f := newCreateReceiptFixture(t)
+	for _, tc := range []struct {
+		name        string
+		writeError  func(http.ResponseWriter)
+		retryStatus int
+	}{
+		{"ambiguous", func(w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "Outcome unavailable")
+		}, http.StatusServiceUnavailable},
+		{"refused", func(w http.ResponseWriter) { writeStoreBusy(w, store.ErrWriteLockBusy) }, http.StatusCreated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST /api/documents", func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					tc.writeError(w)
+					return
+				}
+				writeJSON(w, http.StatusCreated, map[string]string{"id": "document"})
+			})
+			handler := f.service.authenticate(f.service.withHTTPCreateReceipts(mux, mux))
+			for _, status := range []int{http.StatusServiceUnavailable, tc.retryStatus} {
+				r := httptest.NewRequest(http.MethodPost, "/api/documents", strings.NewReader(`{"title":"Retry this submission"}`))
+				r.Header.Set("Authorization", "Bearer "+f.secret)
+				r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Idempotency-Key", tc.name)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != status {
+					t.Fatalf("got status %d, want %d after %d handler calls", w.Code, status, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPCreateRetryAfterCommit(t *testing.T) {
+	t.Run("document", testHTTPDocumentCreateRetry)
+	t.Run("issue links", testHTTPIssueLinkCreateRetry)
+}
+
+func testHTTPDocumentCreateRetry(t *testing.T) {
+	f := newCreateReceiptFixture(t)
+	handler := newHandler(f.service)
+	post := func(ctx context.Context, key string, input map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", bytes.NewReader(mustJSON(t, input)))
+		r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+		r.Header.Set("Authorization", "Bearer "+f.secret)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	before := len(createReceiptWorkspace(t, f).Documents)
+	input := map[string]string{"title": "HTTP create retry"}
+	ctx := receiptCancelAfterCommit(t, f.repository, "document.created")
+	_ = post(ctx, "first-document-submit", input)
+	if ctx.Err() == nil {
+		t.Fatal("create did not reach the commit event")
+	}
+	committed := createReceiptWorkspace(t, f).Documents
+	if len(committed) != before+1 {
+		t.Fatalf("first POST persisted %d documents, want one", len(committed)-before)
+	}
+	readID := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		var result struct{ ID string }
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
+			t.Fatalf("create did not return a document: %d %s", w.Code, w.Body.String())
+		}
+		return result.ID
+	}
+	id := readID(post(t.Context(), "first-document-submit", input))
+	if id != committed[0].ID || len(createReceiptWorkspace(t, f).Documents) != before+1 {
+		t.Fatalf("retry returned %s, want the only created document %s", id, committed[0].ID)
+	}
+	if other := readID(post(t.Context(), "second-document-submit", input)); other == id || len(createReceiptWorkspace(t, f).Documents) != before+2 {
+		t.Fatal("a distinct submission with identical data did not create a second document")
+	}
+	remove := httptest.NewRequest(http.MethodDelete, "/api/documents/"+id, nil)
+	remove.Header.Set("Authorization", "Bearer "+f.secret)
+	remove.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, remove)
+	if w.Code < 200 || w.Code >= 300 {
+		t.Fatalf("delete returned %d: %s", w.Code, w.Body)
+	}
+	if replay := post(t.Context(), "first-document-submit", input); replay.Code != http.StatusForbidden || strings.Contains(replay.Body.String(), input["title"]) {
+		t.Fatalf("replay disclosed a deleted document: %d %s", replay.Code, replay.Body)
+	}
+	if stored := createReceiptWorkspace(t, f).Documents; len(stored) != before+1 {
+		t.Fatal("retry recreated a deleted document")
+	}
+}
+
+func testHTTPIssueLinkCreateRetry(t *testing.T) {
+	f := newCreateReceiptFixture(t)
+	handler := newHandler(f.service)
+	post := func(ctx context.Context, path, key string, input map[string]string) string {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(mustJSON(t, input)))
+		r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+		r.Header.Set("Authorization", "Bearer "+f.secret)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		id := receiptEntityID(w.Body.Bytes())
+		if w.Code != http.StatusCreated || id == "" {
+			t.Fatalf("POST %s returned %d: %s", path, w.Code, w.Body)
+		}
+		return id
+	}
+	issueInput := map[string]string{"title": "Issue for link retry", "teamId": f.data.Teams[0].ID}
+	issueID := post(t.Context(), "/api/issue-records", "issue-submit", issueInput)
+	if replayed := post(t.Context(), "/api/issue-records", "issue-submit", issueInput); replayed != issueID {
+		t.Fatalf("issue retry returned %s, want %s", replayed, issueID)
+	}
+	path := "/api/issue-records/" + issueID + "/links"
+	linkInput := map[string]string{"title": "Plan", "url": "https://example.test/plan"}
+	ctx := receiptCancelAfterCommit(t, f.repository, "issue.link_created")
+	_ = post(ctx, path, "link-submit", linkInput)
+	issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issueID)
+	if ctx.Err() == nil || err != nil || len(issue.Attachments) != 1 {
+		t.Fatalf("expected one committed link before the response was lost: %v", err)
+	}
+	id := post(t.Context(), path, "link-submit", linkInput)
+	if replayed, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issueID); err != nil || len(replayed.Attachments) != 1 || issue.Attachments[0].ID != id {
+		t.Fatalf("retry did not return the only created link: %v", err)
+	}
+}

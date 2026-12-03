@@ -240,12 +240,10 @@ func (s *server) createAgentSessionStream(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "location must be page or toolbar")
 		return
 	}
-	session, err := s.beginAgentSession(r, input)
-	if err != nil {
-		respondMutation(w, err, http.StatusCreated, session)
-		return
-	}
-	s.streamAgentSession(w, r, session.ID)
+	s.runAgentCreate(w, r, http.StatusCreated, true, func() (string, error) {
+		session, err := s.beginAgentSession(r, input)
+		return session.ID, err
+	})
 }
 
 func (s *server) createAgentSessionMessageStream(w http.ResponseWriter, r *http.Request) {
@@ -257,11 +255,9 @@ func (s *server) createAgentSessionMessageStream(w http.ResponseWriter, r *http.
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.appendAgentSessionMessage(r, id, input); err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	s.streamAgentSession(w, r, id)
+	s.runAgentCreate(w, r, http.StatusOK, true, func() (string, error) {
+		return id, s.appendAgentSessionMessage(r, id, input)
+	})
 }
 
 func (s *server) updateAgentSessionMessageStream(w http.ResponseWriter, r *http.Request) {

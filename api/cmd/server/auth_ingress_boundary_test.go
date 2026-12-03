@@ -151,9 +151,10 @@ func TestAuthorizationIngressBoundaries(t *testing.T) {
 
 	t.Run("outer-http-order-and-output-scope", func(t *testing.T) {
 		handler := authIngressBoundaryFunction(t, "main.go", "", "newHandler")
-		if !hasStatement(t, handler,
-			"handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))))))))") {
-			t.Fatal("HTTP ingress order changed; review all pre-auth context producers")
+		if !hasStatement(t, handler, "api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))") ||
+			!hasStatement(t, handler,
+				"handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))))))") {
+			t.Fatal("HTTP ingress order changed; review pre-auth context producers and receipt replay")
 		}
 		authenticate := authIngressBoundaryFunction(t, "auth.go", "*server", "authenticate")
 		text := authIngressBoundaryText(t, authenticate.Body)

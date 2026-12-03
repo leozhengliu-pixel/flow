@@ -199,6 +199,7 @@ for (const [routePath, item] of Object.entries(spec.paths ?? {})) {
       queryParameters: parameters.filter(parameter => parameter.in === 'query'),
       bodyType: body ? schemaType(body.schema) : undefined,
       bodyRequired: Boolean(operation.requestBody?.required),
+      idempotentCreate: operation.parameters?.some(parameter => parameter.$ref === '#/components/parameters/idempotencyKey'),
       responseType: responseSchemas.length ? responseSchemas.join(' | ') : 'void',
       statuses: successes.map(([status]) => Number(status)),
       tags: operation.tags ?? [],
@@ -284,6 +285,7 @@ function emitOperations() {
     const requestParam = fields.length ? `request${requestRequired ? '' : '?'}: ${requestName}, ` : ''
     method += `  ${operation.name}(${requestParam}options?: RequestOptions): Promise<${operation.responseType}> {\n`
     const parts = [`method: ${JSON.stringify(operation.method)}`, `path: ${JSON.stringify(operation.path)}`]
+    if (operation.idempotentCreate) parts.push('idempotentCreate: true')
     if (operation.pathParameters.length) parts.push('pathParams: request.path')
     if (operation.forcedQuery) {
       const forced = Object.entries(operation.forcedQuery).map(([key, value]) => `${propertyKey(key)}: ${JSON.stringify(value)}`).join(', ')

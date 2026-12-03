@@ -81,6 +81,15 @@ func (s *server) runStorageMaintenance(ctx context.Context, eventRetention time.
 }
 
 func (s *server) maintainStorage(ctx context.Context, now time.Time, eventRetention time.Duration, sweep bool) {
+	for {
+		pruned, err := s.store.PruneCreateReceipts(ctx, now)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("Create receipt pruning: %v", err)
+		}
+		if err != nil || pruned == 0 || !maintenanceSleep(ctx) {
+			break
+		}
+	}
 	if eventRetention > 0 {
 		if deleted, err := s.pruneDomainEvents(ctx, now.Add(-eventRetention)); err != nil {
 			if ctx.Err() == nil {

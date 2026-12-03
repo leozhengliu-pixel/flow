@@ -1409,7 +1409,7 @@ export class FlowApi {
    * Select the customer with customerId or customerExternalId. attachmentUrl adds a link attachment to the request's issue.
    */
   postCustomerRequests(request: PostCustomerRequestsRequest, options?: RequestOptions): Promise<CustomerRequest> {
-    return this.transport.request({ method: "POST", path: "/api/customer-requests", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/customer-requests", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1434,7 +1434,7 @@ export class FlowApi {
    * Create a customer
    */
   postCustomers(request: PostCustomersRequest, options?: RequestOptions): Promise<Customer> {
-    return this.transport.request({ method: "POST", path: "/api/customers", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/customers", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1522,7 +1522,7 @@ export class FlowApi {
    * Content is Markdown. An actor=app token may name the external author with createAsUser. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 ("This person is no longer a member of the workspace and can't be mentioned"); mentions the text already has stay, and a plain-text @name is kept as text. The body may be as large as the server's document request limit (server.documents.requestBodyMaxBytes; at least 16 MiB, the limit of other JSON requests); a body declared larger is refused with 413 before it is read, and a body over 16 MiB needs Content-Length.
    */
   postDocuments(request: PostDocumentsRequest, options?: RequestOptions): Promise<Document> {
-    return this.transport.request({ method: "POST", path: "/api/documents", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/documents", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1574,7 +1574,7 @@ export class FlowApi {
    * Returns uploadUrl (PUT the bytes with the listed headers within 15 minutes) and assetUrl (use it in Markdown or attachments).
    */
   postFiles(request: PostFilesRequest, options?: RequestOptions): Promise<FileUpload> {
-    return this.transport.request({ method: "POST", path: "/api/files", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/files", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1616,7 +1616,7 @@ export class FlowApi {
    * Create an initiative
    */
   postInitiatives(request: PostInitiativesRequest, options?: RequestOptions): Promise<Initiative> {
-    return this.transport.request({ method: "POST", path: "/api/initiatives", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/initiatives", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1659,7 +1659,7 @@ export class FlowApi {
    * Post an initiative update
    */
   postInitiativesIdUpdates(request: PostInitiativesIdUpdatesRequest, options?: RequestOptions): Promise<InitiativeUpdate> {
-    return this.transport.request({ method: "POST", path: "/api/initiatives/{id}/updates", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/initiatives/{id}/updates", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -1730,7 +1730,7 @@ export class FlowApi {
    * Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 ("This person is no longer a member of the workspace"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 ("This person is no longer a member of the workspace and can't be mentioned"); mentions the text already has stay, and a plain-text @name is kept as text.
    */
   postIssues(request: PostIssuesRequest, options?: RequestOptions): Promise<Issue> {
-    return this.transport.request({ method: "POST", path: "/api/issues", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/issues", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1791,7 +1791,7 @@ export class FlowApi {
    * Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 ("This person is no longer a member of the workspace and can't be mentioned"); mentions the text already has stay, and a plain-text @name is kept as text.
    */
   postIssuesIdComments(request: PostIssuesIdCommentsRequest, options?: RequestOptions): Promise<Comment> {
-    return this.transport.request({ method: "POST", path: "/api/issues/{id}/comments", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/issues/{id}/comments", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -1817,7 +1817,7 @@ export class FlowApi {
    * Idempotent by URL per issue: an existing attachment with the same URL is updated (200) instead of duplicated (201).
    */
   postIssuesIdLinkAttachments(request: PostIssuesIdLinkAttachmentsRequest, options?: RequestOptions): Promise<Attachment> {
-    return this.transport.request({ method: "POST", path: "/api/issues/{id}/link-attachments", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/issues/{id}/link-attachments", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -1835,7 +1835,7 @@ export class FlowApi {
    * name is required; scopes default to read. The response carries the client secret (Cache-Control: no-store); creating an application with an API key is audited as client_secret_issued.
    */
   postOauthApplications(request: PostOauthApplicationsRequest, options?: RequestOptions): Promise<OAuthApplication> {
-    return this.transport.request({ method: "POST", path: "/api/oauth-applications", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/oauth-applications", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -1897,7 +1897,7 @@ export class FlowApi {
   subject_user_id?: string
   app_user_id?: string
 }> {
-    return this.transport.request({ method: "POST", path: "/api/oauth-applications/{id}/developer-token", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/oauth-applications/{id}/developer-token", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -1985,7 +1985,7 @@ export class FlowApi {
    * The response carries the client secret and, when the webhook is enabled, its signing secret (Cache-Control: no-store). 400 with issues when the manifest is invalid.
    */
   postOauthApplicationsManifest(request: PostOauthApplicationsManifestRequest, options?: RequestOptions): Promise<ManifestApplication> {
-    return this.transport.request({ method: "POST", path: "/api/oauth-applications/manifest", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/oauth-applications/manifest", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -2038,7 +2038,7 @@ export class FlowApi {
    * Create a project
    */
   postProjects(request: PostProjectsRequest, options?: RequestOptions): Promise<Project> {
-    return this.transport.request({ method: "POST", path: "/api/projects", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/projects", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -2072,7 +2072,7 @@ export class FlowApi {
    * Create a project milestone
    */
   postProjectsIdMilestones(request: PostProjectsIdMilestonesRequest, options?: RequestOptions): Promise<ProjectMilestone> {
-    return this.transport.request({ method: "POST", path: "/api/projects/{id}/milestones", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/projects/{id}/milestones", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -2126,7 +2126,7 @@ export class FlowApi {
    * Posting archives the project's pending update reminders and sets the project health. health defaults to the project's current one.
    */
   postProjectsIdUpdates(request: PostProjectsIdUpdatesRequest, options?: RequestOptions): Promise<ProjectUpdate> {
-    return this.transport.request({ method: "POST", path: "/api/projects/{id}/updates", pathParams: request.path, body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/projects/{id}/updates", idempotentCreate: true, pathParams: request.path, body: request.body, ...options })
   }
 
   /**
@@ -2272,7 +2272,7 @@ export class FlowApi {
    * The response carries the signing secret, shown only once.
    */
   postWebhooks(request: PostWebhooksRequest, options?: RequestOptions): Promise<WebhookWithSecret> {
-    return this.transport.request({ method: "POST", path: "/api/webhooks", body: request.body, ...options })
+    return this.transport.request({ method: "POST", path: "/api/webhooks", idempotentCreate: true, body: request.body, ...options })
   }
 
   /**
@@ -2325,7 +2325,7 @@ export class FlowApi {
    * Sends the payload again as a new delivery (new id, timestamp and signature) and returns it after its first attempt. 409 while the webhook is disabled.
    */
   postWebhooksIdDeliveriesDeliveryIdRedeliver(request: PostWebhooksIdDeliveriesDeliveryIdRedeliverRequest, options?: RequestOptions): Promise<WebhookDelivery> {
-    return this.transport.request({ method: "POST", path: "/api/webhooks/{id}/deliveries/{deliveryId}/redeliver", pathParams: request.path, ...options })
+    return this.transport.request({ method: "POST", path: "/api/webhooks/{id}/deliveries/{deliveryId}/redeliver", idempotentCreate: true, pathParams: request.path, ...options })
   }
 
   /**
@@ -2361,7 +2361,7 @@ export class FlowApi {
    * Delivers a WebhookTest event once and returns the delivery.
    */
   postWebhooksIdTest(request: PostWebhooksIdTestRequest, options?: RequestOptions): Promise<WebhookDelivery> {
-    return this.transport.request({ method: "POST", path: "/api/webhooks/{id}/test", pathParams: request.path, ...options })
+    return this.transport.request({ method: "POST", path: "/api/webhooks/{id}/test", idempotentCreate: true, pathParams: request.path, ...options })
   }
 
   /**

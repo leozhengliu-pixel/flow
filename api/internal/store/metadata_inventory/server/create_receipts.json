@@ -1,0 +1,22 @@
+{
+  "source": "server/create_receipts.go",
+  "unmigrated": 0,
+  "consumers": {
+    "canReplayCreateTarget": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Checks current authorization for the named project or initiative before delivering a cached create response. This is a point read under the current caller and credential, and the read closes before the receipt is sent.",
+      "accessors": ["BeginResourceRead"],
+      "temperature": "cold",
+      "temperatureReason": "Used only on a matching create retry."
+    },
+    "canReplayDocument": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Uses an authorization-only point read for the named document and checks the current credential scope and document grants before returning the cached response. The retained read closes before delivery.",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "cold",
+      "temperatureReason": "Used only on a matching create retry."
+    }
+  }
+}

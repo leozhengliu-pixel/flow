@@ -37,6 +37,13 @@ var flowToolContract = sync.OnceValue(func() []flowMCPTool {
 			panic(err)
 		}
 		raw["additionalProperties"] = false
+		if limit, ok := flowToolLengthLimits[tools[index].Name]["idempotencyKey"]; ok {
+			raw["properties"].(map[string]any)["idempotencyKey"] = map[string]any{
+				"type": "string", "minLength": 1, "maxLength": limit.max,
+				"description": "Unique key for this submission. Keep it when retrying and use a new key for a new submission.",
+			}
+			tools[index].Description += " For safe retries within 24 hours, use the same idempotencyKey (even if the request ID or session changes). Without it, public MCP replays the same JSON-RPC request ID and Mcp-Session-Id. Use a new key or request ID for a new submission."
+		}
 		if mcpBatchDeleteTools()[tools[index].Name] {
 			mcpBatchDeleteSchema(raw)
 			tools[index].Description += " To delete several items in one call, pass `ids` instead of `id`."

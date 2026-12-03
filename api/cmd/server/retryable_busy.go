@@ -67,6 +67,7 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 		return true
 	}
 	noteWriteRefusal(w, err)
+	noteCreateReceiptRefusal(w, err)
 	if errors.Is(err, store.ErrWriteLockBusy) {
 		// A write that waited its admission deadline for the write lock.
 		setRetryAfter(w, retryAfter)

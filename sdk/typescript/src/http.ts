@@ -1,6 +1,7 @@
 import { AbortFlowError, FlowConfigurationError, FlowError, NetworkFlowError, TimeoutFlowError, UnknownFlowError, parseFlowError } from './errors.js'
 import { parseRateLimit, type RateLimitInfo } from './rate-limit.js'
 import { SDK_VERSION } from './version.js'
+import { randomBase64Url } from './crypto.js'
 
 /** Any `fetch` implementation (Node 18+, browsers, undici, a test double). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
@@ -9,7 +10,7 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export interface RequestOptions {
   /** Cancels the request (and its retries). Aborting throws `AbortFlowError`. */
   signal?: AbortSignal
-  /** Extra headers for this request; they override client headers. */
+  /** Extra headers for this request; they override client headers. Set `Idempotency-Key` here to reuse a create key across calls. */
   headers?: Record<string, string>
   /** Timeout in milliseconds for each attempt; overrides the client option. `0` disables it. */
   timeout?: number
@@ -31,7 +32,7 @@ export interface RetryOptions {
   jitter?: boolean
   /**
    * Also retry 5xx responses and network errors of non-idempotent requests
-   * (POST, PATCH). HTTP 429 is always retried because the request was not
+   * (unkeyed POST, PATCH). HTTP 429 is always retried because the request was not
    * processed. Default false.
    */
   retryNonIdempotent?: boolean
@@ -58,6 +59,8 @@ export type QueryParams = object
 
 export interface RequestSpec extends RequestOptions {
   method: string
+  /** The API accepts a per-call Idempotency-Key for this create operation. */
+  idempotentCreate?: boolean
   /** Path starting with `/api/…`, with `{name}` placeholders. */
   path: string
   pathParams?: Record<string, string>
@@ -228,26 +231,30 @@ export class HttpClient implements ApiTransport {
       throw new FlowConfigurationError(`Refusing to send credentials to ${new URL(url).origin}, which is not the API origin ${new URL(this.baseUrl).origin}`)
     }
     const maxRetries = spec.retries !== undefined ? Math.max(0, spec.retries) : this.retry.retries
+    const createKey = spec.idempotentCreate
+      ? new Headers(spec.headers).get('Idempotency-Key') || await randomBase64Url(16)
+      : undefined
     for (let attempt = 0; ; attempt++) {
       let failure: FlowError
       try {
-        return (await this.attempt(spec, method, url)) as HttpResult<T>
+        return (await this.attempt(spec, method, url, createKey)) as HttpResult<T>
       } catch (error) {
         if (!(error instanceof FlowError)) throw error
         failure = error
       }
-      if (attempt >= maxRetries || !this.shouldRetry(failure, method)) throw failure
+      if (attempt >= maxRetries || !this.shouldRetry(failure, method, createKey !== undefined)) throw failure
       const delay = this.delayFor(failure, attempt)
       if (delay === undefined) throw failure
       await this.retry.sleep(delay, spec.signal)
     }
   }
 
-  private shouldRetry(failure: FlowError, method: string): boolean {
+  private shouldRetry(failure: FlowError, method: string, keyedCreate: boolean): boolean {
     if (failure.type === 'ABORTED') return false
     if (failure.type === 'RATELIMITED') return true
+    if (keyedCreate && failure.status === 408) return true
     if (failure.type === 'INTERNAL_ERROR' || failure.type === 'UNAVAILABLE' || failure.type === 'NETWORK_ERROR' || failure.type === 'TIMEOUT') {
-      return idempotent.has(method) || this.retry.retryNonIdempotent
+      return keyedCreate || idempotent.has(method) || this.retry.retryNonIdempotent
     }
     return false
   }
@@ -277,10 +284,11 @@ export class HttpClient implements ApiTransport {
     return headers
   }
 
-  private async attempt(spec: RequestSpec, method: string, url: string): Promise<HttpResult<unknown>> {
+  private async attempt(spec: RequestSpec, method: string, url: string, createKey?: string): Promise<HttpResult<unknown>> {
     if (spec.signal?.aborted) throw new AbortFlowError({ message: 'The request was aborted', type: 'ABORTED', method, url })
     const hasJsonBody = spec.body !== undefined && spec.rawBody === undefined
     const headers = await this.buildHeaders(spec, hasJsonBody)
+    if (createKey) headers.set('Idempotency-Key', createKey)
     const linked = linkSignal(spec.signal, spec.timeout ?? this.timeout)
     const classify = (error: unknown): FlowError => {
       if (error instanceof FlowError) return error

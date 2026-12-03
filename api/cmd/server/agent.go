@@ -450,12 +450,10 @@ func (s *server) createAgentSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "location must be page or toolbar")
 		return
 	}
-	session, err := s.beginAgentSession(r, input)
-	if err != nil {
-		respondMutation(w, err, http.StatusCreated, session)
-		return
-	}
-	s.completeAgentSessionResponse(w, r, session.ID, http.StatusCreated)
+	s.runAgentCreate(w, r, http.StatusCreated, false, func() (string, error) {
+		session, err := s.beginAgentSession(r, input)
+		return session.ID, err
+	})
 }
 
 func (s *server) beginAgentSession(r *http.Request, input agentSessionInput) (domain.AgentSession, error) {
@@ -495,12 +493,9 @@ func (s *server) createAgentSessionMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := r.PathValue("id")
-	err := s.appendAgentSessionMessage(r, id, input)
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	s.completeAgentSessionResponse(w, r, id, http.StatusOK)
+	s.runAgentCreate(w, r, http.StatusOK, false, func() (string, error) {
+		return id, s.appendAgentSessionMessage(r, id, input)
+	})
 }
 
 func (s *server) appendAgentSessionMessage(r *http.Request, id string, input agentMessageInput) error {
