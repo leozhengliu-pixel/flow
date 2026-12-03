@@ -123,7 +123,7 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 			return store.ErrNoMutation
 		}
 		document.Permissions = permissions
-		document.UpdatedAt = now
+		document.MarkUpdated(data.Viewer, now)
 		changed = true
 		return nil
 	})
@@ -172,7 +172,7 @@ func (s *server) updateDocumentPermission(w http.ResponseWriter, r *http.Request
 		}
 		document.Permissions[index].Role = role
 		document.Permissions[index].UpdatedAt = time.Now().UTC()
-		document.UpdatedAt = document.Permissions[index].UpdatedAt
+		document.MarkUpdated(data.Viewer, document.Permissions[index].UpdatedAt)
 		updated = document.Permissions[index]
 		changed = true
 		return nil
@@ -207,7 +207,7 @@ func (s *server) deleteDocumentPermission(w http.ResponseWriter, r *http.Request
 			return errInvalid
 		}
 		document.Permissions = slices.Delete(document.Permissions, index, index+1)
-		document.UpdatedAt = time.Now().UTC()
+		document.MarkUpdated(data.Viewer, time.Now().UTC())
 		return nil
 	})
 	if err == nil {

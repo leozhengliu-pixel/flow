@@ -296,16 +296,15 @@ func (s *server) documentTemplateEditAccess(w http.ResponseWriter, r *http.Reque
 }
 
 // documentTemplateUsableBy reports whether the viewer may create a document
-// from template: they see its team, and when the template puts the document
-// in that team (no team chosen), they add content to it.
-func documentTemplateUsableBy(viewer templateAccess, template domain.DocumentTemplate, teamsChosen bool) error {
+// from template: copying its body requires access to its team's content.
+func documentTemplateUsableBy(viewer templateAccess, template domain.DocumentTemplate) error {
 	if template.TeamID == "" {
 		return nil
 	}
 	if !viewer.teamRow(template.TeamID) {
 		return errInvalid
 	}
-	if !teamsChosen && !viewer.teamContent(template.TeamID) {
+	if !viewer.teamContent(template.TeamID) {
 		return errTemplateTeamOutOfReach
 	}
 	return nil

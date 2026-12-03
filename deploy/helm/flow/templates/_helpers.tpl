@@ -290,6 +290,9 @@ seccompProfile:
 {{- if and .fileConfigMap.name (ne (default dict $v.documents).checkpoints nil) -}}
 {{- fail "documents.checkpoints cannot be combined with config.fileConfigMap.name: set server.documents.checkpoints in that file instead" -}}
 {{- end -}}
+{{- if and .fileConfigMap.name (ne (default dict $v.documents).teamRestrictions nil) -}}
+{{- fail "documents.teamRestrictions cannot be combined with config.fileConfigMap.name: set server.documents.teamRestrictions in that file instead" -}}
+{{- end -}}
 {{- if and .fileConfigMap.name (ne (default dict $v.projects).compactProgressHistory nil) -}}
 {{- fail "projects.compactProgressHistory cannot be combined with config.fileConfigMap.name: set server.projects.compactProgressHistory in that file instead" -}}
 {{- end -}}

@@ -65,7 +65,7 @@ func (s *server) documentCheckpointBarrier(r *http.Request, workspace string) er
 			if err != nil || ref == "" {
 				return nil
 			}
-			if r.Method == http.MethodGet && (action == "comments" || action == "permissions" || action == "subscribers" || action == "drafts") {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (action == "access" || action == "comments" || action == "permissions" || action == "subscribers" || action == "drafts") {
 				return nil
 			}
 			return s.flushDocumentCheckpointForRef(r.Context(), workspace, ref)
@@ -134,14 +134,13 @@ func (s *server) documentCheckpointWireBody(ctx context.Context, key documentSna
 		return body, "", release, nil
 	}
 	body.currentRevision = false
+	closeState := func() {}
 	if body.pendingState != "" {
 		body.state = body.pendingState
-		return body, head.Receipt, release, nil
-	}
-	if body.updateBytes > 0 {
+	} else if body.updateBytes > 0 {
 		// No update IDs are pruned by a read. The socket will still catch
 		// the client up with any other live edits after it loads this state.
-		state, _, closeState, err := s.mergeCheckpointUpdates(ctx, key, "", &body, edits, false)
+		state, _, releaseState, err := s.mergeCheckpointUpdates(ctx, key, "", &body, edits, false)
 		if err != nil {
 			release()
 			return documentSnapshot{}, "", nil, err
@@ -149,12 +148,14 @@ func (s *server) documentCheckpointWireBody(ctx context.Context, key documentSna
 		body.pendingState = state
 		s.cacheDocumentSnapshot(ctx, key, body)
 		body.state = state
-		return body, head.Receipt, func() {
-			closeState()
-			release()
-		}, nil
+		closeState = releaseState
 	}
-	return body, head.Receipt, release, nil
+	body.editedAt = time.UnixMilli(head.UpdatedAt).UTC()
+	body.editor = edits[len(edits)-1].Actor
+	return body, head.Receipt, func() {
+		closeState()
+		release()
+	}, nil
 }
 
 func (s *server) stageDocumentSnapshot(w http.ResponseWriter, r *http.Request) {

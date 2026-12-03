@@ -484,11 +484,14 @@ dialect	./cmd/server	TestScaleDocumentCheckpointFoldBudget
 dialect	./cmd/server	TestScaleDocumentDirectoryEncodingLifetime
 dialect	./cmd/server	TestScaleDocumentDirectoryHTTPTable
 dialect	./cmd/server	TestScaleDocumentDirectoryUnknownDevelopmentWorkspace
+dialect	./cmd/server	TestScaleDocumentPageLastEditor
+dialect	./cmd/server	TestScaleDocumentPageTemplates
 dialect	./cmd/server	TestScaleDocumentPatchHTTPBudget
 dialect	./cmd/server	TestScaleDocumentReadAuthorityChangedDuringResponse
 dialect	./cmd/server	TestScaleDocumentReadAuthorityDifferential
 dialect	./cmd/server	TestScaleDocumentReadAuthorityStaleInstalledSource
 dialect	./cmd/server	TestScaleDocumentReadAuthorityWorkBudget
+dialect	./cmd/server	TestScaleDocumentShareMatrix
 dialect	./cmd/server	TestScaleDocumentUpdateWorkBudget
 dialect	./cmd/server	TestScaleDownloadCancellationAndPanicRelease
 dialect	./cmd/server	TestScaleEnableBrowserCalendarMonth

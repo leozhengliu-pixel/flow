@@ -1014,7 +1014,7 @@
   {
     "name": "mcp__flow.list_templates",
     "access": "read",
-    "description": "List issue, project, and document templates the current user can use.",
+    "description": "List issue, project, and document templates the current user can use. For documents, selecting a team includes workspace templates and that team's available templates.",
     "input_schema": {
       "type": "object",
       "required": [],
@@ -1392,7 +1392,7 @@
   {
     "name": "mcp__flow.get_document_permissions",
     "access": "read",
-    "description": "List who can access a Flow document: each entry has `subjectType` (user, team, or workspace), the resolved `subject`, and `role` (viewer, commenter, editor, or owner). An empty list means the document has no explicit access list: everyone in the workspace (or in its team, for team documents) can view it.",
+    "description": "Read a Flow document's general access level (workspace, team, or restricted), viewer role, link path, and explicit user, team, or workspace grants.",
     "input_schema": {
       "type": "object",
       "required": ["id"],
@@ -1404,12 +1404,27 @@
   {
     "name": "mcp__flow.save_document_permissions",
     "access": "write",
-    "description": "Replace a Flow document's whole access list (owners only). Entries not listed lose their access; the document's creator always keeps owner access. Each entry names a user (ID, name, email, or \"me\"), a team (ID, key, or name), or \"workspace\" (everyone in the workspace) and a role: viewer, commenter, editor, or owner (owner is for users only). Pass an empty list to make the document private to its creator. Read the current list with `get_document_permissions` first to add or remove a single entry.",
+    "description": "Share a Flow document (owners only). Set `level` and an optional general `role`, add or update direct user or team `grants`, or do both. Use `permissions` alone to replace the existing grants. The creator retains owner access, and general access follows the document's filing and linked teams.",
     "input_schema": {
       "type": "object",
-      "required": ["id", "permissions"],
+      "required": ["id"],
       "properties": {
         "id": {"type": "string", "description": "Document ID, slug, or title"},
+        "level": {"type": "string", "enum": ["workspace", "team", "restricted"], "description": "General access level. Use canRestrict from get_document_permissions to check availability."},
+        "role": {"type": "string", "enum": ["viewer", "commenter", "editor"], "description": "General role for workspace or team access"},
+        "grants": {
+          "type": "array",
+          "description": "Direct grants to add or update",
+          "items": {
+            "type": "object",
+            "required": ["subject", "role"],
+            "properties": {
+              "subjectType": {"type": "string", "enum": ["user", "team"], "description": "Kind of subject, inferred from subject when omitted"},
+              "subject": {"type": "string", "description": "User ID, name, email, or me, or team ID, key, or name"},
+              "role": {"type": "string", "enum": ["viewer", "commenter", "editor", "owner"], "description": "Role to grant. Owner is available for users."}
+            }
+          }
+        },
         "permissions": {
           "type": "array",
           "description": "The complete new access list",

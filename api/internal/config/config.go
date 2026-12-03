@@ -47,12 +47,14 @@ type Config struct {
 	// 0 when the file does not, and the server then derives it from the
 	// metadata work budget.
 	DocumentRequestBodyMaxBytes int64
-	Auth                        AuthConfig
-	Agent                       AgentConfig
-	TTS                         TTSConfig
-	WebSearch                   WebSearchConfig
-	Telemetry                   TelemetryConfig
-	Retention                   RetentionConfig
+	// DocumentTeamRestrictions enables creating restrictions on filed documents.
+	DocumentTeamRestrictions bool
+	Auth                     AuthConfig
+	Agent                    AgentConfig
+	TTS                      TTSConfig
+	WebSearch                WebSearchConfig
+	Telemetry                TelemetryConfig
+	Retention                RetentionConfig
 	// AuditLogIP is how the audit log keeps client addresses
 	// (FLOW_AUDIT_LOG_IP): truncated (default; IPv4 /24, IPv6 /48), full or
 	// off.
@@ -338,6 +340,7 @@ func Load() (Config, error) {
 		UploadMaxBytes:       uploadMaxBytes(fileSettings()),
 		// File only (server.documents.requestBodyMaxBytes); 0 is automatic.
 		DocumentRequestBodyMaxBytes: fileSettings().DocumentRequestBodyMaxBytes,
+		DocumentTeamRestrictions:    fileSettings().DocumentTeamRestrictions,
 		Storage: objectstore.Config{
 			Driver:          value("FLOW_STORAGE_DRIVER", "local"),
 			LocalPath:       value("FLOW_STORAGE_LOCAL_PATH", value("FLOW_UPLOAD_PATH", "data/uploads")),

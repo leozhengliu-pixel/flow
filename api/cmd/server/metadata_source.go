@@ -479,7 +479,8 @@ func (source *EventSource) authorizationFingerprint() string {
 			Permissions                []domain.DocumentPermission
 			Closed                     []string
 			Actor                      domain.User
-		}{item.Creator.ID, item.IssueID, item.IssueTeamID, item.TeamIDs, item.ProjectIDs, item.InheritedTeamIDs, item.Permissions, source.policy.DocumentClosedTeams(*item), item.Creator}
+			Restricted                 bool
+		}{item.Creator.ID, item.IssueID, item.IssueTeamID, item.TeamIDs, item.ProjectIDs, item.InheritedTeamIDs, item.Permissions, source.policy.DocumentClosedTeams(*item), item.Creator, item.Restricted}
 	case "pulse":
 		projects := map[string][]string{}
 		initiatives := map[string]domain.Initiative{}

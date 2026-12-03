@@ -348,7 +348,7 @@ func (s *server) searchMCPDocuments(ctx context.Context, data domain.Bootstrap, 
 	items := []map[string]any{}
 	for _, item := range ranked[:min(limit, len(ranked))] {
 		document := item.best.document
-		result := map[string]any{"id": document.ID, "slugId": document.SlugID, "title": document.Title, "url": mcpDocumentURL(data.Workspace.URLKey, document.SlugID, args), "snippet": item.best.snippet, "matchedTerms": item.terms, "allTermsMatched": item.best.all, "matchedQueries": item.queries, "score": item.score, "updatedAt": document.UpdatedAt}
+		result := map[string]any{"id": document.ID, "slugId": document.SlugID, "title": document.Title, "url": mcpDocumentURL(data.Workspace.URLKey, document.SlugID, args), "snippet": item.best.snippet, "matchedTerms": item.terms, "allTermsMatched": item.best.all, "matchedQueries": item.queries, "score": item.score, "updatedAt": document.UpdatedAt, "updatedBy": document.UpdatedBy}
 		if item.best.section != "" {
 			result["section"] = item.best.section
 		}

@@ -28,9 +28,7 @@ import (
 
 type documentInput = domain.DocumentInput
 
-// documentVisibleToViewer mirrors Flow's document access rule: an unscoped
-// document is workspace-visible, while a team document is visible only to a
-// member of one of its teams (admins retain workspace access).
+// documentVisibleToViewer checks the document's grants and inherited access.
 func documentVisibleToViewer(s *server, data domain.Bootstrap, document domain.Document) bool {
 	return documentRole(s, data, document) != "none"
 }
@@ -64,6 +62,9 @@ func documentRole(s *server, data domain.Bootstrap, document domain.Document) st
 	}
 	if best != "none" {
 		return best
+	}
+	if document.Restricted {
+		return "none"
 	}
 	if hasExplicit {
 		// A team document is listed for its teams' members (the bootstrap
@@ -458,10 +459,7 @@ func documentCreateCallback(input documentInput, viewer templateAccess, result *
 			if index < 0 {
 				return "", errInvalid
 			}
-			// A template of a team the viewer does not see is unknown to
-			// them; one that files the document in its team needs that
-			// team's content access, as choosing the team would.
-			if err := documentTemplateUsableBy(viewer, data.DocumentTemplates[index], input.TeamIDs != nil); err != nil {
+			if err := documentTemplateUsableBy(viewer, data.DocumentTemplates[index]); err != nil {
 				return "", err
 			}
 			template = &data.DocumentTemplates[index]
@@ -494,6 +492,7 @@ func documentCreateCallback(input documentInput, viewer templateAccess, result *
 		}
 		created := domain.Document{ID: idgen.New("document_"), SlugID: documentSlugID(title, newDocumentSlugSuffix()), Title: title, Color: "#8b8b90", Creator: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), ProjectIDs: projects, TeamIDs: teams, IssueID: issueID, SubscriberIDs: []string{data.Viewer.ID}, ContentData: map[string]any{"type": "doc", "content": []any{}}, CreatedAt: now, UpdatedAt: now, Revisions: []domain.DocumentRevision{}, Permissions: []domain.DocumentPermission{{ID: idgen.New("document_permission_"), DocumentID: "", SubjectType: "user", SubjectID: data.Viewer.ID, Role: "owner", CreatedAt: now, UpdatedAt: now}}}
 		created.Permissions[0].DocumentID = created.ID
+		created.MarkUpdated(data.Viewer, now)
 		created.Permissions = append(created.Permissions, defaultDocumentGrants(created, now)...)
 		inheritDocumentTeams(data, &created)
 		if template != nil {
@@ -501,9 +500,7 @@ func documentCreateCallback(input documentInput, viewer templateAccess, result *
 			if template.Color != "" {
 				created.Color = template.Color
 			}
-			if template.ContentData != nil {
-				created.ContentData = template.ContentData
-			}
+			created.ContentData = template.ContentData
 		}
 		if input.Icon != nil {
 			created.Icon = *input.Icon
@@ -515,20 +512,22 @@ func documentCreateCallback(input documentInput, viewer templateAccess, result *
 			created.Content = *input.Content
 		}
 		if input.ContentState != nil {
-			if err := refuseFormerMemberStateMentions(data, nil, "", *input.ContentState, ""); err != nil {
-				return "", err
-			}
 			created.ContentState = *input.ContentState
+		} else if input.Content != nil || input.ContentData != nil {
+			created.ContentState = ""
 		}
 		if input.ContentData != nil {
-			if err := refuseNewFormerMemberMentions(data, nil, input.ContentData); err != nil {
-				return "", err
-			}
 			created.ContentData = input.ContentData
 		} else if input.Content != nil {
 			// Markdown-only content: the editor parses it (an empty editor
 			// document would hide it).
 			created.ContentData = nil
+		}
+		if err := refuseFormerMemberStateMentions(data, nil, "", created.ContentState, ""); err != nil {
+			return "", err
+		}
+		if err := refuseNewFormerMemberMentions(data, nil, created.ContentData); err != nil {
+			return "", err
 		}
 		if input.SubscriberIDs != nil && validateResourceIDs(data, "user", *input.SubscriberIDs) {
 			if err := refuseNewFormerMembers(data, nil, *input.SubscriberIDs...); err != nil {
@@ -814,6 +813,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		}
 		if input.TeamIDs != nil {
 			values := normalizedStrings(*input.TeamIDs)
+			if document.Restricted && len(before.TeamIDs) == 0 && len(values) > 0 && (!store.TeamDocumentRestrictionsAvailable || !s.documentTeamRestrictions) {
+				return errDocumentTeamRestrictionUnavailable
+			}
 			if !validateResourceIDs(data, "team", values) {
 				return errInvalid
 			}
@@ -859,7 +861,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			return store.ErrNoMutation
 		}
 		unchanged = false
-		document.UpdatedAt = now
+		// The checkpoint's base version includes any document edit from
+		// the same millisecond, the precision of the checkpoint clock.
+		if checkpoint == nil || now.UnixMilli() >= before.UpdatedAt.UnixMilli() {
+			document.MarkUpdated(data.Viewer, now)
+		}
 		document.Version++
 		var bodyRef *domain.ContentRef
 		var contentChanged bool
@@ -1006,7 +1012,7 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		renameDocumentSlug(document)
 		replacedCollaborationID = startCollaborationGeneration(document)
 		document.Version++
-		document.UpdatedAt = now
+		document.MarkUpdated(data.Viewer, now)
 		recordDocumentRevision(document, data.Viewer, now, true)
 		appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentChanges, recipients: documentSubscribers(data, *document)}, now)
 		syncDocumentProjectResources(data, *document)
@@ -3380,6 +3386,8 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if !workspaceAdminRole(data.ViewerRole) && value.Creator.ID != data.Viewer.ID {
 				return store.ErrAuthForbidden
 			}
+			value.MarkUpdated(data.Viewer, time.Now().UTC())
+			value.Version++
 			data.Documents = append([]domain.Document{value}, data.Documents...)
 			restoreDocumentLinks(data, value.ID, entry.Links)
 			syncDocumentProjectResources(data, value)

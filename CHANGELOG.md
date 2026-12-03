@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Include the last editor's name and avatar on document saves, add a team-aware document template picker API, and add a Share API for document access and direct grants.
 - Save document titles and collaborative bodies without queueing for the workspace write lock in bounded workspaces (#284). Saves preserve revisions, check the collaboration and authorization inputs they used, and write only the changed document, linked project resources, and notifications. Slow mutation logs and telemetry identify any point-write retry or fallback.
 - Show issue estimate changes immediately and restore the previous estimate if the save is rejected. Other issue properties now reflect pending edits as well (#286).
 - Require description overlap for heuristic duplicate suggestions in Intelligent Triage. Issues that only share a title can still appear as related, and stored suggestions pointing to the current issue are hidden (#285).

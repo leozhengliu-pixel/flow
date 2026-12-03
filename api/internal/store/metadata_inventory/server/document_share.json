@@ -1,0 +1,23 @@
+{
+  "source": "server/document_share.go",
+  "unmigrated": 1,
+  "consumers": {
+    "documentSharingPolicy": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads the saved ACL and filing team header after document authorization. DocumentLegacyBoundary pins DocumentByID to the legacy branch, and the share matrix covers hidden filing teams with both read modes.",
+      "accessors": ["BeginPresenceDocumentRead"],
+      "temperature": "hot",
+      "temperatureReason": "Document access popover read.",
+      "callers": ["server/server.getDocumentAccess"]
+    },
+    "updateDocumentAccess": {
+      "owner": "P17",
+      "status": "unmigrated",
+      "accessors": ["MutateWorkspaceWithAggregate"],
+      "temperature": "cold",
+      "temperatureReason": "Uses the existing on-demand document ACL mutation and notification scope.",
+      "callers": ["PATCH /api/documents/{id}/access (server/main.go)", "server/server.saveMCPDocumentPermissions"]
+    }
+  }
+}

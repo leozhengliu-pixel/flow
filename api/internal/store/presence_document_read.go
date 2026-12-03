@@ -76,7 +76,7 @@ func (s *SQLiteStore) BeginPresenceDocumentRead(ctx context.Context, workspace, 
 			}); err != nil || !matched {
 				return err
 			}
-			value, err := read.owner.projectNode(ctx, document, "ID", "SlugID", "TeamIDs", "InheritedTeamIDs")
+			value, err := read.owner.projectNode(ctx, document, "ID", "SlugID", "TeamIDs", "InheritedTeamIDs", "Restricted")
 			if err != nil {
 				return err
 			}

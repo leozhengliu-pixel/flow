@@ -401,6 +401,9 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 		!slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
 		return linkOpen || documentGrantAllows(data, document, allowed, false)
 	}
+	if document.Restricted {
+		return documentGrantAllows(data, document, allowed, linkOpen)
+	}
 	if len(document.TeamIDs) == 0 {
 		if len(document.Permissions) == 0 {
 			return linkOpen
@@ -540,7 +543,7 @@ func documentWithinKeyTeams(document domain.Document, key *domain.APIKey, links 
 }
 
 func collaborationNativeDocument(ctx context.Context, owner *ResourceRead, node metadataLogicalNode) (domain.Document, error) {
-	value, err := owner.projectNode(ctx, node, "ID", "SlugID", "CollaborationID", "ContentVersion", "TeamIDs", "InheritedTeamIDs")
+	value, err := owner.projectNode(ctx, node, "ID", "SlugID", "CollaborationID", "ContentVersion", "TeamIDs", "InheritedTeamIDs", "Restricted")
 	if err != nil {
 		return domain.Document{}, err
 	}
@@ -618,6 +621,7 @@ func collaborationCallerDocument(ctx context.Context, owner *ResourceRead, sourc
 		ID: strings.Clone(source.ID), SlugID: strings.Clone(source.SlugID),
 		CollaborationID: strings.Clone(source.CollaborationID),
 		Creator:         domain.User{ID: strings.Clone(source.Creator.ID)},
+		Restricted:      source.Restricted,
 	}
 	var err error
 	document.TeamIDs, err = collaborationCloneIDs(ctx, owner, source.TeamIDs)

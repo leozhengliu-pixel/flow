@@ -1,5 +1,7 @@
 package publicapi
 
+import "flow/api/internal/domain"
+
 // DocumentCreateInput creates a document. Content is Markdown; contentData
 // and contentState carry the collaborative editor's document.
 type DocumentCreateInput struct {
@@ -25,6 +27,42 @@ type DocumentCreateInput struct {
 	CreateAsUser *string `json:"createAsUser,omitempty"`
 	// DisplayIconURL is that person's avatar; requires createAsUser.
 	DisplayIconURL *string `json:"displayIconUrl,omitempty"`
+}
+
+// DocumentTemplateOption is the preview metadata for a template in the picker.
+type DocumentTemplateOption struct {
+	ID          string `json:"id"`
+	TeamID      string `json:"teamId"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Icon        string `json:"icon,omitempty"`
+	Color       string `json:"color,omitempty"`
+}
+
+type DocumentAccess struct {
+	DocumentID  string                      `json:"documentId"`
+	Level       string                      `json:"level" enum:"workspace,team,restricted"`
+	Role        string                      `json:"role,omitempty" enum:"editor,commenter,viewer"`
+	ViewerRole  string                      `json:"viewerRole" enum:"owner,editor,commenter,viewer"`
+	CanManage   bool                        `json:"canManage"`
+	CanRestrict bool                        `json:"canRestrict"`
+	TeamIDs     []string                    `json:"teamIds"`
+	Path        string                      `json:"path"`
+	Permissions []domain.DocumentPermission `json:"permissions"`
+}
+
+type DocumentAccessGrantInput struct {
+	SubjectType string `json:"subjectType" enum:"user,team"`
+	SubjectID   string `json:"subjectId"`
+	Role        string `json:"role" enum:"owner,editor,commenter,viewer"`
+}
+
+// DocumentAccessUpdateInput changes general access, upserts direct grants, or both.
+type DocumentAccessUpdateInput struct {
+	Level  *string                    `json:"level,omitempty" enum:"workspace,team,restricted"`
+	Role   *string                    `json:"role,omitempty" enum:"editor,commenter,viewer"`
+	Grants []DocumentAccessGrantInput `json:"grants,omitempty"`
 }
 
 // DocumentUpdateInput changes a document; omitted fields stay as they are.

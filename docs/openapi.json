@@ -7760,6 +7760,95 @@
       }
     },
     "/api/document-templates": {
+      "get": {
+        "description": "Lists workspace templates and the requested team's templates. Requires access to the team's content.",
+        "operationId": "get_document_templates",
+        "parameters": [
+          {
+            "description": "Optional team ID.",
+            "in": "query",
+            "name": "teamId",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DocumentTemplateOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "X-Complexity": {
+                "$ref": "#/components/headers/X-Complexity"
+              },
+              "X-RateLimit-Complexity-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Limit"
+              },
+              "X-RateLimit-Complexity-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Remaining"
+              },
+              "X-RateLimit-Complexity-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Reset"
+              },
+              "X-RateLimit-Requests-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Limit"
+              },
+              "X-RateLimit-Requests-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Remaining"
+              },
+              "X-RateLimit-Requests-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Reset"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerApiKey": []
+          },
+          {
+            "oauth2": [
+              "read"
+            ]
+          }
+        ],
+        "summary": "List document templates for the picker",
+        "tags": [
+          "documents"
+        ],
+        "x-flow-typed": true,
+        "x-flow-source": "main.go"
+      },
       "post": {
         "operationId": "post_document_templates",
         "tags": [
@@ -8378,6 +8467,190 @@
           }
         ],
         "summary": "Update a document",
+        "tags": [
+          "documents"
+        ],
+        "x-flow-typed": true,
+        "x-flow-source": "main.go"
+      }
+    },
+    "/api/documents/{id}/access": {
+      "get": {
+        "description": "Returns the general access level, explicit grants, the viewer's role, and the path to the document.",
+        "operationId": "get_documents_id_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentAccess"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "X-Complexity": {
+                "$ref": "#/components/headers/X-Complexity"
+              },
+              "X-RateLimit-Complexity-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Limit"
+              },
+              "X-RateLimit-Complexity-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Remaining"
+              },
+              "X-RateLimit-Complexity-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Reset"
+              },
+              "X-RateLimit-Requests-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Limit"
+              },
+              "X-RateLimit-Requests-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Remaining"
+              },
+              "X-RateLimit-Requests-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Reset"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerApiKey": []
+          },
+          {
+            "oauth2": [
+              "read"
+            ]
+          }
+        ],
+        "summary": "Get a document's access",
+        "tags": [
+          "documents"
+        ],
+        "x-flow-typed": true,
+        "x-flow-source": "main.go"
+      },
+      "patch": {
+        "description": "Owners may change general access, add or update direct user and team grants, or do both in one request.",
+        "operationId": "patch_documents_id_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentAccessUpdateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentAccess"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "X-Complexity": {
+                "$ref": "#/components/headers/X-Complexity"
+              },
+              "X-RateLimit-Complexity-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Limit"
+              },
+              "X-RateLimit-Complexity-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Remaining"
+              },
+              "X-RateLimit-Complexity-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Reset"
+              },
+              "X-RateLimit-Requests-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Limit"
+              },
+              "X-RateLimit-Requests-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Remaining"
+              },
+              "X-RateLimit-Requests-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Reset"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerApiKey": []
+          },
+          {
+            "oauth2": [
+              "write"
+            ]
+          }
+        ],
+        "summary": "Change a document's access",
         "tags": [
           "documents"
         ],
@@ -41914,6 +42187,10 @@
             },
             "type": "array"
           },
+          "restricted": {
+            "description": "Restricted disables implicit access from a document's filing teams. Explicit grants still apply.",
+            "type": "boolean"
+          },
           "revisions": {
             "items": {
               "$ref": "#/components/schemas/DocumentRevision"
@@ -41945,6 +42222,16 @@
             "format": "date-time",
             "type": "string"
           },
+          "updatedBy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentEditor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "version": {
             "description": "Version increases with every write that changes the document (a PATCH that only repeats current values keeps it); PATCH callers may send expectedVersion to detect a concurrent change (409 with the current document). ContentVersion increases only when the collaborative base state (contentState) is replaced, guarding update-log compaction.",
             "format": "int64",
@@ -41967,6 +42254,135 @@
           "updatedAt",
           "version"
         ],
+        "type": "object"
+      },
+      "DocumentAccess": {
+        "properties": {
+          "canManage": {
+            "type": "boolean"
+          },
+          "canRestrict": {
+            "type": "boolean"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "workspace",
+              "team",
+              "restricted"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentPermission"
+            },
+            "type": "array"
+          },
+          "role": {
+            "enum": [
+              "editor",
+              "commenter",
+              "viewer"
+            ],
+            "type": "string"
+          },
+          "teamIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "viewerRole": {
+            "enum": [
+              "owner",
+              "editor",
+              "commenter",
+              "viewer"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "canManage",
+          "canRestrict",
+          "documentId",
+          "level",
+          "path",
+          "permissions",
+          "teamIds",
+          "viewerRole"
+        ],
+        "type": "object"
+      },
+      "DocumentAccessGrantInput": {
+        "properties": {
+          "role": {
+            "enum": [
+              "owner",
+              "editor",
+              "commenter",
+              "viewer"
+            ],
+            "type": "string"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "subjectType": {
+            "enum": [
+              "user",
+              "team"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "subjectId",
+          "subjectType"
+        ],
+        "type": "object"
+      },
+      "DocumentAccessUpdateInput": {
+        "description": "DocumentAccessUpdateInput changes general access, upserts direct grants, or both.",
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentAccessGrantInput"
+            },
+            "type": "array"
+          },
+          "level": {
+            "enum": [
+              "workspace",
+              "team",
+              "restricted",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "enum": [
+              "editor",
+              "commenter",
+              "viewer",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "DocumentConnection": {
@@ -42160,6 +42576,56 @@
         },
         "type": "object"
       },
+      "DocumentEditor": {
+        "description": "DocumentEditor is the display identity of the actor who last saved a document.",
+        "properties": {
+          "avatarUrl": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "DocumentEditorPartial": {
+        "description": "DocumentEditor is the display identity of the actor who last saved a document. In webhook payloads only id is guaranteed.",
+        "properties": {
+          "avatarUrl": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "DocumentPartial": {
         "properties": {
           "archivedAt": {
@@ -42269,6 +42735,10 @@
             },
             "type": "array"
           },
+          "restricted": {
+            "description": "Restricted disables implicit access from a document's filing teams. Explicit grants still apply.",
+            "type": "boolean"
+          },
           "revisions": {
             "items": {
               "$ref": "#/components/schemas/DocumentRevisionPartial"
@@ -42299,6 +42769,16 @@
           "updatedAt": {
             "format": "date-time",
             "type": "string"
+          },
+          "updatedBy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentEditorPartial"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "version": {
             "description": "Version increases with every write that changes the document (a PATCH that only repeats current values keeps it); PATCH callers may send expectedVersion to detect a concurrent change (409 with the current document). ContentVersion increases only when the collaborative base state (contentState) is replaced, guarding update-log compaction.",
@@ -42517,6 +42997,38 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "DocumentTemplateOption": {
+        "description": "DocumentTemplateOption is the preview metadata for a template in the picker.",
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "teamId"
         ],
         "type": "object"
       },

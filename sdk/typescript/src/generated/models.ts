@@ -855,6 +855,8 @@ export interface Document {
   /** PreviousSlugIDs keeps the slugs a renamed document used before, so old links keep resolving (and the web app redirects to slugId). */
   previousSlugIds?: string[]
   projectIds: string[]
+  /** Restricted disables implicit access from a document's filing teams. Explicit grants still apply. */
+  restricted?: boolean
   revisions: DocumentRevision[]
   searchSnippet?: string
   slugId: string
@@ -862,8 +864,34 @@ export interface Document {
   teamIds: string[]
   title: string
   updatedAt: string
+  updatedBy?: DocumentEditor | null
   /** Version increases with every write that changes the document (a PATCH that only repeats current values keeps it); PATCH callers may send expectedVersion to detect a concurrent change (409 with the current document). ContentVersion increases only when the collaborative base state (contentState) is replaced, guarding update-log compaction. */
   version: number
+}
+
+export interface DocumentAccess {
+  canManage: boolean
+  canRestrict: boolean
+  documentId: string
+  level: "workspace" | "team" | "restricted"
+  path: string
+  permissions: DocumentPermission[]
+  role?: "editor" | "commenter" | "viewer"
+  teamIds: string[]
+  viewerRole: "owner" | "editor" | "commenter" | "viewer"
+}
+
+export interface DocumentAccessGrantInput {
+  role: "owner" | "editor" | "commenter" | "viewer"
+  subjectId: string
+  subjectType: "user" | "team"
+}
+
+/** DocumentAccessUpdateInput changes general access, upserts direct grants, or both. */
+export interface DocumentAccessUpdateInput {
+  grants?: DocumentAccessGrantInput[]
+  level?: "workspace" | "team" | "restricted" | null
+  role?: "editor" | "commenter" | "viewer" | null
 }
 
 export interface DocumentConnection {
@@ -917,6 +945,24 @@ export interface DocumentCreateInput {
   title?: string | null
 }
 
+/** DocumentEditor is the display identity of the actor who last saved a document. */
+export interface DocumentEditor {
+  avatarUrl?: string
+  deleted?: boolean
+  displayName: string
+  id: string
+  name: string
+}
+
+/** DocumentEditor is the display identity of the actor who last saved a document. In webhook payloads only id is guaranteed. */
+export interface DocumentEditorPartial {
+  avatarUrl?: string
+  deleted?: boolean
+  displayName?: string
+  id: string
+  name?: string
+}
+
 export interface DocumentPartial {
   archivedAt?: string | null
   attachments?: AttachmentPartial[]
@@ -945,6 +991,8 @@ export interface DocumentPartial {
   /** PreviousSlugIDs keeps the slugs a renamed document used before, so old links keep resolving (and the web app redirects to slugId). */
   previousSlugIds?: string[]
   projectIds?: string[]
+  /** Restricted disables implicit access from a document's filing teams. Explicit grants still apply. */
+  restricted?: boolean
   revisions?: DocumentRevisionPartial[]
   searchSnippet?: string
   slugId?: string
@@ -952,6 +1000,7 @@ export interface DocumentPartial {
   teamIds?: string[]
   title?: string
   updatedAt?: string
+  updatedBy?: DocumentEditorPartial | null
   /** Version increases with every write that changes the document (a PATCH that only repeats current values keeps it); PATCH callers may send expectedVersion to detect a concurrent change (409 with the current document). ContentVersion increases only when the collaborative base state (contentState) is replaced, guarding update-log compaction. */
   version?: number
 }
@@ -1013,6 +1062,17 @@ export interface DocumentRevisionPartial {
   id: string
   /** StartedAt is when the editing burst this version covers began. */
   startedAt?: string | null
+  title?: string
+}
+
+/** DocumentTemplateOption is the preview metadata for a template in the picker. */
+export interface DocumentTemplateOption {
+  color?: string
+  description?: string
+  icon?: string
+  id: string
+  name: string
+  teamId: string
   title?: string
 }
 

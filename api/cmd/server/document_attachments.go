@@ -75,6 +75,7 @@ func (s *server) recordDocumentAttachment(ctx context.Context, workspace, docume
 			attachment.Creator = data.Viewer
 		}
 		document.Attachments = append(document.Attachments, attachment)
+		document.MarkUpdated(data.Viewer, time.Now().UTC())
 		return nil
 	})
 	return attachment, err
@@ -95,8 +96,14 @@ func (s *server) saveDocumentLinkAttachment(ctx context.Context, workspace, docu
 		}
 		now := time.Now().UTC()
 		if index := slices.IndexFunc(document.Attachments, func(item domain.Attachment) bool { return item.URL == input.URL }); index >= 0 {
+			before := document.Attachments[index]
 			applyLinkAttachmentInput(&document.Attachments[index], input)
+			if unchangedEdit(before, document.Attachments[index]) {
+				saved = before
+				return store.ErrNoMutation
+			}
 			document.Attachments[index].UpdatedAt = &now
+			document.MarkUpdated(data.Viewer, now)
 			saved = document.Attachments[index]
 			return nil
 		}
@@ -107,6 +114,7 @@ func (s *server) saveDocumentLinkAttachment(ctx context.Context, workspace, docu
 			attachment.Title = parsed.Host
 		}
 		document.Attachments = append(document.Attachments, attachment)
+		document.MarkUpdated(data.Viewer, now)
 		saved = attachment
 		return nil
 	})
@@ -131,6 +139,7 @@ func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, docume
 		}
 		removed = document.Attachments[index]
 		document.Attachments = slices.Delete(document.Attachments, index, index+1)
+		document.MarkUpdated(data.Viewer, time.Now().UTC())
 		return nil
 	})
 	return removed, err

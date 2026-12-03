@@ -65,6 +65,8 @@ type documentSnapshot struct {
 	currentRevision                    bool
 	structuralEdit                     bool
 	deriveProjections                  bool
+	editedAt                           time.Time
+	editor                             domain.User
 }
 
 func (c *documentSnapshotCache) get(key documentSnapshotKey) (documentSnapshot, func(), bool) {

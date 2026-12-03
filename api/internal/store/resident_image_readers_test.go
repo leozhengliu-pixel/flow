@@ -848,6 +848,8 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 	"store/SQLiteStore.installedOAuthApplications": {"whole",
 		"Bounded, the applications come from the legacy view (coldAccessorView); visit receives the image only for its workspace record (BackfillUploadOwners)."},
 	"store/SQLiteStore.migrateDocumentAccessBatch":          {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
+	"store/SQLiteStore.migrateDocumentEditMetadata":         {"Documents", openStage},
+	"store/SQLiteStore.migrateDocumentEditorBatch":          {"Documents ImportJobs MigrationJobs Projects Users whole", openStage},
 	"store/SQLiteStore.migrateDocumentScopeBatch":           {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
 	"store/SQLiteStore.migrateIssueCollections":             {"Activities Comments ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users whole", openStage},
 	"store/SQLiteStore.migrateLoopRunRecords":               {"Activities Comments ImportJobs Issues LabelIndex Labels LoopRuns MigrationJobs NotificationDeliveries Notifications Projects States Users whole", openStage},

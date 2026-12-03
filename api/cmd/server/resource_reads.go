@@ -469,6 +469,9 @@ func (s *server) readDocumentWireBody(r *http.Request, key documentSnapshotKey) 
 }
 
 func writeDocumentWireSummary(w http.ResponseWriter, r *http.Request, doc domain.Document, body documentSnapshot, packed *store.RecordSpool, revision, epoch, receipt string) {
+	if !body.editedAt.IsZero() && body.editedAt.UnixMilli() >= doc.UpdatedAt.UnixMilli() {
+		doc.MarkUpdated(body.editor, body.editedAt)
+	}
 	summary := scaleDocumentJSON(doc)
 	if len(summary.Revisions) > 0 {
 		summary.Revisions[0].Current = body.currentRevision

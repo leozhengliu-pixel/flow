@@ -225,6 +225,9 @@
                     "checkpoints": {
                       "type": "boolean"
                     },
+                    "teamRestrictions": {
+                      "type": "boolean"
+                    },
                     "requestBodyMaxBytes": {
                       "type": "integer",
                       "minimum": 1048576,
@@ -552,6 +555,9 @@
       "additionalProperties": false,
       "properties": {
         "checkpoints": {
+          "type": ["boolean", "null"]
+        },
+        "teamRestrictions": {
           "type": ["boolean", "null"]
         },
         "requestBodyMaxBytes": {

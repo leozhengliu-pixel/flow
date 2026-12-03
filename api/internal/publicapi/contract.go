@@ -165,6 +165,8 @@ var Operations = []Operation{
 	{Method: "POST", Path: "/api/projects", Tag: "projects", Summary: "Create a project", Request: domain.ProjectMutationInput{}, Response: domain.Project{}, Status: 201, Scopes: writeScopes},
 	{Method: "PATCH", Path: "/api/projects/{id}", Tag: "projects", Summary: "Update a project", Description: unchangedWrite + " " + formerMembers, Request: domain.ProjectMutationInput{}, Response: domain.Project{}, Scopes: writeScopes},
 	{Method: "GET", Path: "/api/documents/{id}", Tag: "documents", Summary: "Get a document", Response: domain.Document{}, Scopes: readScopes},
+	{Method: "GET", Path: "/api/documents/{id}/access", Tag: "documents", Summary: "Get a document's access", Description: "Returns the general access level, explicit grants, the viewer's role, and the path to the document.", Response: DocumentAccess{}, Scopes: readScopes},
+	{Method: "GET", Path: "/api/document-templates", Tag: "documents", Summary: "List document templates for the picker", Description: "Lists workspace templates and the requested team's templates. Requires access to the team's content.", Params: []Param{{Name: "teamId", Description: "Optional team ID."}}, Response: []DocumentTemplateOption{}, Scopes: readScopes},
 	{Method: "POST", Path: "/api/initiatives", Tag: "initiatives", Summary: "Create an initiative", Request: domain.InitiativeMutationInput{}, Response: domain.Initiative{}, Status: 201, Scopes: []string{"write", "initiative:write"}},
 	{Method: "PATCH", Path: "/api/initiatives/{id}", Tag: "initiatives", Summary: "Update an initiative", Description: unchangedWrite + " " + formerMembers, Request: domain.InitiativeMutationInput{}, Response: domain.Initiative{}, Scopes: []string{"write", "initiative:write"}},
 
@@ -203,6 +205,7 @@ var Operations = []Operation{
 	// Documents.
 	{Method: "POST", Path: "/api/documents", Tag: "documents", Summary: "Create a document", Description: "Content is Markdown. An actor=app token may name the external author with createAsUser. " + formerMemberMentions + " " + documentBodyLimit, Request: DocumentCreateInput{}, Response: domain.Document{}, Status: 201, Scopes: writeScopes},
 	{Method: "PATCH", Path: "/api/documents/{id}", Tag: "documents", Summary: "Update a document", Description: "Send expectedVersion to detect a concurrent change: the write is then refused with 409 and the current document. " + unchangedVersionedWrite + " " + formerMembers + " " + documentBodyLimit, Request: DocumentUpdateInput{}, Response: domain.Document{}, Scopes: writeScopes},
+	{Method: "PATCH", Path: "/api/documents/{id}/access", Tag: "documents", Summary: "Change a document's access", Description: "Owners may change general access, add or update direct user and team grants, or do both in one request.", Request: DocumentAccessUpdateInput{}, Response: DocumentAccess{}, Scopes: writeScopes},
 
 	// Project milestones.
 	{Method: "POST", Path: "/api/projects/{id}/milestones", Tag: "projects", Summary: "Create a project milestone", Request: domain.ProjectMilestoneMutationInput{}, Response: domain.ProjectMilestone{}, Status: 201, Scopes: writeScopes},

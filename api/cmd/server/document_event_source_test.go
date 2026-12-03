@@ -100,7 +100,8 @@ func TestDocumentLegacyBoundary(t *testing.T) {
 	}
 	want := map[string]map[string]int{
 		"DocumentByID": {
-			"event_source.go:BuildEventSource": 1, "paged_realtime.go:pagedPresenceFor": 1,
+			"document_share.go:documentSharingPolicy": 1,
+			"event_source.go:BuildEventSource":        1, "paged_realtime.go:pagedPresenceFor": 1,
 			"realtime.go:documentPresenceAllowed": 1, "realtime_entity_payloads.go:pagedDocumentEvent": 1,
 		},
 		"documentPresenceAllowed": {
@@ -177,6 +178,7 @@ func TestDocumentLegacyBoundary(t *testing.T) {
 		}
 	}
 	for _, seam := range []struct{ site, name, condition, region, bounded string }{
+		{"document_share.go:documentSharingPolicy", "DocumentByID", "!s.store.BoundedMetadataEnabled()", "body", ""},
 		{"event_source.go:BuildEventSource", "DocumentByID", "s.store.BoundedMetadataEnabled()", "else", ""},
 		{"paged_realtime.go:pagedPresenceFor", "DocumentByID", "s.store.BoundedMetadataEnabled()", "else", ""},
 		{"realtime.go:presenceDocumentPermission", "documentPresenceAllowed", "!s.store.BoundedMetadataEnabled()", "body", ""},

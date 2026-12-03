@@ -514,7 +514,7 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		document.ContentState = draft.ContentState
 		document.ContentData = draft.ContentData
 		document.Version++
-		document.UpdatedAt = now
+		document.MarkUpdated(data.Viewer, now)
 		recordDocumentRevision(document, data.Viewer, now, true)
 		data.DocumentContentDrafts = slices.Delete(data.DocumentContentDrafts, index, index+1)
 		result = *document

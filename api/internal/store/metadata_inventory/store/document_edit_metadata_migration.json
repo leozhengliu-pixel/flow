@@ -1,0 +1,22 @@
+{
+  "source": "store/document_edit_metadata_migration.go",
+  "unmigrated": 2,
+  "consumers": {
+    "migrateDocumentEditMetadata": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": ["storedWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "Startup migration discovers documents with a known historical editor.",
+      "callers": ["store/SQLiteStore.dataMigrations"]
+    },
+    "migrateDocumentEditorBatch": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": ["storedWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "Startup migration rewrites edited metadata in batches.",
+      "callers": ["store/SQLiteStore.migrateDocumentEditMetadata"]
+    }
+  }
+}

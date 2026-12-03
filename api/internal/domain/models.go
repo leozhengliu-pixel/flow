@@ -633,9 +633,13 @@ type Document struct {
 	ArchivedAt    *time.Time           `json:"archivedAt,omitempty"`
 	CreatedAt     time.Time            `json:"createdAt"`
 	UpdatedAt     time.Time            `json:"updatedAt"`
+	UpdatedBy     *DocumentEditor      `json:"updatedBy,omitempty"`
 	Revisions     []DocumentRevision   `json:"revisions"`
 	Attachments   []Attachment         `json:"attachments,omitempty"`
 	Permissions   []DocumentPermission `json:"permissions,omitempty"`
+	// Restricted disables implicit access from a document's filing teams.
+	// Explicit grants still apply.
+	Restricted bool `json:"restricted,omitempty"`
 	// Version increases with every write that changes the document (a PATCH
 	// that only repeats current values keeps it); PATCH callers may send
 	// expectedVersion to detect a concurrent change (409 with the current
@@ -652,6 +656,24 @@ type Document struct {
 	CollaborationID string `json:"collaborationId,omitempty"`
 	// DeletedAt is only set on a document read back from "Recently deleted".
 	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+}
+
+// DocumentEditor is the display identity of the actor who last saved a document.
+type DocumentEditor struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	AvatarURL   string `json:"avatarUrl,omitempty"`
+	Deleted     bool   `json:"deleted,omitempty"`
+}
+
+// MarkUpdated records the time and actor of the same document write.
+func (d *Document) MarkUpdated(actor User, now time.Time) {
+	d.UpdatedAt = now
+	d.UpdatedBy = nil
+	if actor.ID != "" {
+		d.UpdatedBy = &DocumentEditor{ID: actor.ID, Name: actor.Name, DisplayName: actor.DisplayName, AvatarURL: actor.AvatarURL, Deleted: actor.Deleted}
+	}
 }
 
 // DocumentPermission grants a role to a workspace member, team, or the whole

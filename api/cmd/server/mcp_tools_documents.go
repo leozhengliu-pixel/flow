@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/publicapi"
 )
 
 // MCP tools for the document page's menu: delete and restore, version
@@ -153,7 +154,7 @@ func (s *server) restoreMCPDocumentVersion(ctx context.Context, actor mcpActor, 
 	if err := jsonClone(result, &restored); err != nil {
 		return nil, err
 	}
-	return map[string]any{"restored": true, "id": restored.ID, "slugId": restored.SlugID, "title": restored.Title, "revisionId": revisionID, "updatedAt": restored.UpdatedAt, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "document", restored.SlugID)}, nil
+	return map[string]any{"restored": true, "id": restored.ID, "slugId": restored.SlugID, "title": restored.Title, "revisionId": revisionID, "updatedAt": restored.UpdatedAt, "updatedBy": restored.UpdatedBy, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "document", restored.SlugID)}, nil
 }
 
 func (s *server) getMCPDocumentPermissions(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
@@ -161,17 +162,48 @@ func (s *server) getMCPDocumentPermissions(ctx context.Context, actor mcpActor, 
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.invokeMCPRoute(ctx, actor, http.MethodGet, "/api/documents/"+pathID(document.ID)+"/permissions", map[string]string{"id": document.ID}, nil, s.listDocumentPermissions)
+	result, err := s.invokeMCPRoute(ctx, actor, http.MethodGet, "/api/documents/"+pathID(document.ID)+"/access", map[string]string{"id": document.ID}, nil, s.getDocumentAccess)
 	if err != nil {
 		return nil, err
 	}
-	return mcpDocumentPermissionsView(data, document, result)
+	return mcpDocumentAccessView(data, document, result)
 }
 
 func (s *server) saveMCPDocumentPermissions(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	document, err := mcpFindDocument(data, stringArg(args, "id"))
 	if err != nil {
 		return nil, err
+	}
+	if _, replace := args["permissions"]; !replace {
+		var input publicapi.DocumentAccessUpdateInput
+		if level := stringArg(args, "level"); level != "" {
+			input.Level = &level
+		}
+		if role := stringArg(args, "role"); role != "" {
+			input.Role = &role
+		}
+		entries, _ := args["grants"].([]any)
+		for _, raw := range entries {
+			entry, _ := raw.(map[string]any)
+			permission, err := mcpResolveDocumentPermission(data, entry)
+			if err != nil {
+				return nil, err
+			}
+			if permission.SubjectType == "workspace" {
+				return nil, fmt.Errorf("set level to workspace to change workspace access")
+			}
+			input.Grants = append(input.Grants, publicapi.DocumentAccessGrantInput{
+				SubjectType: permission.SubjectType, SubjectID: permission.SubjectID, Role: permission.Role,
+			})
+		}
+		result, err := s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(document.ID)+"/access", map[string]string{"id": document.ID}, input, s.updateDocumentAccess)
+		if err != nil {
+			return nil, err
+		}
+		return mcpDocumentAccessView(data, document, result)
+	}
+	if args["level"] != nil || args["role"] != nil || args["grants"] != nil {
+		return nil, fmt.Errorf("permissions cannot be combined with level, role, or grants")
 	}
 	entries, _ := args["permissions"].([]any)
 	permissions := make([]domain.DocumentPermission, 0, len(entries))
@@ -191,7 +223,25 @@ func (s *server) saveMCPDocumentPermissions(ctx context.Context, actor mcpActor,
 		}
 		return nil, err
 	}
-	return mcpDocumentPermissionsView(data, document, result)
+	var saved []domain.DocumentPermission
+	if err := jsonClone(result, &saved); err != nil {
+		return nil, err
+	}
+	return mcpDocumentPermissionsView(data, document, saved), nil
+}
+
+func mcpDocumentAccessView(data domain.Bootstrap, document domain.Document, result any) (any, error) {
+	var access publicapi.DocumentAccess
+	if err := jsonClone(result, &access); err != nil {
+		return nil, err
+	}
+	view := mcpDocumentPermissionsView(data, document, access.Permissions)
+	view["level"], view["viewerRole"], view["path"] = access.Level, access.ViewerRole, access.Path
+	view["canManage"], view["canRestrict"], view["teamIds"] = access.CanManage, access.CanRestrict, access.TeamIDs
+	if access.Role != "" {
+		view["role"] = access.Role
+	}
+	return view, nil
 }
 
 // mcpResolveDocumentPermission turns a friendly access entry ("me", a team
@@ -237,11 +287,7 @@ func mcpResolveDocumentPermission(data domain.Bootstrap, entry map[string]any) (
 	return permission, nil
 }
 
-func mcpDocumentPermissionsView(data domain.Bootstrap, document domain.Document, result any) (any, error) {
-	var permissions []domain.DocumentPermission
-	if err := jsonClone(result, &permissions); err != nil {
-		return nil, err
-	}
+func mcpDocumentPermissionsView(data domain.Bootstrap, document domain.Document, permissions []domain.DocumentPermission) map[string]any {
 	items := make([]map[string]any, 0, len(permissions))
 	for _, permission := range permissions {
 		var subject map[string]any
@@ -259,7 +305,7 @@ func mcpDocumentPermissionsView(data domain.Bootstrap, document domain.Document,
 		}
 		items = append(items, map[string]any{"id": permission.ID, "subjectType": permission.SubjectType, "subjectId": permission.SubjectID, "subject": subject, "role": permission.Role, "updatedAt": permission.UpdatedAt})
 	}
-	return map[string]any{"document": map[string]any{"id": document.ID, "slugId": document.SlugID, "title": document.Title}, "explicit": len(items) > 0, "items": items}, nil
+	return map[string]any{"document": map[string]any{"id": document.ID, "slugId": document.SlugID, "title": document.Title}, "explicit": len(items) > 0, "items": items}
 }
 
 // mcpDocumentCommentViews spells out a document comment's inline anchor:

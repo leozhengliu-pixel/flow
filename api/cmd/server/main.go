@@ -80,6 +80,7 @@ type server struct {
 	// (security_headers.go); nil uses the defaults.
 	securityHeaders                *appconfig.SecurityHeadersConfig
 	authDisabled                   bool
+	documentTeamRestrictions       bool
 	devLoopbackCodeHosts           bool // FLOW_DEV_ALLOW_LOOPBACK_CODE_HOSTS (development only): loopback GitLab with auth on
 	mailer                         *smtpMailer
 	authLimiter                    authRateLimitBackend
@@ -307,6 +308,7 @@ func main() {
 		assets:                         newAssetFallback(applicationConfig.Assets),
 		securityHeaders:                &applicationConfig.SecurityHeaders,
 		authDisabled:                   applicationConfig.AuthDisabled,
+		documentTeamRestrictions:       applicationConfig.DocumentTeamRestrictions,
 		devLoopbackCodeHosts:           applicationConfig.DevAllowLoopbackCodeHosts,
 		coordinator:                    redisCoordinator,
 		mailer:                         smtpMailerFromEnv(),
@@ -640,6 +642,8 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("DELETE /api/documents/{id}", s.deletePortfolioDocument)
 	mux.HandleFunc("POST /api/documents/{id}/reminders", s.createDocumentReminder)
 	mux.HandleFunc("GET /api/documents/{id}/permissions", s.listDocumentPermissions)
+	mux.HandleFunc("GET /api/documents/{id}/access", s.getDocumentAccess)
+	mux.HandleFunc("PATCH /api/documents/{id}/access", s.updateDocumentAccess)
 	mux.HandleFunc("PUT /api/documents/{id}/permissions", s.replaceDocumentPermissions)
 	mux.HandleFunc("PATCH /api/documents/{id}/permissions/{permissionId}", s.updateDocumentPermission)
 	mux.HandleFunc("DELETE /api/documents/{id}/permissions/{permissionId}", s.deleteDocumentPermission)
@@ -708,6 +712,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("POST /api/issue-templates", s.createWorkspaceIssueTemplate)
 	mux.HandleFunc("PATCH /api/issue-templates/{id}", s.updateWorkspaceIssueTemplate)
 	mux.HandleFunc("DELETE /api/issue-templates/{id}", s.deleteWorkspaceIssueTemplate)
+	mux.HandleFunc("GET /api/document-templates", s.listDocumentTemplateOptions)
 	mux.HandleFunc("POST /api/document-templates", s.createDocumentTemplate)
 	mux.HandleFunc("PATCH /api/document-templates/{id}", s.updateDocumentTemplate)
 	mux.HandleFunc("DELETE /api/document-templates/{id}", s.deleteDocumentTemplate)

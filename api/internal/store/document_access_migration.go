@@ -46,6 +46,7 @@ func (s *SQLiteStore) dataMigrations() []struct {
 		{version: workspaceKeyRepairMigrationVersion, name: "rows left under previous workspace keys", apply: s.migrateRenamedWorkspaceKeys},
 		// coding sessions (track K)
 		{version: documentOwnerGrantMigrationVersion, name: "creator owner grant on documents stored without one", apply: s.migrateDocumentOwnerGrants},
+		{version: documentEditMetadataMigrationVersion, name: "document edit and access metadata", apply: s.migrateDocumentEditMetadata},
 		{version: codingEnvironmentsMigrationVersion, name: "coding environments table", apply: s.migrateLegacyCodingEnvironments},
 	}
 }

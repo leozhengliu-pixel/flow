@@ -261,7 +261,7 @@ var resourceDirectoryPolicy = map[string][]string{
 	"initiatives": {"ID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs", "ParentInitiativeIDs", "LabelIDs", "Favorite"},
 	"labels":      {"ID", "Scope", "GroupID", "IssueCount"},
 	"labelGroups": {"ID", "Scope"},
-	"documents":   {"ID", "SlugID", "TeamIDs", "ProjectIDs", "InheritedTeamIDs", "IssueID", "IssueTeamID", "Permissions", "Favorite"},
+	"documents":   {"ID", "SlugID", "TeamIDs", "ProjectIDs", "InheritedTeamIDs", "IssueID", "IssueTeamID", "Permissions", "Favorite", "Restricted"},
 }
 
 // resourceDirectoryLabelPolicy narrows the label directory's closure: project
@@ -405,7 +405,7 @@ var resourceDirectoryHeaders = map[string][]string{
 	"projects":    {"ID", "Name", "SlugID", "Health", "Priority", "Status", "Lead", "TeamIDs", "LabelIDs", "MemberIDs", "Initiatives", "StartDate", "TargetDate", "CreatedAt", "UpdatedAt", "ArchivedAt"},
 	"initiatives": {"ID", "Name", "SlugID", "Status", "Health", "Owner", "Creator", "TargetDate", "ProjectIDs", "ParentInitiativeIDs", "CreatedAt", "UpdatedAt"},
 	"labels":      {"ID", "Name", "Color", "Scope", "GroupID", "ResourceType", "CreatedAt", "ArchivedAt"},
-	"documents":   {"ID", "Title", "SlugID", "PreviousSlugIDs", "SearchSnippet", "MatchedTerms", "Creator", "TeamIDs", "ProjectIDs", "IssueID", "IssueTeamID", "InheritedTeamIDs", "Permissions", "CreatedAt", "UpdatedAt", "ArchivedAt"},
+	"documents":   {"ID", "Title", "SlugID", "PreviousSlugIDs", "SearchSnippet", "MatchedTerms", "Creator", "TeamIDs", "ProjectIDs", "IssueID", "IssueTeamID", "InheritedTeamIDs", "Permissions", "Restricted", "CreatedAt", "UpdatedAt", "UpdatedBy", "ArchivedAt"},
 	"milestones":  {"ID", "ProjectID", "Name", "TargetDate", "CreatedAt", "UpdatedAt"},
 }
 

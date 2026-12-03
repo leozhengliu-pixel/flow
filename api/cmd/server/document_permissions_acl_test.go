@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
 )
 
@@ -53,6 +54,15 @@ func TestDocumentPermissionRoles(t *testing.T) {
 	if len(grants) != 4 || !slices.ContainsFunc(grants, func(item domain.DocumentPermission) bool { return item.Role == "owner" }) {
 		t.Fatalf("canonical owner grant missing: %#v", grants)
 	}
+	accessPath := server.URL + "/api/documents/" + document.ID + "/access"
+	for index, role := range []string{"commenter", "editor", "viewer"} {
+		client := users[index].client
+		legacy := authRequest[[]domain.DocumentPermission](t, client, http.MethodGet, server.URL+"/api/documents/"+document.ID+"/permissions", nil, "test-workspace", http.StatusOK)
+		access := authRequest[publicapi.DocumentAccess](t, client, http.MethodGet, accessPath, nil, "test-workspace", http.StatusOK)
+		if access.Level != "restricted" || access.ViewerRole != role || access.CanManage || !slices.Equal(legacy, access.Permissions) {
+			t.Fatalf("share disagrees with the established ACL for %s", role)
+		}
+	}
 
 	// The explicitly shared viewer can read the document and its thread but
 	// cannot write comments, reactions, or document content.
@@ -97,6 +107,7 @@ func TestDocumentPermissionRoles(t *testing.T) {
 		t.Fatal("ungranted document leaked to workspace member")
 	}
 	authRequest[any](t, outsider, http.MethodGet, server.URL+"/api/documents/"+document.ID+"/comments", nil, "test-workspace", http.StatusForbidden)
+	authRequest[any](t, outsider, http.MethodGet, accessPath, nil, "test-workspace", http.StatusForbidden)
 	authRequest[any](t, commenter, http.MethodPut, server.URL+"/api/documents/"+document.ID+"/permissions", map[string]any{"permissions": permissions}, "test-workspace", http.StatusForbidden)
 	authRequest[[]domain.Presence](t, viewer, http.MethodPost, server.URL+"/api/realtime/presence", map[string]any{"clientId": "document-viewer", "documentId": document.ID, "route": "document"}, "test-workspace", http.StatusOK)
 	presence := authRequest[[]domain.Presence](t, commenter, http.MethodGet, server.URL+"/api/realtime/presence?documentId="+document.ID, nil, "test-workspace", http.StatusOK)

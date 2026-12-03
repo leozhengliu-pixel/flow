@@ -30,8 +30,11 @@ import type {
   Cycle,
   CycleConnection,
   Document,
+  DocumentAccess,
+  DocumentAccessUpdateInput,
   DocumentConnection,
   DocumentCreateInput,
+  DocumentTemplateOption,
   DocumentUpdateInput,
   FileUpload,
   FileUploadInput,
@@ -270,6 +273,17 @@ export interface GetCyclesIdRequest {
   path: { id: string }
 }
 
+/** Query parameters of `GET /api/document-templates`. */
+export interface GetDocumentTemplatesQuery {
+  /** Optional team ID. */
+  teamId?: string
+}
+
+/** Arguments of `getDocumentTemplates`. */
+export interface GetDocumentTemplatesRequest {
+  query?: GetDocumentTemplatesQuery
+}
+
 /** Query parameters of `GET /api/documents`. */
 export interface GetDocumentsQuery {
   /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
@@ -337,6 +351,17 @@ export interface GetDocumentsIdRequest {
 export interface PatchDocumentsIdRequest {
   path: { id: string }
   body: DocumentUpdateInput
+}
+
+/** Arguments of `getDocumentsIdAccess`. */
+export interface GetDocumentsIdAccessRequest {
+  path: { id: string }
+}
+
+/** Arguments of `patchDocumentsIdAccess`. */
+export interface PatchDocumentsIdAccessRequest {
+  path: { id: string }
+  body: DocumentAccessUpdateInput
 }
 
 /** Arguments of `postFiles`. */
@@ -1231,12 +1256,15 @@ export const operations = {
   patchCustomersId: { method: "PATCH", path: "/api/customers/{id}", operationId: "patch_customers_id", successStatuses: [200] },
   getCycles: { method: "GET", path: "/api/cycles", operationId: "get_cycles", successStatuses: [200] },
   getCyclesId: { method: "GET", path: "/api/cycles/{id}", operationId: "get_cycles_id", successStatuses: [200] },
+  getDocumentTemplates: { method: "GET", path: "/api/document-templates", operationId: "get_document_templates", successStatuses: [200] },
   getDocuments: { method: "GET", path: "/api/documents", operationId: "get_documents", successStatuses: [200] },
   getDocumentsLegacy: { method: "GET", path: "/api/documents", operationId: "get_documents_legacy", successStatuses: [200] },
   postDocuments: { method: "POST", path: "/api/documents", operationId: "post_documents", successStatuses: [201] },
   deleteDocumentsId: { method: "DELETE", path: "/api/documents/{id}", operationId: "delete_documents_id", successStatuses: [204] },
   getDocumentsId: { method: "GET", path: "/api/documents/{id}", operationId: "get_documents_id", successStatuses: [200] },
   patchDocumentsId: { method: "PATCH", path: "/api/documents/{id}", operationId: "patch_documents_id", successStatuses: [200] },
+  getDocumentsIdAccess: { method: "GET", path: "/api/documents/{id}/access", operationId: "get_documents_id_access", successStatuses: [200] },
+  patchDocumentsIdAccess: { method: "PATCH", path: "/api/documents/{id}/access", operationId: "patch_documents_id_access", successStatuses: [200] },
   postFiles: { method: "POST", path: "/api/files", operationId: "post_files", successStatuses: [200] },
   getFilesSign: { method: "GET", path: "/api/files/sign", operationId: "get_files_sign", successStatuses: [200] },
   getFilesSignedName: { method: "GET", path: "/api/files/signed/{name}", operationId: "get_files_signed_name", successStatuses: [200] },
@@ -1460,6 +1488,15 @@ export class FlowApi {
   }
 
   /**
+   * `GET /api/document-templates`
+   * List document templates for the picker
+   * Lists workspace templates and the requested team's templates. Requires access to the team's content.
+   */
+  getDocumentTemplates(request?: GetDocumentTemplatesRequest, options?: RequestOptions): Promise<DocumentTemplateOption[]> {
+    return this.transport.request({ method: "GET", path: "/api/document-templates", query: request?.query, ...options })
+  }
+
+  /**
    * `GET /api/documents`
    * List documents
    * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
@@ -1511,6 +1548,24 @@ export class FlowApi {
    */
   patchDocumentsId(request: PatchDocumentsIdRequest, options?: RequestOptions): Promise<Document> {
     return this.transport.request({ method: "PATCH", path: "/api/documents/{id}", pathParams: request.path, body: request.body, ...options })
+  }
+
+  /**
+   * `GET /api/documents/{id}/access`
+   * Get a document's access
+   * Returns the general access level, explicit grants, the viewer's role, and the path to the document.
+   */
+  getDocumentsIdAccess(request: GetDocumentsIdAccessRequest, options?: RequestOptions): Promise<DocumentAccess> {
+    return this.transport.request({ method: "GET", path: "/api/documents/{id}/access", pathParams: request.path, ...options })
+  }
+
+  /**
+   * `PATCH /api/documents/{id}/access`
+   * Change a document's access
+   * Owners may change general access, add or update direct user and team grants, or do both in one request.
+   */
+  patchDocumentsIdAccess(request: PatchDocumentsIdAccessRequest, options?: RequestOptions): Promise<DocumentAccess> {
+    return this.transport.request({ method: "PATCH", path: "/api/documents/{id}/access", pathParams: request.path, body: request.body, ...options })
   }
 
   /**

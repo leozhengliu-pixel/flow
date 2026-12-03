@@ -271,7 +271,8 @@ func appendSearchMetadata(result *searchMetadataProjection, policy domain.Bootst
 		admin := q.Access == nil || q.Access.Admin
 		linkOpen := admin || linkScope.Open(*item, func(id string) bool { return allowed[id] })
 		readable := admin || q.Access.WorkspaceAdmin && linkOpen && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return slices.Contains(q.Access.VisibleTeamIDs, id) }))
-		if !readable && item.Creator.ID != policy.Viewer.ID && !(len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || searchAnyTeamAllowed(item.TeamIDs, memberTeams)) || documentGrantAllows(&policy, *item, memberTeams, linkOpen)) {
+		implicit := !item.Restricted && len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || searchAnyTeamAllowed(item.TeamIDs, memberTeams))
+		if !readable && item.Creator.ID != policy.Viewer.ID && !implicit && !documentGrantAllows(&policy, *item, memberTeams, linkOpen) {
 			return false
 		}
 		if q.AllowedTeamIDs != nil && len(item.TeamIDs) > 0 && !searchAnyTeamAllowed(item.TeamIDs, allowed) {

@@ -711,14 +711,12 @@ func listMCPTemplates(data domain.Bootstrap, args map[string]any) (any, error) {
 		items = append(items, map[string]any{"id": item.ID, "type": "project", "name": item.Name, "description": item.TemplateDescription, "projectName": item.ProjectName, "summary": item.Summary, "teamIds": item.TeamIDs, "priority": item.Priority, "labels": labelNames(item.LabelIDs), "milestones": milestones, "updatedAt": item.UpdatedAt})
 	}
 	for _, item := range data.DocumentTemplates {
-		teams := []string{}
-		if item.TeamID != "" {
-			teams = append(teams, item.TeamID)
-		}
-		if !matches("document", item.Name, teams...) {
+		if kind != "" && kind != "document" || query != "" && !containsFold(item.Name, query) ||
+			item.TeamID != "" && (teamID != "" && item.TeamID != teamID || !mcpTeamVisible(data, item.TeamID) ||
+				!store.TeamContentVisible(data, item.TeamID, data.Viewer.ID, data.ViewerRole)) {
 			continue
 		}
-		items = append(items, map[string]any{"id": item.ID, "type": "document", "name": item.Name, "description": item.Description, "teamId": item.TeamID, "title": item.Title, "updatedAt": item.UpdatedAt})
+		items = append(items, map[string]any{"id": item.ID, "type": "document", "name": item.Name, "description": item.Description, "teamId": item.TeamID, "title": item.Title, "icon": item.Icon, "color": item.Color, "updatedAt": item.UpdatedAt})
 	}
 	return paginate(items, args), nil
 }

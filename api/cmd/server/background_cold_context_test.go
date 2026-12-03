@@ -99,6 +99,7 @@ var backgroundCOLDContextCallbacks = map[string]string{
 	"store/SQLiteStore.migrateDocumentDefaultAccess":    openStage,
 	"store/SQLiteStore.migrateDocumentInheritedScope":   openStage,
 	"store/SQLiteStore.migrateDocumentOwnerGrants":      openStage,
+	"store/SQLiteStore.migrateDocumentEditMetadata":     openStage,
 	"store/SQLiteStore.migrateResourceSlugs":            openStage,
 	"store/SQLiteStore.migrateMemberDirectory":          openStage,
 	"store/SQLiteStore.migrateCommentActions":           openStage,

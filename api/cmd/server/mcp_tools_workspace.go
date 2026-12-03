@@ -1333,8 +1333,8 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 		if current, err = mcpFindDocument(data, id); err != nil {
 			return nil, err
 		}
-	} else if stringArg(args, "title") == "" {
-		return nil, fmt.Errorf("title is required when creating a document")
+	} else if stringArg(args, "title") == "" && stringArg(args, "template") == "" {
+		return nil, fmt.Errorf("title is required when creating a document without a template")
 	}
 	input := documentInput{}
 	for key, target := range map[string]**string{"title": &input.Title, "icon": &input.Icon, "color": &input.Color} {
@@ -1426,7 +1426,7 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 		input.Archived = &value
 	}
 	receipt := func(saved domain.Document) map[string]any {
-		return map[string]any{"id": saved.ID, "slugId": saved.SlugID, "title": saved.Title, "projectIds": saved.ProjectIDs, "teamIds": saved.TeamIDs, "issueId": saved.IssueID, "archived": saved.ArchivedAt != nil, "updatedAt": saved.UpdatedAt, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "document", saved.SlugID)}
+		return map[string]any{"id": saved.ID, "slugId": saved.SlugID, "title": saved.Title, "projectIds": saved.ProjectIDs, "teamIds": saved.TeamIDs, "issueId": saved.IssueID, "archived": saved.ArchivedAt != nil, "updatedAt": saved.UpdatedAt, "updatedBy": saved.UpdatedBy, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "document", saved.SlugID)}
 	}
 	if id != "" {
 		switch unchanged, empty := mcpDocumentInputUnchanged(current, input); {

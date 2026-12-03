@@ -338,6 +338,15 @@ func TestConfigFileDocumentCheckpoints(t *testing.T) {
 	}
 }
 
+func TestConfigFileDocumentTeamRestrictions(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		file := mustParse(t, "server:\n  documents:\n    teamRestrictions: "+value+"\n")
+		if file.Settings.DocumentTeamRestrictions != (value == "true") || len(file.Env) != 0 {
+			t.Fatalf("teamRestrictions: %s was not parsed as a file-only override", value)
+		}
+	}
+}
+
 func TestConfigFileRecordJournalCapture(t *testing.T) {
 	// A file-only setting: it lands in Settings and sets no variable.
 	file := mustParse(t, "server:\n  database:\n    recordJournalCapture: application\n")

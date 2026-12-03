@@ -59,7 +59,7 @@ func (s *SQLiteStore) legacyAgentTaskResource(workspace, kind, ref string) (doma
 				data.Documents = append(data.Documents, domain.Document{
 					ID: item.ID, SlugID: item.SlugID, PreviousSlugIDs: slices.Clone(item.PreviousSlugIDs),
 					TeamIDs: slices.Clone(item.TeamIDs), InheritedTeamIDs: slices.Clone(item.InheritedTeamIDs),
-					Creator: domain.User{ID: item.Creator.ID}, Permissions: slices.Clone(item.Permissions),
+					Creator: domain.User{ID: item.Creator.ID}, Permissions: slices.Clone(item.Permissions), Restricted: item.Restricted,
 				})
 			}
 		}
@@ -131,7 +131,7 @@ func (s *SQLiteStore) readInstalledAgentTaskResource(ctx context.Context, worksp
 			}
 			return err
 		}
-		value, err := owner.projectNode(ctx, node, "ID", "SlugID", "PreviousSlugIDs", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs")
+		value, err := owner.projectNode(ctx, node, "ID", "SlugID", "PreviousSlugIDs", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs", "Restricted")
 		if err == nil {
 			data.Documents = append(data.Documents, value.Interface().(domain.Document))
 		}

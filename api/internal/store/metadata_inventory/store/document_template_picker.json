@@ -1,0 +1,15 @@
+{
+  "source": "store/document_template_picker.go",
+  "unmigrated": 0,
+  "consumers": {
+    "DocumentTemplateHeaders": {
+      "owner": "P21",
+      "status": "reviewed",
+      "accessors": ["BeginInstalledMetadataRead", "resident-state"],
+      "reason": "Bounded reads select workspace and matching team headers from the installed source, skipping template bodies. The handler checks team content reach and holds the read through encoding.",
+      "temperature": "hot",
+      "temperatureReason": "Serves the document template picker.",
+      "callers": ["server/server.listDocumentTemplateOptions"]
+    }
+  }
+}

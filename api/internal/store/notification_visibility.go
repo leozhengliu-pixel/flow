@@ -35,7 +35,7 @@ type NotificationVisibilityRead struct {
 var notificationVisibilityFields = map[string][]string{
 	"projects":    {"ID", "TeamIDs"},
 	"initiatives": {"ID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"},
-	"documents":   {"ID", "TeamIDs", "InheritedTeamIDs", "Permissions", "Creator", "CreatedAt"},
+	"documents":   {"ID", "TeamIDs", "InheritedTeamIDs", "Permissions", "Creator", "CreatedAt", "Restricted"},
 	"cycles":      {"ID", "TeamID"},
 	"reviews":     {"ID", "SlugID", "IssueIDs"},
 }

@@ -220,7 +220,7 @@ func (p agentReplyImageProfile) resolve(ctx context.Context, _ *ResourceRead, _ 
 
 // agentReplyDocumentFields are every document field the callback and
 // documentRoleFor read; the native document stays intact in the image.
-var agentReplyDocumentFields = []string{"ID", "SlugID", "PreviousSlugIDs", "Title", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs"}
+var agentReplyDocumentFields = []string{"ID", "SlugID", "PreviousSlugIDs", "Title", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs", "Restricted"}
 
 func agentReplySelectNodes(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, field string, match func(metadataLogicalNode) (bool, error), names ...string) (reflect.Value, error) {
 	index, _, _ := metadataLogicalField(field)

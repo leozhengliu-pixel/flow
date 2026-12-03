@@ -335,7 +335,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil
-		document.UpdatedAt = time.Now().UTC()
+		document.MarkUpdated(data.Viewer, time.Now().UTC())
 		document.Version++
 		data.Documents = append([]domain.Document{document}, data.Documents...)
 		syncDocumentProjectResources(data, document)
@@ -575,6 +575,9 @@ func defaultDocumentGrants(document domain.Document, now time.Time) []domain.Doc
 // teams: grants to teams it left move to the teams it joined (a team keeps
 // an existing grant of its own).
 func moveDocumentTeamGrants(document *domain.Document, previousTeamIDs []string, now time.Time) {
+	if document.Restricted {
+		return // All team grants are direct shares on a restricted document.
+	}
 	added := slices.DeleteFunc(slices.Clone(document.TeamIDs), func(teamID string) bool { return slices.Contains(previousTeamIDs, teamID) })
 	removed := slices.DeleteFunc(slices.Clone(previousTeamIDs), func(teamID string) bool { return slices.Contains(document.TeamIDs, teamID) })
 	if len(removed) == 0 {

@@ -202,6 +202,16 @@ func TestMCPDocumentPermissionsWithFriendlySubjects(t *testing.T) {
 	}
 	readOnly := f.addMCPKey(t, "read-only-document-permissions", "usr_admin", []string{"read"}, nil)
 	mcpDeniedWith(t, f, readOnly, "save_document_permissions", map[string]any{"id": id, "permissions": []map[string]any{}}, "write scope")
+	changed := mcpObject(t, f, "save_document_permissions", map[string]any{
+		"id": id, "level": "restricted", "grants": []map[string]string{{"subject": "TST", "role": "viewer"}},
+	})
+	if changed["level"] != "restricted" || changed["canRestrict"] != true || len(mcpItems(t, changed)) != 3 {
+		t.Fatalf("incremental share lost the existing grants: %+v", changed)
+	}
+	view := mcpObject(t, f, "get_document_permissions", map[string]any{"id": id})
+	if view["level"] != changed["level"] || view["path"] != changed["path"] {
+		t.Fatalf("read and write disagreed on access: %+v, %+v", view, changed)
+	}
 }
 
 func TestMCPDocumentReminder(t *testing.T) {

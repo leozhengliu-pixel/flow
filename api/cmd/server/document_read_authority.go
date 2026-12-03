@@ -11,14 +11,13 @@ import (
 	"flow/api/internal/store"
 )
 
-// A document comment list, a document's history and the plain document list
-// are authorized by a bounded read the authorization middleware opens.
+// Document access, comment lists, history and the plain document list are
+// authorized by a bounded read the authorization middleware opens.
 // These routes hand that read to their handler within the request:
 //
-//   - comments and history authorize from the document's header (identity,
-//     linkage and grants). The handler reads the requested comments or
-//     versions and validates the authority before responding. If the
-//     authority changed, the handler authorizes again.
+//   - access, comments and history authorize from the document's header
+//     (identity, linkage and grants). The handler validates the authority
+//     before responding and authorizes again if it changed.
 //   - the plain list's authorization opens the directory read itself; the
 //     handler encodes its items without a per-item check and validates once
 //     before it publishes the spooled response.
@@ -59,7 +58,7 @@ type documentDirectoryHandoff struct {
 }
 
 // documentReadAuthorityRoute names the document GET routes whose
-// authorization read is handed to their handler: "comments" and "history".
+// authorization read is handed to their handler.
 func documentReadAuthorityRoute(r *http.Request) string {
 	if documentReadAuthorityOff.Load() || r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return ""
@@ -69,8 +68,8 @@ func documentReadAuthorityRoute(r *http.Request) string {
 		return ""
 	}
 	switch parts[3] {
-	case "comments":
-		return "comments"
+	case "access", "comments":
+		return parts[3]
 	case "history":
 		// The summary projection authorizes its own sync read.
 		if r.URL.Query().Get("projection") != "summary" {
