@@ -622,6 +622,9 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 				EndTimeUnixNano: nano(stage.start.Add(stage.longest)), Flags: 1,
 				Attributes: []*common.KeyValue{intAttr("flow.stage.count", stage.count), intAttr("flow.stage.total_us", stage.total.Microseconds())},
 			}
+			if Stage(i) == DirectoryRows {
+				child.Attributes = append(child.Attributes, intAttr("flow.directory.rows_examined", stage.rows))
+			}
 			if clean(stage.kind) && stage.kind != "" {
 				child.Attributes = append(child.Attributes, strAttr("flow.kind", stage.kind))
 			}

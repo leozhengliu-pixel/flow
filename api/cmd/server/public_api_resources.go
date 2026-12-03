@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -46,6 +47,9 @@ func (s *server) publicMetadata(w http.ResponseWriter, r *http.Request) (domain.
 	if !handedOff {
 		if !acquireProjection(r) {
 			if retryAfter, refused := projectionRefused(r); refused {
+				if isPublicDirectoryRequest(r) {
+					logDirectoryProjectionRefusal(r)
+				}
 				writeProjectionBusy(w, retryAfter)
 			}
 			return data, false
@@ -190,14 +194,9 @@ func (s *server) getOrganization(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, organizationResponse{Workspace: data.Workspace, UserCount: active, TeamCount: len(data.Teams)})
 }
 
-// The team, user and workflow-state directories read only the caller's
-// projection of the policy fields (teams, team settings, team parents), the
-// live member directory and, for workflow states, the states collection.
-// With bounded metadata on they never decode the whole workspace: they reuse
-// a matching request handoff, else the installed generation's
-// ProjectedWorkspace (the literal PagedWorkspaceMetadata over those fields),
-// and in development the installed fields themselves. Key and preference
-// filters, ordering, filters and cursors are the shared writers' below.
+// Bounded directories use a matching handoff or project the installed
+// generation with the viewer's live role and grants. Development reads use
+// the original unprojected fields.
 const (
 	publicDirectoryTeams  = "teams"
 	publicDirectoryUsers  = "users"
@@ -212,13 +211,62 @@ var publicDirectoryFields = map[string][]string{
 	publicDirectoryStates: {"teams", "teamSettings", "states"},
 }
 
-func publicDirectoryError(w http.ResponseWriter, err error) {
+func logDirectoryRefusal(r *http.Request, cause string) {
+	slog.WarnContext(r.Context(), "directory read refused", "route", r.URL.Path, "request_id", serverRequestIDFrom(r.Context()), "cause", cause)
+}
+
+func isPublicDirectoryRequest(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/teams", "/api/users", "/api/workflow-states", "/api/issue-labels":
+		return r.Method == http.MethodGet || r.Method == http.MethodHead
+	default:
+		return false
+	}
+}
+
+func directoryRefusalCause(err error) string {
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		return "resource_access_changed"
+	}
+	if code := authorizationErrorCode(err); code != "unknown" {
+		return code
+	}
+	if store.IsDatabaseConnectionError(err) {
+		return "database_connection"
+	}
+	if errors.Is(err, store.ErrDatabaseWriteBusy) {
+		return "database_busy"
+	}
+	return "database_unavailable"
+}
+
+func logDirectoryProjectionRefusal(r *http.Request) {
+	cause := "projection_admission"
+	if hold, ok := r.Context().Value(projectionHoldKey{}).(*projectionHold); ok {
+		hold.mu.Lock()
+		if err := hold.authorizationErr; authorizationRetryAfter(err) > 0 {
+			cause = authorizationErrorCode(err)
+		}
+		hold.mu.Unlock()
+	}
+	logDirectoryRefusal(r, cause)
+}
+
+func publicDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
+	if storeReadRetryAfter(err) > 0 {
+		if apiErrorRequest(w) == nil {
+			logDirectoryRefusal(r, directoryRefusalCause(err))
+		}
+		writeStoreReadUnavailable(w, err)
+		return
+	}
 	switch {
-	case writeStoreReadUnavailable(w, err):
+	case errors.Is(err, store.ErrBoundedMetadataCoverage) || authorizationRetryAfter(err) > 0:
+		logDirectoryRefusal(r, directoryRefusalCause(err))
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Workspace snapshot is busy; retry later")
 	case errors.Is(err, store.ErrAuthForbidden):
 		writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
-	case errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrMetadataPageBudget):
-		writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Workspace snapshot is busy; retry later")
 	default:
 		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
 	}
@@ -226,11 +274,11 @@ func publicDirectoryError(w http.ResponseWriter, err error) {
 
 // boundedPublicDirectory is publicMetadata for one bounded directory. The
 // returned release must be called after the response is written.
-func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, kind string) (domain.Bootstrap, func(), bool) {
+func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, kind string) (domain.Bootstrap, *store.PublicDirectoryRead, func(), bool) {
 	workspace := workspaceKey(r)
 	if workspace == "" && !s.authDisabled {
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "Select a workspace with the X-Workspace-Key header (API keys and OAuth tokens select it automatically)")
-		return domain.Bootstrap{}, nil, false
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	ctx := r.Context()
 	if s.authDisabled {
@@ -239,28 +287,27 @@ func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, 
 	} else if data, handed := takePagedMetadata(r, workspace, authUser(r).ID); handed {
 		filterBootstrapForAPIKey(&data, r)
 		if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
-			issueRecordsError(w, err)
-			return domain.Bootstrap{}, nil, false
+			publicDirectoryError(w, r, err)
+			return domain.Bootstrap{}, nil, nil, false
 		}
-		return data, func() {}, true
-	} else if !acquireProjection(r) {
-		if retryAfter, refused := projectionRefused(r); refused {
-			writeProjectionBusy(w, retryAfter)
-		}
-		return domain.Bootstrap{}, nil, false
+		return data, nil, func() {}, true
+	} else if retryAfter, refused := projectionRefused(r); refused {
+		logDirectoryProjectionRefusal(r)
+		writeProjectionBusy(w, retryAfter)
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, workspace)
 	if err == nil && !found {
 		if s.authDisabled {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
-			return domain.Bootstrap{}, nil, false
+			return domain.Bootstrap{}, nil, nil, false
 		}
 		// PagedWorkspaceMetadata reports a missing workspace as forbidden.
 		err = store.ErrAuthForbidden
 	}
 	if err != nil {
-		publicDirectoryError(w, err)
-		return domain.Bootstrap{}, nil, false
+		publicDirectoryError(w, r, err)
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	if s.authDisabled {
 		// A directory is a whole collection: installed.Select serves record
@@ -269,49 +316,45 @@ func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, 
 		trusted, err := installed.TrustedWorkspace(ctx, publicDirectoryFields[kind]...)
 		if err != nil {
 			installed.Close()
-			publicDirectoryError(w, err)
-			return domain.Bootstrap{}, nil, false
+			publicDirectoryError(w, r, err)
+			return domain.Bootstrap{}, nil, nil, false
 		}
 		data := trusted.Data
 		data.ViewerRole = "admin"
-		return data, func() {
+		return data, nil, func() {
 			trusted.Close()
 			installed.Close()
 		}, true
 	}
-	var collections []string
-	if kind == publicDirectoryStates {
-		collections = []string{"states"}
-	}
-	projected, err := installed.ProjectedWorkspace(ctx, authUser(r).ID, collections...)
+	projected, err := installed.ProjectedDirectory(ctx, authUser(r).ID, kind)
 	if err != nil {
 		installed.Close()
-		publicDirectoryError(w, err)
-		return domain.Bootstrap{}, nil, false
+		publicDirectoryError(w, r, err)
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	release := func() {
 		projected.Close()
 		installed.Close()
 	}
-	data := projected.Data
-	filterBootstrapForAPIKey(&data, r)
-	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
-		release()
-		issueRecordsError(w, err)
-		return domain.Bootstrap{}, nil, false
+	if kind != publicDirectoryUsers {
+		filterBootstrapForAPIKey(&projected.Data, r)
 	}
-	return data, release, true
+	return projected.Data, projected, release, true
 }
 
 // GET /api/teams
 
 func (s *server) listTeamsConnection(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
-		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryTeams)
+		data, read, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryTeams)
 		if !ok {
 			return
 		}
 		defer release()
+		if read != nil {
+			writeBoundedTeamsConnection(w, r, read)
+			return
+		}
 		writeTeamsConnection(w, r, data)
 		return
 	}
@@ -327,8 +370,11 @@ func writeTeamsConnection(w http.ResponseWriter, r *http.Request, data domain.Bo
 	items := slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool {
 		return !archived && (team.ArchivedAt != nil || team.RetiredAt != nil)
 	})
-	parents := data.TeamParents
-	writeConnection(w, r, items, map[string]func(domain.Team) any{
+	writeConnection(w, r, items, teamDirectoryFields(data.TeamParents), teamDirectoryKey)
+}
+
+func teamDirectoryFields(parents map[string]string) map[string]func(domain.Team) any {
+	return map[string]func(domain.Team) any{
 		"id":         func(t domain.Team) any { return t.ID },
 		"name":       func(t domain.Team) any { return t.Name },
 		"key":        func(t domain.Team) any { return t.Key },
@@ -337,20 +383,26 @@ func writeTeamsConnection(w http.ResponseWriter, r *http.Request, data domain.Bo
 		"createdAt":  func(t domain.Team) any { return filterTime(t.CreatedAt) },
 		"updatedAt":  func(t domain.Team) any { return filterTime(t.UpdatedAt) },
 		"archivedAt": func(t domain.Team) any { return filterTime(t.ArchivedAt) },
-	}, func(t domain.Team, orderBy string) pageKey {
-		return orderedKey(orderBy, t.ID, timeValue(t.CreatedAt), timeValue(t.UpdatedAt))
-	})
+	}
+}
+
+func teamDirectoryKey(t domain.Team, orderBy string) pageKey {
+	return orderedKey(orderBy, t.ID, timeValue(t.CreatedAt), timeValue(t.UpdatedAt))
 }
 
 // GET /api/users
 
 func (s *server) listUsersConnection(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
-		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryUsers)
+		data, read, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryUsers)
 		if !ok {
 			return
 		}
 		defer release()
+		if read != nil {
+			writeBoundedUsersConnection(w, r, read)
+			return
+		}
 		writeUsersConnection(w, r, data)
 		return
 	}
@@ -373,7 +425,12 @@ func writeUsersConnection(w http.ResponseWriter, r *http.Request, data domain.Bo
 	for index := range items {
 		items[index].AppScopes = nil
 	}
-	writeConnection(w, r, items, map[string]func(domain.User) any{
+	writeConnection(w, r, items, userDirectoryFields(data.Viewer.ID, func(id string) string { return roles[id] }, func(id string) time.Time { return joined[id] }),
+		func(u domain.User, _ string) pageKey { return pageKey{At: joined[u.ID], ID: u.ID} })
+}
+
+func userDirectoryFields(viewer string, role func(string) string, joined func(string) time.Time) map[string]func(domain.User) any {
+	return map[string]func(domain.User) any{
 		"id":          func(u domain.User) any { return u.ID },
 		"name":        func(u domain.User) any { return u.Name },
 		"displayName": func(u domain.User) any { return u.DisplayName },
@@ -381,21 +438,25 @@ func writeUsersConnection(w http.ResponseWriter, r *http.Request, data domain.Bo
 		"email":       func(u domain.User) any { return u.Email },
 		"active":      func(u domain.User) any { return u.Active },
 		"app":         func(u domain.User) any { return u.App },
-		"admin":       func(u domain.User) any { return workspaceAdminRole(roles[u.ID]) },
-		"isMe":        func(u domain.User) any { return u.ID == data.Viewer.ID },
-		"createdAt":   func(u domain.User) any { return joined[u.ID] },
-	}, func(u domain.User, _ string) pageKey { return pageKey{At: joined[u.ID], ID: u.ID} })
+		"admin":       func(u domain.User) any { return workspaceAdminRole(role(u.ID)) },
+		"isMe":        func(u domain.User) any { return u.ID == viewer },
+		"createdAt":   func(u domain.User) any { return joined(u.ID) },
+	}
 }
 
 // GET /api/workflow-states
 
 func (s *server) listWorkflowStatesConnection(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
-		data, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryStates)
+		data, read, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryStates)
 		if !ok {
 			return
 		}
 		defer release()
+		if read != nil {
+			writeBoundedWorkflowStatesConnection(w, r, read)
+			return
+		}
 		writeWorkflowStatesConnection(w, r, data)
 		return
 	}
@@ -417,13 +478,17 @@ func writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data 
 		items = append(items, statesForTeam(&data, team.ID)...)
 	}
 	items = slices.DeleteFunc(items, func(state domain.WorkflowState) bool { _, ok := teams[state.TeamID]; return !ok })
-	writeConnection(w, r, items, map[string]func(domain.WorkflowState) any{
+	writeConnection(w, r, items, workflowDirectoryFields(teams), func(s domain.WorkflowState, _ string) pageKey { return pageKey{ID: s.ID} }, "createdAt")
+}
+
+func workflowDirectoryFields(teams map[string]domain.Team) map[string]func(domain.WorkflowState) any {
+	return map[string]func(domain.WorkflowState) any{
 		"id":       func(s domain.WorkflowState) any { return s.ID },
 		"name":     func(s domain.WorkflowState) any { return s.Name },
 		"type":     func(s domain.WorkflowState) any { return s.Type },
 		"position": func(s domain.WorkflowState) any { return s.Position },
 		"team":     func(s domain.WorkflowState) any { return teamRelation(teams, s.TeamID) },
-	}, func(s domain.WorkflowState, _ string) pageKey { return pageKey{ID: s.ID} }, "createdAt")
+	}
 }
 
 // GET /api/issue-labels
@@ -763,12 +828,15 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 		if err == nil || r.Context().Err() != nil {
 			return
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) {
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+			if kind == "labels" {
+				publicDirectoryError(w, r, err)
+				return
+			}
+			if errors.Is(err, store.ErrResourceAccessChanged) {
+				err = store.ErrMetadataWorkBudget
+			}
 			publicResourceDirectoryError(w, err)
-			return
-		}
-		if attempt == 2 {
-			publicResourceDirectoryError(w, store.ErrMetadataWorkBudget)
 			return
 		}
 		// A usage timestamp can advance the workspace revision during
@@ -808,16 +876,29 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		}
 		if data, ok := takePagedMetadata(r, workspace, userID); ok {
 			handed = &data
+		} else if retryAfter, refused := projectionRefused(r); kind == "labels" && refused {
+			logDirectoryProjectionRefusal(r)
+			writeProjectionBusy(w, retryAfter)
+			return nil
 		} else if (kind != "labels" || !s.pointRoute(r)) && !acquireProjection(r) {
 			if retryAfter, refused := projectionRefused(r); refused {
+				if kind == "labels" {
+					logDirectoryProjectionRefusal(r)
+				}
 				writeProjectionBusy(w, retryAfter)
 			}
 			return nil
 		}
 	}
-	projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
-	read, err := s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
-	projection.End()
+	var read *store.ResourceDirectoryRead
+	var err error
+	if kind == "labels" {
+		read, err = s.store.BeginIssueLabelDirectoryRead(ctx, workspace, userID, key, handed)
+	} else {
+		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
+		read, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
+		projection.End()
+	}
 	if err != nil {
 		if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
@@ -829,6 +910,9 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 	if !s.authDisabled {
 		filterBootstrapForAPIKey(&read.Data, r)
 		if err := s.filterPreferenceIssueTeams(r, &read.Data); err != nil {
+			if kind == "labels" {
+				return err
+			}
 			issueRecordsError(w, err)
 			return nil
 		}
@@ -1065,6 +1149,16 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 	if len(winners) > 0 {
 		first, last := winners[0].key.cursor(args.OrderBy), winners[len(winners)-1].key.cursor(args.OrderBy)
 		info.StartCursor, info.EndCursor = &first, &last
+	}
+	if kind == "labels" {
+		tokens := make([]store.ResourceDirectoryToken, 0, len(winners))
+		for _, winner := range winners {
+			tokens = append(tokens, winner.token)
+		}
+		initiatives := key == nil || key.Actor != "app" || apiKeyHasScope(*key, "initiative:read") || apiKeyHasScope(*key, "initiative:write")
+		if err := read.CountLabelPage(ctx, tokens, initiatives); err != nil {
+			return err
+		}
 	}
 	return s.writeResourceConnection(w, r.WithContext(ctx), read, kind, winners, info)
 }

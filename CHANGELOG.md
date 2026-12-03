@@ -28,6 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flush slow-request warnings promptly and report queue and export losses in warning summaries, counters, and the performance dashboard (#304).
 - Return committed issue records before triage and collaboration cleanup. A durable worker retries follow-up work after a restart and also handles cleanup for other writes (#305).
 - Save collaborative document bodies over the WebSocket and keep unacknowledged edits on the device for retry. Leaving the editor no longer waits for a body save (#284).
+- Reduce work on bounded team, user, workflow state, and issue label pages under concurrent reads. Directory telemetry reports SQL connection and transaction waits, projection time, rows examined, and refusal causes (#292).
 - Authorize project detail, updates, and history using the named project's teams. Issue label lists use the viewer's own team memberships to compute visibility and counts (#289).
 - Keep agent task polling responsive with live credential lookups and background session activity recording (#295).
 - Check only the resources named by a presence update and its response roster (#297).

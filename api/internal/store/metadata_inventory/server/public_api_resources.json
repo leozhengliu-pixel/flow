@@ -92,7 +92,7 @@
     "listIssueLabelsConnection": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded mode retains label/group visibility and computes authenticated counts from all visible nonarchived project occurrences and every visible initiative occurrence, deduplicating label IDs only within each resource; development retains stored counters and bypasses credential projection. Actual label names feed filters, complete Description/count/group output loads only for selected ordinals, and scope/resourceType/archive/includeWorkspace quirks remain literal. Shared 4670-case HTTP table and new primitive/encoder persistent SQLite twice plus race passed with zero complete metadata decodes or retained admission.",
+      "reason": "Bounded mode selects label keys under the viewer's policy, then counts visible project and initiative links for the selected labels using indexes on installed frames. Occurrence and duplicate link semantics stay literal. Borrowed and handed-off inputs keep their original projection, and development retains stored counts. TestScaleIssueLabelConnectionDifferential compares the paged responses across viewer roles, credential restrictions, archive modes and filters.",
       "accessors": [
         "publicMetadata"
       ],
@@ -143,8 +143,8 @@
     "boundedPublicDirectory": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Issue #275: the team, user and workflow-state directories no longer materialize PagedWorkspaceMetadata on the legacy-view lane. Bounded mode consumes a matching one-shot paged handoff first; otherwise it pins the installed generation and runs ProjectedWorkspace, the literal PagedWorkspaceMetadata over the core and resident policy fields (teams, team settings, team parents, workspace settings) plus, for workflow states, the complete states collection, with live member, team-membership, role and user rows. Every field the three writers read (Teams, TeamParents, TeamSettings, States, Users, Members, Viewer) is exact in that projection. The existing key and preference filters run unchanged. Development mode selects only the installed fields each directory reads. TestScalePublicDirectoryDifferential compares 1638 exact legacy/bounded HTTP pairs across owner, admin, member, guest and private sub-team principals, five credential shapes, filters, both pagination directions, inheritance, archived and retired teams, handoff, refusal, cancellation, development and a reloaded source, with no full decode or retained work. TestScalePublicDirectoriesIgnoreLegacyViewLane serves them with the legacy-view lane held in a large synthetic workspace and pins their SQL statement count.",
-      "accessors": ["takePagedMetadata", "BeginInstalledMetadataRead", "ProjectedWorkspace", "Select"],
+      "reason": "Bounded mode consumes a matching one-shot paged handoff first. The normal path pins an installed generation and projects the live viewer role and grants, with directory-specific policy and page reads. Development selects the original unprojected fields. TestScalePublicDirectoryDifferential compares roles, credential shapes, filters, cursor directions, inheritance, archive and retire flags, handoffs and reloads. TestScalePublicDirectoriesIgnoreLegacyViewLane pins the SQL statement count while holding the legacy-view lane.",
+      "accessors": ["takePagedMetadata", "BeginInstalledMetadataRead", "ProjectedDirectory", "TrustedWorkspace"],
       "temperature": "hot",
       "temperatureReason": "Shared bounded read of the public team, user and workflow-state directories.",
       "callers": [
@@ -156,7 +156,7 @@
     "listTeamsConnection": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded mode returns early through boundedPublicDirectory (no publicMetadata, no legacy view); the archive filter, filter fields and createdAt/updatedAt cursors are the shared writeTeamsConnection. Flag-off output is literal publicMetadata.",
+      "reason": "Bounded mode examines compact team headers and uses the shared filter fields and createdAt/updatedAt keys. Only the selected team bodies are decoded. Flag-off output uses publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],
@@ -169,7 +169,7 @@
     "listUsersConnection": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded mode returns early through boundedPublicDirectory; users, member roles and join times come from the live member directory the projection reads, with guest narrowing, and writeUsersConnection keeps the disabled filter, AppScopes redaction and joinedAt cursor. Flag-off output is literal publicMetadata.",
+      "reason": "Bounded mode keyset-pages live membership rows or streams authorized filter headers. The guest roster is narrowed before paging, and identity and profile fields are loaded for selected users. Flag-off output uses publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],
@@ -182,7 +182,7 @@
     "listWorkflowStatesConnection": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded mode returns early through boundedPublicDirectory with the projected states collection; writeWorkflowStatesConnection keeps teamId filtering, sub-team workflow inheritance (statesForTeam), visible-team narrowing, position/name order and cursors. Flag-off output is literal publicMetadata.",
+      "reason": "Bounded mode resolves workflow families after applying team visibility and credential restrictions. It seeks within the relevant families, keeps legacy occurrence ordering and filters, and decodes selected state bodies. Flag-off output uses publicMetadata.",
       "accessors": [
         "publicMetadata"
       ],

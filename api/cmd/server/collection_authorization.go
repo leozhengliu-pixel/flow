@@ -6,12 +6,15 @@ import (
 )
 
 func collectionAuthorizationRequest(r *http.Request) bool {
+	if isPublicDirectoryRequest(r) {
+		return true
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	switch r.URL.Path {
 	case "/api/projects", "/api/initiatives", "/api/project-milestones",
-		"/api/comments", "/api/issue-labels", "/api/issue-suggestions":
+		"/api/comments", "/api/issue-suggestions":
 		return true
 	case "/api/documents":
 		return connectionRequested(r)
@@ -25,7 +28,9 @@ func (s *server) boundedHotCollectionAuthorization(r *http.Request, workspace, u
 	if !collectionAuthorizationRequest(r) || (!s.store.BoundedMetadataEnabled() && r.URL.Path != "/api/projects") {
 		return false, false
 	}
-	if s.pointRoute(r) && workspace != "" && r.URL.Path == "/api/issue-labels" {
+	if s.pointRoute(r) && workspace != "" && isPublicDirectoryRequest(r) {
+		// The directory projects the viewer's grants in its own read. The
+		// collection root only needs active membership.
 		settings, found := s.store.WorkspaceSettingsMetadata(workspace)
 		if !found {
 			return false, true

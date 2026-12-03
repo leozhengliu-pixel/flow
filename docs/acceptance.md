@@ -95,6 +95,16 @@ counts, fallback reasons in mutation logs, and point-write metrics when availabl
 For WebSocket edits, `documentSaves.socketAck` reports server-side histogram
 upper bounds from receipt of a body delta through delivery of its durable echo.
 
+Use `--journey directory-budget --db mysql --paged default` to measure the
+team, user, workflow-state and issue-label directories through the same gateway
+and upgraded fixture. Each route receives 100 authenticated `first=25`
+requests from ten readers. The target is 2 s p95 and at most 1% failures.
+`directories.json` records client timings and memory samples.
+`directory-evidence.json` records gateway status counts, stage timings, rows
+examined by the application, refusal causes and time to the first health 200.
+This journey can pair `--diagnostic-api` with `--diagnostic-image` to reuse a
+local runtime image. The runner records the image ID and mounted binary digest.
+
 One Chromium runner exercises a 1440×900 English desktop and a 390×844
 Simplified Chinese phone. A second phone pass covers cold sign-in and warm
 document creation under Fast 3G emulation (150 ms latency, 1.5 Mbps down,

@@ -89,6 +89,9 @@ const (
 	ResponseBody
 	OAuthGrantLookup
 	OAuthGrantExchange
+	DirectoryConnection
+	DirectoryTransaction
+	DirectoryRows
 	stageCount
 )
 
@@ -105,6 +108,7 @@ var stageNames = [stageCount]string{
 	"triage.candidates", "triage.provider", "triage.write",
 	"download.admission", "response.body",
 	"oauth.grant.lookup", "oauth.grant.exchange",
+	"directory.connection_wait", "directory.transaction_begin", "directory.rows_examined",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

@@ -11,6 +11,7 @@ arms=(default true)
 revision=origin/main
 reuse_images=false
 diagnostic_api=
+diagnostic_image=
 diagnostic_spool_bytes=
 read_slots=
 while [[ $# -gt 0 ]]; do
@@ -22,26 +23,30 @@ while [[ $# -gt 0 ]]; do
     --revision) revision=${2:?revision}; shift ;;
     --reuse-images) reuse_images=true ;;
     --diagnostic-api) diagnostic_api=${2:?absolute binary path}; shift ;;
+    --diagnostic-image) diagnostic_image=${2:?local image}; shift ;;
     --diagnostic-spool-bytes) diagnostic_spool_bytes=${2:?bytes}; shift ;;
     --read-slots) read_slots=${2:?slots}; shift ;;
     --help)
       printf '%s\n' 'run.sh [--profile full|ci|authorization|budget] [--db mysql|postgres] [--paged default|true]' \
-        '       [--journey all|document-save]' \
+        '       [--journey all|document-save|directory-budget]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
-        '       [--diagnostic-spool-bytes bytes] [--read-slots slots]'
+        '       [--diagnostic-image local-image] [--diagnostic-spool-bytes bytes] [--read-slots slots]'
       exit 0 ;;
     *) printf 'Unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
 done
 [[ $profile == full || $profile == ci || $profile == authorization || $profile == budget ]] || exit 2
-[[ $journey == all || $journey == document-save ]] || exit 2
-[[ ( $profile != authorization && $profile != budget ) || $journey == all ]] || exit 2
+[[ $journey == all || $journey == document-save || $journey == directory-budget ]] || exit 2
+[[ ( $profile != authorization && $profile != budget ) || $journey != document-save ]] || exit 2
 [[ -z $read_slots || $read_slots =~ ^[1-9][0-9]?$ ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
 if [[ -n $diagnostic_api ]]; then
   [[ $diagnostic_api = /* && -f $diagnostic_api && -x $diagnostic_api ]] || exit 2
+fi
+if [[ -n $diagnostic_image ]]; then
+  [[ -n $diagnostic_api && $journey == directory-budget ]] || exit 2
 fi
 if [[ -n $diagnostic_spool_bytes ]]; then
   [[ $diagnostic_spool_bytes =~ ^[1-9][0-9]{0,11}$ ]] || exit 2
@@ -53,6 +58,7 @@ if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
   if [[ ${#arms[@]} == 1 ]]; then args+=(--paged "${arms[0]}"); fi
   if $reuse_images; then args+=(--reuse-images); fi
   if [[ -n $diagnostic_api ]]; then args+=(--diagnostic-api "$diagnostic_api"); fi
+  if [[ -n $diagnostic_image ]]; then args+=(--diagnostic-image "$diagnostic_image"); fi
   if [[ -n $diagnostic_spool_bytes ]]; then args+=(--diagnostic-spool-bytes "$diagnostic_spool_bytes"); fi
   if [[ -n $read_slots ]]; then args+=(--read-slots "$read_slots"); fi
   exec "$HOME/.flow-local/heavy.sh" "$0" "${args[@]}"
@@ -153,38 +159,46 @@ ready() {
 }
 
 db_wait=0
-if [[ $profile == budget ]]; then db_wait=120; fi
+if [[ $profile == budget || $journey == directory-budget ]]; then db_wait=120; fi
 if ! logged 'reserve local acceptance database' ready "$db_wait" mkdir -m 700 /tmp/codex-real-browser-acceptance.lock; then
   printf '%s\n' 'Another acceptance run owns the local database slot.' >&2
   exit 1
 fi
 db_lock=/tmp/codex-real-browser-acceptance.lock
 
-if [[ $(uname -s) == Darwin ]]; then
-  load=$(sysctl -n vm.loadavg | awk '{print $2}')
-  if ! awk -v load="$load" 'BEGIN {exit load >= 20}'; then
-    printf 'Host load is %s. Retry when it is below 20.\n' "$load" >&2
-    exit 1
+host_budget() {
+  [[ $(uname -s) == Darwin ]] || return 0
+  local load free
+  load=$(sysctl -n vm.loadavg | awk '{print $2}') || return
+  free=$(memory_pressure -Q | awk '/free percentage/ {print $(NF)+0}') || return
+  if ! awk -v load="$load" -v free="$free" 'BEGIN {exit load >= 20 || free < 25}'; then
+    printf 'Host guard stopped the run (free %s%%, load %s).\n' "$free" "$load" >&2
+    return 1
   fi
-fi
+}
+logged 'check host budget' host_budget
 
 image_tag() {
   printf 'flow-codex-real-browser-acceptance:%s-%s%s' "$short" "$1" "${image_suffix:-}"
 }
 
-if [[ $profile == budget ]]; then image_suffix=-budget; fi
+if [[ $profile == budget || $journey == directory-budget ]]; then image_suffix=-budget; fi
 build_image() {
   local selected=$1 tag
   tag=$(image_tag "$selected")
   local build_args=()
   if $reuse_images && logged "inspect $selected image" docker image inspect "$tag" >/dev/null 2>&1; then return; fi
-  if [[ $profile == budget ]]; then
+  if [[ ${image_suffix:-} == -budget ]]; then
     local context="$scratch/budget-api" arch
     mkdir -p "$context" || return
-    git archive "$revision" api | tar -x -C "$context" --exclude 'api/server' --exclude 'api/data' || return
-    arch=$(docker version --format '{{.Server.Arch}}') || return
-    logged 'compile budget API' env CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOMAXPROCS=2 \
-      go -C "$context/api" build -p 1 -trimpath -ldflags='-s -w' -o "$context/flow-api" ./cmd/server || return
+    if [[ $journey == directory-budget && -n $diagnostic_api ]]; then
+      cp "$diagnostic_api" "$context/flow-api" || return
+    else
+      git archive "$revision" api | tar -x -C "$context" --exclude 'api/server' --exclude 'api/data' || return
+      arch=$(docker version --format '{{.Server.Arch}}') || return
+      logged 'compile budget API' env CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOMAXPROCS=2 \
+        go -C "$context/api" build -p 1 -trimpath -ldflags='-s -w' -o "$context/flow-api" ./cmd/server || return
+    fi
     docker build --progress=plain -t "$tag" -f "$repo/scripts/acceptance/Dockerfile.budget" "$context"
     return
   fi
@@ -193,7 +207,9 @@ build_image() {
 }
 
 for arm in "${arms[@]}"; do
-  if logged "build $arm image" build_image "$arm" > "$logs/build-$arm.log" 2>&1; then
+  if [[ -n $diagnostic_image ]]; then
+    logged "record $arm diagnostic image ID" docker image inspect -f '{{.Id}}' "$diagnostic_image" >> "$evidence/run.tsv"
+  elif logged "build $arm image" build_image "$arm" > "$logs/build-$arm.log" 2>&1; then
     logged "record $arm image ID" docker image inspect -f '{{.Id}}' "$(image_tag "$arm")" >> "$evidence/run.tsv"
   else
     tail -n 24 "$logs/build-$arm.log" > "$evidence/build-$arm.failure.txt"
@@ -201,7 +217,7 @@ for arm in "${arms[@]}"; do
   fi
 done
 
-if [[ $profile != budget ]]; then
+if [[ $profile != budget && $journey != directory-budget ]]; then
   pw="$repo/web/node_modules/.bin/playwright"
   if [[ ! -x $pw ]]; then
     (cd web && logged 'install browser dependencies' npm ci --no-audit --no-fund)
@@ -217,9 +233,13 @@ cp "$repo/scripts/acceptance/legacy_seed_test.go" "$repo/scripts/acceptance/gate
 (cd "$scratch/legacy/api" && logged 'compile legacy generator and gateway' env GOMAXPROCS=2 go test -p 1 -tags loadtest -c -o "$scratch/acceptance" ./cmd/server)
 
 ready_api() {
-  local base=$1 until=$((SECONDS + 600))
+  local base=$1 until=$((SECONDS + 600)) next_check=$SECONDS
   until curl -fsS --max-time 2 "$base/api/health" >/dev/null 2>&1; do
     [[ $(docker inspect -f '{{.State.Running}}' "$api") == true ]] || return 1
+    if [[ $journey == directory-budget ]] && (( SECONDS >= next_check )); then
+      host_budget || return
+      next_check=$((SECONDS + 5))
+    fi
     if (( SECONDS >= until )); then return 1; fi
     sleep 1
   done
@@ -237,7 +257,10 @@ run_arm() {
   local gateway_dir="$logs/$label" code=0
   local db_args=()
   local client=browser summary_mode=summarize
-  if [[ $profile == budget ]]; then
+  if [[ $journey == directory-budget ]]; then
+    client=directories
+    summary_mode=directories
+  elif [[ $profile == budget ]]; then
     client=bootstrap-load
     summary_mode=summarize-budget
   fi
@@ -260,7 +283,7 @@ run_arm() {
   fi
   read -r port telemetry_port < <(node -e 'console.log(require(process.argv[1]).join(" "))' "$gateway_dir/ports.json") || return
   base="http://127.0.0.1:$port"
-  tag=$(image_tag "$arm")
+  tag=${diagnostic_image:-$(image_tag "$arm")}
   cat > "$gateway_dir/server.yaml" <<EOF || return
 version: 1
 server:
@@ -301,6 +324,9 @@ EOF
     logged "collect $label container state" docker inspect -f '{{json .State}}' "$api" > "$gateway_dir/state.json" || true
     logged "summarize $label startup" node "$repo/scripts/acceptance/evidence.mjs" startup "$gateway_dir" "$run" || true
     return 1
+  fi
+  if [[ $journey == directory-budget ]]; then
+    logged "collect $label container state" docker inspect -f '{{json .State}}' "$api" > "$gateway_dir/state.json" || return
   fi
   env ACCEPTANCE_URL="$base" ACCEPTANCE_DB="$db" ACCEPTANCE_API="$api" ACCEPTANCE_GATEWAY_PID="$gateway_pid" \
     ACCEPTANCE_PROFILE="$profile" ACCEPTANCE_JOURNEY="$journey" ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_ARTIFACTS="$run" \

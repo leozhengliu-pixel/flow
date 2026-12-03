@@ -304,8 +304,13 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 	if err == nil || authorizationDenied(err) {
 		return false
 	}
-	logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err))
-	if retryAfter := authorizationRetryAfter(err); retryAfter > 0 {
+	retryAfter := authorizationRetryAfter(err)
+	if retryAfter > 0 && isPublicDirectoryRequest(r) {
+		logDirectoryRefusal(r, directoryRefusalCause(err))
+	} else {
+		logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err))
+	}
+	if retryAfter > 0 {
 		writeProjectionBusy(w, retryAfter)
 	} else if !writeRequestCanceled(w, err) {
 		if errors.Is(err, store.ErrIssueQuery) {
@@ -323,7 +328,11 @@ func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) b
 		err, retryAfter := hold.authorizationErr, hold.retryAfter
 		hold.mu.Unlock()
 		if retryAfter > 0 && (err == nil || errors.Is(err, errIssueAuthorizationProjectionRefused)) {
-			logResourceReadFailure(r, telemetry.Authorization.String(), "projection_admission")
+			if isPublicDirectoryRequest(r) {
+				logDirectoryRefusal(r, "projection_admission")
+			} else {
+				logResourceReadFailure(r, telemetry.Authorization.String(), "projection_admission")
+			}
 			writeProjectionBusy(w, retryAfter)
 			return true
 		}

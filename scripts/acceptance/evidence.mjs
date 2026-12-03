@@ -11,6 +11,7 @@ const jsonLines = text => {
   // A collector can still be appending its final batch when evidence is read.
   return text.slice(0, text.lastIndexOf('\n') + 1).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
 }
+const p50 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(values.length / 2) - 1] : null
 const redact = value => String(value)
   .replace(/\b(https?|mysql|postgres(?:ql)?):\/\/[^\s"']+/gi, '$1://[address]')
   .replace(/\b[^\s:]+:[^\s@]+@tcp\([^)]*\)/g, '[database address]')
@@ -55,6 +56,52 @@ if (mode === 'seed') {
     exitCode: state.ExitCode, oomKilled: state.OOMKilled,
     healthResponses: requests.filter(row => row.path === '/api/health').map(({ status, ms }) => ({ status, ms })),
     server: serverExcerpt(await read('server.log')),
+  })
+} else if (mode === 'directories') {
+  const [accessText, stageText, serverText, stateText] = await Promise.all([
+    read('gateway.jsonl'), read('stage.jsonl'), read('server.log'), read('state.json'),
+  ])
+  const access = jsonLines(accessText)
+  const health = access.filter(row => row.path === '/api/health')
+  const started = Date.parse(JSON.parse(stateText || '{}').StartedAt)
+  const firstHealthy = health.find(row => row.status === 200)
+  const records = jsonLines(stageText).filter(row => row.kind === 'span')
+  const refusals = new Map()
+  for (const line of serverText.split('\n').filter(line => line.startsWith('{'))) {
+    const row = JSON.parse(line)
+    if (row.request_id && typeof row.cause === 'string') refusals.set(row.request_id, redact(row.cause))
+  }
+  const routes = {}
+  for (const route of ['/api/teams', '/api/users', '/api/workflow-states', '/api/issue-labels']) {
+    const requests = access.filter(row => row.path === route && row.client.startsWith('directory-'))
+    const traceIDs = new Set(records.filter(row => row.root && row.fields['http.route'] === route && row.fields['flow.method'] === 'GET').map(row => row.id))
+    const stages = {}
+    for (const row of records) {
+      if (row.root || !traceIDs.has(row.id)) continue
+      stages[row.name] ??= { time: [], rows: [] }
+      stages[row.name].time.push((row.fields['flow.stage.total_us'] ?? row.durationMs * 1000) / 1000)
+      if (Number.isInteger(row.fields['flow.directory.rows_examined'])) stages[row.name].rows.push(row.fields['flow.directory.rows_examined'])
+    }
+    routes[route] = {
+      requests: requests.length, traceCount: traceIDs.size, p95Ms: p95(requests.map(row => row.ms)),
+      statuses: {}, refusalCauses: {},
+      stages: Object.fromEntries(Object.entries(stages).map(([name, { time, rows }]) => [name, {
+        samples: time.length, p50Ms: p50(time), p95Ms: p95(time), rowsP95: p95(rows),
+      }])),
+    }
+    for (const row of requests) {
+      const { statuses, refusalCauses } = routes[route]
+      statuses[row.status] = (statuses[row.status] ?? 0) + 1
+      if (row.status === 503) {
+        const cause = refusals.get(row.requestId) ?? 'unobserved'
+        refusalCauses[cause] = (refusalCauses[cause] ?? 0) + 1
+      }
+    }
+  }
+  await writeJSON(join(output, 'directory-evidence.json'), {
+    startupMs: firstHealthy && Number.isFinite(started) ? firstHealthy.at + firstHealthy.ms - started : null,
+    health502s: health.filter(row => row.status === 502).length,
+    server: serverExcerpt(serverText), routes,
   })
 } else if (mode === 'summarize' || mode === 'summarize-budget') {
   const [accessText, stageText, serverText, browserText] = await Promise.all([

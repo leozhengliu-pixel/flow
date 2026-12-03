@@ -617,6 +617,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		}},
 		{version: documentCheckpointSchemaVersion, name: "durable document checkpoints", apply: s.createDocumentCheckpointSchema},
 		{version: documentCheckpointRetrySchemaVersion, name: "document checkpoint retry deadlines", apply: s.addDocumentCheckpointRetryAt},
+		{version: 40, name: "directory membership indexes", apply: s.createDirectoryMembershipIndexes},
 		{version: documentBodyDeltaSchemaVersion, name: "document body delta receipts", apply: s.createDocumentBodyDeltaSchema},
 		{version: postCommitSchemaVersion, name: "durable post-commit work", apply: s.createPostCommitSchema},
 		// Versions from 1000 up are data migrations (runDataMigrations),
@@ -651,6 +652,25 @@ func (s *SQLiteStore) createTeamMembershipRoleIndex(ctx context.Context) error {
 		prefix = "CREATE INDEX "
 	}
 	return s.applyMigrationStatements(ctx, []string{prefix + "team_memberships_role_idx ON team_memberships(workspace_id,team_id,role)"})
+}
+
+func (s *SQLiteStore) createDirectoryMembershipIndexes(ctx context.Context) error {
+	if s.dialect == "mysql" {
+		// The cursor uses byte order. A typed column keeps the full utf8mb4
+		// key indexable; a binary cast of this width yields a BLOB in MySQL.
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE workspace_memberships ADD COLUMN directory_user_id VARBINARY(764) GENERATED ALWAYS AS (CAST(user_id AS BINARY)) VIRTUAL`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+		return s.applyMigrationStatements(ctx, []string{
+			"CREATE INDEX workspace_memberships_directory_idx ON workspace_memberships(workspace_id,joined_at,directory_user_id)",
+			"CREATE INDEX team_memberships_viewer_idx ON team_memberships(workspace_id,user_id,team_id)",
+		})
+	}
+	order := directoryUserIDOrder(s.dialect, "")
+	return s.applyMigrationStatements(ctx, []string{
+		"CREATE INDEX IF NOT EXISTS workspace_memberships_directory_idx ON workspace_memberships(workspace_id,joined_at," + order + ")",
+		"CREATE INDEX IF NOT EXISTS team_memberships_viewer_idx ON team_memberships(workspace_id,user_id,team_id)",
+	})
 }
 
 func (s *SQLiteStore) addDomainEventPreviousValues(ctx context.Context) error {

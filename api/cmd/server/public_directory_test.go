@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +19,102 @@ import (
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
+
+func TestDirectoryRefusalCause(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, test := range []struct {
+		cause string
+		write http.HandlerFunc
+	}{
+		{"work_budget", func(w http.ResponseWriter, r *http.Request) { publicDirectoryError(w, r, store.ErrMetadataWorkBudget) }},
+		{"deadline", func(w http.ResponseWriter, r *http.Request) { publicDirectoryError(w, r, context.DeadlineExceeded) }},
+		{"resource_access_changed", func(w http.ResponseWriter, r *http.Request) {
+			publicDirectoryError(w, r, store.ErrResourceAccessChanged)
+		}},
+		{"database_unavailable", func(w http.ResponseWriter, _ *http.Request) {
+			writeStoreReadUnavailable(w, store.ErrDatabaseUnavailable)
+		}},
+		{"page_budget", func(w http.ResponseWriter, r *http.Request) {
+			writeAuthorizationReadFailure(w, r, store.ErrMetadataPageBudget)
+		}},
+		{"projection_admission", func(w http.ResponseWriter, r *http.Request) {
+			*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{retryAfter: time.Second}))
+			writeResourceAuthorizationFailure(w, r)
+		}},
+	} {
+		t.Run(test.cause, func(t *testing.T) {
+			logs.Reset()
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/users?first=25", nil)
+			apiErrorEnvelope(test.write).ServeHTTP(w, r)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("refusal = %d %s", w.Code, w.Body.String())
+			}
+			var found int
+			for line := range bytes.SplitSeq(bytes.TrimSpace(logs.Bytes()), []byte{'\n'}) {
+				var entry struct{ Msg, Cause, Route string }
+				if err := json.Unmarshal(line, &entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Msg == "directory read refused" {
+					found++
+					if entry.Cause != test.cause || entry.Route != r.URL.Path {
+						t.Fatalf("refusal event = %+v", entry)
+					}
+				}
+			}
+			if found != 1 {
+				t.Fatalf("got %d directory refusal events", found)
+			}
+		})
+	}
+}
+
+func TestDirectoryWorkflowFamilySeek(t *testing.T) {
+	var all []store.DirectoryStateHeader
+	families := make([][]store.DirectoryStateHeader, 3)
+	for index := range families {
+		for id := 1000; id > 0; id-- {
+			families[index] = append(families[index], store.DirectoryStateHeader{State: domain.WorkflowState{
+				ID: fmt.Sprintf("%04d", id), TeamID: fmt.Sprintf("team-%d", index),
+			}})
+		}
+		all = append(all, families[index]...)
+	}
+	key := func(item store.DirectoryStateHeader) pageKey { return pageKey{ID: item.State.ID} }
+	for _, cursorID := range []string{"", "0500", "1001", "0000"} {
+		for _, backward := range []bool{false, true} {
+			for _, before := range []bool{false, true} {
+				args := pageArgs{Size: 7, Backward: backward, OrderBy: "createdAt"}
+				if cursorID != "" {
+					cursor := &pageCursor{ID: cursorID, At: time.Time{}.Format(time.RFC3339Nano)}
+					if before {
+						args.Before = cursor
+					} else {
+						args.After = cursor
+					}
+				}
+				want := paginateConnection(all, key, args)
+				page := directoryPage[store.DirectoryStateHeader]{args: args}
+				for _, family := range families {
+					if examined := addWorkflowFamily(&page, family); examined > args.Size+10 {
+						t.Fatalf("examined %d of %d states for a %d-node page", examined, len(family), args.Size)
+					}
+				}
+				got := make([]store.DirectoryStateHeader, 0, len(page.items))
+				for _, item := range page.items {
+					got = append(got, item.value)
+				}
+				if !reflect.DeepEqual(want.PageInfo, page.info()) || !reflect.DeepEqual(want.Nodes, got) {
+					t.Fatalf("cursor=%q backward=%t before=%t returned a different page\nwant %+v %+v\ngot %+v %+v", cursorID, backward, before, want.PageInfo, want.Nodes, page.info(), got)
+				}
+			}
+		}
+	}
+}
 
 // publicDirectoryRoutes are the team, user and workflow-state directories
 // with the queries each comparison sends: filters, archive switches, both
@@ -41,6 +141,11 @@ func seedPublicDirectory(t *testing.T, f policyDifferentialFixture, prefix strin
 				private = team.ID
 			case strings.HasPrefix(team.ID, "m2-child-"):
 				child = team.ID
+			}
+		}
+		for i := range data.Teams {
+			if data.Teams[i].ID == f.public {
+				data.Teams[i].Name = "Public directory team"
 			}
 		}
 		settings := data.TeamSettings[child]
@@ -71,6 +176,10 @@ func seedPublicDirectory(t *testing.T, f policyDifferentialFixture, prefix strin
 	if private == "" || child == "" {
 		t.Fatal("policy fixture has no private or child team")
 	}
+	guest := f.principals[3].user.ID
+	if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, child, guest, "member", true); err != nil {
+		t.Fatal(err)
+	}
 	return private, child
 }
 
@@ -79,9 +188,9 @@ func publicDirectoryQueries(path, public, private, child string) []string {
 	case "/api/teams":
 		return []string{"", "includeArchived=true", "first=2", "last=2&orderBy=updatedAt", "filter=" + url.QueryEscape(`{"private":{"eq":true}}`), "filter=" + url.QueryEscape(`{"parent":{"id":{"eq":"`+private+`"}}}`), "first=0"}
 	case "/api/users":
-		return []string{"", "includeDisabled=true", "first=2", "last=1", "filter=" + url.QueryEscape(`{"isMe":{"eq":true}}`), "filter=" + url.QueryEscape(`{"admin":{"eq":true}}`), "filter=bad"}
+		return []string{"", "includeDisabled=true", "first=2", "last=1", "first=250", "filter=" + url.QueryEscape(`{"isMe":{"eq":true}}`), "filter=" + url.QueryEscape(`{"admin":{"eq":true}}`), "filter=" + url.QueryEscape(`{"app":{"eq":true}}`), "filter=bad"}
 	default:
-		return []string{"", "teamId=" + child, "teamId=" + public + "," + private, "first=3", "last=2", "filter=" + url.QueryEscape(`{"type":{"eq":"started"}}`), "orderBy=updatedAt"}
+		return []string{"", "teamId=" + child, "teamId=" + public + "," + private, "first=3", "last=2", "filter=" + url.QueryEscape(`{"type":{"eq":"started"}}`), "filter=" + url.QueryEscape(`{"team":{"name":{"eq":"Public directory team"}}}`), "orderBy=updatedAt"}
 	}
 }
 
@@ -98,6 +207,24 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-")
 		private, child := seedPublicDirectory(t, f, prefix)
+		if _, err := repo.EnsureBuiltinApplication(t.Context(), workspace, true); err != nil {
+			t.Fatal(err)
+		}
+		members, err := repo.ListMembers(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundApp := false
+		for _, member := range members {
+			if member.User.BuiltinAgent {
+				foundApp = true
+				f.principals = append(f.principals, policyFixturePrincipal{"application", member.User})
+				break
+			}
+		}
+		if !foundApp {
+			t.Fatal("built-in application missing from directory fixture")
+		}
 		type requestCase struct {
 			name, workspace string
 			user            domain.User
@@ -147,7 +274,7 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 			for _, route := range publicDirectoryRoutes {
 				for _, query := range publicDirectoryQueries(route.path, f.public, private, child) {
 					for _, test := range cases {
-						serve := func(selected *store.SQLiteStore) *scalePublicResourceRecordWriter {
+						serve := func(selected *store.SQLiteStore, query string) *scalePublicResourceRecordWriter {
 							service := &server{store: selected, authDisabled: test.development}
 							r := f.literalRequest(test.user, test.key, nil)
 							r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, route.path, query
@@ -182,21 +309,35 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 							route.handler(service)(w, r)
 							return w
 						}
-						decodes := f.probe.WorkspaceMetadataDecodes()
-						want, got := serve(repo), serve(f.probe)
-						if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("Retry-After") != want.Header().Get("Retry-After") || got.Body.String() != want.Body.String() {
-							t.Fatalf("directory state=%s route=%s query=%q case=%s\nlegacy=%d %s\nbounded=%d %s", state, route.path, query, test.name, want.Code, want.Body.String(), got.Code, got.Body.String())
+						compare := func(query string) *scalePublicResourceRecordWriter {
+							decodes := f.probe.WorkspaceMetadataDecodes()
+							want, got := serve(repo, query), serve(f.probe, query)
+							if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("Retry-After") != want.Header().Get("Retry-After") || got.Body.String() != want.Body.String() {
+								t.Fatalf("directory state=%s route=%s query=%q case=%s\nlegacy=%d %s\nbounded=%d %s", state, route.path, query, test.name, want.Code, want.Body.String(), got.Code, got.Body.String())
+							}
+							if got.Code == http.StatusOK && !test.handoff && got.held == 0 {
+								t.Fatalf("%s %s: directory output was released before encoding", route.path, test.name)
+							}
+							if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != decodes {
+								t.Fatalf("%s %s: directory leaked work or decoded full metadata", route.path, test.name)
+							}
+							if got.Code == http.StatusOK && !strings.Contains(got.Body.String(), `"nodes":[]`) {
+								nonempty++
+							}
+							comparisons++
+							return got
 						}
-						if got.Code == http.StatusOK && !test.handoff && got.held == 0 {
-							t.Fatalf("%s %s: directory output was released before encoding", route.path, test.name)
+						got := compare(query)
+						if got.Code == http.StatusOK && (strings.HasPrefix(query, "first=") || strings.HasPrefix(query, "last=")) {
+							var page connection[json.RawMessage]
+							if err := json.Unmarshal(got.Body.Bytes(), &page); err != nil {
+								t.Fatal(err)
+							}
+							if page.PageInfo.StartCursor != nil && page.PageInfo.EndCursor != nil {
+								compare(query + "&after=" + url.QueryEscape(*page.PageInfo.EndCursor))
+								compare(query + "&before=" + url.QueryEscape(*page.PageInfo.StartCursor))
+							}
 						}
-						if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != decodes {
-							t.Fatalf("%s %s: directory leaked work or decoded full metadata", route.path, test.name)
-						}
-						if got.Code == http.StatusOK && !strings.Contains(got.Body.String(), `"nodes":[]`) {
-							nonempty++
-						}
-						comparisons++
 					}
 				}
 			}
@@ -326,6 +467,12 @@ func TestScalePublicDirectoriesIgnoreLegacyViewLane(t *testing.T) {
 					r := f.literalRequest(principal.user, nil, nil)
 					r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, route.path, "first=50"
 					r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) }))
+					if !service.resourceAllowedLegacy(r, workspace, principal.user.ID) {
+						t.Fatalf("%s: directory membership rejected %s", route.path, principal.name)
+					}
+					if _, loaded := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess); loaded {
+						t.Fatalf("%s: directory membership projected issue policy", route.path)
+					}
 					recorder := httptest.NewRecorder()
 					elapsed, allocated, _ := measureRequest(func() { handler.ServeHTTP(recorder, r) })
 					if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"pageInfo"`) {

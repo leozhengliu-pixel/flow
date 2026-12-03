@@ -1,0 +1,15 @@
+{
+  "source": "store/public_directory_read.go",
+  "unmigrated": 0,
+  "consumers": {
+    "seekUserKeys": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads membership keys within the directory's SQL snapshot. Only application candidates need an application-user read to resolve their active flag. That output owner closes before the seek continues.",
+      "accessors": ["BeginApplicationAccessRead"],
+      "temperature": "hot",
+      "temperatureReason": "The unfiltered user directory uses a membership index and a bounded keyset page.",
+      "callers": ["PageUserKeys"]
+    }
+  }
+}

@@ -32,6 +32,7 @@ type request struct {
 type stageSample struct {
 	total, longest time.Duration
 	count          int64
+	rows           int64
 	start          time.Time
 	kind, detail   string
 }
@@ -359,6 +360,14 @@ func (t Timing) End() {
 	}
 }
 
+// EndDirectoryRows records application-side candidate rows examined by a
+// directory pass. It does not estimate rows visited inside the SQL engine.
+func (t Timing) EndDirectoryRows(rows int) {
+	if t.request != nil && t.stage == DirectoryRows {
+		t.request.addStageSample(t.stage, t.start, time.Since(t.start), "", "", int64(rows))
+	}
+}
+
 // EndKind ends the timing with kind, a fixed label chosen by the caller
 // (never a request value).
 func (t Timing) EndKind(kind string) {
@@ -387,12 +396,18 @@ func StageNamed(name string) (Stage, bool) {
 }
 
 func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, kind, detail string) {
+	r.addStageSample(stage, start, elapsed, kind, detail, 0)
+}
+
+func (r *request) addStageSample(stage Stage, start time.Time, elapsed time.Duration, kind, detail string, rows int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.finished {
 		return
 	}
-	r.stages[stage].add(start, elapsed, kind, detail)
+	sample := &r.stages[stage]
+	sample.add(start, elapsed, kind, detail)
+	sample.rows += rows
 }
 
 func (s *stageSample) add(start time.Time, elapsed time.Duration, kind, detail string) {

@@ -25,7 +25,8 @@ func TestHotCollectionAuthorization(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, path := range []string{
 				"/api/projects", "/api/initiatives", "/api/project-milestones", "/api/comments",
-				"/api/issue-labels", "/api/issue-suggestions", "/api/documents?connection=true",
+				"/api/teams", "/api/users", "/api/workflow-states", "/api/issue-labels",
+				"/api/issue-suggestions", "/api/documents?connection=true",
 				"/api/documents?connection=1", "/api/documents?first=1", "/api/documents?last=1",
 				"/api/documents?after=x", "/api/documents?before=x", "/api/documents?orderBy=id",
 			} {
@@ -36,7 +37,8 @@ func TestHotCollectionAuthorization(t *testing.T) {
 		}
 		for _, path := range []string{
 			"/api/projects", "/api/initiatives", "/api/project-milestones", "/api/comments",
-			"/api/issue-labels", "/api/issue-suggestions", "/api/documents?connection=true",
+			"/api/teams", "/api/users", "/api/workflow-states", "/api/issue-labels",
+			"/api/issue-suggestions", "/api/documents?connection=true",
 		} {
 			for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete, http.MethodOptions} {
 				if collectionAuthorizationRequest(httptest.NewRequest(method, path, nil)) {
@@ -50,6 +52,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 			"/api/documents/target?connection=true", "/api/issue-labels/target", "/api/comments/target",
 			"/api/issues/target/permissions", "/api/issue-records/target", "/api/search/filter-suggestions",
 			"/api/workspaces/target/teams", "/api/desktop-notifications/ack",
+			"/api/teams/target", "/api/users/target", "/api/workflow-states/target",
 		} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				if collectionAuthorizationRequest(httptest.NewRequest(method, path, nil)) {

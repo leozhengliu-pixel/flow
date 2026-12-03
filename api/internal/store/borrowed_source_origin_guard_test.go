@@ -159,13 +159,16 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go":     "892420280f9090b880e5e5f472404959fdfe92cbcbd68bd401df54074516dc1c",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
-		"resource_directory_read.go":     "54557c31b1f2e7eac2c7df62e8e72036a5436a71b7ee1b70db1d6982568f9a77",
+		"resource_directory_read.go":     "814cb62e2bac9198788d4d5990f3006f13d2621b441dee1bfe7714434fc90971",
 		"resource_policy_memo.go":        "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
 		"resource_read.go":               "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
 		"former_members.go":              "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":               "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":          "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
 		"team_member_request.go":         "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
+		// The directory owns the installed source and uses a matching SQL
+		// snapshot for grants and user page rows. Only owned output survives it.
+		"public_directory_read.go": "35be18b7bcfdecd959e90be060dc826f77b0994926479646c47a80babb981a3d",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "466595ea072fd669a445d7360a0ac1a2386b636b233b4c60408709f8a0accf48",
@@ -230,7 +233,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_read.go:snapshotAt:metadata":                              1,
 		"read_leaf_rows.go:readLeafBegin:clear":                             1,
 		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,
-		"resource_directory_read.go:BeginResourceDirectoryRead:sql":         1,
+		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
+		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
 		"sync_requests.go:visitRequest:sql":                                 1,
 		"team_mutation.go:mutateTeamMetadata:sql":                           1,

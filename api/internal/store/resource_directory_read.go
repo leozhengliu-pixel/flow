@@ -30,18 +30,20 @@ type resourceDirectoryInstalledSourceKey struct{}
 // Data contains policy fields only. Name/Title carry internal occurrence tags;
 // Visit and Load always restore the source's real names before returning values.
 type ResourceDirectoryRead struct {
-	Data      domain.Bootstrap
-	owner     *ResourceRead
-	nodes     map[string][]metadataLogicalNode
-	indices   map[string]map[int]int
-	kind      string
-	workspace string
-	stamp     copyStamp
-	epoch     string
-	borrowed  bool
-	principal bool
-	trusted   bool
-	key       *domain.APIKey
+	Data              domain.Bootstrap
+	owner             *ResourceRead
+	nodes             map[string][]metadataLogicalNode
+	indices           map[string]map[int]int
+	kind              string
+	workspace         string
+	stamp             copyStamp
+	epoch             string
+	borrowed          bool
+	labelPage         bool
+	labelContentTeams map[string]bool
+	principal         bool
+	trusted           bool
+	key               *domain.APIKey
 	// labelKeys holds, per label ordinal, the selection fields the label
 	// policy does not carry. The policy pass reads them from the same header,
 	// so the label directory selects candidates without a second traversal.
@@ -88,6 +90,16 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 // caller-snapshot and already-projected handoff choices. It deliberately does
 // not replace an uncertified installed generation with canonical records.
 func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap) (_ *ResourceDirectoryRead, err error) {
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, false)
+}
+
+// BeginIssueLabelDirectoryRead defers relationship counts until the connection
+// has selected its page. Borrowed and projected inputs keep their own counts.
+func (s *SQLiteStore) BeginIssueLabelDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, handed *domain.Bootstrap) (*ResourceDirectoryRead, error) {
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed, true)
+}
+
+func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap, labelPage bool) (_ *ResourceDirectoryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -125,6 +137,7 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 		return r, ctx.Err()
 	}
 	tx, borrowed := (*sqlTx)(nil), false
+	var finish func()
 	var caller *domain.Bootstrap
 	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == r.workspace {
 		tx, borrowed = held.reader, true
@@ -136,11 +149,19 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 			return nil, ErrMetadataRecordQuery
 		}
 	} else {
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if labelPage {
+			tx, finish, err = s.beginDirectorySnapshot(ctx)
+		} else {
+			tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		}
 		if err != nil {
 			return nil, err
 		}
-		defer tx.Rollback()
+		if finish != nil {
+			defer finish()
+		} else {
+			defer tx.Rollback()
+		}
 	}
 	r.borrowed = borrowed
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: r.workspace, reader: tx})
@@ -151,6 +172,27 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 	}
 	if handed != nil {
 		caller = handed
+	}
+	r.labelPage = labelPage && !borrowed && caller == nil
+	if r.labelPage {
+		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
+		defer projection.End()
+		if err = checkDirectorySource(r.owner.source, r.stamp); err != nil {
+			return nil, err
+		}
+		r.Data.Workspace = domain.Workspace{ID: r.stamp.workspaceID, URLKey: r.workspace}
+		if err = r.owner.directoryPrincipal(snapshot, &r.Data, userID); err != nil {
+			return nil, err
+		}
+		finish()
+		if err = r.owner.directoryTeams(ctx, &r.Data, nil); err != nil {
+			return nil, err
+		}
+		if err = r.policy(ctx); err != nil {
+			return nil, err
+		}
+		r.projectLabelPage(userID)
+		return r, ctx.Err()
 	}
 	if caller != nil {
 		if caller.Workspace.ID == "" {
@@ -273,10 +315,16 @@ var resourceDirectoryLabelPolicy = map[string][]string{
 const resourceDirectoryLabelWindowBytes = 64 << 10
 
 func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
-	count := 0
+	count, examined := 0, 0
+	if r.labelPage {
+		stage := telemetry.Begin(ctx, telemetry.DirectoryRows)
+		defer func() { stage.EndDirectoryRows(examined) }()
+	}
 	kinds := []string{"projects", "initiatives", "labels", "labelGroups", "documents"}
 	linkedProjects := map[string]bool{}
-	if r.kind == "labels" {
+	if r.labelPage {
+		kinds = []string{"labels", "labelGroups"}
+	} else if r.kind == "labels" {
 		kinds = []string{"initiatives", "projects", "labels", "labelGroups"}
 	}
 	for _, kind := range kinds {
@@ -288,6 +336,7 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 			fields = resourceDirectoryLabelPolicy[kind]
 		}
 		err := r.owner.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
+			examined++
 			if r.kind == "labels" && (kind == "projects" || kind == "initiatives") {
 				needed, err := labelCountContributor(ctx, node, linkedProjects)
 				if err != nil || !needed {
@@ -382,7 +431,44 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 		return ctx.Err()
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryAuthority).End()
+	if r.labelPage && r.owner.store.db.journalReady.Load() {
+		return r.validateInstalledLabels(ctx)
+	}
 	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
+}
+
+func (r *ResourceDirectoryRead) validateInstalledLabels(ctx context.Context) error {
+	s := r.owner.store
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.workspace)
+	if err != nil {
+		return err
+	}
+	changed := errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch {
+		return changed
+	}
+	if stamp == r.stamp {
+		return ctx.Err()
+	}
+	// An unrelated write can advance the revision. Accept the pinned page
+	// only if a certified current source proves its entire closure unchanged.
+	current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), r.workspace)
+	if err != nil {
+		return changed
+	}
+	defer current.Release()
+	if current.Stamp() != stamp || current.behind.Load() {
+		return changed
+	}
+	for _, name := range []string{"workspace", "teams", "teamSettings", "projects", "initiatives", "labels", "labelGroups"} {
+		index, _, _ := metadataLogicalField(name)
+		previous, previousKeyed := coldFrameKeyOf(r.owner.source.fields[index])
+		next, nextKeyed := coldFrameKeyOf(current.fields[index])
+		if !previousKeyed || !nextKeyed || previous != next {
+			return changed
+		}
+	}
+	return ctx.Err()
 }
 
 // ResourceDirectoryValue owns a filter header or a complete connection node.

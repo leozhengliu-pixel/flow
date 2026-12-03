@@ -162,3 +162,53 @@ func TestBootstrapReadTelemetrySeparatesQueueAndService(t *testing.T) {
 	log := r.logData([]event{<-r.eventQueue}).(*logsservice.ExportLogsServiceRequest).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
 	checkDeadline("slow event", log.Attributes)
 }
+
+func TestDirectoryTelemetrySeparatesWaitAndRows(t *testing.T) {
+	const route = "/api/users"
+	r, err := New(Options{Enabled: true, SampleRate: 1, Routes: []string{route},
+		Targets: [3]Target{traces: {URL: "http://127.0.0.1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedRecorders.Add(1)
+	t.Cleanup(func() { startedRecorders.Add(-1) })
+	ctx := r.BeginRequest(t.Context(), route, "GET")
+	start := time.Now().Add(-time.Second)
+	Record(ctx, DirectoryConnection, start, 3*time.Millisecond)
+	Record(ctx, DirectoryTransaction, start, 5*time.Millisecond)
+	Record(ctx, DirectoryProjection, start, 8*time.Millisecond)
+	Begin(ctx, DirectoryRows).EndDirectoryRows(26)
+	Begin(ctx, DirectoryRows).EndDirectoryRows(25)
+	r.EndRequest(ctx, 200, false, 0)
+
+	if len(r.traceQueue) != 1 {
+		t.Fatal("expected one sampled directory trace")
+	}
+	trace := <-r.traceQueue
+	spans := r.traceData([]traceRecord{trace}).(*traceservice.ExportTraceServiceRequest).ResourceSpans[0].ScopeSpans[0].Spans
+	want := map[string]int64{
+		DirectoryConnection.String(): 3000, DirectoryTransaction.String(): 5000, DirectoryProjection.String(): 8000,
+	}
+	var rows, passes int64
+	for _, span := range spans {
+		if elapsed, ok := want[span.Name]; ok {
+			if got := int64(span.EndTimeUnixNano-span.StartTimeUnixNano) / int64(time.Microsecond); got != elapsed {
+				t.Errorf("%s = %d us, want %d us", span.Name, got, elapsed)
+			}
+			delete(want, span.Name)
+		}
+		if span.Name == DirectoryRows.String() {
+			for _, attr := range span.Attributes {
+				switch attr.Key {
+				case "flow.directory.rows_examined":
+					rows = attr.Value.GetIntValue()
+				case "flow.stage.count":
+					passes = attr.Value.GetIntValue()
+				}
+			}
+		}
+	}
+	if len(want) != 0 || rows != 51 || passes != 2 {
+		t.Fatalf("missing stages=%v, rows=%d, passes=%d", want, rows, passes)
+	}
+}

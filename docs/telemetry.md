@@ -194,11 +194,16 @@ Jaeger deployment. In traces look at authentication, authorization and body
 reads, installed metadata reads/selects/hydration, mutation lock/load/apply/
 persist/commit, DB begin and SQL, work admission, fan-out, document save,
 MCP, and external request spans. Bounded directory connections such as
-`GET /api/issue-labels` also report `directory.projection` (building the
-viewer's visibility policy), `directory.select` (choosing the page),
+`GET /api/issue-labels` also report `directory.connection_wait` (acquiring a
+pooled connection), `directory.transaction_begin` (starting the read
+snapshot), `directory.projection` (building the viewer's visibility policy
+and computing label counts), `directory.select` (choosing the page),
 `directory.authority` (live authority checks) and `directory.encode` (writing
-the page). The metadata gates report `metadata.read.queue` (waiting for a
-slot and its projection budget) and `metadata.read.service` (holding the
+the page). The `directory.rows_examined` span carries the number of candidate
+rows inspected by application code in `flow.directory.rows_examined`. SQL
+engines track their own scan counts. The metadata gates report
+`metadata.read.queue` (waiting for a slot and its projection budget) and
+`metadata.read.service` (holding the
 reservation, including response encoding when it retains the projection).
 `GET /api/issue-records/bootstrap` also reports `bootstrap.read`
 (building the viewer's metadata), `bootstrap.prepare` (checking authority and

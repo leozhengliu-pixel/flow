@@ -244,7 +244,14 @@ func TestScaleIssueLabelConnectionDifferential(t *testing.T) {
 		seedIssueLabelDirectory(t, f, issueLabelDirectorySize{teams: 9, labels: 220, projects: 160, initiatives: 48}, time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
 		workspace := f.data.Workspace.URLKey
 		literal, bounded := &server{store: repo}, &server{store: f.probe}
-		keys := []*domain.APIKey{nil, {ID: "label-directory-selected", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}}
+		keys := []*domain.APIKey{
+			nil,
+			{ID: "label-directory-selected", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}},
+			{ID: "label-directory-empty", Scopes: []string{"read"}, TeamRestriction: "selected"},
+			{ID: "label-directory-app", Actor: "app", Scopes: []string{"read"}},
+			{ID: "label-directory-app-selected", Actor: "app", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}},
+			{ID: "label-directory-app-initiatives", Actor: "app", Scopes: []string{"read", "initiative:read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}},
+		}
 		queries := []string{
 			"",
 			"resourceType=all&includeArchived=true",
@@ -273,7 +280,12 @@ func TestScaleIssueLabelConnectionDifferential(t *testing.T) {
 							want, wantPage := serveIssueLabels(t, f, literal, principal.user, key, query, nil)
 							got, gotPage := serveIssueLabels(t, f, bounded, principal.user, key, query, nil)
 							if want.Code != got.Code || want.Body.String() != got.Body.String() {
-								t.Fatalf("principal=%s key=%v query=%s status=%d/%d\nliteral=%s\nbounded=%s", principal.name, key != nil, query, want.Code, got.Code, want.Body.String(), got.Body.String())
+								for i := 0; i < min(len(wantPage.Nodes), len(gotPage.Nodes)); i++ {
+									if string(wantPage.Nodes[i]) != string(gotPage.Nodes[i]) {
+										t.Fatalf("principal=%s key=%v query=%s node=%d\nliteral=%s\nbounded=%s", principal.name, key, query, i, wantPage.Nodes[i], gotPage.Nodes[i])
+									}
+								}
+								t.Fatalf("principal=%s key=%v query=%s status=%d/%d nodes=%d/%d pageInfo=%+v/%+v", principal.name, key, query, want.Code, got.Code, len(wantPage.Nodes), len(gotPage.Nodes), wantPage.PageInfo, gotPage.PageInfo)
 							}
 							pages++
 							more := wantPage.PageInfo.HasNextPage
