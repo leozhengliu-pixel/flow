@@ -33,10 +33,8 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 		defer closeOutputs()
 		err = s.store.UpdatePortfolioProject(ctx, workspace, id, input, mutate)
 	}
-	if err == nil && input.Archived != nil && *input.Archived {
-		s.pruneIssueSuggestionTargets(r.Context(), workspace, func(item domain.IssueSuggestion) bool {
-			return item.Type == "project" && item.SuggestedProjectID == id
-		})
+	if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
+		s.queueProjectSuggestionPrune(workspace, id, *updated.ArchivedAt)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -88,7 +86,7 @@ func (s *server) deletePortfolioDocument(w http.ResponseWriter, r *http.Request)
 	ctx, closeOutputs := beginMetadataOutputReads(r.Context())
 	defer closeOutputs()
 	err := s.store.DeletePortfolioDocument(ctx, workspace, id, func(data *domain.Bootstrap, resolvedID string) error {
-		return s.documentDeleteCallback(resolvedID, directory, &workspace, &removedID)(data)
+		return s.documentDeleteCallback(r.Context(), resolvedID, directory, &workspace, &removedID)(data)
 	})
 	s.finishDocumentDelete(w, r, err, workspace, removedID)
 }

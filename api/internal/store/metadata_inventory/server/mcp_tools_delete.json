@@ -1,20 +1,7 @@
 {
   "source": "server/mcp_tools_delete.go",
-  "unmigrated": 2,
+  "unmigrated": 1,
   "consumers": {
-    "deleteMCPResource": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "mcpWorkspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.callFlowWriteTool"
-      ]
-    },
     "flowDeletePreview": {
       "owner": "P18",
       "status": "unmigrated",

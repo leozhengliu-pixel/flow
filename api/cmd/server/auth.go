@@ -2812,28 +2812,20 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 	if (input.Role != "" || input.DisplayName != "" || input.Email != "") && s.refuseSCIMManagedMember(w, r, data.Workspace.ID, userID) {
 		return
 	}
-	var roleBefore string
-	var currentIdentity domain.User
-	if !s.authDisabled {
-		if input.Role != "" {
-			var err error
-			roleBefore, _, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-			if err != nil {
-				respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
-				return
-			}
-		}
-		if input.DisplayName != "" || input.Email != "" {
-			members, err := s.store.ListMembers(r.Context(), data.Workspace.ID)
-			if writeAuthCheckFailure(w, err) {
-				return
-			}
-			index := slices.IndexFunc(members, func(member domain.WorkspaceMember) bool { return member.User.ID == userID })
-			if index < 0 {
+	var member domain.WorkspaceMember
+	usernameOnly := input.Username != "" && input.Role == "" && input.DisplayName == "" && input.Email == ""
+	if !s.authDisabled || usernameOnly {
+		var err error
+		member, err = s.store.WorkspaceMember(r.Context(), data.Workspace.ID, userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			if !s.authDisabled {
 				writeError(w, http.StatusNotFound, "member not found")
 				return
 			}
-			currentIdentity = members[index].User
+			member.User.ID = userID
+		} else if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+			return
 		}
 	}
 	// A username is the workspace handle kept in the member's account settings,
@@ -2846,13 +2838,13 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Members an identity provider provisioned may not be in the workspace's user list until they sign in.
-		member, memberErr := s.store.HasWorkspaceMembership(r.Context(), data.Workspace.ID, userID)
+		hasMembership, memberErr := s.store.HasWorkspaceMembership(r.Context(), data.Workspace.ID, userID)
 		if memberErr != nil {
 			respondMutation(w, store.PreWriteDatabaseError(memberErr), http.StatusOK, nil)
 			return
 		}
-		err := s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_member.username_updated", userID, map[string]string{"username": username}, func(workspace *domain.Bootstrap) error {
-			if !member && !slices.ContainsFunc(bootstrapUsers(workspace), func(user domain.User) bool { return user.ID == userID }) {
+		err := s.store.MutateMemberUsername(r.Context(), r.PathValue("workspaceKey"), userID, username, func(workspace *domain.Bootstrap) error {
+			if !hasMembership && !slices.ContainsFunc(bootstrapUsers(workspace), func(user domain.User) bool { return user.ID == userID }) {
 				return errNotFound
 			}
 			if usernameTaken(*workspace, userID, username) {
@@ -2874,19 +2866,9 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.Username = ""
-		if input.Role == "" && input.DisplayName == "" && input.Email == "" {
-			// Only the handle changed: answer with the member as stored (this includes members an identity provider
-			// provisioned who are not in the development member list).
-			members, err := s.store.ListMembers(r.Context(), data.Workspace.ID)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if index := slices.IndexFunc(members, func(member domain.WorkspaceMember) bool { return member.User.ID == userID }); index >= 0 {
-				writeJSON(w, http.StatusOK, members[index])
-				return
-			}
-			writeJSON(w, http.StatusOK, domain.WorkspaceMember{User: domain.User{ID: userID}})
+		if usernameOnly {
+			member.User.Username = username
+			writeJSON(w, http.StatusOK, member)
 			return
 		}
 	}
@@ -2945,43 +2927,33 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}
-		if roleBefore != input.Role {
-			s.recordAudit(r.Context(), r.PathValue("workspaceKey"), newAuditEntry(requestActor(s, r), "role_changed", "workspace_member", userID, map[string]any{"userId": userID, "roleBefore": roleBefore, "roleAfter": input.Role}))
+		if member.Role != input.Role {
+			s.recordAudit(r.Context(), r.PathValue("workspaceKey"), newAuditEntry(requestActor(s, r), "role_changed", "workspace_member", userID, map[string]any{"userId": userID, "roleBefore": member.Role, "roleAfter": input.Role}))
 		}
+		member.Role = input.Role
 	}
 	if input.DisplayName != "" || input.Email != "" {
-		displayName, email := input.DisplayName, input.Email
-		if displayName == "" {
-			displayName = currentIdentity.DisplayName
-		}
-		if email == "" {
-			email = currentIdentity.Email
-		}
+		displayName, email := firstNonEmpty(input.DisplayName, member.User.DisplayName), firstNonEmpty(input.Email, member.User.Email)
 		// The current identity again leaves the account as it is.
-		if strings.TrimSpace(displayName) != currentIdentity.DisplayName || !strings.EqualFold(strings.TrimSpace(email), currentIdentity.Email) {
-			if _, err := s.store.UpdateMemberIdentity(r.Context(), userID, displayName, currentIdentity.Name, email); err != nil {
+		if strings.TrimSpace(displayName) != member.User.DisplayName || !strings.EqualFold(strings.TrimSpace(email), member.User.Email) {
+			identity, err := s.store.UpdateMemberIdentity(r.Context(), userID, displayName, member.User.Name, email)
+			if err != nil {
 				respondMutation(w, err, http.StatusOK, nil)
 				return
 			}
+			member.User.DisplayName, member.User.Name, member.User.Email = identity.DisplayName, identity.Name, identity.Email
 		}
-	}
-	members, _ := s.store.ListMembers(r.Context(), data.Workspace.ID)
-	for _, member := range members {
-		if member.User.ID == userID {
-			_ = s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_member.identity_cascaded", userID, nil, func(workspace *domain.Bootstrap) error {
-				if !cascadeUserIdentity(workspace, member.User) {
-					return store.ErrNoMutation
-				}
-				return nil
-			})
-			if username != "" {
-				member.User.Username = username
+		_ = s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_member.identity_cascaded", userID, nil, func(workspace *domain.Bootstrap) error {
+			if !cascadeUserIdentity(workspace, member.User) {
+				return store.ErrNoMutation
 			}
-			writeJSON(w, http.StatusOK, member)
-			return
-		}
+			return nil
+		})
 	}
-	writeError(w, http.StatusNotFound, "member not found")
+	if username != "" {
+		member.User.Username = username
+	}
+	writeJSON(w, http.StatusOK, member)
 }
 
 func materializeDevelopmentMembers(data *domain.Bootstrap) {

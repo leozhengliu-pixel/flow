@@ -1,11 +1,56 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestAccountIdentityReceiptsSkipReadback(t *testing.T) {
+	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "account-receipt.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	id := repo.Bootstrap().Viewer.ID
+	for _, action := range []string{"profile", "identity"} {
+		t.Run(action, func(t *testing.T) {
+			writes := 0
+			update := func(ctx context.Context) (string, error) {
+				if action == "profile" {
+					user, err := repo.UpdateProfile(ctx, id, "Updated profile", "receipt.profile", "")
+					return user.DisplayName, err
+				}
+				user, err := repo.UpdateMemberIdentity(ctx, id, "Updated identity", "receipt.identity", "receipt@example.test")
+				return user.DisplayName, err
+			}
+			for range 2 {
+				ctx, cancel := context.WithCancel(t.Context())
+				wrote := false
+				ctx = WithSQLStatementObserver(ctx, func(query string) {
+					if strings.HasPrefix(query, "UPDATE auth_users SET") {
+						writes++
+						wrote = true
+					}
+					if wrote && strings.HasPrefix(query, "SELECT") {
+						cancel()
+					}
+				})
+				name, err := update(ctx)
+				cancel()
+				if err != nil || name != "Updated "+action {
+					t.Fatalf("%s receipt = %q, %v", action, name, err)
+				}
+				if writes != 1 {
+					t.Fatalf("%s wrote %d times", action, writes)
+				}
+			}
+		})
+	}
+}
 
 func TestAccountForUserDoesNotCloneWorkspaceCatalog(t *testing.T) {
 	repository, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "auth-account.db"))

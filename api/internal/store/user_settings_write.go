@@ -18,6 +18,16 @@ import (
 // from the users directory, the member list and every member's settings.
 var userSettingsUsernameScope = MetadataRecordScope{Fields: []string{"users", "members", "userSettings"}}
 
+type memberUsernameWriteKey struct{}
+
+// MutateMemberUsername validates the handle in the same workspace write that
+// saves it. A member can have installed defaults before their first stored
+// settings row exists.
+func (s *SQLiteStore) MutateMemberUsername(ctx context.Context, workspace, userID, username string, mutate func(*domain.Bootstrap) error) error {
+	ctx = context.WithValue(ctx, memberUsernameWriteKey{}, userID)
+	return s.MutateWorkspaceScoped(ctx, workspace, "workspace_member.username_updated", userID, map[string]string{"username": username}, userSettingsUsernameScope, mutate)
+}
+
 // MutateUserSettings is the personal settings writer (event
 // user_settings.updated, aggregate the member's user ID). Flag off it is the
 // literal MutateWorkspace. Bounded, a write that does not name a username

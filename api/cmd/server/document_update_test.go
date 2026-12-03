@@ -627,6 +627,8 @@ func documentUpdate(t *testing.T, group string) {
 			}
 			memberDirectories.Delete(fmt.Sprintf("%p:%s", source, f.data.Workspace.ID))
 			service := &server{store: source, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
+			// Compare the request's reservations and written rows without queued delivery work.
+			<-service.backgroundWork().stop()
 			before := discussionWriteSql(t, sqlFixture)
 			_, beforeCanonical := canonicalDocument(t, reader, repo, workspace, documentID)
 			prior, err := repo.Events(t.Context(), ref)

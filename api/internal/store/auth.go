@@ -627,16 +627,20 @@ func (s *SQLiteStore) UpdateProfile(ctx context.Context, userID, displayName, us
 	if err := checkTextFields(textField{"displayName", displayName, domain.UserNameMaxLength}, textField{"username", username, domain.UserNameMaxLength}, textField{"avatarUrl", strings.TrimSpace(avatarURL), domain.AvatarURLMaxLength}); err != nil {
 		return domain.User{}, err
 	}
-	now := formatStoredTime(time.Now())
 	avatarURL = strings.TrimSpace(avatarURL)
-	// The current values again leave the row (and its updated_at) as it is.
-	if current, err := s.authUserByID(ctx, userID); err == nil && current.Name == username && current.DisplayName == displayName && current.AvatarURL == avatarURL {
-		return current, nil
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=?`, username, displayName, avatarURL, now, userID); err != nil {
+	current, err := s.authUserByID(ctx, userID)
+	if err != nil {
 		return domain.User{}, err
 	}
-	return s.authUserByID(ctx, userID)
+	// The current values again leave the row (and its updated_at) as it is.
+	if current.Name == username && current.DisplayName == displayName && current.AvatarURL == avatarURL {
+		return current, nil
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=?`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID); err != nil {
+		return domain.User{}, err
+	}
+	current.Name, current.DisplayName, current.AvatarURL = username, displayName, avatarURL
+	return current, nil
 }
 
 func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayName, username, email string) (domain.User, error) {
@@ -647,6 +651,16 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	if err := checkTextFields(textField{"displayName", displayName, domain.UserNameMaxLength}, textField{"username", username, domain.UserNameMaxLength}, textField{"email", email, domain.EmailMaxLength}); err != nil {
 		return domain.User{}, err
 	}
+	current, err := s.authUserByID(ctx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.User{}, ErrAuthForbidden
+	}
+	if err != nil {
+		return domain.User{}, err
+	}
+	if current.DisplayName == displayName && current.Name == username && current.Email == email {
+		return current, nil
+	}
 	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=?`, displayName, username, email, formatStoredTime(time.Now()), userID)
 	if err != nil {
 		return domain.User{}, err
@@ -654,7 +668,8 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	if count, _ := result.RowsAffected(); count != 1 {
 		return domain.User{}, ErrAuthForbidden
 	}
-	return s.authUserByID(ctx, userID)
+	current.DisplayName, current.Name, current.Email = displayName, username, email
+	return current, nil
 }
 
 func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentPassword, nextPassword string) error {
@@ -1235,35 +1250,52 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 	return data, true, nil
 }
 
-func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
+const workspaceMembersSQL = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
 		COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),''),
-		CASE WHEN `+scimManagedMemberSQL+` THEN 1 ELSE 0 END
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY lower(u.display_name)`, workspaceID)
+		CASE WHEN ` + scimManagedMemberSQL + ` THEN 1 ELSE 0 END
+		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`
+
+func (s *SQLiteStore) WorkspaceMember(ctx context.Context, workspaceID, userID string) (domain.WorkspaceMember, error) {
+	member, err := scanWorkspaceMember(s.db.QueryRowContext(ctx, workspaceMembersSQL+` AND m.user_id=?`, workspaceID, userID))
+	if err == nil {
+		err = s.decorateAppUser(ctx, &member.User)
+	}
+	return member, err
+}
+
+func scanWorkspaceMember(row interface{ Scan(...any) error }) (domain.WorkspaceMember, error) {
+	var member domain.WorkspaceMember
+	user := &member.User
+	var nullableEmail, verified, deleted, lastSeen sql.NullString
+	var active, managed int
+	var joinedRaw string
+	if err := row.Scan(&user.ID, &nullableEmail, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &member.Role, &member.Status, &joinedRaw, &lastSeen, &user.UserID, &managed); err != nil {
+		return domain.WorkspaceMember{}, err
+	}
+	user.Email = nullableEmail.String
+	user.Active, user.EmailVerified, user.Deleted = active == 1, verified.Valid, deleted.Valid
+	member.JoinedAt, _ = time.Parse(time.RFC3339Nano, joinedRaw)
+	if lastSeen.Valid {
+		value, _ := time.Parse(time.RFC3339Nano, lastSeen.String)
+		member.LastSeenAt = &value
+	}
+	if managed == 1 {
+		member.ManagedBy = domain.MemberManagedBySCIM
+	}
+	return member, nil
+}
+
+func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
+	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+` ORDER BY lower(u.display_name)`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []domain.WorkspaceMember{}
 	for rows.Next() {
-		var user domain.User
-		var nullableEmail, verified, deleted, lastSeen sql.NullString
-		var active, managed int
-		var role, status, joinedRaw string
-		if err := rows.Scan(&user.ID, &nullableEmail, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &role, &status, &joinedRaw, &lastSeen, &user.UserID, &managed); err != nil {
+		member, err := scanWorkspaceMember(rows)
+		if err != nil {
 			return nil, err
-		}
-		user.Email = nullableEmail.String
-		user.Active, user.EmailVerified, user.Deleted = active == 1, verified.Valid, deleted.Valid
-		joined, _ := time.Parse(time.RFC3339Nano, joinedRaw)
-		var last *time.Time
-		if lastSeen.Valid {
-			value, _ := time.Parse(time.RFC3339Nano, lastSeen.String)
-			last = &value
-		}
-		member := domain.WorkspaceMember{User: user, Role: role, Status: status, JoinedAt: joined, LastSeenAt: last}
-		if managed == 1 {
-			member.ManagedBy = domain.MemberManagedBySCIM
 		}
 		result = append(result, member)
 	}
@@ -1337,6 +1369,24 @@ func (s *SQLiteStore) ListTeamMembers(ctx context.Context, workspaceID string) (
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+// TeamMemberRoles reads the roster of one team for membership edit receipts.
+func (s *SQLiteStore) TeamMemberRoles(ctx context.Context, workspaceID, teamID string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT user_id,role FROM team_memberships WHERE workspace_id=? AND team_id=?`, workspaceID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	roles := map[string]string{}
+	for rows.Next() {
+		var userID, role string
+		if err := rows.Scan(&userID, &role); err != nil {
+			return nil, err
+		}
+		roles[userID] = role
+	}
+	return roles, rows.Err()
 }
 
 // LeavingLastActiveTeam reports whether leaving teamID would leave the user in

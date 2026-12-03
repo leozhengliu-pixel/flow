@@ -742,8 +742,7 @@ func TestMCPWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.mcpWorkspaceData",
 		hot:     compatWrapperBoundaryCounts("previewIssueSuggestions", "listIssueSuggestions", "updateIssueSuggestionState", "requestTriageAIPlan"),
-		cold: compatWrapperBoundaryCounts("agentEntitySnapshot", "appendMCPDocumentEmbed", "deleteMCPResource", "flowDeletePreview",
-			"deleteMCPDocument", "saveMCPProject", "deleteMCPComment", "mcpWorkspaceDataForTool"),
+		cold:    compatWrapperBoundaryCounts("agentEntitySnapshot", "appendMCPDocumentEmbed", "flowDeletePreview", "deleteMCPComment", "mcpWorkspaceDataForTool"),
 	})
 	// The shared body takes its source as an argument: only the literal
 	// wrapper hands it the hydrating paged metadata, and the owned triage

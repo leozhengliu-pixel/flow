@@ -849,7 +849,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			s.realtime.invalidateDocumentAccess(workspace, updated.ID)
 			store.TraceMutationStage(r.Context(), "invalidate_access")
 		}
-		s.dispatchNotificationEmails(r.Context(), workspace)
+		s.queueNotificationEmails(workspace)
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
@@ -937,18 +937,18 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 			log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
 		}
 	}
-	respondMutation(w, err, http.StatusOK, s.withDocumentVersions(r, updated))
+	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteLegacyDocument(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	workspace, removedID := workspaceKey(r), id
 	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentMutationScope(r.Context(), id), workspaceKey(r), "document.deleted", id, nil, s.documentDeleteCallback(id, directory, &workspace, &removedID))
+	err := s.store.MutateWorkspace(documentMutationScope(r.Context(), id), workspaceKey(r), "document.deleted", id, nil, s.documentDeleteCallback(r.Context(), id, directory, &workspace, &removedID))
 	s.finishDocumentDelete(w, r, err, workspace, removedID)
 }
 
-func (s *server) documentDeleteCallback(id string, directory memberDirectory, workspace, removedID *string) func(*domain.Bootstrap) error {
+func (s *server) documentDeleteCallback(ctx context.Context, id string, directory memberDirectory, workspace, removedID *string) func(*domain.Bootstrap) error {
 	return func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Documents, func(item domain.Document) bool { return item.ID == id || item.SlugID == id })
 		if index < 0 {
@@ -967,6 +967,7 @@ func (s *server) documentDeleteCallback(id string, directory memberDirectory, wo
 		if err := appendTrashWithLinks(data, "document", removed.ID, documentDisplayTitle(removed.Title), removed, captureDocumentLinks(data, removed.ID)); err != nil {
 			return err
 		}
+		captureTrashExpiry(ctx, data.Trash[0])
 		data.Documents = slices.Delete(data.Documents, index, index+1)
 		removeResourcePreferences(data, "document", removed.ID)
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return draftBelongsToResource(item, "document", removed.ID) })
@@ -981,7 +982,7 @@ func (s *server) documentDeleteCallback(id string, directory memberDirectory, wo
 func (s *server) finishDocumentDelete(w http.ResponseWriter, r *http.Request, err error, workspace, removedID string) {
 	if err == nil {
 		s.realtime.invalidateDocumentAccess(workspace, removedID)
-		s.dispatchNotificationEmails(r.Context(), workspace)
+		s.queueNotificationEmails(workspace)
 	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
@@ -1055,7 +1056,7 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 	}
 	respondMutation(w, err, http.StatusCreated, created)
 }
@@ -1416,6 +1417,7 @@ func (s *server) deleteCustomerRequest(w http.ResponseWriter, r *http.Request) {
 		if err := appendTrash(data, "customer_request", item.ID, item.Body, item); err != nil {
 			return err
 		}
+		captureTrashExpiry(r.Context(), data.Trash[0])
 		data.CustomerRequests = slices.Delete(data.CustomerRequests, index, index+1)
 		return nil
 	})

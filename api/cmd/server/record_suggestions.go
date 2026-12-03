@@ -11,9 +11,18 @@ import (
 	"flow/api/internal/store"
 )
 
-func (s *server) pruneProjectRecordSuggestions(ctx context.Context, workspace, id string) {
-	stale := func(item domain.IssueSuggestion) bool { return item.Type == "project" && item.SuggestedProjectID == id }
-	if !projectRecordMutationsEnabled(s.store.ContextWithDatabaseFeatures(ctx), "project") {
+func (s *server) queueProjectSuggestionPrune(workspace, id string, invalidatedAt time.Time) {
+	s.goBackground(func(ctx context.Context) {
+		s.pruneProjectRecordSuggestions(s.coldWorkerContext(ctx), workspace, id, invalidatedAt)
+	})
+}
+
+func (s *server) pruneProjectRecordSuggestions(ctx context.Context, workspace, id string, invalidatedAt time.Time) {
+	// An unarchive or restore may have made room for a new suggestion.
+	stale := func(item domain.IssueSuggestion) bool {
+		return item.Type == "project" && item.SuggestedProjectID == id && !item.CreatedAt.After(invalidatedAt)
+	}
+	if s.store.BoundedMetadataEnabled() || !projectRecordMutationsEnabled(s.store.ContextWithDatabaseFeatures(ctx), "project") {
 		s.pruneIssueSuggestionTargets(ctx, workspace, stale)
 		return
 	}

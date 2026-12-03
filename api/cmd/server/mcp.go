@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -603,25 +604,28 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		s.writeMCPError(w, id, -32602, "Idempotency-Key is too long", nil)
 		return
 	}
-	if key != "" && tool.Access == "write" {
-		if cached, found, err := s.store.AgentRunKey(r.Context(), grant.run.ID, "mcp:"+key); err == nil && found {
-			writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: json.RawMessage(cached)})
+	keyed := key != "" && tool.Access == "write"
+	if keyed {
+		if !s.claimMCPRunCall(w, r, id, grant.run, "mcp:"+key) {
 			return
 		}
-		// The call's ledger entries are kept under its key: a retry replaces them (agent_run_outcomes.go).
+		// The ledger groups this call's entries under the same key.
 		r = r.WithContext(withAgentRunCallKey(r.Context(), key))
 	}
+	var result any
+	var changes []agentRunChangeRef
+	var err error
 	// A chat reply's tool budget (agent_worker_chat.go): a call over it, or a repeat of a failed one, is not run.
 	if content, run := s.workerChatToolBefore(r.Context(), grant.run, tool.Name, args); !run {
 		s.recordAgentRunFlowWrite(r.Context(), grant.run, tool.Name, nil, nil, agentWriteNotRun, content)
-		s.writeMCPToolResult(w, r, id, nil, errors.New(content))
-		return
-	}
-	result, changes, err := s.callAgentRunTool(r, grant, tool.Name, args)
-	if err != nil {
-		s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, publicToolError(r.Context(), tool.Name, err).Error(), true)
+		err = errors.New(content)
 	} else {
-		s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, "", false)
+		result, changes, err = s.callAgentRunTool(r, grant, tool.Name, args)
+		if err != nil {
+			s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, publicToolError(r.Context(), tool.Name, err).Error(), true)
+		} else {
+			s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, "", false)
+		}
 	}
 	var extra map[string]any
 	switch {
@@ -636,10 +640,41 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		s.writeMCPError(w, id, -32603, "Internal error", nil)
 		return
 	}
-	if key != "" && tool.Access == "write" && err == nil {
+	if keyed {
+		// A disconnected caller can replay this result. If storage fails,
+		// the durable claim still prevents running an ambiguous write twice.
 		if raw, marshalErr := json.Marshal(body); marshalErr == nil {
-			_ = s.store.SaveAgentRunKey(r.Context(), grant.run, "mcp:"+key, raw)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+			defer cancel()
+			if err := s.store.ReplaceAgentRunKey(ctx, grant.run, "mcp:"+key, raw); err != nil {
+				requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool receipt could not be saved", "run_id", grant.run.ID)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: body})
+}
+
+// claimMCPRunCall writes a replay or a tool error when this request cannot run
+// the tool. The insert arbitrates among API servers using the same database.
+func (s *server) claimMCPRunCall(w http.ResponseWriter, r *http.Request, id any, run store.AgentRun, key string) bool {
+	ctx := r.Context()
+	cached, found, err := s.store.AgentRunKey(ctx, run.ID, key)
+	if err == nil && !found {
+		var claimed bool
+		claimed, err = s.store.ClaimAgentRunKey(ctx, run, key)
+		if err == nil && claimed {
+			return true
+		}
+		if err == nil {
+			cached, _, err = s.store.AgentRunKey(ctx, run.ID, key)
+		}
+	}
+	if err != nil {
+		s.writeMCPToolResult(w, r, id, nil, errors.New("Could not check the saved tool result. Retry with the same idempotency key."))
+	} else if len(cached) == 0 {
+		s.writeMCPToolResult(w, r, id, nil, errors.New("This call is running or its outcome could not be saved. Check the resource before starting another write."))
+	} else {
+		writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: json.RawMessage(cached)})
+	}
+	return false
 }

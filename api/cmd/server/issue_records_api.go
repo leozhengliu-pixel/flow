@@ -647,6 +647,19 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Resolve the references the receipt can expose before writing. A
+	// concurrent edit can introduce other references, which we omit unless
+	// this request already established their visibility.
+	before := page.Items[0]
+	references, err := s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
+	if err := s.decorateAgentSessionStates(r.Context(), query.Workspace, page.Items[:1]); err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
 	mutationScope := store.IssueMutationScope{RelatedIDs: extra, IncludeFamily: input.StateID != nil || input.ParentID != nil, Payload: input}
 	var rebaseVersion int64
 	if r.Header.Get("X-Flow-Local-Mutation") != "" {
@@ -695,15 +708,11 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		appendIssueNotifications(data, *issue, activity, nil)
 		return nil
 	})
-	if updated.ID != "" {
-		projected, projectionErr := s.projectIssueRecordReferences(r, metadata, query, []domain.Issue{updated})
-		if projectionErr != nil {
-			issueRecordsErrorFor(w, r, projectionErr)
-			return
-		}
-		updated = projected[0]
-	}
 	if errors.Is(err, store.ErrIssueVersion) {
+		if updated.AgentSessionID == before.AgentSessionID {
+			updated.AgentSessionState = page.Items[0].AgentSessionState
+		}
+		references.apply(&updated, query)
 		writeVersionConflict(w, updated)
 		return
 	}
@@ -732,6 +741,10 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if err == nil && rebaseVersion > 0 {
 		w.Header().Set("X-Flow-Local-Rebase-Version", strconv.FormatInt(rebaseVersion, 10))
 	}
+	if updated.AgentSessionID == before.AgentSessionID {
+		updated.AgentSessionState = page.Items[0].AgentSessionState
+	}
+	references.apply(&updated, query)
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -787,11 +800,38 @@ func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.B
 	if err := s.decorateAgentSessionStates(r.Context(), firstNonEmpty(query.Workspace, metadata.Workspace.URLKey), issues); err != nil {
 		return nil, err
 	}
-	if (query.Access == nil || query.Access.Admin) && query.AllowedTeamIDs == nil {
-		return issues, nil
+	projection, err := s.loadIssueReferenceProjection(r.Context(), query, issues...)
+	if err != nil {
+		return nil, err
 	}
-	var err error
-	metadata, err = s.store.IssueReferenceMetadata(r.Context(), query, issues)
+	for i := range issues {
+		projection.apply(&issues[i], query)
+	}
+	return issues, nil
+}
+
+func issueUpdateReferenceTargets(input domain.IssueUpdateInput) domain.Issue {
+	added := domain.Issue{ParentID: input.ParentID, CycleID: input.CycleID}
+	if input.ProjectID != nil && *input.ProjectID != "" {
+		added.Project = &domain.ProjectSummary{ID: *input.ProjectID}
+	}
+	if input.LabelIDs != nil {
+		for _, id := range *input.LabelIDs {
+			added.Labels = append(added.Labels, domain.IssueLabel{ID: id})
+		}
+	}
+	return added
+}
+
+type issueReferenceProjection struct {
+	issues, projects, labels, teams, cycles map[string]bool
+}
+
+func (s *server) loadIssueReferenceProjection(ctx context.Context, query store.IssueRecordQuery, issues ...domain.Issue) (*issueReferenceProjection, error) {
+	if (query.Access == nil || query.Access.Admin) && query.AllowedTeamIDs == nil {
+		return nil, nil
+	}
+	metadata, err := s.store.IssueReferenceMetadata(ctx, query, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -807,7 +847,7 @@ func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.B
 		ids = append(ids, issue.SuggestedDuplicateIDs...)
 		ids = append(ids, issue.SuggestedRelatedIDs...)
 	}
-	visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, ids)
+	visible, err := s.store.VisibleIssueRecordIDs(ctx, query, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -824,8 +864,11 @@ func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.B
 	for _, cycle := range metadata.Cycles {
 		cycles[cycle.ID] = true
 	}
-	for index := range issues {
-		issue := &issues[index]
+	return &issueReferenceProjection{issues: visible, projects: projects, labels: labels, teams: teams, cycles: cycles}, nil
+}
+
+func (p *issueReferenceProjection) apply(issue *domain.Issue, query store.IssueRecordQuery) {
+	if p != nil {
 		if query.AllowedTeamIDs != nil {
 			allowed := func(id string) bool { return slices.Contains(query.AllowedTeamIDs, id) }
 			for _, user := range []*domain.User{&issue.Creator, issue.Assignee, issue.Delegate} {
@@ -834,20 +877,20 @@ func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.B
 				}
 			}
 		}
-		if query.AllowedTeamIDs != nil && issue.CycleID != nil && !cycles[*issue.CycleID] {
+		if query.AllowedTeamIDs != nil && issue.CycleID != nil && !p.cycles[*issue.CycleID] {
 			issue.CycleID = nil
 		}
-		if issue.ParentID != nil && !visible[*issue.ParentID] {
+		if issue.ParentID != nil && !p.issues[*issue.ParentID] {
 			issue.ParentID = nil
 		}
-		issue.SubIssueIDs = slices.DeleteFunc(issue.SubIssueIDs, func(id string) bool { return !visible[id] })
+		issue.SubIssueIDs = slices.DeleteFunc(issue.SubIssueIDs, func(id string) bool { return !p.issues[id] })
 		issue.Relations = slices.DeleteFunc(issue.Relations, func(relation domain.IssueRelation) bool {
 			if query.AllowedTeamIDs == nil {
-				return !visible[relation.RelatedIssueID]
+				return !p.issues[relation.RelatedIssueID]
 			}
-			return relation.IssueID != "" && relation.IssueID != issue.ID && !visible[relation.IssueID] || relation.RelatedIssueID != issue.ID && !visible[relation.RelatedIssueID]
+			return relation.IssueID != "" && relation.IssueID != issue.ID && !p.issues[relation.IssueID] || relation.RelatedIssueID != issue.ID && !p.issues[relation.RelatedIssueID]
 		})
-		issue.Labels = slices.DeleteFunc(issue.Labels, func(label domain.IssueLabel) bool { return !labels[label.ID] })
+		issue.Labels = slices.DeleteFunc(issue.Labels, func(label domain.IssueLabel) bool { return !p.labels[label.ID] })
 		if query.AllowedTeamIDs != nil {
 			// Embedded label counters come from the owner's workspace, not
 			// this credential's issue projection.
@@ -856,17 +899,16 @@ func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.B
 			}
 		}
 		// Suggestion targets the viewer cannot see are not disclosed.
-		issue.SuggestedLabelIDs = slices.DeleteFunc(issue.SuggestedLabelIDs, func(id string) bool { return !labels[id] })
-		issue.SuggestedProjectIDs = slices.DeleteFunc(issue.SuggestedProjectIDs, func(id string) bool { return !projects[id] })
-		issue.SuggestedTeamIDs = slices.DeleteFunc(issue.SuggestedTeamIDs, func(id string) bool { return !teams[id] })
-		issue.SuggestedDuplicateIDs = slices.DeleteFunc(issue.SuggestedDuplicateIDs, func(id string) bool { return !visible[id] })
-		issue.SuggestedRelatedIDs = slices.DeleteFunc(issue.SuggestedRelatedIDs, func(id string) bool { return !visible[id] })
-		if issue.Project != nil && !projects[issue.Project.ID] {
+		issue.SuggestedLabelIDs = slices.DeleteFunc(issue.SuggestedLabelIDs, func(id string) bool { return !p.labels[id] })
+		issue.SuggestedProjectIDs = slices.DeleteFunc(issue.SuggestedProjectIDs, func(id string) bool { return !p.projects[id] })
+		issue.SuggestedTeamIDs = slices.DeleteFunc(issue.SuggestedTeamIDs, func(id string) bool { return !p.teams[id] })
+		issue.SuggestedDuplicateIDs = slices.DeleteFunc(issue.SuggestedDuplicateIDs, func(id string) bool { return !p.issues[id] })
+		issue.SuggestedRelatedIDs = slices.DeleteFunc(issue.SuggestedRelatedIDs, func(id string) bool { return !p.issues[id] })
+		if issue.Project != nil && !p.projects[issue.Project.ID] {
 			issue.Project = nil
 			issue.ProjectMilestoneID = nil
 		}
 	}
-	return issues, nil
 }
 
 // issueEditForbiddenMessage is the refusal of a change to an issue the caller can see but not edit (a public team's

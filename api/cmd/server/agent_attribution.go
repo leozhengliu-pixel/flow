@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -51,20 +50,4 @@ func withAgentAttribution(r *http.Request, data *domain.Bootstrap) {
 
 func agentBehalfName(user domain.User) string {
 	return firstNonEmpty(strings.TrimSpace(user.DisplayName), strings.TrimSpace(user.Name))
-}
-
-// appendEstimateActivity records an estimate change made outside the issue
-// update handler (the MCP save_issue estimate write) in the issue history,
-// with the same metadata the handler writes.
-func appendEstimateActivity(data *domain.Bootstrap, issue *domain.Issue, next *float64) {
-	format := func(value *float64) string {
-		if value == nil {
-			return ""
-		}
-		return strconv.FormatFloat(*value, 'f', -1, 64)
-	}
-	if format(issue.Estimate) == format(next) {
-		return
-	}
-	appendActivity(data, issue.ID, "issue.updated", data.Viewer, map[string]string{"estimate": format(next), "estimateBefore": format(issue.Estimate)})
 }

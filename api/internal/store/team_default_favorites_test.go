@@ -22,7 +22,7 @@ func TestTeamDefaultFavoritesMergeAndOverride(t *testing.T) {
 	if err := repo.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, data.Workspace.URLKey).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.ReplaceTeamDefaultFavorites(t.Context(), data.Workspace.URLKey, team.ID, []domain.TeamDefaultFavorite{{ResourceType: "issue", ResourceID: issue.ID}, {ResourceType: "team", ResourceID: team.ID}}); err != nil {
+	if _, err := repo.ReplaceTeamDefaultFavorites(t.Context(), data.Workspace.URLKey, team.ID, []domain.TeamDefaultFavorite{{ResourceType: "issue", ResourceID: issue.ID}, {ResourceType: "team", ResourceID: team.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	metadata, err := repo.PagedWorkspaceMetadata(ctx, data.Workspace.URLKey, data.Viewer.ID)
@@ -105,7 +105,7 @@ func TestTeamDefaultFavoritesRepeatedSaveHasNoWritesAndFutureMembersInherit(t *t
 		}
 	}
 	items := []domain.TeamDefaultFavorite{{ResourceType: "project", ResourceID: data.Projects[0].ID}, {ResourceType: "team", ResourceID: teamID}}
-	if err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, teamID, items); err != nil {
+	if _, err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, teamID, items); err != nil {
 		t.Fatal(err)
 	}
 	before, err := repo.ListTeamDefaultFavorites(ctx, workspace, teamID)
@@ -113,7 +113,7 @@ func TestTeamDefaultFavoritesRepeatedSaveHasNoWritesAndFutureMembersInherit(t *t
 		t.Fatal(err)
 	}
 	for range 3 {
-		if err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, teamID, items); err != nil {
+		if _, err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, teamID, items); err != nil {
 			t.Fatal(err)
 		}
 	}

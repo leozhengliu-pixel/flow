@@ -97,6 +97,7 @@ type server struct {
 	reviewImportLimits             *reviewImportLimits // per-run bounds of the pull/merge request import (nil: defaults; review_import.go)
 	workflowSchedulerStarted       atomic.Bool
 	deliverySchedulerStarted       atomic.Bool
+	notificationEmailPending       atomic.Bool
 	settingsLastSweep              atomic.Int64
 	agentOrigin                    atomic.Value // last browser origin on an agent request; loop-run links fall back to it
 	deliverySchedulerMu            sync.Mutex
@@ -2179,10 +2180,11 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var developmentCreatorID string
+	var workspaceID, developmentCreatorID string
 	now := time.Now().UTC()
 	team := domain.Team{ID: idgen.New("team_"), Name: input.Name, Key: input.Key, Color: input.Color, Icon: input.Icon, Private: input.Private, CreatedAt: &now, UpdatedAt: &now}
 	create := func(data *domain.Bootstrap) error {
+		workspaceID = data.Workspace.ID
 		if domain.TeamKeyTaken(data, team.Key, team.ID) {
 			return errTeamKeyTaken
 		}
@@ -2282,7 +2284,6 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		// Without auth the development viewer is the creator; the in-memory row added above
 		// is not the persisted team_memberships row that issue visibility reads.
-		data, _ := s.store.WorkspaceSettingsMetadata(workspaceKey)
 		creatorID := authUser(r).ID
 		if s.authDisabled {
 			creatorID = developmentCreatorID
@@ -2291,7 +2292,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		// membership is rerun, never answered as a conflict (409 says
 		// nothing was written, and a client retry would find the key taken).
 		var created store.TeamMembershipChangeResult
-		created, err = s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: creatorID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true})
+		created, err = s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: workspaceID, TeamID: team.ID, UserID: creatorID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true})
 		if err == nil {
 			s.recordCreatedTeamMemberAudit(r.Context(), workspaceKey, requestTeamMemberActor(r, ""), teamMemberReasonTeamCreated, created.Changes)
 		} else if errors.Is(err, store.ErrConcurrentWrite) {
@@ -3705,14 +3706,15 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	}
-	if err == nil && input.Archived != nil && *input.Archived {
-		s.pruneProjectRecordSuggestions(r.Context(), workspaceKey(r), id)
+	if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
+		s.queueProjectSuggestionPrune(workspaceKey(r), id, *updated.ArchivedAt)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var deletedAt time.Time
 	err := s.store.MutateWorkspace(projectRecordScope(projectIssueScope(r.Context(), id), "project", "delete", id, nil), workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
 		if index < 0 {
@@ -3725,6 +3727,8 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		if err := appendTrashWithLinks(data, "project", removed.ID, removed.Name, deletedProjectPayload{Project: removed, Updates: data.ProjectUpdates[id]}, captureProjectLinks(data, id)); err != nil {
 			return err
 		}
+		deletedAt = data.Trash[0].DeletedAt
+		captureTrashExpiry(r.Context(), data.Trash[0])
 		data.Projects = slices.Delete(data.Projects, index, index+1)
 		for projectIndex := range data.Projects {
 			data.Projects[projectIndex].DependencyIDs = slices.DeleteFunc(data.Projects[projectIndex].DependencyIDs, func(projectID string) bool { return projectID == id })
@@ -3753,7 +3757,7 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	s.pruneProjectRecordSuggestions(r.Context(), workspaceKey(r), id)
+	s.queueProjectSuggestionPrune(workspaceKey(r), id, deletedAt)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -3830,6 +3834,7 @@ func (s *server) deleteInitiative(w http.ResponseWriter, r *http.Request) {
 		if err := appendTrashWithLinks(data, "initiative", removed.ID, removed.Name, deletedInitiativePayload{Initiative: removed, Updates: data.InitiativeUpdates[id]}, captureInitiativeLinks(data, id)); err != nil {
 			return err
 		}
+		captureTrashExpiry(r.Context(), data.Trash[0])
 		for i := range data.Projects {
 			data.Projects[i].Initiatives = removeString(data.Projects[i].Initiatives, id)
 		}
@@ -5247,7 +5252,7 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 				log.Printf("compact collaboration updates document=%s: %v", updated.DocumentContent.ID, deleteErr)
 			}
 		}
-		s.dispatchNotificationEmails(r.Context(), workspace)
+		s.queueNotificationEmails(workspace)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -5422,7 +5427,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				log.Printf("generate triage intelligence batch: %v", generationErr)
 			}
 		}
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 		// The response is the list of the batch's issues; the other issues the
 		// batch changed ride on its first one.
 		if len(updated) > 0 {
@@ -5477,7 +5482,7 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err == nil {
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 	}
 	respondMutation(w, err, http.StatusCreated, comment)
 	if err == nil {
@@ -5534,7 +5539,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }

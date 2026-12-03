@@ -840,12 +840,15 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 				replacedAfter = true
 			}
 			if !exists {
-				// Deleted by another write: ours does not bring it back.
 				beforeValue.Set(previous.remove(key))
 				previous = newMetadataCollection(field, beforeValue)
-				afterValue.Set(next.remove(key))
-				next = newMetadataCollection(field, afterValue)
-				replacedAfter = true
+				// First handle writes can start from derived settings that
+				// had no row. Other missing records stay deleted.
+				if name != "userSettings" || ctx.Value(memberUsernameWriteKey{}) != key {
+					afterValue.Set(next.remove(key))
+					next = newMetadataCollection(field, afterValue)
+					replacedAfter = true
+				}
 				continue
 			}
 			ours, err := encodeRebaseMetadataRecord(ctx, recordOwner, mine)

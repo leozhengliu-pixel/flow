@@ -4,14 +4,71 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	redisserver "github.com/alicebob/miniredis/v2/server"
+
 	"flow/api/internal/coordination"
 	"flow/api/internal/idgen"
 )
+
+func TestRealtimeReceiptDoesNotWaitForRedisPublish(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	f := newMCPContractFixture(t)
+	f.service.authDisabled = true
+	handler := newHandler(f.service)
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: idgen.New("receipt-"), ConnectTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	f.service.coordinator = coordinator
+	f.repository.SetRealtimeSink(f.service.publishRealtime)
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var once sync.Once
+	redis.Server().SetPreHook(func(_ *redisserver.Peer, cmd string, _ ...string) bool {
+		if cmd == "PUBLISH" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return false
+	})
+	workspace := f.data.Workspace.URLKey
+	before := len(f.repository.Bootstrap().Documents)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/documents", bytes.NewBufferString(`{"title":"Redis receipt"}`))
+	request.Header.Set("X-Workspace-Key", workspace)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(response, request)
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Redis did not receive the event")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("committed event waited for the Redis publish")
+	}
+	if response.Code != http.StatusCreated || len(f.repository.Bootstrap().Documents) != before+1 {
+		t.Fatalf("document write status %d or unexpected document count", response.Code)
+	}
+	if version := f.service.workspaceVersions.current(workspace); version != 1 {
+		t.Fatalf("legacy freshness barrier = %d", version)
+	}
+}
 
 func TestScaleCompactHeadAndMixedReaderEnvelope(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")

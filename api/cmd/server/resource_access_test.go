@@ -125,7 +125,7 @@ func TestScalePermissionDifferentialResourceAccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.resources.workspaces = append(f.resources.workspaces, otherWorkspace)
-			if err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, public, []domain.TeamDefaultFavorite{{ResourceType: "initiative", ResourceID: "p03-parent"}}); err != nil {
+			if _, err := repo.ReplaceTeamDefaultFavorites(ctx, workspace, public, []domain.TeamDefaultFavorite{{ResourceType: "initiative", ResourceID: "p03-parent"}}); err != nil {
 				t.Fatal(err)
 			}
 			if err := repo.SetTeamDefaultFavoriteOverride(ctx, workspace, memberUser.ID, "initiative", "p03-parent", true); err != nil {

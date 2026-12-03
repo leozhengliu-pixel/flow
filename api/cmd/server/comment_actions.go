@@ -440,7 +440,7 @@ func (s *server) resolveCommentAction(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err == nil {
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 	}
 	respondMutation(w, err, http.StatusOK, result)
 }

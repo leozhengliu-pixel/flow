@@ -206,6 +206,8 @@ func (s *server) archiveMCPAgentSession(ctx context.Context, actor mcpActor, dat
 		// An agent run acts for a principal; it must not hide their sessions.
 		return nil, fmt.Errorf("agent runs cannot archive agent sessions; ask the person who started the session or a workspace admin")
 	}
+	var authorizedIssue domain.Issue
+	ctx = context.WithValue(ctx, agentSessionArchiveIssueKey{}, &authorizedIssue)
 	raw, err := s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/agent-tasks/"+url.PathEscape(id)+"/archive", map[string]string{"id": id}, map[string]any{}, s.archiveApplicationAgentTask)
 	if err != nil {
 		return nil, err
@@ -215,10 +217,8 @@ func (s *server) archiveMCPAgentSession(ctx context.Context, actor mcpActor, dat
 		return nil, err
 	}
 	var issue *domain.Issue
-	if response.Session.IssueID != "" {
-		if found, err := s.mcpAgentSessionIssue(ctx, actor, &data, response.Session.IssueID); err == nil {
-			issue = &found
-		}
+	if authorizedIssue.ID != "" && response.Session.IssueID == authorizedIssue.ID {
+		issue = &authorizedIssue
 	}
 	receipt := map[string]any{
 		"archived": true, "alreadyArchived": response.AlreadyArchived, "stopped": response.Stopped, "previousStatus": response.PreviousStatus,

@@ -76,7 +76,7 @@
         "server/server.processChatJobs"
       ]
     },
-    "syncChatConnection": {
+    "writeChatConnection": {
       "owner": "P18",
       "status": "reviewed",
       "reason": "The proven MutateWorkspaceAppending adapter declares integrationConnections/ConnectionID Write plus AppendKinds integrationConnections while forwarding the original WithMetadataFields context unchanged off mode and preserving the literal callback. Existing status/config/OAuth/test mappings and missing-target append ordinal match forced full legacy hydration. TestChatHealthMutationDifferential passed15 actual writer cases, including both writers' earlier nested Document.ContentData aggregate collision, ordered raw canonical connection fields, unchanged unrelated records, domain previous/snapshot and realtime payloads. SQL full legacy/bounded is26/14 for existing targets and26/18 for missing-target append; the extra append membership/order checks remain fixed for this single target. Bounded work/full-decode counters remain zero after return. The earlier chat policy aggregate blocker is resolved by the proven global aggregate composition, not by loading unrelated bodies into this callback.",
@@ -89,7 +89,8 @@
       "callers": [
         "server/server.saveChatIntegration",
         "server/server.testChatIntegration",
-        "server/server.runChatTenantCheck"
+        "server/server.runChatTenantCheck",
+        "server/server.syncChatConnection"
       ]
     }
   }

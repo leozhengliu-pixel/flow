@@ -1,6 +1,6 @@
 {
   "source": "server/mcp_tools_write.go",
-  "unmigrated": 8,
+  "unmigrated": 6,
   "consumers": {
     "createMCPLabel": {
       "owner": "P18",
@@ -61,32 +61,6 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.callFlowWriteTool"
-      ]
-    },
-    "saveMCPIssue": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.callFlowWriteTool"
-      ]
-    },
-    "saveMCPProject": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "mcpWorkspaceData"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",

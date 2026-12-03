@@ -38,7 +38,18 @@ func (s *server) publishRealtime(workspace string, event domain.RealtimeEvent) {
 		// Signals (agent streaming, notifications) change no workspace state.
 		s.bumpWorkspaceVersion(workspace)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if event.Seq > 0 {
+		// The change log can replay committed events. Redis transport is a
+		// hint, after the legacy freshness barrier and local access check.
+		event.Payload = slices.Clone(event.Payload)
+		s.goBackground(func(ctx context.Context) { s.publishRedisRealtime(ctx, mode, workspace, event) })
+		return
+	}
+	s.publishRedisRealtime(context.Background(), mode, workspace, event)
+}
+
+func (s *server) publishRedisRealtime(ctx context.Context, mode, workspace string, event domain.RealtimeEvent) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if mode == "on" && event.Seq > 0 {
 		// Shadow preserves the old envelope for mixed-version readers. Once

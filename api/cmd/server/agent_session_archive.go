@@ -42,6 +42,8 @@ type agentSessionArchiveResponse struct {
 	PreviousStatus  string           `json:"previousStatus"`
 }
 
+type agentSessionArchiveIssueKey struct{}
+
 // agentSessionArchiveDenial is why viewer may not archive task ("" when they may).
 func agentSessionArchiveDenial(task domain.AgentTask, viewer domain.User, role string) string {
 	if viewer.App {
@@ -65,6 +67,9 @@ func (s *server) archiveApplicationAgentTask(w http.ResponseWriter, r *http.Requ
 	if reason := agentSessionArchiveDenial(task, data.Viewer, data.ViewerRole); reason != "" {
 		writeError(w, http.StatusForbidden, reason)
 		return
+	}
+	if issue, ok := r.Context().Value(agentSessionArchiveIssueKey{}).(*domain.Issue); ok && len(data.Issues) == 1 && data.Issues[0].ID == task.IssueID {
+		*issue = data.Issues[0]
 	}
 	outcome, err := s.store.ArchiveAgentTask(r.Context(), task.WorkspaceKey, task.ID, data.Viewer.ID)
 	if err != nil {

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"flow/api/internal/domain"
@@ -19,10 +21,17 @@ func (s *SQLiteStore) ensureTeamDefaultFavorites(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) ListTeamDefaultFavorites(ctx context.Context, workspace, teamID string) ([]domain.TeamDefaultFavorite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,workspace_key,team_id,resource_type,resource_id,position,created_at,updated_at FROM team_default_favorites WHERE workspace_key=? AND team_id=? ORDER BY position,id`, workspace, teamID)
+	return listTeamDefaultFavorites(ctx, s.db, workspace, teamID)
+}
+
+func listTeamDefaultFavorites(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, workspace, teamID string) ([]domain.TeamDefaultFavorite, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,workspace_key,team_id,resource_type,resource_id,position,created_at,updated_at FROM team_default_favorites WHERE workspace_key=? AND team_id=? ORDER BY position,id`, workspace, teamID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	result := []domain.TeamDefaultFavorite{}
 	for rows.Next() {
 		var item domain.TeamDefaultFavorite
@@ -34,64 +43,53 @@ func (s *SQLiteStore) ListTeamDefaultFavorites(ctx context.Context, workspace, t
 		item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 		result = append(result, item)
 	}
-	err = rows.Err()
-	rows.Close()
-	return result, err
+	return result, rows.Err()
 }
 
-func (s *SQLiteStore) ReplaceTeamDefaultFavorites(ctx context.Context, workspace, teamID string, items []domain.TeamDefaultFavorite) error {
+func (s *SQLiteStore) ReplaceTeamDefaultFavorites(ctx context.Context, workspace, teamID string, items []domain.TeamDefaultFavorite) ([]domain.TeamDefaultFavorite, error) {
 	if len(items) > 100 {
-		return fmt.Errorf("a team can have at most 100 default favorites")
+		return nil, fmt.Errorf("a team can have at most 100 default favorites")
 	}
-	now := formatStoredTime(time.Now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	// Compare only the bounded team configuration. An unchanged save must not
 	// rotate IDs or emit delete/insert pairs into the replication log.
-	rows, err := tx.QueryContext(ctx, `SELECT resource_type,resource_id FROM team_default_favorites WHERE workspace_key=? AND team_id=? ORDER BY position,id`, workspace, teamID)
+	current, err := listTeamDefaultFavorites(ctx, tx, workspace, teamID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	unchanged, count := true, 0
-	for rows.Next() {
-		var resourceType, resourceID string
-		if err := rows.Scan(&resourceType, &resourceID); err != nil {
-			rows.Close()
-			return err
-		}
-		if count >= len(items) || items[count].ResourceType != resourceType || items[count].ResourceID != resourceID {
-			unchanged = false
-		}
-		count++
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if unchanged && count == len(items) {
-		return nil
+	if slices.EqualFunc(current, items, func(a, b domain.TeamDefaultFavorite) bool {
+		return a.ResourceType == b.ResourceType && a.ResourceID == b.ResourceID
+	}) {
+		return current, nil
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM team_default_favorites WHERE workspace_key=? AND team_id=?`, workspace, teamID); err != nil {
-		return err
+		return nil, err
 	}
+	now := time.Now().UTC()
+	timestamp := formatStoredTime(now)
+	saved := make([]domain.TeamDefaultFavorite, 0, len(items))
 	for i, item := range items {
 		if item.ResourceType == "" || item.ResourceID == "" {
-			return fmt.Errorf("resource type and id are required")
+			return nil, fmt.Errorf("resource type and id are required")
 		}
 		// IDs are server-owned. Never accept a client-supplied primary key here:
 		// the table key is global and reusing an ID from another team/workspace
 		// could otherwise overwrite that row on MySQL's duplicate-key path.
 		id := fmt.Sprintf("team_default_favorite_%s_%d", idgen.Stamp(), i)
 		q := `INSERT INTO team_default_favorites(id,workspace_key,team_id,resource_type,resource_id,position,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`
-		if _, err = tx.ExecContext(ctx, q, id, workspace, teamID, item.ResourceType, item.ResourceID, float64(i), now, now); err != nil {
-			return err
+		if _, err = tx.ExecContext(ctx, q, id, workspace, teamID, item.ResourceType, item.ResourceID, float64(i), timestamp, timestamp); err != nil {
+			return nil, err
 		}
+		saved = append(saved, domain.TeamDefaultFavorite{ID: id, WorkspaceKey: workspace, TeamID: teamID, ResourceType: item.ResourceType, ResourceID: item.ResourceID, Position: float64(i), CreatedAt: now, UpdatedAt: now})
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return saved, nil
 }
 
 func (s *SQLiteStore) mergeTeamDefaultFavorites(ctx context.Context, data *domain.Bootstrap, userID string) error {

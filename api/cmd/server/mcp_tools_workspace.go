@@ -187,6 +187,18 @@ func (s *server) saveMCPTeam(ctx context.Context, actor mcpActor, data domain.Bo
 		}
 	}
 	ws := actor.WorkspaceKey
+	// Determine existing roles before any writes, so a membership lookup
+	// cannot delay the receipt or turn an owner into an ordinary member.
+	roles := map[string]string{}
+	if creating {
+		roles[actor.User.ID] = "owner"
+	} else {
+		var err error
+		roles, err = s.mcpTeamRoles(ctx, data, team.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if creating {
 		input := map[string]any{"name": stringArg(args, "name"), "key": stringArg(args, "key"), "color": stringArg(args, "color"), "icon": stringArg(args, "icon"), "private": boolArg(args, "private"), "parentTeamId": parentID, "copyFromTeamId": copyFromID, "timezone": stringArg(args, "timezone")}
 		result, err := s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/workspaces/"+pathID(ws)+"/teams", map[string]string{"workspaceKey": ws}, input, s.createTeam)
@@ -248,7 +260,6 @@ func (s *server) saveMCPTeam(ctx context.Context, actor mcpActor, data domain.Bo
 	// `members` adds people: anyone already on the team (owners included)
 	// keeps their role. Owner changes are explicit (`owners`/`removeOwners`),
 	// so listing the current owner among the members never demotes them.
-	roles := s.mcpTeamRoles(ctx, data, team.ID)
 	setMembership := func(userID string, member bool, role string) error {
 		path := "/api/workspaces/" + pathID(ws) + "/teams/" + pathID(team.ID) + "/members/" + pathID(userID)
 		_, err := s.invokeMCPRoute(ctx, actor, http.MethodPut, path, map[string]string{"workspaceKey": ws, "teamId": team.ID, "userId": userID}, map[string]any{"member": member, "role": role}, s.updateTeamMember)
@@ -915,6 +926,7 @@ func (s *server) saveMCPView(ctx context.Context, actor mcpActor, data domain.Bo
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, saved, "")
 	receipt := map[string]any{"id": saved.ID, "slugId": saved.SlugID, "name": saved.Name, "scope": saved.Scope, "layout": saved.View, "filters": saved.Filters}
 	pathKey := saved.SlugID
 	if pathKey == "" {
@@ -1073,7 +1085,8 @@ func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain
 			return nil, err
 		}
 	}
-	if _, err := s.invokeMCPRoute(ctx, actor, http.MethodPatch, path, values, input, s.updateIssueRecord); err != nil {
+	result, err := s.invokeMCPRoute(ctx, actor, http.MethodPatch, path, values, input, s.updateIssueRecord)
+	if err != nil {
 		return nil, err
 	}
 	if body := stringArg(args, "comment"); body != "" {
@@ -1081,10 +1094,11 @@ func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain
 			return nil, err
 		}
 	}
-	updated, err := s.store.IssueRecord(ctx, data.Workspace.URLKey, issue.ID)
-	if err != nil {
+	var updated domain.Issue
+	if err := jsonClone(result, &updated); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, updated, "")
 	receipt := map[string]any{"id": updated.ID, "identifier": updated.Identifier, "title": updated.Title, "action": action, "state": map[string]any{"id": updated.State.ID, "name": updated.State.Name, "type": updated.State.Type}, "priority": updated.Priority, "url": mcpIssueURL(data.Workspace.URLKey, updated.Identifier, args)}
 	if updated.SnoozedUntil != nil {
 		receipt["snoozedUntil"] = updated.SnoozedUntil
@@ -1440,6 +1454,7 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, saved, "")
 	return receipt(saved), nil
 }
 
@@ -1759,6 +1774,7 @@ func (s *server) saveMCPAgentSkill(ctx context.Context, actor mcpActor, data dom
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, saved, "")
 	return map[string]any{"id": saved.ID, "name": saved.Name, "instructions": saved.Instructions, "scope": "personal", "created": id == "", "updatedAt": saved.UpdatedAt, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "settings", "skill", saved.ID)}, nil
 }
 
@@ -2038,23 +2054,21 @@ func mcpLoopTriggerValue(data domain.Bootstrap, field string, raw any) (any, err
 	return value, nil
 }
 
-// mcpTeamRoles returns the current role of every member of the team, from the
-// persisted memberships (signed-in workspaces) or the workspace snapshot.
-func (s *server) mcpTeamRoles(ctx context.Context, data domain.Bootstrap, teamID string) map[string]string {
-	roles := map[string]string{}
+// mcpTeamRoles combines the selected team's persisted roles and fixture members.
+func (s *server) mcpTeamRoles(ctx context.Context, data domain.Bootstrap, teamID string) (map[string]string, error) {
+	roles, err := s.store.TeamMemberRoles(ctx, data.Workspace.ID, teamID)
+	if err != nil {
+		return nil, err
+	}
 	for _, member := range data.TeamMembers {
-		if member.TeamID == teamID {
+		if member.TeamID != teamID {
+			continue
+		}
+		if _, exists := roles[member.UserID]; !exists {
 			roles[member.UserID] = firstNonEmpty(member.Role, "member")
 		}
 	}
-	if persisted, err := s.store.ListTeamMembers(ctx, data.Workspace.ID); err == nil {
-		for _, member := range persisted {
-			if member.TeamID == teamID {
-				roles[member.UserID] = firstNonEmpty(member.Role, "member")
-			}
-		}
-	}
-	return roles
+	return roles, nil
 }
 
 // stripLeadingTitleHeading drops a first Markdown heading that only repeats the title ("# Release checklist" in a

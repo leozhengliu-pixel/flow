@@ -5,7 +5,7 @@
     "mcpWorkspaceData": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Closed by caller reachability, literal body unchanged. compat wrapper boundary pins the callset: the four HOT triage callers (preview/list/update suggestion routes, requestTriageAIPlan) dispatch to their owned projections before it with the flag on; the eight other callers are COLD MCP/agent tools whose flag-on reverse walks meet no HOT-classified consumer except through the pinned AI-run boundaries. mcpWorkspaceDataFrom is referenced only by this wrapper and by mcpWorkspaceDataProjected, which passes installed projections, never PagedWorkspaceMetadata.",
+      "reason": "Closed by caller reachability. The four HOT triage callers (preview/list/update suggestion routes, requestTriageAIPlan) dispatch to their owned projections with bounded metadata enabled. The five other callers are COLD MCP/agent tools whose flag-on reverse walks meet no HOT-classified consumer except through the pinned AI-run boundaries. Project and trash receipts use their mutation results. mcpWorkspaceDataFrom is referenced by this wrapper and by mcpWorkspaceDataProjected, which passes installed projections.",
       "accessors": [
         "Bootstrap",
         "PagedWorkspaceMetadata"
@@ -16,10 +16,7 @@
         "server/server.agentEntitySnapshot",
         "server/server.mcpWorkspaceDataForTool",
         "server/server.appendMCPDocumentEmbed",
-        "server/server.deleteMCPResource",
         "server/server.flowDeletePreview",
-        "server/server.deleteMCPDocument",
-        "server/server.saveMCPProject",
         "server/server.deleteMCPComment",
         "server/server.previewIssueSuggestions",
         "server/server.listIssueSuggestions",

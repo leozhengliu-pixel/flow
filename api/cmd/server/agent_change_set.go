@@ -117,15 +117,31 @@ type agentChangeCapture struct {
 	entity, action string
 	args           map[string]any
 	before         *agentEntitySnapshot
+	after          *agentEntitySnapshot
+}
+
+type agentChangeCaptureKey struct{}
+
+func captureAgentPostimage(ctx context.Context, record any, parentID string) {
+	capture, _ := ctx.Value(agentChangeCaptureKey{}).(*agentChangeCapture)
+	if capture == nil || capture.before == nil || capture.action != "updated" {
+		return
+	}
+	if after, ok := agentSnapshotOf(record, parentID); ok && after.ID == capture.before.ID {
+		capture.after = &after
+	}
 }
 
 // executeAgentToolRecordingChange runs a chat tool call and, when it is a successful Flow write, records what it changed
-// on call.Change (snapshots taken just before and after the write).
+// on call.Change using the preimage and the tool's written record.
 func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bootstrap, call *domain.AgentToolCall) ([]byte, error) {
 	capture := s.beginAgentChange(r, data, *call)
+	if capture != nil {
+		r = r.WithContext(context.WithValue(r.Context(), agentChangeCaptureKey{}, capture))
+	}
 	result, err := s.executeAgentTool(r, data, *call)
 	if err == nil && capture != nil {
-		call.Change = s.finishAgentChange(r, data, capture, result)
+		call.Change = finishAgentChange(data.Workspace.URLKey, capture, result)
 	}
 	return result, err
 }
@@ -155,7 +171,7 @@ func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call d
 	return capture
 }
 
-func (s *server) finishAgentChange(r *http.Request, data domain.Bootstrap, capture *agentChangeCapture, result []byte) *domain.AgentChange {
+func finishAgentChange(workspace string, capture *agentChangeCapture, result []byte) *domain.AgentChange {
 	var receipt map[string]any
 	_ = json.Unmarshal(result, &receipt)
 	change := &domain.AgentChange{Action: capture.action, EntityType: capture.entity}
@@ -168,15 +184,14 @@ func (s *server) finishAgentChange(r *http.Request, data domain.Bootstrap, captu
 		}
 	}
 	change.Label = firstNonEmpty(receiptString(receipt, "identifier"), receiptString(receipt, "name"), receiptString(receipt, "title"), change.Label, stringArg(capture.args, "name"), stringArg(capture.args, "title"))
-	change.URL = agentChangePath(receipt, data.Workspace.URLKey, capture.entity)
-	ctx, actor := s.agentChangeActor(r, data.Viewer)
+	change.URL = agentChangePath(receipt, workspace, capture.entity)
 	switch capture.action {
 	case "created":
 		if strings.HasSuffix(capture.entity, "_update") {
 			// The card previews the posted update under the project or initiative it belongs to.
 			preview := map[string]any{"body": truncateRunes(strings.TrimSpace(receiptString(receipt, "body")), 280), "health": receiptString(receipt, "health")}
-			if parent, found := s.agentEntitySnapshot(ctx, actor, strings.TrimSuffix(capture.entity, "_update"), change.ParentID, ""); found {
-				preview["parent"] = parent.Label
+			if parent := receiptString(receipt, "name"); parent != "" {
+				preview["parent"] = parent
 			}
 			change.After, _ = json.Marshal(preview)
 		}
@@ -184,11 +199,8 @@ func (s *server) finishAgentChange(r *http.Request, data domain.Bootstrap, captu
 	case "deleted":
 		change.Undoable = change.EntityID != "" && agentChangeTrashTypes[capture.entity]
 	case "updated":
-		if capture.before == nil {
-			break
-		}
-		after, found := s.agentEntitySnapshot(ctx, actor, capture.entity, capture.before.ID, capture.before.ParentID)
-		if !found {
+		after := capture.after
+		if capture.before == nil || after == nil {
 			break
 		}
 		change.Label = firstNonEmpty(after.Label, change.Label)
@@ -262,16 +274,54 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 	if err != nil {
 		return agentEntitySnapshot{}, false
 	}
-	var snapshot agentEntitySnapshot
 	switch entity {
 	case "issue":
 		if s.hydrateMCPIssueArguments(ctx, actor, &data, map[string]any{"id": query}) != nil {
-			return snapshot, false
+			break
 		}
 		issue, err := mcpFindIssue(data, query)
-		if err != nil {
-			return snapshot, false
+		if err == nil {
+			return agentSnapshotOf(issue, "")
 		}
+	case "project":
+		if project, err := mcpFindProject(data, query); err == nil {
+			return agentSnapshotOf(project, "")
+		}
+	case "initiative":
+		if initiative, err := mcpFindInitiative(data, query); err == nil {
+			return agentSnapshotOf(initiative, "")
+		}
+	case "document":
+		if document, err := mcpFindDocument(data, query); err == nil {
+			return agentSnapshotOf(document, "")
+		}
+	case "view":
+		if view, err := mcpFindView(data, query); err == nil {
+			return agentSnapshotOf(view, "")
+		}
+	case "skill":
+		for _, skill := range data.AgentSkills {
+			if skill.UserID == actor.User.ID && equalFoldAny(query, skill.ID, skill.Name) {
+				return agentSnapshotOf(skill, "")
+			}
+		}
+	case "milestone":
+		if project, err := mcpFindProject(data, parent); err == nil {
+			for _, milestone := range project.Milestones {
+				if equalFoldAny(query, milestone.ID, milestone.Name) {
+					return agentSnapshotOf(milestone, project.ID)
+				}
+			}
+		}
+	}
+	return agentEntitySnapshot{}, false
+}
+
+func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
+	var snapshot agentEntitySnapshot
+	switch item := record.(type) {
+	case domain.Issue:
+		issue := item
 		labels := []string{}
 		for _, label := range issue.Labels {
 			labels = append(labels, label.ID)
@@ -290,63 +340,37 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
 		}}
-	case "project":
-		project, err := mcpFindProject(data, query)
-		if err != nil {
-			return snapshot, false
-		}
+	case domain.Project:
+		project := item
 		snapshot = agentEntitySnapshot{ID: project.ID, Label: project.Name, Fields: map[string]any{
 			"name": project.Name, "summary": project.Summary, "description": project.Description, "icon": project.Icon,
 			"color": project.Color, "priority": project.Priority, "state": project.Status.ID, "lead": userIDOf(project.Lead),
 			"startDate": derefString(project.StartDate), "targetDate": derefString(project.TargetDate),
 			"labels": sortedStrings(project.LabelIDs), "setTeams": sortedStrings(project.TeamIDs), "setInitiatives": sortedStrings(project.Initiatives),
 		}}
-	case "initiative":
-		initiative, err := mcpFindInitiative(data, query)
-		if err != nil {
-			return snapshot, false
-		}
+	case domain.Initiative:
+		initiative := item
 		snapshot = agentEntitySnapshot{ID: initiative.ID, Label: initiative.Name, Fields: map[string]any{
 			"name": initiative.Name, "summary": initiative.Summary, "description": initiative.Description, "icon": initiative.Icon,
 			"color": initiative.Color, "status": initiative.Status, "priority": initiative.Priority, "owner": userIDOf(initiative.Owner),
 			"targetDate": derefString(initiative.TargetDate), "labels": sortedStrings(initiative.LabelIDs), "leadTeam": initiative.LeadTeamID,
 		}}
-	case "document":
-		document, err := mcpFindDocument(data, query)
-		if err != nil {
-			return snapshot, false
-		}
+	case domain.Document:
+		document := item
 		snapshot = agentEntitySnapshot{ID: document.ID, Label: document.Title, Fields: map[string]any{
 			"title": document.Title, "content": document.Content, "icon": document.Icon, "color": document.Color,
 		}}
-	case "view":
-		view, err := mcpFindView(data, query)
-		if err != nil {
-			return snapshot, false
-		}
+	case domain.SavedView:
+		view := item
 		snapshot = agentEntitySnapshot{ID: view.ID, Label: view.Name, Fields: map[string]any{
 			"name": view.Name, "description": view.Description, "icon": view.Icon, "color": view.Color,
 		}}
-	case "skill":
-		index := slices.IndexFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool {
-			return item.UserID == actor.User.ID && equalFoldAny(query, item.ID, item.Name)
-		})
-		if index < 0 {
-			return snapshot, false
-		}
-		skill := data.AgentSkills[index]
+	case domain.PersonalAgentSkill:
+		skill := item
 		snapshot = agentEntitySnapshot{ID: skill.ID, Label: skill.Name, Fields: map[string]any{"name": skill.Name, "instructions": skill.Instructions}}
-	case "milestone":
-		project, err := mcpFindProject(data, parent)
-		if err != nil {
-			return snapshot, false
-		}
-		index := slices.IndexFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return equalFoldAny(query, item.ID, item.Name) })
-		if index < 0 {
-			return snapshot, false
-		}
-		milestone := project.Milestones[index]
-		snapshot = agentEntitySnapshot{ID: milestone.ID, ParentID: project.ID, Label: milestone.Name, Fields: map[string]any{
+	case domain.ProjectMilestone:
+		milestone := item
+		snapshot = agentEntitySnapshot{ID: milestone.ID, ParentID: parentID, Label: milestone.Name, Fields: map[string]any{
 			"name": milestone.Name, "description": milestone.Description, "targetDate": derefString(milestone.TargetDate),
 		}}
 	default:

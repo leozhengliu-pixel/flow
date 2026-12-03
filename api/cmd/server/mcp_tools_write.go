@@ -306,13 +306,21 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 	if id == "" && hasBoolArg(args, "archived") {
 		return nil, fmt.Errorf("archived can only be set on an existing issue")
 	}
+	var estimate *float64
+	if value, present := args["estimate"]; present {
+		points, ok := value.(float64)
+		if !ok {
+			points = -1 // The issue writer uses -1 to clear an estimate.
+		}
+		estimate = &points
+	}
 	var result any
 	if id == "" {
 		title := stringArg(args, "title")
 		if title == "" {
 			return nil, fmt.Errorf("title is required when creating an issue")
 		}
-		input := domain.IssueCreateInput{Title: title, Description: description, DescriptionData: descriptionData, TeamID: team.ID}
+		input := domain.IssueCreateInput{Title: title, Description: description, DescriptionData: descriptionData, TeamID: team.ID, Estimate: estimate}
 		if stateID != "" {
 			input.StateID = &stateID
 		}
@@ -342,7 +350,7 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 		}
 		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createIssueRecord)
 	} else {
-		input := domain.IssueUpdateInput{}
+		input := domain.IssueUpdateInput{Estimate: estimate}
 		if value, ok := args["title"].(string); ok {
 			input.Title = &value
 		}
@@ -405,12 +413,18 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			if err := jsonClone(raw, &link); err != nil {
 				return nil, err
 			}
-			if _, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, link, s.createIssueLink); err != nil {
+			result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, link, s.createIssueLink)
+			if err != nil {
 				return nil, err
 			}
+			var attachment domain.Attachment
+			if err := jsonClone(result, &attachment); err != nil {
+				return nil, err
+			}
+			saved.Attachments = append(saved.Attachments, attachment)
 		}
 	}
-	if err := s.updateMCPIssueRelations(ctx, data, saved.ID, args); err != nil {
+	if err := s.updateMCPIssueRelations(ctx, data, &saved, args); err != nil {
 		return nil, err
 	}
 	if duplicate := stringArg(args, "duplicateOf"); duplicate != "" {
@@ -418,25 +432,7 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 		if err != nil {
 			return nil, err
 		}
-		if _, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, map[string]string{"type": "duplicate", "relatedIssueId": related.ID}, s.createRelation); err != nil {
-			return nil, err
-		}
-	}
-	if _, present := args["estimate"]; present {
-		var estimate *float64
-		if value, ok := args["estimate"].(float64); ok {
-			estimate = &value
-		}
-		if err := s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "issue.estimate_updated", saved.ID, args["estimate"], func(next *domain.Bootstrap) error {
-			issue, err := issueByID(next, saved.ID)
-			if err != nil {
-				return err
-			}
-			// The issue history shows the change like an edit in the app.
-			appendEstimateActivity(next, issue, estimate)
-			issue.Estimate = estimate
-			return nil
-		}); err != nil {
+		if err := s.addMCPIssueRelation(ctx, &saved, related.ID, "duplicate"); err != nil {
 			return nil, err
 		}
 	}
@@ -445,14 +441,8 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			return nil, err
 		}
 	}
-	issue := saved
-	if hasAnyArg(args, "links", "blockedBy", "blocks", "relatedTo", "removeBlockedBy", "removeBlocks", "removeRelatedTo", "duplicateOf", "estimate", "addReleases", "removeReleases", "setReleases") {
-		issue, err = s.store.IssueRecord(ctx, data.Workspace.URLKey, saved.ID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return mcpIssueWriteReceipt(issue, data.Workspace.URLKey, args), nil
+	captureAgentPostimage(ctx, saved, "")
+	return mcpIssueWriteReceipt(saved, data.Workspace.URLKey, args), nil
 }
 
 func mcpIssueWriteReceipt(issue domain.Issue, workspace string, args map[string]any) map[string]any {
@@ -624,6 +614,19 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 			payload[field] = values
 		}
 	}
+	var links []domain.ProjectResourceMutationInput
+	if raw, present := args["links"]; present {
+		if err := jsonClone(raw, &links); err != nil {
+			return nil, err
+		}
+		for i := range links {
+			if links[i].URL == nil || strings.TrimSpace(*links[i].URL) == "" {
+				return nil, fmt.Errorf("resource URL is required")
+			}
+			resourceType := "link"
+			links[i].Type = &resourceType
+		}
+	}
 	var result any
 	if id == "" {
 		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, payload, s.createProject)
@@ -637,42 +640,61 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
-	if links, ok := args["links"].([]any); ok {
-		for _, raw := range links {
-			var link struct {
-				Title string `json:"title"`
-				URL   string `json:"url"`
-			}
-			if err := jsonClone(raw, &link); err != nil {
-				return nil, err
-			}
-			resourceType := "link"
-			input := domain.ProjectResourceMutationInput{Type: &resourceType, Title: &link.Title, URL: &link.URL}
-			if _, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, input, s.createProjectResource); err != nil {
-				return nil, err
+	for _, link := range links {
+		result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, link, s.createProjectResource)
+		if err != nil {
+			return nil, err
+		}
+		var resource domain.ProjectResource
+		if err := jsonClone(result, &resource); err != nil {
+			return nil, err
+		}
+		saved.Resources = append(saved.Resources, resource)
+		saved.UpdatedAt = resource.CreatedAt
+	}
+	receipt := mcpProjectWriteReceipt(saved, data, actor.APIKey)
+	captureAgentPostimage(ctx, receipt, "")
+	return receipt, nil
+}
+
+func mcpProjectWriteReceipt(project domain.Project, visible domain.Bootstrap, key domain.APIKey) domain.Project {
+	// The write returns the stored project. Use the tool's authorized input
+	// projection to redact references without loading the workspace again.
+	allowedTeam := func(id string) bool {
+		return slices.ContainsFunc(visible.Teams, func(team domain.Team) bool { return team.ID == id })
+	}
+	project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !allowedTeam(id) })
+	project.DependencyIDs = slices.DeleteFunc(project.DependencyIDs, func(id string) bool {
+		return id != project.ID && !slices.ContainsFunc(visible.Projects, func(item domain.Project) bool { return item.ID == id })
+	})
+	project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {
+		return !slices.ContainsFunc(visible.Initiatives, func(item domain.Initiative) bool { return item.ID == id })
+	})
+	project.LabelIDs = slices.DeleteFunc(project.LabelIDs, func(id string) bool {
+		return !slices.ContainsFunc(visible.Labels, func(item domain.IssueLabel) bool { return item.ID == id })
+	})
+	for i := range project.Resources {
+		project.Resources[i].PinnedTeamIDs = slices.DeleteFunc(project.Resources[i].PinnedTeamIDs, func(id string) bool { return !allowedTeam(id) })
+	}
+	if apiKeyTeamRestrictionSelected(key) {
+		for _, user := range []*domain.User{project.Creator, project.Lead} {
+			if user != nil {
+				store.RedactUserTeams(user, allowedTeam)
 			}
 		}
+		for i := range project.Comments {
+			store.RedactUserTeams(&project.Comments[i].User, allowedTeam)
+		}
+		for i := range project.DescriptionRevisions {
+			store.RedactUserTeams(&project.DescriptionRevisions[i].Author, allowedTeam)
+		}
 	}
-	updated, err := s.mcpWorkspaceData(ctx, actor)
-	if err != nil {
-		return nil, err
-	}
-	project, err := mcpFindProject(updated, saved.ID)
-	if err != nil {
-		return nil, err
-	}
-	// A save that reports success must have changed what it was asked to:
-	// never answer with the unchanged project.
-	if input.StatusID != nil && project.Status.ID != *input.StatusID {
-		return nil, fmt.Errorf("project state was not applied (still %q)", project.Status.Name)
-	}
-	if err := mcpDateApplied("startDate", input.StartDate, project.StartDate); err != nil {
-		return nil, err
-	}
-	if err := mcpDateApplied("targetDate", input.TargetDate, project.TargetDate); err != nil {
-		return nil, err
-	}
-	return project, nil
+	projection := domain.Bootstrap{Projects: []domain.Project{project}}
+	filterApplicationScopeProjection(&projection, key)
+	project = projection.Projects[0]
+	project.IssueCount = 0 // The MCP metadata projection excludes issue rows.
+	store.OmitProjectProgress(&project)
+	return project
 }
 
 // mcpDateArg reads an optional date argument: absent leaves the field
@@ -828,6 +850,7 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	if err := mcpDateApplied("targetDate", input.TargetDate, saved.TargetDate); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, saved, "")
 	return result, nil
 }
 
@@ -855,7 +878,14 @@ func (s *server) saveMCPMilestone(ctx context.Context, _ mcpActor, data domain.B
 	}
 	for _, item := range project.Milestones {
 		if equalFoldAny(id, item.ID, item.Name) {
-			return invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": project.ID, "milestoneId": item.ID}, input, s.updateProjectMilestone)
+			result, err := invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": project.ID, "milestoneId": item.ID}, input, s.updateProjectMilestone)
+			if err == nil {
+				var saved domain.ProjectMilestone
+				if jsonClone(result, &saved) == nil {
+					captureAgentPostimage(ctx, saved, project.ID)
+				}
+			}
+			return result, err
 		}
 	}
 	return nil, fmt.Errorf("milestone not found")
@@ -1598,14 +1628,28 @@ func mergeResolvedIDs(current []string, args map[string]any, addKey, removeKey, 
 	return normalizedStrings(result), nil
 }
 
-func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootstrap, issueID string, args map[string]any) error {
+func (s *server) addMCPIssueRelation(ctx context.Context, issue *domain.Issue, relatedID, relationType string) error {
+	result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": issue.ID}, domain.RelationCreateInput{Type: relationType, RelatedIssueID: relatedID}, s.createRelation)
+	if err != nil {
+		return err
+	}
+	var relation domain.IssueRelation
+	if err := jsonClone(result, &relation); err != nil {
+		return err
+	}
+	issue.Relations = append(issue.Relations, relation)
+	return nil
+}
+
+func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootstrap, issue *domain.Issue, args map[string]any) error {
+	before := slices.Clone(issue.Relations)
 	for key, relationType := range map[string]string{"blockedBy": "blocked_by", "blocks": "blocks", "relatedTo": "related"} {
 		for _, query := range stringsArg(args, key) {
 			related, err := mcpFindIssue(data, query)
 			if err != nil {
 				return err
 			}
-			if _, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": issueID}, map[string]string{"type": relationType, "relatedIssueId": related.ID}, s.createRelation); err != nil {
+			if err := s.addMCPIssueRelation(ctx, issue, related.ID, relationType); err != nil {
 				return err
 			}
 		}
@@ -1616,15 +1660,12 @@ func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootst
 			if err != nil {
 				return err
 			}
-			issue, err := mcpFindIssue(data, issueID)
-			if err != nil {
-				return err
-			}
-			for _, relation := range issue.Relations {
+			for _, relation := range before {
 				if relation.Type == relationType && relation.RelatedIssueID == related.ID {
-					if _, err := invokeJSONHandler(ctx, http.MethodDelete, map[string]string{"id": issueID, "relationId": relation.ID}, nil, s.deleteRelation); err != nil {
+					if _, err := invokeJSONHandler(ctx, http.MethodDelete, map[string]string{"id": issue.ID, "relationId": relation.ID}, nil, s.deleteRelation); err != nil {
 						return err
 					}
+					issue.Relations = slices.DeleteFunc(issue.Relations, func(item domain.IssueRelation) bool { return item.ID == relation.ID })
 				}
 			}
 		}

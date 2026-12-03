@@ -521,7 +521,7 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 			log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
 		}
 	}
-	respondMutation(w, err, http.StatusOK, s.withDocumentVersions(r, result))
+	respondMutation(w, err, http.StatusOK, result)
 }
 func (s *server) deleteDocumentDraft(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "document.draft_deleted", r.PathValue("draftId"), nil, func(data *domain.Bootstrap) error {

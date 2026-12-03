@@ -35,6 +35,8 @@ func TestScaleDocumentUpdateWorkBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		service := &server{store: f.probe, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
+		// Keep queued email delivery out of the work budget this test controls.
+		<-service.backgroundWork().stop()
 		edit := func(title string) *httptest.ResponseRecorder {
 			t.Helper()
 			request := f.literalRequest(f.data.Viewer, nil, map[string]any{"title": title})

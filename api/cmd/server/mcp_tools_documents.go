@@ -27,14 +27,13 @@ func (s *server) deleteMCPDocument(ctx context.Context, actor mcpActor, data dom
 	if err != nil {
 		return nil, err
 	}
+	ctx, expires := withTrashExpiry(ctx)
 	if _, err := s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/documents/"+pathID(document.ID), map[string]string{"id": document.ID}, nil, s.deletePortfolioDocument); err != nil {
 		return nil, err
 	}
 	result := map[string]any{"deleted": true, "id": document.ID, "slugId": document.SlugID, "title": document.Title, "restorable": true}
-	if fresh, err := s.mcpWorkspaceData(ctx, actor); err == nil {
-		if entry, _, ok := mcpFindDeletedDocument(actor, fresh, document.ID); ok {
-			result["restorableUntil"] = entry.ExpiresAt
-		}
+	if !expires.IsZero() {
+		result["restorableUntil"] = *expires
 	}
 	return result, nil
 }
@@ -84,6 +83,7 @@ func (s *server) restoreMCPDocument(ctx context.Context, actor mcpActor, data do
 	if err := jsonClone(result, &restored); err != nil {
 		return nil, err
 	}
+	captureAgentPostimage(ctx, restored, "")
 	return map[string]any{"restored": true, "id": restored.ID, "slugId": restored.SlugID, "title": restored.Title, "url": mcpWorkspaceURL(actor.WorkspaceKey, args, "document", restored.SlugID)}, nil
 }
 

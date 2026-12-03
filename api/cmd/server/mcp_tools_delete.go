@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -28,12 +29,10 @@ type mcpDeletion struct {
 	ID         string
 	Name       string
 	Restorable bool
-	// TrashType is the trash entry's resource type, when the delete trashes.
-	TrashType string
-	Extra     map[string]any
-	Affected  map[string]int
-	Note      string
-	run       func(context.Context) error
+	Extra      map[string]any
+	Affected   map[string]int
+	Note       string
+	run        func(context.Context) error
 }
 
 func (d *mcpDeletion) receipt() map[string]any {
@@ -68,22 +67,29 @@ func (s *server) deleteMCPResource(ctx context.Context, actor mcpActor, data dom
 	if err != nil {
 		return nil, err
 	}
+	ctx, expires := withTrashExpiry(ctx)
 	if err := deletion.run(ctx); err != nil {
 		return nil, err
 	}
 	receipt := deletion.receipt()
 	receipt["deleted"] = true
-	if deletion.TrashType != "" {
-		if fresh, err := s.mcpWorkspaceData(ctx, actor); err == nil {
-			for _, entry := range fresh.Trash {
-				if entry.ResourceType == deletion.TrashType && entry.ResourceID == deletion.ID {
-					receipt["restorableUntil"] = entry.ExpiresAt
-					break
-				}
-			}
-		}
+	if !expires.IsZero() {
+		receipt["restorableUntil"] = *expires
 	}
 	return receipt, nil
+}
+
+type trashExpiryKey struct{}
+
+func withTrashExpiry(ctx context.Context) (context.Context, *time.Time) {
+	expires := new(time.Time)
+	return context.WithValue(ctx, trashExpiryKey{}, expires), expires
+}
+
+func captureTrashExpiry(ctx context.Context, entry domain.TrashEntry) {
+	if expires, ok := ctx.Value(trashExpiryKey{}).(*time.Time); ok {
+		*expires = entry.ExpiresAt
+	}
 }
 
 // flowDeletePreview describes what a delete_* tool call would remove without
@@ -144,7 +150,7 @@ func (s *server) mcpResolveDeletion(ctx context.Context, actor mcpActor, data do
 		if err != nil {
 			return nil, err
 		}
-		deletion := &mcpDeletion{Type: "project", TrashType: "project", ID: project.ID, Name: project.Name, Restorable: true,
+		deletion := &mcpDeletion{Type: "project", ID: project.ID, Name: project.Name, Restorable: true,
 			Extra:    map[string]any{"slugId": project.SlugID},
 			Affected: map[string]int{"issues": issues, "milestones": len(project.Milestones), "updates": len(data.ProjectUpdates[project.ID])},
 			run:      route("/api/projects/"+pathID(project.ID), s.deleteProject, project.ID)}
@@ -169,7 +175,7 @@ func (s *server) mcpResolveDeletion(ctx context.Context, actor mcpActor, data do
 				projects = append(projects, project.ID)
 			}
 		}
-		deletion := &mcpDeletion{Type: "initiative", TrashType: "initiative", ID: initiative.ID, Name: initiative.Name, Restorable: true,
+		deletion := &mcpDeletion{Type: "initiative", ID: initiative.ID, Name: initiative.Name, Restorable: true,
 			Extra:    map[string]any{"slugId": initiative.SlugID},
 			Affected: map[string]int{"projects": len(projects), "subInitiatives": children, "updates": len(data.InitiativeUpdates[initiative.ID])},
 			run:      route("/api/initiatives/"+pathID(initiative.ID), s.deleteInitiative, initiative.ID)}
@@ -244,7 +250,7 @@ func (s *server) mcpResolveDeletion(ctx context.Context, actor mcpActor, data do
 		if issue, ok := issues[request.IssueID]; ok {
 			extra["issue"] = map[string]any{"id": issue.ID, "identifier": issue.Identifier, "title": issue.Title}
 		}
-		return &mcpDeletion{Type: "customer_request", TrashType: "customer_request", ID: request.ID, Name: name, Restorable: true, Extra: extra,
+		return &mcpDeletion{Type: "customer_request", ID: request.ID, Name: name, Restorable: true, Extra: extra,
 			run: route("/api/customer-requests/"+pathID(request.ID), s.deleteCustomerRequest, request.ID)}, nil
 	}
 	return nil, fmt.Errorf("tool %q is not implemented", tool)

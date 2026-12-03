@@ -367,15 +367,16 @@ func (s *server) chatSettings(w http.ResponseWriter, r *http.Request) {
 	s.writeChatSettings(w, r, data)
 }
 func (s *server) writeChatSettings(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
-	w.Header().Set("Cache-Control", "no-store")
-	canManage := s.applicationPolicyAdmin(r, data)
-	manageable, _ := s.chatManageableTeamIDs(r, data)
-	result := map[string]any{"connection": nil, "identity": nil, "bindings": []domain.ChatBinding{}, "bindableTeamIds": []string{}, "credentialsConfigured": false, "webhookURL": "", "canManage": canManage, "permissions": s.chatPermissions(r, data, domain.ChatIntegrationRecord{}, false, canManage, manageable)}
 	record, err := s.store.ChatIntegration(r.Context(), workspaceKey(r), r.PathValue("provider"))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeChatError(w, 500, "Could not read chat integration")
 		return
 	}
+	result, release := s.readChatSettings(w, r, data, record)
+	if result == nil {
+		return
+	}
+	defer release()
 	if errors.Is(err, sql.ErrNoRows) {
 		for _, item := range data.IntegrationConnections {
 			if item.Provider == r.PathValue("provider") {
@@ -406,12 +407,24 @@ func (s *server) writeChatSettings(w http.ResponseWriter, r *http.Request, data 
 			item.LastError = "Application credentials are unavailable; restore the encryption key or reconnect the application"
 			result["connection"] = item
 		}
-		result["permissions"] = s.chatPermissions(r, data, record, true, canManage, manageable)
+	}
+	writeChatSettingsResult(w, result)
+}
+
+// Settings writes retain the ancillary settings before changing the connection.
+// The written connection supplies the fields that the mutation changed.
+func (s *server) readChatSettings(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, record domain.ChatIntegrationRecord) (map[string]any, func()) {
+	canManage := s.applicationPolicyAdmin(r, data)
+	manageable, _ := s.chatManageableTeamIDs(r, data)
+	exists := record.ConnectionID != ""
+	result := map[string]any{"connection": nil, "identity": nil, "bindings": []domain.ChatBinding{}, "bindableTeamIds": []string{}, "credentialsConfigured": false, "webhookURL": "", "canManage": canManage, "permissions": s.chatPermissions(r, data, record, exists, canManage, manageable)}
+	release := func() {}
+	if exists {
 		if canManage || len(manageable) > 0 {
 			bindings, err := s.store.ChatBindings(r.Context(), record.WorkspaceKey, record.ConnectionID)
 			if err != nil {
 				writeChatError(w, 500, "Could not read group bindings")
-				return
+				return nil, nil
 			}
 			// A team's bindings are visible only to those who may manage
 			// them, so a private team's group never shows to other members.
@@ -424,15 +437,15 @@ func (s *server) writeChatSettings(w http.ResponseWriter, r *http.Request, data 
 			views, err := s.chatBindingViews(r.Context(), record.WorkspaceKey, visible)
 			if err != nil {
 				writeChatError(w, 500, "Could not read group bindings")
-				return
+				return nil, nil
 			}
 			result["bindings"] = views
 			ids, policy, err := s.chatBindableTeamIDsRead(r.Context(), record.WorkspaceKey, manageable)
 			if err != nil {
 				writeChatError(w, 500, "Could not read chat integration")
-				return
+				return nil, nil
 			}
-			defer policy.Close()
+			release = policy.Close
 			result["bindableTeamIds"] = ids
 		}
 		if canManage {
@@ -445,10 +458,22 @@ func (s *server) writeChatSettings(w http.ResponseWriter, r *http.Request, data 
 			result["identityExpired"] = !s.authDisabled && !chatIdentityWithinSession(identity, workspaceSessionDuration(data.WorkspaceSettings), time.Now())
 		}
 	}
+	return result, release
+}
+
+func writeChatSettingsResult(w http.ResponseWriter, result map[string]any) {
+	w.Header().Set("Cache-Control", "no-store")
 	if connection, ok := result["connection"].(domain.IntegrationConnection); ok && connection.LastError != "" {
 		result["lastErrorCode"] = chatErrorCode(connection.LastError)
 	}
 	writeJSON(w, 200, result)
+}
+
+func writeSavedChatSettings(w http.ResponseWriter, result map[string]any, record domain.ChatIntegrationRecord, connection domain.IntegrationConnection) {
+	result["connection"] = redactIntegrationConnection(connection)
+	result["credentialsConfigured"] = true
+	result["permissions"].(map[string]any)["tenant"] = chatTenantPermission(record, true, connection.ConnectedBy)
+	writeChatSettingsResult(w, result)
 }
 
 // chatBindableTeamIDs lists the teams among manageable a group binding may
@@ -521,7 +546,13 @@ func (s *server) chatBindableTeamIDsRead(ctx context.Context, workspace string, 
 }
 
 func (s *server) syncChatConnection(ctx context.Context, record domain.ChatIntegrationRecord, userID, status, testStatus, lastError string) error {
-	return s.store.MutateWorkspaceAppending(store.WithMetadataFields(ctx, "integrationConnections"), record.WorkspaceKey, "integration.updated", record.ConnectionID, nil, store.MetadataAppendScope{
+	_, err := s.writeChatConnection(ctx, record, userID, status, testStatus, lastError)
+	return err
+}
+
+func (s *server) writeChatConnection(ctx context.Context, record domain.ChatIntegrationRecord, userID, status, testStatus, lastError string) (domain.IntegrationConnection, error) {
+	var saved domain.IntegrationConnection
+	err := s.store.MutateWorkspaceAppending(store.WithMetadataFields(ctx, "integrationConnections"), record.WorkspaceKey, "integration.updated", record.ConnectionID, nil, store.MetadataAppendScope{
 		MetadataRecordScope: store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "integrationConnections", ID: record.ConnectionID}}},
 		AppendKinds:         []string{"integrationConnections"},
 	}, func(data *domain.Bootstrap) error {
@@ -549,8 +580,10 @@ func (s *server) syncChatConnection(ctx context.Context, record domain.ChatInteg
 				item.LastTestStatus = "error"
 			}
 		}
+		saved = *item
 		return nil
 	})
+	return saved, err
 }
 
 // chatProcessingErrorPrefix starts the lastError of a chat job that failed
@@ -704,7 +737,13 @@ func (s *server) saveChatIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	keyBefore := record.TenantKey
 	changed := applyChatTenantCheck(&record, probe, nil, data.Viewer.ID, time.Now().UTC())
+	discoverChatTenantKey(r.Context(), &record, probe)
 	record.Name = firstNonEmpty(input.Name, probe.BotName, record.Provider)
+	settings, release := s.readChatSettings(w, r, data, record)
+	if settings == nil {
+		return
+	}
+	defer release()
 	if err = s.store.InitializeChatDomainCursor(r.Context(), record.WorkspaceKey); err != nil {
 		writeChatError(w, 500, "Could not initialize notification cursor")
 		return
@@ -718,7 +757,8 @@ func (s *server) saveChatIntegration(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, 500, "Could not save encrypted application credentials")
 		return
 	}
-	if err = s.syncChatConnection(r.Context(), record, data.Viewer.ID, chatConnectionStatus(record), "success", ""); err != nil {
+	connection, err := s.writeChatConnection(r.Context(), record, data.Viewer.ID, chatConnectionStatus(record), "success", "")
+	if err != nil {
 		writeChatError(w, 500, "Could not save connection metadata")
 		return
 	}
@@ -728,9 +768,7 @@ func (s *server) saveChatIntegration(w http.ResponseWriter, r *http.Request) {
 	if record.TenantKey != keyBefore {
 		s.auditChatTenantKey(r.Context(), record)
 	}
-	s.learnChatTenantKey(r.Context(), &record)
-	updated, _ := s.chatSettingsMetadata(r)
-	s.writeChatSettings(w, r, updated)
+	writeSavedChatSettings(w, settings, record, connection)
 }
 
 func (s *server) disconnectChatIntegration(w http.ResponseWriter, r *http.Request) {
@@ -790,7 +828,13 @@ func (s *server) testChatIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Test connection re-runs the automatic tenant check.
-	if _, err = s.runChatTenantCheck(r.Context(), record, data.Viewer.ID); err != nil {
+	settings, release := s.readChatSettings(w, r, data, record)
+	if settings == nil {
+		return
+	}
+	defer release()
+	record, connection, err := s.runChatTenantCheck(r.Context(), record, data.Viewer.ID)
+	if err != nil {
 		if chatTransient(err) || errors.As(err, new(chatTenantCheckError)) {
 			writeChatError(w, chatCheckStatus(err), chatCheckMessage(err))
 		} else {
@@ -798,8 +842,7 @@ func (s *server) testChatIntegration(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	updated, _ := s.chatSettingsMetadata(r)
-	s.writeChatSettings(w, r, updated)
+	writeSavedChatSettings(w, settings, record, connection)
 }
 
 // chatOAuthState is a pending sign-in of a member linking their own account.

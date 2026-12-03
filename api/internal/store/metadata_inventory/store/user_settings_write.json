@@ -2,6 +2,15 @@
   "source": "store/user_settings_write.go",
   "unmigrated": 0,
   "consumers": {
+    "MutateMemberUsername": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Uses the scoped username writer's users, members and userSettings input for uniqueness validation. The merge allows the requested member's first settings row to replace installed defaults. TestMemberHandleReceiptAfterCommit checks the canonical row and a repeated PATCH.",
+      "accessors": ["MutateWorkspaceScoped"],
+      "temperature": "hot",
+      "temperatureReason": "Backs the member handle write.",
+      "callers": ["server/auth.go:updateMemberRole"]
+    },
     "MutateUserSettings": {
       "owner": "P21",
       "status": "reviewed",

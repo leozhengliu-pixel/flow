@@ -290,9 +290,24 @@ func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Reques
 		return nil
 	})
 	if err == nil && updated.Channel == "email" {
-		s.dispatchNotificationEmails(r.Context(), workspaceKey(r))
+		s.queueNotificationEmails(workspaceKey(r))
 	}
 	respondMutation(w, err, http.StatusOK, updated)
+}
+
+// The delivery scheduler also sweeps persisted pending rows. Keep at most
+// one immediate dispatch in flight so a slow mailer cannot queue up work
+// or delay a mutation response.
+func (s *server) queueNotificationEmails(workspace string) {
+	if !s.notificationEmailPending.CompareAndSwap(false, true) {
+		return
+	}
+	if !s.goBackground(func(ctx context.Context) {
+		defer s.notificationEmailPending.Store(false)
+		s.dispatchNotificationEmails(s.coldWorkerContext(ctx), workspace)
+	}) {
+		s.notificationEmailPending.Store(false)
+	}
 }
 
 func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {

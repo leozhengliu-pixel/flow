@@ -349,7 +349,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "document is not deleted")
 		return
 	}
-	respondMutation(w, err, http.StatusOK, s.withDocumentVersions(r, restored))
+	respondMutation(w, err, http.StatusOK, restored)
 }
 
 // purgeDocumentContent drops what a permanently deleted document left

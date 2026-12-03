@@ -154,7 +154,11 @@ func TestTriageSuggestionTargetsAreStoredIndexedAndFilterable(t *testing.T) {
 
 	// Deleting a suggested target prunes it from the issue.
 	requestJSON[map[string]any](t, f.handler, http.MethodDelete, "/api/projects/"+f.project.ID, nil, http.StatusNoContent)
-	if issue = f.record(t); len(issue.SuggestedProjectIDs) != 0 || f.matches(t, present("suggested:project")) {
+	deadline := time.Now().Add(5 * time.Second)
+	for issue = f.record(t); len(issue.SuggestedProjectIDs) > 0 && time.Now().Before(deadline); issue = f.record(t) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(issue.SuggestedProjectIDs) != 0 || f.matches(t, present("suggested:project")) {
 		t.Fatalf("deleted project still suggested: %+v", issue.SuggestedProjectIDs)
 	}
 	requestJSON[map[string]any](t, f.handler, http.MethodDelete, "/api/issues/"+f.other.ID, nil, http.StatusNoContent)

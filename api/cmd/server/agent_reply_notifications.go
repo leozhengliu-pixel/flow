@@ -98,7 +98,7 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 		log.Printf("agent reply notification task=%s: %v", task.ID, err)
 		return
 	}
-	s.dispatchNotificationEmails(write, task.WorkspaceKey)
+	s.queueNotificationEmails(task.WorkspaceKey)
 }
 
 // codingSessionForAnchor is the coding session a task anchors, if any.

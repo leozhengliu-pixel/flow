@@ -75,7 +75,7 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 		member("Guest explicit", "guest", []string{public}),
 		member("Inherited member", "member", []string{private}),
 	}
-	if err := f.ReplaceTeamDefaultFavorites(t.Context(), workspace, public, []domain.TeamDefaultFavorite{{ResourceType: "initiative", ResourceID: prefix + "parent"}}); err != nil {
+	if _, err := f.ReplaceTeamDefaultFavorites(t.Context(), workspace, public, []domain.TeamDefaultFavorite{{ResourceType: "initiative", ResourceID: prefix + "parent"}}); err != nil {
 		t.Fatal(err)
 	}
 	keys := []*domain.APIKey{nil,

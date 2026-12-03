@@ -73,14 +73,10 @@ func (s *server) replaceTeamDefaultFavorites(w http.ResponseWriter, r *http.Requ
 		}
 		items = append(items, domain.TeamDefaultFavorite{ResourceType: item.ResourceType, ResourceID: item.ResourceID})
 	}
-	if err := s.store.ReplaceTeamDefaultFavorites(r.Context(), workspace, teamID, items); err != nil {
+	saved, err := s.store.ReplaceTeamDefaultFavorites(r.Context(), workspace, teamID, items)
+	if err != nil {
 		writeErrorFor(w, r, http.StatusBadRequest, err)
 		return
 	}
-	items, err := s.store.ListTeamDefaultFavorites(r.Context(), workspace, teamID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not reload defaults")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": saved})
 }

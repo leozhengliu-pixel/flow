@@ -67,6 +67,7 @@ func chatTransient(err error) bool {
 // chatProbeResult is what a successful check learned from the platform.
 type chatProbeResult struct {
 	BotOpenID, BotName string
+	token              string
 	// TenantKey and TenantName come from the tenant information; empty when
 	// it was not readable (TenantInfoErr says why).
 	TenantKey, TenantName string
@@ -181,6 +182,7 @@ func chatProbe(ctx context.Context, record domain.ChatIntegrationRecord, credent
 	if response.Bot.OpenID == "" {
 		return result, chatTenantCheckError{errChatBotUnpublished.Error()}
 	}
+	result.token = token.Token
 	result.BotOpenID, result.BotName = response.Bot.OpenID, response.Bot.Name
 	result.TenantKey, result.TenantName, result.TenantInfoErr = readChatTenantInfo(ctx, record.Provider, token.Token)
 	result.MissingScopes, result.ScopesErr = readChatMissingScopes(ctx, record.Provider, token.Token)
@@ -362,6 +364,20 @@ type chatPlatformGroupPage struct {
 	} `json:"data"`
 }
 
+func discoverChatTenantKey(ctx context.Context, record *domain.ChatIntegrationRecord, probe chatProbeResult) {
+	if !chatTenantKeyFallback(*record) || probe.token == "" {
+		return
+	}
+	var page chatPlatformGroupPage
+	if err := chatRequest(ctx, chatBaseURL(record.Provider)+"/open-apis/im/v1/chats?page_size=50", http.MethodGet, probe.token, nil, &page); err != nil {
+		return
+	}
+	if key := chatInternalTenantKey(page.Data.Items); key != "" {
+		record.TenantKey, record.TenantKeySource = key, chatTenantKeyObserved
+		record.TenantAuthorization.TenantKey = key
+	}
+}
+
 // learnChatTenantKey records the tenant key when it is still unknown (the
 // last connection check could not read the tenant information): it reads the
 // tenant information again, and while the app lacks that permission falls
@@ -433,19 +449,23 @@ func (s *server) readChatTenantKey(ctx context.Context, record *domain.ChatInteg
 // runChatTenantCheck checks the stored application, saves the outcome and
 // syncs the connection's display state. It is called under the chat
 // configuration lock.
-func (s *server) runChatTenantCheck(ctx context.Context, record domain.ChatIntegrationRecord, configuredBy string) (domain.ChatIntegrationRecord, error) {
+func (s *server) runChatTenantCheck(ctx context.Context, record domain.ChatIntegrationRecord, configuredBy string) (domain.ChatIntegrationRecord, domain.IntegrationConnection, error) {
+	var connection domain.IntegrationConnection
 	credential, err := s.chatCredentials(ctx, record)
 	if err != nil {
 		// Not the platform's answer: the authorization stays, and the
 		// attempt is recorded so the periodic check waits its interval.
 		record.TenantCheck = &domain.ChatTenantCheck{CheckedAt: time.Now().UTC(), ErrorCode: "chat_credentials_unreadable"}
-		return record, errors.Join(err, s.store.PutChatIntegration(ctx, record))
+		return record, connection, errors.Join(err, s.store.PutChatIntegration(ctx, record))
 	}
 	probe, checkErr := chatProbe(ctx, record, credential)
 	keyBefore := record.TenantKey
 	changed := applyChatTenantCheck(&record, probe, checkErr, configuredBy, time.Now().UTC())
+	if checkErr == nil && configuredBy != "" {
+		discoverChatTenantKey(ctx, &record, probe)
+	}
 	if err = s.store.PutChatIntegration(ctx, record); err != nil {
-		return record, err
+		return record, connection, err
 	}
 	if record.TenantKey != keyBefore {
 		s.auditChatTenantKey(ctx, record)
@@ -457,17 +477,17 @@ func (s *server) runChatTenantCheck(ctx context.Context, record domain.ChatInteg
 		if checkErr != nil {
 			status, testStatus, lastError = "error", "failed", chatCheckMessage(checkErr)
 		}
-		if err = s.syncChatConnection(ctx, record, configuredBy, status, testStatus, lastError); err != nil {
-			return record, err
+		if connection, err = s.writeChatConnection(ctx, record, configuredBy, status, testStatus, lastError); err != nil {
+			return record, connection, err
 		}
 	}
 	if changed {
 		s.auditChatTenant(ctx, record)
 	}
-	if checkErr == nil {
+	if checkErr == nil && configuredBy == "" {
 		s.learnChatTenantKey(ctx, &record)
 	}
-	return record, checkErr
+	return record, connection, checkErr
 }
 
 func (s *server) auditChatTenant(ctx context.Context, record domain.ChatIntegrationRecord) {
@@ -508,7 +528,7 @@ func (s *server) recheckChatTenant(ctx context.Context, workspace, provider stri
 		if err != nil || !due(record) {
 			return err
 		}
-		_, err = s.runChatTenantCheck(ctx, record, "")
+		_, _, err = s.runChatTenantCheck(ctx, record, "")
 		if err != nil && (chatTransient(err) || errors.As(err, new(chatTenantCheckError))) {
 			return nil
 		}
