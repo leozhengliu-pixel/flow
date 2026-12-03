@@ -19,7 +19,7 @@ import (
 
 const (
 	maxTriageSuggestionCandidates = 2000
-	maxTriageSuggestionTextRunes  = 4000
+	maxTriageSuggestionTextRunes  = store.IssueCandidateDescriptionRunes
 )
 
 type triageSuggestionCandidate struct {
@@ -335,6 +335,7 @@ func (s *server) triageCandidateIssuesVisit(ctx context.Context, issue *domain.I
 		return nil
 	}
 	q.Limit, q.Summary, q.Archived = maxTriageSuggestionCandidates, true, "false"
+	q.IncludeDescription = strings.TrimSpace(issue.Description) != ""
 	terms := []string{issue.Title}
 	for _, token := range strings.Fields(issue.Title) {
 		if len([]rune(token)) >= 3 && !slices.Contains(terms, token) {
@@ -416,19 +417,30 @@ func generateIssueSuggestionsCached(data *domain.Bootstrap, issue *domain.Issue,
 		result = append(result, suggestion)
 	}
 
-	if len(candidates) > 0 {
-		best := candidates[0]
-		if best.score >= 0.52 {
-			add("similarIssue", best.issue.ID, best.score, duplicateReasons(issue, &best.issue))
+	duplicateID := ""
+	for _, candidate := range candidates {
+		if candidate.score < 0.52 {
+			break
 		}
-		for _, candidate := range candidates {
-			if candidate.score < 0.18 || (len(result) > 0 && candidate.issue.ID == best.issue.ID && best.score >= 0.52) {
-				continue
+		// A shared title can describe distinct findings.
+		if candidate.descriptionScore >= 0.4 {
+			add("similarIssue", candidate.issue.ID, candidate.score, duplicateReasons(issue, &candidate.issue))
+			if len(result) > 0 {
+				duplicateID = candidate.issue.ID
 			}
-			add("relatedIssue", candidate.issue.ID, candidate.score, relatedReasons(issue, &candidate.issue))
-			if countSuggestionType(result, "relatedIssue") >= 3 {
-				break
-			}
+			break
+		}
+	}
+	for _, candidate := range candidates {
+		if candidate.score < 0.18 {
+			break
+		}
+		if candidate.issue.ID == duplicateID {
+			continue
+		}
+		add("relatedIssue", candidate.issue.ID, candidate.score, relatedReasons(issue, &candidate.issue))
+		if countSuggestionType(result, "relatedIssue") >= 3 {
+			break
 		}
 	}
 
@@ -622,7 +634,8 @@ func (s triageIssueScore) eligible(candidate domain.Issue) bool {
 
 func (s triageIssueScore) finish(candidate domain.Issue, titleScore, descriptionScore float64) (triageSuggestionCandidate, bool) {
 	issue := s.issue
-	score := titleScore*0.72 + descriptionScore*0.18
+	// Round each product before adding, as in triageSimilarityCount.
+	score := float64(titleScore*0.72) + float64(descriptionScore*0.18)
 	if candidate.Team.ID == issue.Team.ID {
 		score += 0.04
 	}
@@ -1262,7 +1275,7 @@ func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
 		}
 		running = s.triageRunActive(runActor.WorkspaceKey, issue.ID)
 		data.IssueSuggestions = slices.DeleteFunc(metadata.IssueSuggestions, func(item domain.IssueSuggestion) bool {
-			if item.IssueID != issue.ID {
+			if item.IssueID != issue.ID || item.SuggestedIssueID == issue.ID {
 				return true
 			}
 			if item.SuggestedIssueID != "" {

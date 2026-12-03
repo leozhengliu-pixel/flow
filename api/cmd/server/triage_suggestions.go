@@ -110,7 +110,7 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 	// target checks are reads without side effects.
 	suggestions := make([]domain.IssueSuggestion, 0)
 	for _, item := range selected.Suggestions {
-		if item.IssueID != issue.ID || item.State != "active" {
+		if item.IssueID != issue.ID || item.State != "active" || item.SuggestedIssueID == issue.ID {
 			continue
 		}
 		if item.SuggestedIssueID != "" {

@@ -242,9 +242,14 @@ func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 			t.Fatalf("owner list did not exercise suggestions: %d %s", w.Code, w.Body.String())
 		}
 		for _, item := range body.Suggestions {
-			if item.State != "active" || item.SuggestedProjectID == "triage-p-private" || item.SuggestedProjectID == "triage-p-ghost" || item.SuggestedTeamID == "triage-team-ghost" || item.SuggestedIssueID == f.gone.ID {
+			if item.State != "active" || item.SuggestedProjectID == "triage-p-private" || item.SuggestedProjectID == "triage-p-ghost" || item.SuggestedTeamID == "triage-team-ghost" || item.SuggestedIssueID == f.gone.ID || item.SuggestedIssueID == f.triage.ID {
 				t.Fatalf("owner list kept a filtered suggestion: %+v", item)
 			}
+		}
+		if !slices.ContainsFunc(body.Suggestions, func(item domain.IssueSuggestion) bool {
+			return item.Type == "similarIssue" && item.SuggestedIssueID == f.visible.ID
+		}) {
+			t.Fatal("owner list did not keep the visible duplicate suggestion")
 		}
 		for _, probe := range []*store.SQLiteStore{f.probe, f.reloaded} {
 			if probe.WorkspaceMetadataDecodes() != 0 {

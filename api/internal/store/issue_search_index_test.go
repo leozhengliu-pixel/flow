@@ -59,8 +59,8 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 			}); err != nil || !slices.Equal(gotIDs, wantIDs) {
 				t.Fatalf("full-text candidate page got %v, want %v, err=%v", gotIDs, wantIDs, err)
 			}
-			if len(statements) != queries || !strings.Contains(statements[0], "SELECT output.list_data,NULL FROM") ||
-				queries == 2 && !strings.Contains(statements[1], "SELECT output.list_data,output.data FROM") {
+			if len(statements) != queries || !strings.Contains(statements[0], "SELECT output.list_data,NULL,'' FROM") ||
+				queries == 2 && !strings.Contains(statements[1], "SELECT output.list_data,output.data,'' FROM") {
 				t.Fatalf("unexpected candidate statements: %v", statements)
 			}
 			if repo == view && !reflect.DeepEqual(original, got) {
@@ -71,18 +71,18 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 	}
 	check := func(wantQueries int) {
 		t.Helper()
-		want, err := f.readIssueSearchProjections(t.Context(), "", issueSearchProjectionTestFrom, args, false)
+		want, err := f.readIssueSearchProjections(t.Context(), "", issueSearchProjectionTestFrom, args, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var statements []string
 		ctx := WithSQLStatementObserver(t.Context(), func(query string) { statements = append(statements, query) })
-		got, err := f.readIssueSearchProjections(ctx, "", issueSearchProjectionTestFrom, args, true)
+		got, err := f.readIssueSearchProjections(ctx, "", issueSearchProjectionTestFrom, args, true, false)
 		if err != nil || !reflect.DeepEqual(want, got) {
 			t.Fatalf("list projection and original differ: got %d rows, want %d, err=%v", len(got), len(want), err)
 		}
-		if len(statements) != wantQueries || !strings.HasPrefix(statements[0], "SELECT output.list_data,NULL FROM") ||
-			wantQueries == 2 && !strings.HasPrefix(statements[1], "SELECT output.list_data,output.data FROM") {
+		if len(statements) != wantQueries || !strings.HasPrefix(statements[0], "SELECT output.list_data,NULL,'' FROM") ||
+			wantQueries == 2 && !strings.HasPrefix(statements[1], "SELECT output.list_data,output.data,'' FROM") {
 			t.Fatalf("unexpected projection statements: %v", statements)
 		}
 	}
@@ -99,6 +99,53 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 	checkPage(q, []string{ids[0], ids[1], ids[2], ids[4]}, 2)
 	q.AllowedTeamIDs, q.AllowedTeamsAppKey = []string{f.data.Teams[0].ID}, true
 	checkPage(q, []string{ids[0], ids[4], ids[5]}, 1)
+}
+
+func TestTriageCandidateDescriptionProjection(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	issues := issueSearchProjectionIssues(f.data, 1)
+	excerpt := strings.Repeat("\u754c", IssueCandidateDescriptionRunes)
+	issues[0].Description = excerpt + "unscored remainder"
+	if err := f.ImportIssues(t.Context(), workspace, issues); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	source, err := view.BeginIssueSuggestionCandidates(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	for _, repository := range []*SQLiteStore{f.SQLiteStore, view} {
+		ctx := t.Context()
+		if repository == view {
+			ctx = source.Context(ctx)
+		}
+		for _, include := range []bool{false, true} {
+			query := IssueRecordQuery{Workspace: workspace, IncludeDescription: include}
+			found := false
+			if err := repository.SearchIssueCandidates(ctx, query, issueSearchProjectionTerm, nil, 5, func(issue domain.Issue) error {
+				if issue.ID == issues[0].ID {
+					found = true
+					want := ""
+					if include {
+						want = excerpt
+					}
+					if issue.Description != want || !issue.IsSummary || issue.DocumentContent != nil {
+						t.Fatalf("includeDescription=%v: unexpected candidate projection (description bytes %d, summary %v)", include, len(issue.Description), issue.IsSummary)
+					}
+				}
+				return nil
+			}); err != nil || !found {
+				t.Fatalf("candidate search found=%v, err=%v", found, err)
+			}
+		}
+	}
 }
 
 const (
@@ -184,11 +231,11 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 	args = append(args, textArgs...)
 	args = append(args, issueSearchProjectionTerm, size, workspace, issueSearchProjectionTerm)
 	from := " FROM (" + source
-	want, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, false)
+	want, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, false, false)
 	if err != nil || len(want) != size {
 		t.Fatalf("original query returned %d rows, want %d, err=%v", len(want), size, err)
 	}
-	got, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, true)
+	got, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, true, false)
 	if err != nil || !reflect.DeepEqual(want, got) {
 		t.Fatalf("list-only query returned different projections, err=%v", err)
 	}
@@ -202,7 +249,7 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 		for j := range variants {
 			variant := &variants[(i+j)%len(variants)]
 			start := time.Now()
-			items, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, variant.listOnly)
+			items, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, variant.listOnly, false)
 			variant.timings = append(variant.timings, time.Since(start))
 			if err != nil || len(items) != size {
 				t.Fatalf("%s returned %d rows, want %d, err=%v", variant.name, len(items), size, err)

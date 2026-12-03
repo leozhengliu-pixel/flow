@@ -8384,11 +8384,22 @@ function applyOptimisticIssue(
   if (input.description !== undefined) next.description = input.description;
   if (input.descriptionState !== undefined)
     next.descriptionState = input.descriptionState;
+  if (input.teamId !== undefined)
+    next.team = data?.teams.find((item) => item.id === input.teamId) ?? next.team;
   if (input.priority !== undefined) {
     next.priority = input.priority;
     next.priorityLabel =
       ["No priority", "Urgent", "High", "Medium", "Low"][input.priority] ??
       "No priority";
+  }
+  if (input.estimate !== undefined) {
+    const settings = data
+      ? resolvedTeamSettings(data.teamSettings, next.team.id)
+      : undefined;
+    next.estimate =
+      input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
+        ? undefined
+        : input.estimate;
   }
   if (input.stateId !== undefined)
     next.state =
@@ -8396,6 +8407,10 @@ function applyOptimisticIssue(
   if (input.assigneeId !== undefined)
     next.assignee = input.assigneeId
       ? data?.users.find((item) => item.id === input.assigneeId)
+      : undefined;
+  if (input.delegateId !== undefined)
+    next.delegate = input.delegateId
+      ? data?.users.find((item) => item.id === input.delegateId)
       : undefined;
   if (input.projectId !== undefined) {
     const project = data?.projects.find((item) => item.id === input.projectId);
@@ -8432,17 +8447,21 @@ function applyOptimisticIssue(
   }
   if (input.nextOccurrenceAt !== undefined)
     next.nextOccurrenceAt = input.nextOccurrenceAt || undefined;
+  if (input.icon !== undefined) next.icon = input.icon.trim() || undefined;
+  if (input.snoozedUntil !== undefined)
+    next.snoozedUntil = input.snoozedUntil.trim() || undefined;
   if (input.sortOrder !== undefined) next.sortOrder = input.sortOrder;
   if (input.archived !== undefined)
     next.archivedAt = input.archived ? updatedAt : undefined;
-  if (input.descriptionData !== undefined) {
+  if (input.descriptionData !== undefined || input.contentState !== undefined) {
     next.documentContent = {
       id: issue.documentContent?.id ?? `document_content_${issue.id}`,
       version: (issue.documentContent?.version ?? 0) + 1,
       content: input.description ?? issue.description,
       contentState:
         input.contentState ?? issue.documentContent?.contentState ?? "",
-      contentData: input.descriptionData,
+      contentData:
+        input.descriptionData ?? issue.documentContent?.contentData ?? {},
       updatedAt: next.updatedAt,
     };
   }

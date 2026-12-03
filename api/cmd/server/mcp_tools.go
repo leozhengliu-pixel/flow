@@ -1205,7 +1205,7 @@ func simpleMCPTeamCount(args map[string]any) bool {
 func activeIssueSuggestions(data *domain.Bootstrap, issueID string) []domain.IssueSuggestion {
 	result := make([]domain.IssueSuggestion, 0)
 	for _, suggestion := range data.IssueSuggestions {
-		if suggestion.IssueID == issueID && suggestion.State == "active" {
+		if suggestion.IssueID == issueID && suggestion.State == "active" && suggestion.SuggestedIssueID != issueID {
 			result = append(result, suggestion)
 		}
 	}

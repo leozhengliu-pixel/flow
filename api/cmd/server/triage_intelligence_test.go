@@ -30,6 +30,42 @@ func TestTriageSimilarityRecognizesCJKContext(t *testing.T) {
 	}
 }
 
+func TestTriageDuplicateRequiresDescriptionOverlap(t *testing.T) {
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	data := domain.Bootstrap{}
+	for _, location := range []string{"oak/cedar.txt:12", "birch/maple.go:34", "elm/fir.py:56"} {
+		data.Issues = append(data.Issues, domain.Issue{
+			ID: location, Title: "Sample lint finding", Description: location,
+			Team: domain.Team{ID: "team"}, State: domain.WorkflowState{Type: "unstarted"}, UpdatedAt: now,
+		})
+	}
+	for index := range data.Issues {
+		issue := &data.Issues[index]
+		suggestions := generateIssueSuggestions(&data, issue, now)
+		if countSuggestionType(suggestions, "similarIssue") != 0 || countSuggestionType(suggestions, "relatedIssue") != 2 {
+			t.Fatalf("%s: wanted both peers as related only, got %+v", issue.ID, suggestions)
+		}
+	}
+	duplicate := data.Issues[0]
+	duplicate.ID = "confirmed-duplicate"
+	duplicate.Title = "Lint finding details"
+	data.Issues = append(data.Issues, duplicate)
+	issue := &data.Issues[0]
+	candidates := similarTriageIssues(&data, issue)
+	if len(candidates) != 3 || candidates[0].issue.ID == duplicate.ID {
+		t.Fatalf("fixture must rank a title-only match first: %+v", candidates)
+	}
+	suggestions := generateIssueSuggestionsWithCandidates(&data, issue, now, candidates)
+	if countSuggestionType(suggestions, "similarIssue") != 1 || suggestions[0].SuggestedIssueID != duplicate.ID {
+		t.Fatalf("wanted a duplicate for the matching location, got %+v", suggestions)
+	}
+	if countSuggestionType(suggestions, "relatedIssue") != 2 || slices.ContainsFunc(suggestions, func(item domain.IssueSuggestion) bool {
+		return item.Type == "relatedIssue" && item.SuggestedIssueID == duplicate.ID
+	}) {
+		t.Fatalf("wanted the two title-only peers as related, got %+v", suggestions)
+	}
+}
+
 func TestTriageIntelligenceSuggestionsAndActions(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {

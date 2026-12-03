@@ -321,6 +321,16 @@ func (s *SQLiteStore) issueTextVisibleSelection(q IssueRecordQuery, selection st
 	return from + " WHERE (" + teams + " OR vis.id IN (SELECT id FROM shared_issues))", args
 }
 
+// IssueCandidateDescriptionRunes bounds the description excerpt used for scoring.
+const IssueCandidateDescriptionRunes = 4000
+
+func (s *SQLiteStore) issueCandidateDescriptionColumn(include bool) string {
+	if !include {
+		return "''"
+	}
+	return fmt.Sprintf("COALESCE(SUBSTR(%s,1,%d),'')", s.jsonText("output.data", "description"), IssueCandidateDescriptionRunes)
+}
+
 // Retrieve a bounded union once: semantic synonyms must not independently
 // decode the same issue, nor discard the caller's indexed facet predicates.
 func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueRecordQuery, terms []string, labelIDs []string, limit int, visit func(domain.Issue) error) error {
@@ -460,11 +470,11 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	// candidates keep the order the caller's scan breaks ties with.
 	outer := ` ORDER BY ` + strings.ReplaceAll(order, "i.", "output.")
 	if boundedScratch != nil {
-		return s.searchIssueCandidateRows(ctx, q.Workspace, prefix, inner, len(prefixArgs), params, outer, orderArgs, visit)
+		return s.searchIssueCandidateRows(ctx, q.Workspace, prefix, inner, len(prefixArgs), params, outer, orderArgs, q.IncludeDescription, visit)
 	}
 	from := ` FROM (` + inner + `) candidates JOIN issue_records output ON output.id=candidates.id AND output.workspace_key=?` + outer
 	readDone := startSearchMetadataPhase(ctx, "issue_rows")
-	items, err := s.readIssueSearchProjections(ctx, prefix, from, append(params, orderArgs...), true)
+	items, err := s.readIssueSearchProjections(ctx, prefix, from, append(params, orderArgs...), true, q.IncludeDescription)
 	readDone()
 	if err != nil {
 		return err
@@ -483,19 +493,19 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	return nil
 }
 
-func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, from string, args []any, listOnly bool) ([]domain.Issue, error) {
+func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, from string, args []any, listOnly, includeDescription bool) ([]domain.Issue, error) {
 	body := "output.data"
 	if listOnly {
 		body = "NULL"
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+`SELECT output.list_data,`+body+from, args...)
+	rows, err := s.db.QueryContext(ctx, prefix+`SELECT output.list_data,`+body+","+s.issueCandidateDescriptionColumn(includeDescription)+from, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []domain.Issue{}
 	seen := map[string]bool{}
-	decode := func(raw []byte) {
+	decode := func(raw []byte, description string) {
 		var issue domain.Issue
 		if err := json.Unmarshal(raw, &issue); err != nil {
 			return
@@ -503,43 +513,50 @@ func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, fr
 		normalizeIssueRecord(&issue)
 		if issue.ID != "" && !seen[issue.ID] {
 			seen[issue.ID] = true
-			items = append(items, issueListProjection(issue))
+			issue = issueListProjection(issue)
+			issue.Description = description
+			items = append(items, issue)
 		}
 	}
-	var pending [][]byte
+	type projection struct {
+		list        []byte
+		description string
+	}
+	var pending []projection
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var listRaw, dataRaw []byte
-		if err := rows.Scan(&listRaw, &dataRaw); err != nil {
+		var row projection
+		var dataRaw []byte
+		if err := rows.Scan(&row.list, &dataRaw, &row.description); err != nil {
 			return nil, err
 		}
 		if listOnly {
-			pending = append(pending, listRaw)
+			pending = append(pending, row)
 			continue
 		}
 		// Keep only one legacy detail body live at a time.
-		if !json.Valid(listRaw) {
-			listRaw = dataRaw
+		if !json.Valid(row.list) {
+			row.list = dataRaw
 		}
-		decode(listRaw)
+		decode(row.list, row.description)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	// The exhausted cursor has returned its connection. Decode only list
 	// projections on the common path, with no connection held.
-	for _, raw := range pending {
+	for _, row := range pending {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !json.Valid(raw) {
+		if !json.Valid(row.list) {
 			// Recheck visibility and order for the whole page so fallback
 			// rows and list projections come from one SQL snapshot.
-			return s.readIssueSearchProjections(ctx, prefix, from, args, false)
+			return s.readIssueSearchProjections(ctx, prefix, from, args, false, includeDescription)
 		}
-		decode(raw)
+		decode(row.list, row.description)
 	}
 	return items, nil
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -39,11 +40,12 @@ func (s *SQLiteStore) beginIssueCandidateQueryWork(ctx context.Context, q IssueR
 type issueCandidateSQLRow struct {
 	id                   string
 	list                 []byte
+	description          string
 	listBytes, dataBytes int64
 	blob                 int
 }
 
-func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, prefix, inner string, prefixCount int, params []any, order string, orderArgs []any, visit func(domain.Issue) error) error {
+func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, prefix, inner string, prefixCount int, params []any, order string, orderArgs []any, includeDescription bool, visit func(domain.Issue) error) error {
 	held := &ResourceRead{store: s}
 	defer held.Close()
 	wire := &ResourceRead{store: s}
@@ -74,6 +76,9 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 		return ErrMetadataWorkBudget
 	}
 	cost := uint64(listBytes)*3 + uint64(count)*512 + 64<<10
+	if includeDescription {
+		cost += uint64(count) * IssueCandidateDescriptionRunes * utf8.UTFMax * 3
+	}
 	if cost > uint64(metadataWorkBytes()) || uint64(maximumID) > (uint64(metadataWorkBytes())-cost)/uint64(max(count, 1))/8 {
 		return ErrMetadataWorkBudget
 	}
@@ -103,7 +108,8 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 		values = append(values, params[prefixCount:]...)
 	}
 	query := prefix + "SELECT CASE WHEN " + length("output.list_data") + "<=? THEN output.list_data ELSE NULL END," +
-		"output.id,COALESCE(" + length("output.list_data") + ",0)," + length("output.data") + "," + storage + from + order
+		"output.id,COALESCE(" + length("output.list_data") + ",0)," + length("output.data") + "," + storage + "," +
+		s.issueCandidateDescriptionColumn(includeDescription) + from + order
 	values = append(values, orderArgs...)
 	rows, err := tx.QueryContext(ctx, query, values...)
 	if err != nil {
@@ -113,7 +119,7 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 	var transferred int64
 	for rows.Next() {
 		var row issueCandidateSQLRow
-		if err := rows.Scan(&row.list, &row.id, &row.listBytes, &row.dataBytes, &row.blob); err != nil {
+		if err := rows.Scan(&row.list, &row.id, &row.listBytes, &row.dataBytes, &row.blob, &row.description); err != nil {
 			rows.Close()
 			return err
 		}
@@ -177,6 +183,7 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 				return nil
 			}
 			issue = issueListProjection(issue)
+			issue.Description = row.description
 			native, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issue), 0)
 			if err != nil || native > (uint64(metadataWorkBytes())-512)/2 {
 				if err == nil {
