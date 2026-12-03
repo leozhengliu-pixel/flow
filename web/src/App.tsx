@@ -226,6 +226,7 @@ import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-lis
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
 import { useRouteNavigation } from "@/hooks/use-route-navigation";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { usePrefilledIssueRoute } from "@/hooks/use-prefilled-issue-route";
 import { applyDocumentTitle, routeInfo } from "@/lib/route-info";
 import { useAccountLanguage, useI18n } from "@/i18n/i18n";
@@ -401,7 +402,7 @@ import { ActiveTeamProvider } from '@/lib/active-team'
 import { TeamPagesLayout } from '@/components/team/team-pages-layout'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
-import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail } from '@/lib/issue-detail-cache'
+import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedPlanningDirectory, loadedProjectListProjection, planningBootstrapProjection } from '@/lib/bootstrap-navigation'
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
@@ -4748,6 +4749,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         returnPath={`${location.pathname}${location.search}`}
         workspacePresence={realtime.presence}
         onClose={onClose}
+        hydrateSummary
         onNavigateIssue={(issue) => openIssue(issue)}
         onUpdate={async (input) => {
           await updateIssueById(issue, input);
@@ -8291,9 +8293,24 @@ function IssueDetails(
   props: Omit<
     React.ComponentProps<typeof DetailPane>,
     "comments" | "activities"
-  > & { issue: Issue; data: BootstrapData },
+  > & { issue: Issue; data: BootstrapData; hydrateSummary?: boolean },
 ) {
-  const { data, issue, onNavigateIssue } = props;
+  const { data, issue, onNavigateIssue, onIssueUpdated, onIssueAccessLost, hydrateSummary, ...detailProps } = props;
+  const callbacks = useLatestRef({ onIssueUpdated, onIssueAccessLost });
+  const { id: issueId, isSummary, needsDetailRefresh } = issue;
+  const workspaceKey = data.workspace.urlKey;
+  useEffect(() => hydrateSummary ? retainOpenIssueDetail(issueId) : undefined, [hydrateSummary, issueId]);
+  useEffect(() => {
+    if (!hydrateSummary || !(isSummary || needsDetailRefresh)) return;
+    const controller = new AbortController();
+    void fetchIssueRecord(issueId, controller.signal, workspaceKey).then(loaded => {
+      if (!controller.signal.aborted) callbacks.current.onIssueUpdated?.(loaded);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) callbacks.current.onIssueAccessLost?.(issueId);
+    });
+    return () => controller.abort();
+  }, [callbacks, hydrateSummary, isSummary, issueId, needsDetailRefresh, workspaceKey]);
   useEffect(() => {
     const openParent = (event: Event) => {
       if (event.defaultPrevented || !issue.parentId || !onNavigateIssue) return;
@@ -8307,9 +8324,14 @@ function IssueDetails(
   }, [data.issues, issue.parentId, onNavigateIssue]);
   return (
     <DetailPane
-      {...props}
-      comments={props.data.comments[props.issue.id] || []}
-      activities={props.data.activities[props.issue.id] || []}
+      {...detailProps}
+      data={data}
+      issue={issue}
+      onNavigateIssue={onNavigateIssue}
+      onIssueUpdated={onIssueUpdated}
+      onIssueAccessLost={onIssueAccessLost}
+      comments={data.comments[issueId] || []}
+      activities={data.activities[issueId] || []}
     />
   );
 }

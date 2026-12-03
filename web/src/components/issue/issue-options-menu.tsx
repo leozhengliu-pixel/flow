@@ -131,7 +131,7 @@ export function IssueOptionsMenu({
   const [relatedKind, setRelatedKind] = useState<RelatedIssueCreationKind>('issue')
   const [relatedTitle, setRelatedTitle] = useState('')
   const [customReminder, setCustomReminder] = useState('')
-  const [loopPrompt, setLoopPrompt] = useState(issue.description)
+  const [loopPrompt, setLoopPrompt] = useState(issue.description ?? '')
   const [selectedHistoryId, setSelectedHistoryId] = useState('current')
   const [busy, setBusy] = useState(false)
   const parentFilterRef = useRef<HTMLInputElement>(null)
@@ -375,7 +375,7 @@ export function IssueOptionsMenu({
                 <Separator/>
                 {data?.workspaceSettings.featureFlags['triage-intelligence'] && <Option icon={<Search/>} label="Find suggestions" onSelect={findSuggestions}/>}
                 {data?.workspaceSettings.featureFlags.loops !== false && <Option icon={<Repeat2/>} label="Run loop…" onSelect={() => {
-                  setLoopPrompt(issue.description)
+                  setLoopPrompt(issue.description ?? '')
                   openDialog('loop')
                 }}/>}
                 <Separator/>

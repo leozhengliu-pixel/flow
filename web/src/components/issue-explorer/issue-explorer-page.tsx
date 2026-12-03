@@ -45,6 +45,7 @@ import {
   stateIdForExplorerGroup, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
+import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
 import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
@@ -252,7 +253,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const remoteSummary = useIssueViewSummary(data, summaryQuery)
   const summaryLoading = Boolean(summaryQuery && !remoteSummary)
   const summary = remoteSummary ?? localSummary
-  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
+  const heldPreview = previewIssueId ? issuesById.get(previewIssueId) : undefined
+  const selectedPageIssue = pagedPreview?.id === previewIssueId ? pagedPreview : undefined
+  const previewIssue = selectedPageIssue && (!heldPreview || (heldPreview.isSummary && !selectedPageIssue.isSummary)) ? selectedPageIssue : heldPreview
   const saveTargets = useMemo<SavedViewTarget[]>(() => [
     { scope: 'personal', label: 'Personal' },
     { scope: 'workspace', label: 'Workspace' },
@@ -275,7 +278,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     setDisplay(readPersonalDisplay(`${workspaceKey}:issue-explorer:view:${savedView.id}:display`, savedView, savedView.view))
   }, [savedView, workspaceKey])
 
-  const split = display.layout === 'split'
+  const wide = useIsSplitView()
+  const split = wide && display.layout === 'split'
+  const previewOnOpen = wide && (split || (detailsOpen && !detailsPanel))
   // Closing the details panel outside the split layout drops the preview (compared during render, not in an effect).
   const [seenPreviewGate, setSeenPreviewGate] = useState({ detailsOpen, split })
   if (seenPreviewGate.detailsOpen !== detailsOpen || seenPreviewGate.split !== split) {
@@ -381,7 +386,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     const issue = issuesById.get(row.id)
     if (!issue) { void fetchIssueRecord(row.id, undefined, data.workspace.urlKey).then(issue => onOpenIssue(issue, boundedIssueSequence(rows.map(row => row.id), issue.id))).catch(() => toast.error('Could not load issue')); return }
     // A custom details panel (profile aside) is not an issue preview pane: rows open the issue.
-    if ((detailsOpen && !detailsPanel) || split) setPreviewIssueId(issue.id)
+    if (previewOnOpen) setPreviewIssueId(issue.id)
     // Like the reference app, the issue's `3 / 19` position (and J / K) spans the whole visible list, not just its group.
     else onOpenIssue(issue, boundedIssueSequence(listGroups.flatMap(group => group.issues.map(row => row.id)), issue.id))
   }
@@ -714,7 +719,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         activeIssueId={split ? previewIssueId : undefined}
         keyboardPreview={split}
         mutationErrors={mutationErrors}
-        onOpenIssueRecord={split || detailsOpen ? issue => { setPagedPreview(issue); setPreviewIssueId(issue.id) } : onOpenIssue}
+        onOpenIssueRecord={previewOnOpen ? issue => { setPagedPreview(issue); setPreviewIssueId(issue.id) } : onOpenIssue}
         onCreateIssue={group => onCreateIssue?.(scope.kind === 'team' ? { ...group.createContext, teamId: scope.team.id } : group.createContext)}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}

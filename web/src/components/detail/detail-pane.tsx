@@ -153,7 +153,7 @@ export function DetailPane({issue,data,comments,activities,historyLoading=false,
   const linkedDocuments=data.documents.filter(document=>document.issueId===issue.id&&!document.archivedAt)
   const linkedResources=issue.attachments.filter(attachment=>attachment.contentType==='text/uri-list')
   // A Markdown-only body written before directive URLs were encoded: its raw attachment URLs become file cards again.
-  const descriptionMarkdown=encodeLegacyAttachmentDirectives(issue.description,issue.attachments)
+  const descriptionMarkdown=encodeLegacyAttachmentDirectives(issue.description ?? '',issue.attachments)
   const inlineImageSrcs=descriptionImageSrcs(descriptionMarkdown,issue.descriptionState,issue.documentContent?.contentData)
   const commentMediaSrcs=comments.reduce((srcs,comment)=>{for(const src of descriptionImageSrcs(comment.body,undefined,comment.bodyData))srcs.add(src);return srcs},new Set<string>())
   const fileAttachments=issue.attachments.filter(attachment=>attachment.contentType!=='text/uri-list'&&!attachmentInBody(inlineImageSrcs,attachment.url)&&!attachmentInBody(commentMediaSrcs,attachment.url))
