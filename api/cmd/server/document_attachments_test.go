@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +14,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/objectstore"
 	"flow/api/internal/store"
 )
 
@@ -54,5 +59,57 @@ func TestDocumentAttachmentUploadIsServedToDocumentViewersOnly(t *testing.T) {
 	}
 	if status, raw := postProjectCommentMedia(t, admin, server.URL+"/api/documents/missing-document/attachments", "a.txt", "text/plain", "x"); status != http.StatusNotFound && status != http.StatusForbidden {
 		t.Fatalf("unknown document status %d: %s", status, raw)
+	}
+}
+
+type cancelAfterAttachmentPut struct {
+	objectstore.Store
+	cancel       context.CancelFunc
+	put, deleted string
+	deleteErr    error
+}
+
+func (s *cancelAfterAttachmentPut) Put(_ context.Context, key string, data io.Reader, _ string) (int64, error) {
+	s.put = key
+	n, err := io.Copy(io.Discard, data)
+	s.cancel()
+	return n, err
+}
+
+func (s *cancelAfterAttachmentPut) Delete(ctx context.Context, key string) error {
+	s.deleted, s.deleteErr = key, ctx.Err()
+	return s.deleteErr
+}
+
+func TestDocumentAttachmentCleansUpAfterWriteCancellation(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "document-media.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	file, err := form.CreateFormFile("file", "small.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	storage := &cancelAfterAttachmentPut{cancel: cancel}
+	s := &server{store: repository, objectStore: storage}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents/test/attachments", &body)
+	r.SetPathValue("id", "test")
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	r.Header.Set("X-Workspace-Key", "test-workspace")
+	w := httptest.NewRecorder()
+	s.createDocumentAttachment(w, r)
+	if w.Code < 400 || storage.put == "" || storage.deleted != storage.put || storage.deleteErr != nil {
+		t.Fatalf("status=%d, stored=%t, cleaned up=%t, delete error=%v", w.Code, storage.put != "", storage.put != "" && storage.deleted == storage.put, storage.deleteErr)
 	}
 }

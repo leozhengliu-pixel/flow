@@ -216,6 +216,9 @@
                         "triggers",
                         "application"
                       ]
+                    },
+                    "legacySmallWrites": {
+                      "type": "boolean"
                     }
                   }
                 },
@@ -489,6 +492,9 @@
             "triggers",
             "application"
           ]
+        },
+        "legacySmallWrites": {
+          "type": "boolean"
         }
       }
     },

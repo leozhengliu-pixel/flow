@@ -87,6 +87,8 @@ const (
 	// Compatibility bootstrap and export download admission and delivery.
 	DownloadAdmission
 	ResponseBody
+	OAuthGrantLookup
+	OAuthGrantExchange
 	stageCount
 )
 
@@ -102,6 +104,7 @@ var stageNames = [stageCount]string{
 	"credential.connection", "credential.row", "credential.policy", "credential.activity",
 	"triage.candidates", "triage.provider", "triage.write",
 	"download.admission", "response.body",
+	"oauth.grant.lookup", "oauth.grant.exchange",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

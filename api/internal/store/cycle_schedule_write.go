@@ -311,6 +311,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		return ErrBoundedMetadataCoverage
 	}
 	deletion, deleting := profile.(*issueDeleteImage)
+	portfolioDocument, pointDocument := profile.(*portfolioDocumentImage)
+	pointDocument = pointDocument && s.SmallRecordWritesEnabled()
+	if pointDocument {
+		portfolioDocument.point = true
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -348,14 +353,16 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		pointRequest = newLegacyMetadataPointRequest(point.pointFields())
 	}
 	apply := func(ctx context.Context) error {
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
+		if !pointDocument {
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			defer s.writeMu.Unlock()
+			traceLocked(ctx)
+			defer traceUnlocked(ctx)
 		}
-		defer s.writeMu.Unlock()
-		traceLocked(ctx)
-		defer traceUnlocked(ctx)
 		traceStart(ctx, "scoped")
-		if s.coordinator != nil {
+		if !pointDocument && s.coordinator != nil {
 			if checkCopy {
 				if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 					return err
@@ -420,7 +427,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		var role string
 		var teams []string
 		applyRole := false
-		if hasActor && !deleting {
+		if hasActor && !deleting && !pointDocument {
 			role, teams, applyRole, err = s.boundedLegacyActorDirectory(ctx, attempt.data.Workspace.ID, actor.ID, attempt.owner)
 			if err != nil {
 				return err
@@ -442,6 +449,21 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
+		}
+		var point *smallRecordAttempt
+		if pointDocument {
+			if stored.Stamp() != baseStamp || stored.behind.Load() {
+				return errMutationCopyStale
+			}
+			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, stored)
+			if err := point.checkAuthorization(ctx); err != nil {
+				return err
+			}
+			if portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
+				if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
+					return err
+				}
+			}
 		}
 		if deleting && hasActor {
 			role, err = deletion.actorRole(ctx, tx, baseStamp.workspaceID, actor.ID)
@@ -521,18 +543,21 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer beforeImage.Release()
-		display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
-		if err != nil {
-			return err
+		prepared := beforeImage
+		if !pointDocument {
+			display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
+			if err != nil {
+				return err
+			}
+			defer display.Release()
+			prepared = display
 		}
-		defer display.Release()
-		prepared := display
-		if !deleting {
+		if !deleting && !pointDocument {
 			var actorPointer *domain.User
 			if hasActor {
 				actorPointer = &actor
 			}
-			actorImage, err := s.prepareLegacyActorImage(ctx, display, actorPointer)
+			actorImage, err := s.prepareLegacyActorImage(ctx, prepared, actorPointer)
 			if err != nil {
 				return err
 			}
@@ -543,6 +568,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		attempt.data, err = profile.inputs(ctx, attempt.owner, prepared)
 		if err != nil {
 			return err
+		}
+		if pointDocument {
+			if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
+				return err
+			}
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
 			index, _, _ := metadataLogicalField(name)
@@ -555,7 +585,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if applyRole {
 			attempt.data.ViewerRole = role
 		}
-		if hasActor {
+		if hasActor && !pointDocument {
 			if deleting {
 				// The issue-record writer only substitutes the callback viewer.
 				attempt.data.Viewer = actor
@@ -651,16 +681,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		persistData, err := attempt.persistenceInputs(ctx, requested)
-		if err != nil {
-			return err
-		}
 		writeContext := context.WithValue(ctx, legacyContentWriteBudgetKey{}, s)
-		releaseEncoding, err := reserveIssueBatchContentEncoding(ctx, s, persistData)
-		if err != nil {
-			return err
-		}
-		defer releaseEncoding()
 		if createIssues {
 			// The scoped writer reads a created issue's stored row (normally
 			// none) inside persistence; the bounded owned reader supplies it.
@@ -688,11 +709,27 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		changed, err := s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys, oldDeliveries)
-		if err != nil {
-			return err
+		var changed []string
+		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
+			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
+				return err
+			}
+		} else {
+			persistData, err := attempt.persistenceInputs(ctx, requested)
+			if err != nil {
+				return err
+			}
+			releaseEncoding, err := reserveIssueBatchContentEncoding(ctx, s, persistData)
+			if err != nil {
+				return err
+			}
+			defer releaseEncoding()
+			changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys, oldDeliveries)
+			if err != nil {
+				return err
+			}
+			releaseEncoding()
 		}
-		releaseEncoding()
 		traceMark(ctx, "records")
 		progress, err := s.prepareScopedIssueReactionProgress(ctx, requested, loadedSlice, attempt.data.Issues)
 		if err != nil {
@@ -715,8 +752,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if documentUpdate && fold == nil && len(payloadRaw) >= packedFullDocumentMin {
 			persistContext = context.WithValue(persistContext, largeFullDocumentSaveKey{}, true)
 		}
-		if err := s.persistLegacyImportInputs(persistContext, tx, workspace, requested); err != nil {
-			return fmt.Errorf("scoped image import inputs: %w", err)
+		if !pointDocument {
+			if err := s.persistLegacyImportInputs(persistContext, tx, workspace, requested); err != nil {
+				return fmt.Errorf("scoped image import inputs: %w", err)
+			}
 		}
 		merged, err := s.persistLegacyMetadataImageWithProgress(persistContext, tx, workspace, stored, requested, progress)
 		if err != nil {
@@ -737,7 +776,16 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
-		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
+		type scopedPublication interface {
+			Close()
+			Install() error
+		}
+		var publication scopedPublication
+		if pointDocument {
+			publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, baseStamp, true, true)
+		} else {
+			publication, err = s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
+		}
 		if err != nil {
 			candidate.Release()
 			return err
@@ -745,10 +793,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		defer publication.Close()
 		traceMark(ctx, "publication")
 		if !deleting {
-			if err := budget.reserveValue(ctx, s.viewer); err != nil {
+			s.mu.RLock()
+			viewer := s.viewer
+			s.mu.RUnlock()
+			if err := budget.reserveValue(ctx, viewer); err != nil {
 				return err
 			}
-			viewerRaw, _ := json.Marshal(s.viewer)
+			viewerRaw, _ := json.Marshal(viewer)
 			if len(viewerRaw) == 0 || string(viewerRaw) == "{}" {
 				if err := budget.reserveValue(ctx, attempt.data.Viewer); err != nil {
 					return err
@@ -815,12 +866,20 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			}
 		}
 		if !resident {
+			refresh := s.refreshConflictedLogicalMetadata(attemptCtx, workspace)
+			if pointDocument {
+				refresh = s.refreshSmallRecordSource(attemptCtx, workspace)
+			}
 			err = mutationAttempts(attemptCtx, fullMutationAttempts, func(ctx context.Context) error {
-				if s.coordinator != nil {
+				if !pointDocument && s.coordinator != nil {
 					return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 				}
-				return apply(ctx)
-			}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+				err := apply(ctx)
+				if pointDocument && !written && sqliteBusy(err) {
+					return errors.Join(ErrConcurrentWrite, err)
+				}
+				return err
+			}, refresh)
 		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {
 			break
@@ -835,6 +894,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return ErrMetadataWorkBudget
 		}
 		return s.mutateBoundedScopedImageFull(ctx, workspace, eventType, payload, profile, mutate)
+	}
+	if pointDocument && errors.Is(err, ErrConcurrentWrite) {
+		return errors.Join(ErrDatabaseWriteBusy, err)
 	}
 	if errors.Is(err, ErrNoMutation) {
 		return nil

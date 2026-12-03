@@ -158,6 +158,9 @@ func splitWorkspaceMetadataOwned(ctx context.Context, owner *ResourceRead, raw [
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, nil, nil, err
 	}
+	if value := bytes.TrimSpace(root["apiKeys"]); len(value) == 0 || bytes.Equal(value, []byte("null")) {
+		root["apiKeys"] = json.RawMessage(`[]`)
+	}
 	for field, value := range root {
 		if len(value) == 0 {
 			continue

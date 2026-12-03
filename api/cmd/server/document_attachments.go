@@ -11,6 +11,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // createDocumentAttachment stores media and files pasted or dropped into a
@@ -52,7 +53,7 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 	attachment := domain.Attachment{ID: attachmentID, Title: filename, URL: "/uploads/" + objectKey, ContentType: contentType, Size: size, CreatedAt: time.Now().UTC()}
 	attachment, err = s.recordDocumentAttachment(r.Context(), workspaceKey(r), documentID, attachment)
 	if err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }
@@ -63,7 +64,8 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 // including the scope a document inherits from a private team. A creator left
 // empty is the actor.
 func (s *server) recordDocumentAttachment(ctx context.Context, workspace, documentID string, attachment domain.Attachment) (domain.Attachment, error) {
-	err := s.store.MutateWorkspace(ctx, workspace, "document.attachment_created", documentID, map[string]string{"attachmentId": attachment.ID}, func(data *domain.Bootstrap) error {
+	defer telemetry.Begin(ctx, telemetry.DocumentSave).End()
+	err := s.store.AppendDocumentAttachment(ctx, workspace, documentID, attachment.ID, func(data *domain.Bootstrap) error {
 		document, err := documentByID(data, documentID)
 		if err != nil {
 			return err

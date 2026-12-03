@@ -63,6 +63,8 @@ bounded-activation	./cmd/server	TestScaleRealtimeUsesJournalCursor
 bounded-activation	./cmd/server	TestScaleRedisLossDuplicationAndReordering
 bounded-activation	./cmd/server	TestScaleReloadWaitReturnsTimeoutAndSharedError
 bounded-activation	./cmd/server	TestScaleRoutineCredentialEventsStaySilent
+bounded-activation	./cmd/server	TestScaleSmallWriteBudget
+bounded-activation	./cmd/server	TestScaleSmallWriteDifferential
 bounded-activation	./cmd/server	TestScaleUnavailableJournalLogsOnce
 bounded-activation	./cmd/server	TestSyncChangesPulsePagesDifferential
 bounded-activation	./cmd/server	TestSyncChangesReprojectsAPageRacedByAWrite

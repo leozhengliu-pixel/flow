@@ -60,6 +60,8 @@ oauth_refresh_replay.go:revokeOAuthAccessFamily
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:EraseAccount
 personal_data.go:ErasePersonFromWorkspace
+small_record_write.go:patchOffloadedRecordJSON
+small_record_write.go:patchRecordJSON
 load_seed.go:SeedScalePrincipals
 agent_session_sync.go:syncAgentSessionLifecycleCollection
 legacy_array_reorder.go:deleteArrayDropped

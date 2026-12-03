@@ -118,6 +118,39 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 			t.Fatalf("oversized summary did not release the spool: %v", err)
 		}
 	})
+	t.Run("AttachmentKeepsPackedHeader", func(t *testing.T) {
+		if !repo.SmallRecordWritesEnabled() {
+			t.Fatal("fixture did not activate point writes")
+		}
+		var before map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &before); err != nil {
+			t.Fatal(err)
+		}
+		const attachmentID = "small-write-attachment"
+		if err := repo.AppendDocumentAttachment(t.Context(), workspace, id, attachmentID, func(data *domain.Bootstrap) error {
+			if len(data.Documents) != 1 || data.Documents[0].Content != "" || len(data.Documents[0].Revisions) != 0 {
+				t.Fatal("attachment writer decoded the body or history")
+			}
+			doc := &data.Documents[0]
+			doc.Attachments = append(doc.Attachments, domain.Attachment{ID: attachmentID})
+			doc.MarkUpdated(data.Viewer, time.Now().UTC())
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var stored []byte
+		if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		var after map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &after); err != nil {
+			t.Fatal(err)
+		}
+		if !isPackedDocumentRecord("documents", stored) || string(before[packedDocumentMarker]) != string(after[packedDocumentMarker]) || string(before["revisions"]) != string(after["revisions"]) {
+			t.Fatal("attachment changed the packed body reference or revision history")
+		}
+		read(t, repo)
+	})
 	t.Run("DetailAfterRestartWithLargerSearchCap", func(t *testing.T) {
 		newConfig := config
 		newConfig.DocumentCheckpoints = new(false)

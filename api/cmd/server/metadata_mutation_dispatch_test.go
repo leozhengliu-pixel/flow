@@ -43,6 +43,8 @@ var hotMutationDispatches = map[string]string{
 	`server/server.setThreadSubscription "comment.thread_subscription"`:                      "The bounded record and legacy discussion writers cover thread subscriptions.",
 	`server/server.clearThreadSubscription "comment.thread_subscription"`:                    "The bounded record and legacy discussion writers cover thread subscriptions.",
 	`server/server.runTriageIntelligenceWith options.eventType`:                              "The bounded triage callback supplies ContextWithIssueSuggestionWrite.",
+	`store/SQLiteStore.MarkAgentSessionRead "agent.session_read"`:                            "The previous writer covers rollback and historical inline sessions.",
+	`store/SQLiteStore.AppendDocumentAttachment "document.attachment_created"`:               "The previous writer covers rollback and historical inline documents.",
 	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with ctx`:              "The forced full write runs only in tests.",
 	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with scope`:            "ChangeTeamMembership admits the COLD legacy writer before removing the member.",
 }

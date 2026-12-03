@@ -358,6 +358,18 @@ func TestConfigFileRecordJournalCapture(t *testing.T) {
 	}
 }
 
+func TestConfigFileLegacySmallWrites(t *testing.T) {
+	if file := mustParse(t, "server:\n  database: {}\n"); file.Settings.LegacySmallWrites {
+		t.Fatal("the rollback switch must default to false")
+	}
+	for _, setting := range []string{"true", "false"} {
+		file := mustParse(t, "server:\n  database:\n    legacySmallWrites: "+setting+"\n")
+		if file.Settings.LegacySmallWrites != (setting == "true") || len(file.Env) != 0 {
+			t.Fatalf("legacySmallWrites %q did not reach settings", setting)
+		}
+	}
+}
+
 func TestConfigFileProjectProgressCompaction(t *testing.T) {
 	if file := mustParse(t, "server:\n  projects: {}\n"); file.Settings.ProjectProgressCompaction {
 		t.Fatal("compaction must be opt-in")

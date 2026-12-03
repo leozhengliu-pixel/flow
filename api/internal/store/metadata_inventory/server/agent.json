@@ -1,6 +1,6 @@
 {
   "source": "server/agent.go",
-  "unmigrated": 11,
+  "unmigrated": 10,
   "consumers": {
     "createAgentSessionFeedback": {
       "owner": "P18",
@@ -66,19 +66,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "GET /api/agent/skills (server/main.go:487)"
-      ]
-    },
-    "markAgentSessionRead": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "POST /api/agent/sessions/{id}/read (server/main.go:482)"
       ]
     },
     "purgeDeletedAgentSessions": {

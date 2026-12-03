@@ -314,6 +314,7 @@ func Load() (Config, error) {
 			SearchIndexMaxChars:       integer("FLOW_SEARCH_INDEX_MAX_CHARS", 20000),
 			MigrationLockTimeout:      duration("FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT", store.DefaultStartupLockTimeout),
 			RecordJournalCapture:      fileSettings().RecordJournalCapture,
+			LegacySmallWrites:         fileSettings().LegacySmallWrites,
 		},
 		Retention: RetentionConfig{
 			DomainEvents:           time.Duration(integer("FLOW_DOMAIN_EVENT_RETENTION_DAYS", 90)) * 24 * time.Hour,

@@ -17,6 +17,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Authorize document attachment uploads using the document header and its grants (#299).
 - Authorize document trash using the document header and look up only its notification recipients (#300).
 - Load triage suggestions using point authorization. Manual refresh runs in the background and the suggestions card shows progress until the run finishes (#301).
+- Size bounded label deletion work to the label and affected records (#294). Set `server.database.legacySmallWrites: true` in the server file or `database.legacySmallWrites: true` in Helm to restore the previous small-write paths.
+- Mark an Agent conversation read by updating its read stamp in bounded workspaces (#296).
+- Record file attachments on the owning document in bounded workspaces (#299).
+- Create and trash documents without taking the workspace writer lock in bounded workspaces (#300).
+- Exchange OAuth authorization codes and refresh tokens in a credential transaction with retryable storage-busy responses (#302).
+- Create projects and remove project resources without taking the workspace writer lock in bounded workspaces. Projects created from templates retain the template writer (#303).
 - Fix project start date edits returning a conflict when the project already has progress history. The edit rebuilds the project's history from its issues.
 - Reduce memory used by agent chat follow-ups and history reads in large workspaces. A reply still saves after the browser leaves the stream (#288).
 - Restore the Move to team keyboard shortcut in paged issue lists.

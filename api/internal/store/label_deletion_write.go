@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
 	"flow/api/internal/domain"
@@ -22,17 +21,55 @@ import (
 // image. Publication is the legacy writer's: the committed event to the
 // webhook sink and its payload to the realtime sink.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
+	if workspace == "" {
+		s.mu.RLock()
+		workspace = s.lastWorkspaceKey
+		s.mu.RUnlock()
+	}
+	if s.SmallRecordWritesEnabled() {
+		return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+			ids, changes, err := s.labelDeletionWrite(ctx, a.tx, workspace, id, group, mutate, a.owner)
+			if err != nil {
+				return err
+			}
+			work := uint64(256)
+			for _, deleted := range ids {
+				work += 8*uint64(len(deleted)) + 32
+			}
+			if err := a.owner.reserve(ctx, work); err != nil {
+				return err
+			}
+			candidate, err := labelDeletionCandidate(ctx, a.source, changes)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if candidate != nil {
+					candidate.Release()
+				}
+			}()
+			event, err := labelDeletionEvent(eventType, id, ids)
+			if err != nil {
+				return err
+			}
+			if err := insertLabelDeletionEvent(ctx, a.tx, event, a.base.workspaceID); err != nil {
+				return err
+			}
+			committing := candidate
+			candidate = nil
+			if err := a.commit(ctx, committing); err != nil {
+				return err
+			}
+			s.publishLabelDeletion(ctx, workspace, event)
+			return nil
+		})
+	}
 	ctx = trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx))
 	ctx, release, err := s.admitMetadataWork(ctx, 8<<20+metadataPolicyBytes)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if workspace == "" {
-		s.mu.RLock()
-		workspace = s.lastWorkspaceKey
-		s.mu.RUnlock()
-	}
 	var event domain.DomainEvent
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -74,40 +111,18 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		if s.coordinator != nil && !exactSource {
 			return ErrConcurrentWrite
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate)
+		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil)
 		if err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		payload, err := json.Marshal(map[string]any{"labelIds": ids})
+		event, err = labelDeletionEvent(eventType, id, ids)
 		if err != nil {
 			return err
 		}
-		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: id, Payload: payload, CreatedAt: now}
-		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: []byte(payload), PreviousValues: []byte(nil), CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspaceID}); err != nil {
+		if err := insertLabelDeletionEvent(ctx, tx, event, workspaceID); err != nil {
 			return err
 		}
-		var patches []metadataLogicalRecordPatch
-		fields := make([]string, 0, len(changes))
-		for field := range changes {
-			fields = append(fields, field)
-		}
-		slices.Sort(fields)
-		for _, field := range fields {
-			keys := make([]string, 0, len(changes[field]))
-			for key := range changes[field] {
-				keys = append(keys, key)
-			}
-			slices.Sort(keys)
-			for _, key := range keys {
-				raw := changes[field][key]
-				if len(raw) == 0 {
-					raw = nil
-				}
-				patches = append(patches, metadataLogicalRecordPatch{key: metadataRecordKey{field, key}, raw: raw})
-			}
-		}
-		candidate, err := metadataLogicalPatchRecords(ctx, source, patches)
+		candidate, err := labelDeletionCandidate(ctx, source, changes)
 		if err != nil {
 			return err
 		}
@@ -163,12 +178,41 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		return err
 	}
 	s.dropMetadataCache(ctx, workspace)
+	s.publishLabelDeletion(ctx, workspace, event)
+	return nil
+}
+
+func (s *SQLiteStore) publishLabelDeletion(ctx context.Context, workspace string, event domain.DomainEvent) {
 	if sink := s.webhook(); sink != nil {
 		sink(workspace, event)
 	}
 	if sink := s.realtime(); sink != nil {
 		actor, _ := actorFromContext(ctx)
-		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: id, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: event.Payload, CreatedAt: event.CreatedAt})
+		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: event.Payload, CreatedAt: event.CreatedAt})
 	}
-	return nil
+}
+
+func labelDeletionEvent(eventType, id string, ids []string) (domain.DomainEvent, error) {
+	payload, err := json.Marshal(map[string]any{"labelIds": ids})
+	return domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: id, Payload: payload, CreatedAt: time.Now().UTC()}, err
+}
+
+func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.DomainEvent, workspaceID string) error {
+	_, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID,
+		Payload: event.Payload, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: workspaceID})
+	return err
+}
+
+func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, changes map[string]map[string]json.RawMessage) (*metadataLogicalSource, error) {
+	var patches []metadataLogicalRecordPatch
+	for _, field := range sortedKeys(changes) {
+		for _, key := range sortedKeys(changes[field]) {
+			raw := changes[field][key]
+			if len(raw) == 0 {
+				raw = nil
+			}
+			patches = append(patches, metadataLogicalRecordPatch{key: metadataRecordKey{field, key}, raw: raw})
+		}
+	}
+	return metadataLogicalPatchRecords(ctx, source, patches)
 }

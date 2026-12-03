@@ -1,6 +1,6 @@
 {
   "source": "server/main.go",
-  "unmigrated": 56,
+  "unmigrated": 55,
   "consumers": {
     "accountBootstrap": {
       "owner": "P21",
@@ -492,19 +492,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "DELETE /api/projects/{id}/milestones/{milestoneId} (server/main.go:1015)"
-      ]
-    },
-    "deleteProjectResource": {
-      "owner": "P16",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "DELETE /api/projects/{id}/resources/{resourceId} (server/main.go:1011)"
       ]
     },
     "deleteProjectUpdate": {

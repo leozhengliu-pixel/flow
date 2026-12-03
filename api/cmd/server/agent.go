@@ -659,7 +659,9 @@ func (s *server) updateAgentSession(w http.ResponseWriter, r *http.Request) {
 // its latest change. It never moves UpdatedAt, so history order is unchanged.
 func (s *server) markAgentSessionRead(w http.ResponseWriter, r *http.Request) {
 	var updated domain.AgentSession
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.session_read", r.PathValue("id"), nil, func(data *domain.Bootstrap) error {
+	ctx, closeOutputs := beginMetadataOutputReads(r.Context())
+	defer closeOutputs()
+	err := s.store.MarkAgentSessionRead(ctx, workspaceKey(r), r.PathValue("id"), func(data *domain.Bootstrap) error {
 		session, err := ownedAgentSession(data, r.PathValue("id"))
 		if err != nil {
 			return err

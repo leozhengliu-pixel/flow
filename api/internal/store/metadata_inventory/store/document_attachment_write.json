@@ -1,0 +1,15 @@
+{
+  "source": "store/document_attachment_write.go",
+  "unmigrated": 0,
+  "consumers": {
+    "AppendDocumentAttachment": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "Patches the locked document after the existing edit decision. The workspace writer remains available for rollback and inline records.",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "hot",
+      "temperatureReason": "Runs for document file uploads.",
+      "callers": ["server/document_attachments.go:recordDocumentAttachment"]
+    }
+  }
+}

@@ -14,14 +14,15 @@ import (
 // pointing back to the document. Index both on the immutable projects frame
 // so a title edit can still repair old, one-sided links without a spool scan.
 type documentProjectIndex struct {
-	frame     metadataLogicalNode
-	present   bool
-	rows      []documentProjectRow
-	projects  map[string][]int
-	slugs     map[string][]int
-	resources map[string][]int
-	display   atomic.Pointer[documentProjectDisplay]
-	bytes     int64
+	frame        metadataLogicalNode
+	present      bool
+	rows         []documentProjectRow
+	projects     map[string][]int
+	slugs        map[string][]int
+	resources    map[string][]int
+	nextPosition float64
+	display      atomic.Pointer[documentProjectDisplay]
+	bytes        int64
 }
 
 type documentProjectRow struct {
@@ -29,6 +30,7 @@ type documentProjectRow struct {
 	id        string
 	slug      string
 	resources []string
+	position  float64
 }
 
 type documentProjectDisplay struct {
@@ -146,6 +148,9 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 				return err
 			}
 			row.id, row.slug = project.ID, project.SlugID
+			if err := readDocumentProjectPosition(ctx, &row); err != nil {
+				return err
+			}
 			for _, resource := range project.Resources {
 				if err := index.reserve(128 + int64(len(resource.ID))); err != nil {
 					return err
@@ -157,7 +162,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 			if err := index.reserve(int64(len(previous.id) + len(previous.slug))); err != nil {
 				return err
 			}
-			row.id, row.slug, row.resources = previous.id, previous.slug, previous.resources
+			row.id, row.slug, row.resources, row.position = previous.id, previous.slug, previous.resources, previous.position
 			for _, id := range row.resources {
 				if err := index.reserve(128 + int64(len(id))); err != nil {
 					return err
@@ -169,6 +174,9 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 			}
 		}
 		index.rows = append(index.rows, row)
+		if row.position >= index.nextPosition {
+			index.nextPosition = row.position + 1
+		}
 		index.projects[row.id] = append(index.projects[row.id], ordinal)
 		if row.slug != "" && row.slug != row.id {
 			index.slugs[row.slug] = append(index.slugs[row.slug], ordinal)
@@ -274,6 +282,9 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 	if err != nil {
 		return err
 	}
+	if err := readDocumentProjectPosition(ctx, row); err != nil {
+		return err
+	}
 	resources, err := legacyMetadataRecordField(ctx, row.node, "Resources")
 	if err != nil || resources.typ == nil {
 		return err
@@ -285,6 +296,20 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 		}
 		return err
 	})
+}
+
+// Document resource edits project only the link fields into their callback.
+// Their immutable postimage still retains the project's position.
+func readDocumentProjectPosition(ctx context.Context, row *documentProjectRow) error {
+	position, err := legacyMetadataRecordField(ctx, row.node, "Position")
+	if err != nil || position.typ == nil {
+		return err
+	}
+	value, err := position.Value(ctx, 256)
+	if err == nil {
+		row.position = value.Float()
+	}
+	return err
 }
 
 func (i *documentProjectIndex) exactMatches(ref string) []int {

@@ -58,7 +58,7 @@ func loadLabelAutomations(ctx context.Context, tx *sqlTx, workspace string, next
 		func(key metadataRecordKey, row metadataRecord) error {
 			selected.rows[key] = row
 			return appendLabelProjection(&selected.before, key.field, row.data)
-		})
+		}, nil)
 	next.WorkflowDefinitions = slices.Clone(selected.before.WorkflowDefinitions)
 	next.Loops = slices.Clone(selected.before.Loops)
 	return selected, err

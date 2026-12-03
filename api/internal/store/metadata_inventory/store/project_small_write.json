@@ -1,0 +1,24 @@
+{
+  "source": "store/project_small_write.go",
+  "unmigrated": 0,
+  "consumers": {
+    "CreateProjectRecord": {
+      "owner": "P16",
+      "status": "reviewed",
+      "reason": "Writes the new project and its dependency relations. Uses the workspace writer for template creation, rollback and inline records.",
+      "accessors": ["MutateWorkspaceWithAggregate"],
+      "temperature": "cold",
+      "temperatureReason": "Runs on project creation.",
+      "callers": ["server/main.go:createProject"]
+    },
+    "RemoveProjectResource": {
+      "owner": "P16",
+      "status": "reviewed",
+      "reason": "Patches the selected project's resources and edit stamp. Retains the workspace writer for rollback and inline records.",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "Runs on project resource removal.",
+      "callers": ["server/main.go:deleteProjectResource"]
+    }
+  }
+}

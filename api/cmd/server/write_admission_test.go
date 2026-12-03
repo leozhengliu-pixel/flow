@@ -125,7 +125,7 @@ func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
 // A write that waits for the write lock past its admission deadline is
 // refused with a retryable 503 naming write.lock_wait.
 func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "legacy-small-writes")
 	peer := peers[0]
 	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
 	restore := store.SetInteractiveWriteAdmissionBudgetForTesting(time.Second)
@@ -153,7 +153,7 @@ func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
 // write lock gives it back to a person's write at its next checkpoint: the
 // write is made promptly instead of after the background write.
 func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t, "legacy-small-writes")
 	peer := peers[0]
 	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
 	ctx, cancel := context.WithCancel(t.Context())

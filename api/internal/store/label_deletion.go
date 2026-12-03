@@ -40,7 +40,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		if !ok {
 			return sql.ErrNoRows
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate)
+		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil)
 		if err != nil {
 			return err
 		}
@@ -89,8 +89,13 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 // suggested-label row, each through the callback on a one-record projection.
 // It returns the deleted label IDs and the metadata records it changed
 // (field, key, written value; nil when deleted).
-func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error) ([]string, map[string]map[string]json.RawMessage, error) {
-	text := labelReferenceText(s.dialect)
+func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead) ([]string, map[string]map[string]json.RawMessage, error) {
+	reserve := func(cost uint64) error {
+		if work == nil {
+			return nil
+		}
+		return work.reserve(ctx, cost)
+	}
 	lock := ""
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
@@ -99,8 +104,8 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	if group {
 		field = "labelGroups"
 	}
-	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`+lock, workspace, field, id).Scan(&raw); err != nil {
+	row, err := readLabelCascadeRow(ctx, tx, workspace, metadataRecordKey{field, id}, lock, work)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if validationErr := mutate(&domain.Bootstrap{}); validationErr != nil {
 				return nil, nil, validationErr
@@ -109,32 +114,23 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		return nil, nil, err
 	}
 	base := domain.Bootstrap{}
-	if err := appendLabelProjection(&base, field, raw); err != nil {
+	if err := appendLabelProjection(&base, field, row.data); err != nil {
 		return nil, nil, err
 	}
 	if group {
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND `+text+` LIKE ? ESCAPE '!'`+lock, workspace, labelReferencePattern(id))
-		if err != nil {
-			return nil, nil, err
-		}
-		for rows.Next() {
-			var value []byte
-			if err := rows.Scan(&value); err != nil {
-				rows.Close()
-				return nil, nil, err
-			}
+		if err := visitLabelReferenceRecords(ctx, tx, workspace, []string{"labels"}, []string{id}, func(_ metadataRecordKey, row metadataRecord) error {
 			var label domain.IssueLabel
-			if err := json.Unmarshal(value, &label); err != nil {
-				rows.Close()
-				return nil, nil, err
+			if err := json.Unmarshal(row.data, &label); err != nil {
+				return err
 			}
 			if label.GroupID == id {
+				if err := reserve(4*uint64(len(row.data)) + 512); err != nil {
+					return err
+				}
 				base.Labels = append(base.Labels, label)
 			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+			return nil
+		}, work); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -183,6 +179,9 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
+		if err := reserve(4*uint64(len(updated)) + uint64(len(key.key)) + 512); err != nil {
+			return err
+		}
 		if len(updated) == 0 {
 			_, err = tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
 		} else {
@@ -197,7 +196,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			remember(key.field, key.key, updated)
 		}
 		return err
-	}); err != nil {
+	}, work); err != nil {
 		return nil, nil, err
 	}
 	if issueLabels {
@@ -236,27 +235,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 					}
 					for _, key := range batch {
 						lastID = key
-						var value []byte
-						if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, key).Scan(&value); err != nil {
-							return nil, nil, err
-						}
-						next := cloneBootstrap(base)
-						if err := appendLabelProjection(&next, "issues", value); err != nil {
-							return nil, nil, err
-						}
-						if err := mutate(&next); err != nil {
-							return nil, nil, err
-						}
-						updated, err := json.Marshal(next.Issues[0])
-						if err != nil {
-							return nil, nil, err
-						}
-						if bytes.Equal(value, updated) {
-							continue
-						}
-						next.Issues[0].Version++
-						next.Issues[0].UpdatedAt = time.Now().UTC()
-						if err := s.writeIssueRecord(ctx, tx, workspace, next.Issues[0]); err != nil {
+						if err := s.dropLabelIssueReference(ctx, tx, workspace, key, lock, base, mutate, work != nil); err != nil {
 							return nil, nil, err
 						}
 					}
@@ -279,6 +258,40 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	return ids, changes, nil
 }
 
+func (s *SQLiteStore) dropLabelIssueReference(ctx context.Context, tx *sqlTx, workspace, id, lock string, base domain.Bootstrap, mutate func(*domain.Bootstrap) error, admit bool) error {
+	const where = ` FROM issue_records WHERE workspace_key=? AND id=?`
+	if admit {
+		var bytes uint64
+		if err := tx.QueryRowContext(ctx, `SELECT `+metadataByteLength(tx.dialect, "data")+where+lock, workspace, id).Scan(&bytes); err != nil {
+			return err
+		}
+		owner := &ResourceRead{store: s}
+		defer owner.Close()
+		if err := owner.reserve(ctx, 8*bytes+2048); err != nil {
+			return err
+		}
+		lock = ""
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT data`+where+lock, workspace, id).Scan(&raw); err != nil {
+		return err
+	}
+	next := cloneBootstrap(base)
+	if err := appendLabelProjection(&next, "issues", raw); err != nil {
+		return err
+	}
+	if err := mutate(&next); err != nil {
+		return err
+	}
+	updated, err := json.Marshal(next.Issues[0])
+	if err != nil || bytes.Equal(raw, updated) {
+		return err
+	}
+	next.Issues[0].Version++
+	next.Issues[0].UpdatedAt = time.Now().UTC()
+	return s.writeIssueRecord(ctx, tx, workspace, next.Issues[0])
+}
+
 func labelReferenceText(dialect string) string {
 	switch dialect {
 	case "mysql":
@@ -292,14 +305,21 @@ func labelReferenceText(dialect string) string {
 
 // Visit candidate rows in bounded pages. A row can name several of the
 // labels, so visit it once and let the callback check its actual references.
-func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, visit func(metadataRecordKey, metadataRecord) error) error {
+func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
 	clause, fieldArgs := bindList("field", fields)
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
-	query := `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND ` + clause +
-		` AND (field>? OR (field=? AND record_key>?)) AND ` + labelReferenceText(tx.dialect) + ` LIKE ? ESCAPE '!' ORDER BY field,record_key LIMIT 100` + lock
+	const pageSize = 100
+	columns := "field,record_key,collection_order,data"
+	scanLock := lock
+	if work != nil {
+		columns = "field,record_key"
+		scanLock = ""
+	}
+	query := `SELECT ` + columns + ` FROM workspace_metadata_records WHERE workspace_key=? AND ` + clause +
+		` AND (field>? OR (field=? AND record_key>?)) AND ` + labelReferenceText(tx.dialect) + ` LIKE ? ESCAPE '!' ORDER BY field,record_key LIMIT 100` + scanLock
 	seen := map[metadataRecordKey]bool{}
 	for _, id := range ids {
 		last := metadataRecordKey{}
@@ -317,7 +337,13 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 			var batch []record
 			for rows.Next() {
 				var item record
-				if err := rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data); err != nil {
+				var err error
+				if work != nil {
+					err = rows.Scan(&item.key.field, &item.key.key)
+				} else {
+					err = rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data)
+				}
+				if err != nil {
 					rows.Close()
 					return err
 				}
@@ -331,13 +357,35 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 			for _, item := range batch {
 				last = item.key
 				if !seen[last] {
+					if work != nil {
+						if err := work.reserve(ctx, uint64(len(last.key))+128); err != nil {
+							return err
+						}
+						scratch := &ResourceRead{store: work.store}
+						err := func() error {
+							defer scratch.Close()
+							row, err := readLabelCascadeRow(ctx, tx, workspace, last, lock, scratch)
+							if errors.Is(err, sql.ErrNoRows) {
+								return ErrConcurrentWrite
+							}
+							if err != nil {
+								return err
+							}
+							return visit(last, row)
+						}()
+						if err != nil {
+							return err
+						}
+						seen[last] = true
+						continue
+					}
 					if err := visit(last, item.row); err != nil {
 						return err
 					}
 					seen[last] = true
 				}
 			}
-			if len(batch) < 100 {
+			if len(batch) < pageSize {
 				break
 			}
 		}
@@ -348,6 +396,27 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 func labelReferencePattern(id string) string {
 	encoded, _ := json.Marshal(id)
 	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(string(encoded[1:len(encoded)-1])) + "%"
+}
+
+func readLabelCascadeRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey, lock string, work *ResourceRead) (metadataRecord, error) {
+	var row metadataRecord
+	const where = ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
+	if work != nil {
+		length := "octet_length(data)"
+		if tx.dialect == "sqlite" {
+			length = "length(data)"
+		}
+		var size uint64
+		if err := tx.QueryRowContext(ctx, `SELECT `+length+where+lock, workspace, key.field, key.key).Scan(&size); err != nil {
+			return row, err
+		}
+		if err := work.reserve(ctx, 8*size+2048); err != nil {
+			return row, err
+		}
+		lock = ""
+	}
+	err := tx.QueryRowContext(ctx, `SELECT collection_order,data`+where+lock, workspace, key.field, key.key).Scan(&row.order, &row.data)
+	return row, err
 }
 
 func labelProjectionField(data *domain.Bootstrap, field string) (reflect.Value, error) {

@@ -47,6 +47,7 @@ func (s *SQLiteStore) dataMigrations() []struct {
 		// coding sessions (track K)
 		{version: documentOwnerGrantMigrationVersion, name: "creator owner grant on documents stored without one", apply: s.migrateDocumentOwnerGrants},
 		{version: documentEditMetadataMigrationVersion, name: "document edit and access metadata", apply: s.migrateDocumentEditMetadata},
+		{version: oauthAccessKeyShapeMigrationVersion, name: "credential exchange access key collection", apply: s.migrateOAuthAccessKeyShape},
 		{version: codingEnvironmentsMigrationVersion, name: "coding environments table", apply: s.migrateLegacyCodingEnvironments},
 	}
 }

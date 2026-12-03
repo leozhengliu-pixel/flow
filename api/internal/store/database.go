@@ -56,6 +56,8 @@ type DatabaseConfig struct {
 	// RecordJournalCapture is server.database.recordJournalCapture: auto
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
+	// LegacySmallWrites restores the workspace writers for migrated small writes.
+	LegacySmallWrites bool
 	// DocumentCheckpoints admits compact editor snapshots under the bounded
 	// record journal. Nil selects the database driver's default.
 	DocumentCheckpoints *bool
@@ -65,10 +67,15 @@ type DatabaseConfig struct {
 	Telemetry *telemetry.Recorder
 }
 
+func (s *SQLiteStore) SmallRecordWritesEnabled() bool {
+	return s.BoundedMetadataEnabled() && s.metadataResidency.requireCoverage && !s.db.legacySmallWrites
+}
+
 type sqlDatabase struct {
 	*sql.DB
 	dialect                   string
 	maxTransactionBytes       int
+	legacySmallWrites         bool
 	projectProgressCompaction bool
 	// notified receives the notifications a committed transaction created
 	// (or brought back as unread news), for the notification.created
@@ -493,7 +500,8 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	s := &SQLiteStore{
 		db: &sqlDatabase{
 			DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes,
-			content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
+			legacySmallWrites: config.LegacySmallWrites,
+			content:           newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
 			documentCheckpointsRequested: checkpointsRequested,
 			documentCheckpointsDefaultOn: checkpointsRequested && config.DocumentCheckpoints == nil,
 			projectProgressCompaction:    config.ProjectProgressCompaction,

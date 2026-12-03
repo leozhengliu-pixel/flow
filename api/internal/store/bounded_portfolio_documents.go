@@ -318,6 +318,7 @@ type portfolioCollection struct {
 	fields map[int]map[string]reflect.Value
 	remove map[int]bool
 	first  []metadataAggregateNode
+	last   []metadataAggregateNode
 }
 
 func (n portfolioCollection) logicalBase() metadataLogicalNode {
@@ -338,7 +339,7 @@ func (n portfolioCollection) nodeChildren(ctx context.Context, visit func(reflec
 		}
 		next++
 	}
-	return n.base.Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+	if err := n.base.Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		i := int(ordinal.Int())
 		if n.remove[i] {
 			return nil
@@ -350,7 +351,16 @@ func (n portfolioCollection) nodeChildren(ctx context.Context, visit func(reflec
 		err := visit(reflect.ValueOf(next), value)
 		next++
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	for _, node := range n.last {
+		if err := visit(reflect.ValueOf(next), node); err != nil {
+			return err
+		}
+		next++
+	}
+	return nil
 }
 
 // PortfolioDocumentCreate declares the rows named by the document create
@@ -380,6 +390,7 @@ func (s *SQLiteStore) DeletePortfolioDocument(ctx context.Context, workspace, re
 
 type portfolioDocumentImage struct {
 	create            *PortfolioDocumentCreate
+	point             bool
 	ref, documentID   string
 	documentOrdinal   int
 	ordinals          map[string][]int
@@ -403,6 +414,20 @@ func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRea
 		return MutationScope{IssueIDs: p.create.IssueIDs}, nil
 	}
 	p.documentOrdinal, p.documentID = -1, p.ref
+	if p.point {
+		field, _, _ := metadataLogicalField("documents")
+		if index := source.fields[field].documentPointIndex(); index != nil {
+			ordinal, matches := index.resolve(p.ref)
+			if ordinal >= 0 {
+				p.documentID = index.rows[ordinal].id
+				p.documentOrdinal = ordinal
+				if len(matches) > 1 && index.rows[ordinal].slug != p.ref && p.documentID != p.ref {
+					p.documentOrdinal = matches[0]
+				}
+			}
+			return MutationScope{Resources: []string{p.documentID}}, nil
+		}
+	}
 	rank := 0
 	err := scopedImageVisit(ctx, source, "documents", func(ordinal int, node metadataLogicalNode) error {
 		if rank == 2 {
@@ -471,7 +496,7 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "teams", "teamSettings", "workspaceSettings"); err != nil {
 		return data, err
 	}
-	if err := scopedImageVisit(ctx, source, "documents", func(ordinal int, node metadataLogicalNode) error {
+	readDocument := func(ordinal int, node metadataLogicalNode) error {
 		if ordinal != p.documentOrdinal {
 			return nil
 		}
@@ -480,7 +505,15 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 			data.Documents = append(data.Documents, value.Interface().(domain.Document))
 		}
 		return err
-	}); err != nil {
+	}
+	field, _, _ := metadataLogicalField("documents")
+	var err error
+	if index := source.fields[field].documentPointIndex(); p.point && index != nil {
+		err = readDocument(p.documentOrdinal, index.rows[p.documentOrdinal].node)
+	} else {
+		err = scopedImageVisit(ctx, source, "documents", readDocument)
+	}
+	if err != nil {
 		return data, err
 	}
 	if len(data.Documents) != 1 {
@@ -536,8 +569,71 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 	if err := portfolioSelectRows(ctx, owner, source, "subscriptions", "ResourceID", id, &data.Subscriptions, p.ordinals); err != nil {
 		return data, err
 	}
-	err := p.selectProjects(ctx, owner, source, &data, nil)
+	err = p.selectProjects(ctx, owner, source, &data, nil)
 	return data, err
+}
+
+func (p *portfolioDocumentImage) pointInputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
+	if p.create == nil && p.documentOrdinal < 0 {
+		return nil
+	}
+	if err := a.loadActor(ctx, data); err != nil {
+		return err
+	}
+	if p.create != nil && slices.Contains(p.create.SubscriberIDs, data.Viewer.ID) {
+		index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == data.Viewer.ID })
+		if index < 0 {
+			data.Users = append(data.Users, data.Viewer)
+		} else {
+			data.Users[index] = data.Viewer
+		}
+	}
+	return nil
+}
+
+func (*portfolioDocumentImage) documentContentChangesOnly(before, after domain.Bootstrap) bool {
+	return reflect.DeepEqual(before.Issues, after.Issues) && reflect.DeepEqual(before.Comments, after.Comments) && reflect.DeepEqual(before.Activities, after.Activities)
+}
+
+// A document trash callback can update an existing grouped notice as well as
+// insert new notices. Comments, activities and issue rows keep their preimages.
+func persistPortfolioDocumentNotices(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap) error {
+	if len(after.Notifications) < len(before.Notifications) || len(after.NotificationDeliveries) < len(before.NotificationDeliveries) {
+		return ErrBoundedMetadataCoverage
+	}
+	for i, notice := range after.Notifications {
+		if i < len(before.Notifications) {
+			old := before.Notifications[i]
+			if old.ID != notice.ID || old.SourceID != notice.SourceID || old.IssueID != notice.IssueID {
+				return ErrBoundedMetadataCoverage
+			}
+			if reflect.DeepEqual(old, notice) {
+				continue
+			}
+		}
+		resource := notice.IssueID
+		if resource == "" {
+			resource = notice.SourceID
+		}
+		if err := writeContentRecord(ctx, tx, workspace, "notification", resource, notice); err != nil {
+			return err
+		}
+	}
+	for i, delivery := range after.NotificationDeliveries {
+		if i < len(before.NotificationDeliveries) {
+			old := before.NotificationDeliveries[i]
+			if old.ID != delivery.ID {
+				return ErrBoundedMetadataCoverage
+			}
+			if reflect.DeepEqual(old, delivery) {
+				continue
+			}
+		}
+		if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func portfolioSelectRows[T any](ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, collection, field string, ids []string, selected *[]T, ordinals map[string][]int) error {

@@ -1,0 +1,15 @@
+{
+  "source": "store/agent_session_read_write.go",
+  "unmigrated": 0,
+  "consumers": {
+    "MarkAgentSessionRead": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "Updates the read stamp of the selected owned session. Retains the legacy writer for the rollback setting and inline records.",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "hot",
+      "temperatureReason": "Runs when a user opens a conversation.",
+      "callers": ["server/agent.go:markAgentSessionRead"]
+    }
+  }
+}

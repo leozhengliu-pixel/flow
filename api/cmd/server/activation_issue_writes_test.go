@@ -39,6 +39,7 @@ func scaleActivationHTTPPeers(t *testing.T, mode string) ([2]activationHTTPPeer,
 	t.Setenv("FLOW_SYNC_V2", recordMode)
 
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	config.LegacySmallWrites = mode == "legacy-small-writes"
 	open := func() *store.SQLiteStore {
 		t.Helper()
 		repo, err := store.OpenDatabase(config)

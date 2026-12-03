@@ -3549,7 +3549,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		ctx = projectTemplateScope(ctx, nil, input.TemplateID)
 	}
 	ctx = projectRecordScope(ctx, "project", "create", "", input, &created, &input)
-	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "project.created", input, func(data *domain.Bootstrap) (string, error) {
+	err := s.store.CreateProjectRecord(ctx, workspaceKey(r), input, func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
 		var template *domain.ProjectTemplate
 		if input.TemplateID != "" {
 			index := slices.IndexFunc(data.ProjectTemplates, func(template domain.ProjectTemplate) bool { return template.ID == input.TemplateID })
@@ -3611,7 +3611,11 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		if len(teamIDs) == 0 {
 			teamIDs = []string{data.Teams[0].ID}
 		}
-		created = domain.Project{ID: id, Name: strings.TrimSpace(*input.Name), SlugID: domain.SlugWithSuffix(*input.Name, domain.NewSlugSuffix()), Icon: "Project", Color: "#5e6ad2", PriorityLabel: "No priority", Position: nextProjectPosition(data.Projects), Health: "noUpdate", Status: status, MemberIDs: []string{}, TeamIDs: teamIDs, DependencyIDs: []string{}, Initiatives: []string{}, Customers: []string{}, Resources: []domain.ProjectResource{}, Milestones: []domain.ProjectMilestone{}, Comments: []domain.Comment{}, DescriptionRevisions: []domain.ProjectDescriptionRevision{}, UpdateCadence: "none", CreatedAt: now, UpdatedAt: now}
+		position := nextProjectPosition(data.Projects)
+		if nextPosition != nil {
+			position = *nextPosition
+		}
+		created = domain.Project{ID: id, Name: strings.TrimSpace(*input.Name), SlugID: domain.SlugWithSuffix(*input.Name, domain.NewSlugSuffix()), Icon: "Project", Color: "#5e6ad2", PriorityLabel: "No priority", Position: position, Health: "noUpdate", Status: status, MemberIDs: []string{}, TeamIDs: teamIDs, DependencyIDs: []string{}, Initiatives: []string{}, Customers: []string{}, Resources: []domain.ProjectResource{}, Milestones: []domain.ProjectMilestone{}, Comments: []domain.Comment{}, DescriptionRevisions: []domain.ProjectDescriptionRevision{}, UpdateCadence: "none", CreatedAt: now, UpdatedAt: now}
 		creator := authUser(r)
 		if creator.ID == "" {
 			creator = data.Viewer
@@ -4513,7 +4517,7 @@ func (s *server) updateProjectResource(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteProjectResource(w http.ResponseWriter, r *http.Request) {
 	projectID, resourceID := r.PathValue("id"), r.PathValue("resourceId")
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "resource", projectID, nil), workspaceKey(r), "project.resource_deleted", projectID, map[string]string{"id": resourceID}, func(data *domain.Bootstrap) error {
+	err := s.store.RemoveProjectResource(projectRecordScope(r.Context(), "project", "resource", projectID, nil), workspaceKey(r), projectID, resourceID, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
