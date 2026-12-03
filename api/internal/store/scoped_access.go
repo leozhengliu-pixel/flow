@@ -241,6 +241,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	// A selection write (WithScopedSelectionWrite) reads and writes only
 	// its declared records; see selectionRefreshed below.
 	selection := scopedSelectionWrite(ctx) && profileFactory == nil && !legacyFieldScoped && metadataOnly && metadataScopeResolver(ctx) == nil
+	projectEdit, _ := payload.(domain.ProjectMutationInput)
+	rebuildStartDate := selection && event == "project.updated" && projectEdit.StartDate != nil
 	reservation := 8 << 20
 	if metadataScopeResolver(ctx) != nil {
 		reservation += 8 << 20
@@ -419,6 +421,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		exactSource := baseStamp == logicalSource.Stamp()
+		if !exactSource && rebuildStartDate && s.metadataResidency.requireCoverage {
+			return errMutationCopyStale
+		}
 		if !exactSource && (s.coordinator != nil || viewWrite != nil) {
 			recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
 			return ErrConcurrentWrite
@@ -628,6 +633,14 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := validateScopedInlineMetadataChanges(ctx, validationBefore, next, writeScope, inlineFields, appendOrders); err != nil {
 				return err
 			}
+			var dateProject *domain.Project
+			if rebuildStartDate {
+				index := slices.IndexFunc(next.Projects, func(project domain.Project) bool { return project.ID == aggregate })
+				if index < 0 {
+					return ErrMetadataRecordQuery
+				}
+				dateProject = &next.Projects[index]
+			}
 			output := &ResourceRead{store: s}
 			defer output.Close()
 			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), !streamedScoped)
@@ -658,6 +671,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			afterImage := metadataAggregateImage{Source: callbackSource, Selected: &next, Scope: writeScope}
 			forkScope := writeScope
 			forkScope.Fields = append(slices.Clone(writeScope.Fields), inlineFields...)
+			if selectionRefreshed && event == "project.updated" && hasActor && reflect.DeepEqual(before.Users, next.Users) {
+				// The actor was a point input. Share the unchanged directory.
+				forkScope.Write = slices.DeleteFunc(slices.Clone(forkScope.Write), func(key RecordKey) bool {
+					return key.Kind == "users" && key.ID == actor.ID
+				})
+			}
 			fork := func() (*metadataLogicalSource, error) {
 				return callbackSource.Fork(ctx, before, next, forkScope, logicalSource.Stamp(), appendOrders)
 			}
@@ -689,6 +708,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			releasePayload = nil
 			committed.PreviousValues = eventPublication.PreviousValues
 			realtime = eventPublication.RealtimePayload
+			// The callback and event keep the pre-rebuild progress histories.
+			// Rebuild only the edited project before persisting its row.
+			if dateProject != nil {
+				if err := s.rebuildScopedProjectStartDate(ctx, tx, workspace, logicalSource, before.Projects, dateProject); err != nil {
+					return err
+				}
+			}
 			// Complete fields use the proven delta writer. Point records are
 			// written separately so a deletion never scans the whole collection.
 			complete := cloneBootstrap(next)
@@ -800,6 +826,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			candidate = merged
+			if selectionRefreshed && event == "project.updated" && !slices.Contains(inlineFields, "projects") {
+				if err := keepScopedProjectIndex(ctx, logicalSource, candidate, next.Projects, changes); err != nil {
+					candidate.Release()
+					return err
+				}
+			}
 			if !metadataOnly {
 				installed, stripErr := metadataLogicalInstalledCandidate(ctx, candidate)
 				candidate.Release()

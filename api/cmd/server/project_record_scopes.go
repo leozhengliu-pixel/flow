@@ -28,7 +28,10 @@ func projectRecordMutationsEnabled(ctx context.Context, kind string) bool {
 // existing mutation adapter. Complete fields serve the legacy fallback and
 // full-input oracle; the point writer resolves selections and cascade pages.
 func projectRecordRequirements(kind, operation, id string, input any) store.MetadataRecordScope {
-	scope := store.MetadataRecordScope{Fields: []string{"users"}}
+	var scope store.MetadataRecordScope
+	if operation != "edit" {
+		scope.Fields = []string{"users"}
+	}
 	field := kind + "s"
 	if id != "" {
 		if len(id) > 191 || strings.ContainsRune(id, '\x00') {
@@ -62,10 +65,16 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			fields("projects", "initiativeRelations", "initiativeUpdates", "favorites")
 		}
 	case "edit":
-		fields("workspaceSettings", "projectRelations")
 		if value, ok := input.(domain.ProjectMutationInput); ok {
 			if value.StatusID != nil {
-				fields("projectStatuses")
+				read("projectStatuses", *value.StatusID)
+			}
+			if value.LeadID != nil {
+				read("users", *value.LeadID)
+			}
+			read("users", value.MemberIDs...)
+			if len(value.Initiatives) != 0 || len(value.Customers) != 0 {
+				read("workspaceSettings", "featureFlags")
 			}
 			if value.LabelIDs != nil {
 				fields("labels", "labelGroups", "teams", "teamSettings", "teamParents")
@@ -73,8 +82,11 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			if value.TeamIDs != nil {
 				fields("teams", "teamSettings", "teamParents", "projects", "documents")
 			}
-			if value.UpdateSchedule != nil {
+			if value.UpdateSchedule != nil && value.UpdateSchedule.Mode == "never" {
 				fields("projectUpdates")
+			}
+			if value.DependencyIDs != nil || value.DependencyRelations != nil {
+				fields("projectRelations")
 			}
 			for _, id := range value.DependencyIDs {
 				read("projects", strings.TrimSpace(id))
@@ -86,6 +98,9 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			// Even a rename reconciles links from both sides, including projects
 			// linked through PATCH /projects rather than the initiative's list.
 			fields("projects")
+			if value.OwnerID != nil {
+				read("users", *value.OwnerID)
+			}
 			if value.ParentInitiativeIDs != nil {
 				fields("initiatives", "initiativeRelations")
 			}

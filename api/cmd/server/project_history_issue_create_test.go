@@ -163,8 +163,8 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 		t.Fatal("removing an issue did not update only the last scope point")
 	}
 
-	// A create the whole budget cannot admit is refused with 503 and no
-	// Retry-After, never 500, and leaves the workspace writable.
+	// A create the whole budget cannot admit returns 503 with Retry-After
+	// and leaves the workspace writable.
 	input := map[string]any{"teamId": team, "title": "Refused issue", "projectId": projects[0].ID, "projectMilestoneId": projects[0].Milestones[1].ID}
 	restore := repo.SetMetadataWorkLimitForTesting(16 << 20)
 	raw, _ := json.Marshal(input)
@@ -174,20 +174,18 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	restore()
-	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" {
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
 		t.Fatalf("refused create: %d Retry-After %q: %.300s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
 	}
 	call(http.MethodPost, "/api/issues", input, http.StatusCreated, nil)
 }
 
-// A write the metadata work budget refuses outright is not a server fault:
-// it answers 503 without Retry-After (repeating it unchanged is refused the
-// same way), while a contended refusal stays the retryable 503.
+// Both hard and contended metadata work refusals return 503 with Retry-After.
 func TestMutationMetadataWorkRefusalIsUnavailable(t *testing.T) {
 	for _, err := range []error{store.ErrMetadataWorkBudget, fmt.Errorf("rebase project: %w", store.ErrMetadataWorkBudget)} {
 		w := httptest.NewRecorder()
 		respondMutation(w, err, http.StatusCreated, nil)
-		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" {
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
 			t.Fatalf("budget refusal: %d Retry-After %q", w.Code, w.Header().Get("Retry-After"))
 		}
 		var body map[string]any

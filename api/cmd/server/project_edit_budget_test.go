@@ -1,0 +1,215 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+const projectEditBudgetTarget = "project_edit-budget-target"
+
+func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteStore, string, func(string, string) *http.Request) {
+	t.Helper()
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Setenv("FLOW_RECORD_ACCESS", "on")
+	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "mysql" {
+		config.RecordJournalCapture = store.RecordJournalCaptureApplication
+	}
+	legacy, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = legacy.Close() })
+	resources := platformDatabaseFixtureScaleTrackResources(t, legacy)
+	accounts := &scaleDatabase{repo: legacy}
+	owner := accounts.register(t, "Project edit budget owner")
+	resources.users = append(resources.users, owner)
+	_, token, err := legacy.Login(t.Context(), owner.Email, scalePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := idgen.New("edit-budget-")
+	created, err := legacy.CreateWorkspace(store.ContextWithActor(t.Context(), owner), "Project edit budget", workspace, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources.workspaces = append(resources.workspaces, workspace)
+	member := accounts.register(t, "Project edit budget member")
+	resources.users = append(resources.users, member)
+	invite, err := legacy.Invite(t.Context(), created.Workspace.ID, owner.ID, member.Email, "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.AcceptInvitation(t.Context(), invite.Token, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	avatar := "https://example.test/avatar?size=80&version=" + strings.Repeat("a", 3200)
+	status := domain.ProjectStatus{ID: "edit-budget-status", Name: "Started", Type: "started"}
+	if err := legacy.MutateWorkspace(t.Context(), workspace, "test.project_edit_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.ProjectStatuses = append(data.ProjectStatuses, status)
+		for i := len(data.Users); i < users; i++ {
+			id := fmt.Sprintf("edit-budget-user-%04d", i)
+			data.Users = append(data.Users, domain.User{ID: id, Name: id, DisplayName: id, Email: id + "@example.test", AvatarURL: avatar, Active: true})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := legacy.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bounded.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	description := strings.Repeat("Unrelated project description.\n", 256)
+	history := []domain.ProjectProgressHistoryPoint{{Date: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	rows := make([]domain.Project, projects)
+	for i := range rows {
+		rows[i] = domain.Project{
+			ID: fmt.Sprintf("edit-budget-project-%04d", i), Name: "Budget project", Description: description,
+			TeamIDs: []string{created.Teams[0].ID}, Status: created.ProjectStatuses[0], Lead: &owner,
+			ProgressHistory: history, ScopeHistory: history,
+		}
+	}
+	rows[len(rows)-1].ID = projectEditBudgetTarget
+	if err := bounded.SeedDocumentBudgetProjectsForTesting(t.Context(), workspace, rows); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, body string) *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), method, "/api/projects/"+projectEditBudgetTarget, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Workspace-Key", workspace)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+		return r
+	}
+	return bounded, member.ID, request
+}
+
+func projectEditBudgetHandler(repo *store.SQLiteStore) http.Handler {
+	service := &server{store: repo, realtime: newRealtimeHub()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /api/projects/{id}", service.updatePortfolioProject)
+	mux.HandleFunc("GET /api/projects/{id}", service.getProjectRecord)
+	handler := apiErrorEnvelope(service.withColdMetadataRouteMux(mux, service.authenticate(mux)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, closeOutput := beginRequestResourceReads(r)
+		defer closeOutput()
+		handler.ServeHTTP(w, r)
+	})
+}
+
+func TestScaleProjectSummaryWithLargeUserDirectory(t *testing.T) {
+	// With the complete directory selected, the typed user records exceed
+	// the 2 MiB scoped input allowance before the callback can edit a project.
+	repo, _, request := projectEditBudgetFixture(t, 300, 1)
+	handler := projectEditBudgetHandler(repo)
+	for _, step := range []struct{ method, body, description string }{
+		{http.MethodPatch, `{"summary":"Saved summary"}`, ""},
+		{http.MethodGet, "", ""},
+		{http.MethodPatch, `{"description":"Saved description"}`, "Saved description"},
+		{http.MethodGet, "", "Saved description"},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, request(step.method, step.body))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d Retry-After=%q: %.300s", step.method, w.Code, w.Header().Get("Retry-After"), w.Body.String())
+		}
+		var project domain.Project
+		if err := json.Unmarshal(w.Body.Bytes(), &project); err != nil || project.Summary != "Saved summary" {
+			t.Fatalf("%s did not return the saved summary: %q, %v", step.method, project.Summary, err)
+		}
+		if step.description != "" && project.Description != step.description {
+			t.Fatalf("%s did not return the saved description", step.method)
+		}
+	}
+}
+
+func TestScaleProjectEditBudget(t *testing.T) {
+	edits := []struct{ name, body string }{
+		{"summary", `{"summary":"New summary"}`},
+		{"description", `{"description":"New description"}`},
+		{"name", `{"name":"Renamed project"}`},
+		{"icon", `{"icon":"Rocket"}`},
+		{"color", `{"color":"#ff0000"}`},
+		{"priority", `{"priority":1}`},
+		{"position", `{"position":2.5}`},
+		{"health", `{"health":"atRisk"}`},
+		{"target-date", `{"targetDate":"2027-01-01"}`},
+		{"target-date-resolution", `{"targetDateResolution":"month"}`},
+		{"start-date", `{"startDate":"2026-11-12"}`},
+		{"start-date-resolution", `{"startDateResolution":"month"}`},
+		{"status", `{"statusId":"edit-budget-status"}`},
+		{"lead", `{"leadId":"$member"}`},
+		{"members", `{"memberIds":["$member"]}`},
+	}
+	type cost struct {
+		sql, work      int
+		spool, decoded int64
+		elapsed        time.Duration
+	}
+	counts := store.CountMetadataReadsForTesting()
+	measure := func(t *testing.T, users, projects int) []cost {
+		repo, member, request := projectEditBudgetFixture(t, users, projects)
+		handler := projectEditBudgetHandler(repo)
+		var project domain.Project
+		call := func(method, body string) cost {
+			t.Helper()
+			r := request(method, body)
+			w := httptest.NewRecorder()
+			var sample cost
+			r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { sample.sql++ }))
+			before := counts()
+			repo.MetadataWorkPeakForTesting()
+			start := time.Now()
+			handler.ServeHTTP(w, r)
+			sample.elapsed = time.Since(start)
+			after := counts()
+			sample.spool, sample.decoded = after.SpoolBytes-before.SpoolBytes, after.DecodedBytes-before.DecodedBytes
+			sample.work = repo.MetadataWorkPeakForTesting()
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s %.60s returned %d: %.300s", method, body, w.Code, w.Body.String())
+			}
+			project = domain.Project{}
+			if err := json.Unmarshal(w.Body.Bytes(), &project); err != nil {
+				t.Fatal(err)
+			}
+			if used := repo.MetadataWorkUsedForTesting(); used != 0 {
+				t.Fatalf("request retained %d work bytes", used)
+			}
+			return sample
+		}
+		call(http.MethodGet, "")
+		var results []cost
+		for _, edit := range edits {
+			results = append(results, call(http.MethodPatch, strings.ReplaceAll(edit.body, "$member", member)))
+		}
+		return results
+	}
+	var small, large []cost
+	if !t.Run("small", func(t *testing.T) { small = measure(t, 2, 1) }) ||
+		!t.Run("large", func(t *testing.T) { large = measure(t, 300, 2000) }) || len(small) == 0 || len(large) == 0 {
+		return
+	}
+	for i, edit := range edits {
+		a, b := small[i], large[i]
+		t.Logf("%s, 2 -> 300 users and 1 -> 2000 projects: SQL %d -> %d, work %d -> %d, spool bytes %d -> %d, decoded bytes %d -> %d, time %s -> %s",
+			edit.name, a.sql, b.sql, a.work, b.work, a.spool, b.spool, a.decoded, b.decoded, a.elapsed.Round(time.Millisecond), b.elapsed.Round(time.Millisecond))
+		if b.sql != a.sql || b.decoded > a.decoded+32<<10 || b.work > a.work+1<<20 || b.spool > a.spool+256<<10 {
+			t.Errorf("%s used more work with unrelated users and projects", edit.name)
+		}
+	}
+}

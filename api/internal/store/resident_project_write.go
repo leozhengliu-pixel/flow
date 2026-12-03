@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -146,4 +147,75 @@ func (s *SQLiteStore) runScopedMetadataCallback(ctx context.Context, tx *sqlTx, 
 	aggregate, err := callback(next)
 	next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.CollaborationUpdates = originalRole, nil, nil, nil
 	return aggregate, err
+}
+
+func (s *SQLiteStore) rebuildScopedProjectStartDate(ctx context.Context, tx *sqlTx, workspace string, source *metadataLogicalSource, before []domain.Project, project *domain.Project) error {
+	previous := slices.IndexFunc(before, func(candidate domain.Project) bool { return candidate.ID == project.ID })
+	if previous < 0 {
+		return ErrMetadataRecordQuery
+	}
+	if optionalValue(before[previous].StartDate) == optionalValue(project.StartDate) {
+		return nil
+	}
+	// Serialize with issue writes that update the same project's history.
+	if _, err := lockMetadataRecords(ctx, tx, workspace, "projects", []string{project.ID}); err != nil {
+		return err
+	}
+	if err := source.Retain(); err != nil {
+		return err
+	}
+	inputs := &issueHotInputs{store: s, source: source}
+	defer inputs.close()
+	if err := inputs.reserve(ctx, 128<<10); err != nil {
+		return err
+	}
+	work := &issueProgressWork{inputs: inputs, states: map[string]domain.WorkflowState{}, seen: map[string]bool{}}
+	work.prepareTeams = func(ctx context.Context, issues []progressIssue) error {
+		teams, err := inputs.keys(ctx)
+		if err != nil {
+			return err
+		}
+		for _, issue := range issues {
+			if err := inputs.addKey(ctx, teams, issue.teamID); err != nil {
+				return err
+			}
+		}
+		return inputs.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
+	}
+	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
+	now := time.Now().UTC()
+	start, err := projectProgressStart(ctx, tx, workspace, *project)
+	if err != nil {
+		return err
+	}
+	if err := work.admitGrid(ctx, start, now, progressCompactionEnabled(tx) || project.ProgressHistoryCompact); err != nil {
+		return err
+	}
+	_, err = rebuildProjectProgress(ctx, tx, workspace, &inputs.data, project, work.states, now)
+	return err
+}
+
+func keepScopedProjectIndex(ctx context.Context, before, after *metadataLogicalSource, projects []domain.Project, changes []metadataRecordChange) error {
+	field, _, _ := metadataLogicalField("projects")
+	prior := before.fields[field].documentProjectIndex()
+	if prior == nil {
+		return nil
+	}
+	var replacements []residentRecordChange
+	for _, change := range changes {
+		if change.field != "projects" {
+			continue
+		}
+		ordinals := prior.projects[change.key]
+		if change.insert || change.drop || change.skipped || change.merged || len(ordinals) != 1 {
+			return nil
+		}
+		index := slices.IndexFunc(projects, func(project domain.Project) bool { return project.ID == change.key })
+		if index < 0 {
+			return nil
+		}
+		replacements = append(replacements, residentRecordChange{field: "projects", ordinal: ordinals[0], after: projects[index]})
+	}
+	_, err := buildDocumentProjectIndex(ctx, after, prior, replacements)
+	return err
 }

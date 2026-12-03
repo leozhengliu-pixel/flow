@@ -133,6 +133,25 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 }
 
 func (r *ResourceAuthorizationRead) installed(ctx context.Context, p *resourceAccessPolicy, kind, ref string) (bool, error) {
+	if kind == "projects" && strings.TrimSpace(ref) != "" {
+		field, _, _ := metadataLogicalField(kind)
+		if index := r.owner.source.fields[field].documentProjectIndex(); index != nil {
+			// Both an ID and a current slug are exact matches. Keep their
+			// collection order and fall back to historical slugs and suffixes
+			// if none of the exact matches are visible to this viewer.
+			for _, ordinal := range index.exactMatches(strings.TrimSpace(ref)) {
+				var visible, allowed bool
+				err := r.owner.withHeader(ctx, index.rows[ordinal].node, []string{"TeamIDs"}, func(value reflect.Value) error {
+					project := value.Interface().(domain.Project)
+					visible, allowed = p.projectVisible(project), p.projectAllowed(project)
+					return nil
+				})
+				if err != nil || visible {
+					return allowed, err
+				}
+			}
+		}
+	}
 	best, allowed := domain.SlugNoMatch, false
 	names := resourceProjectHeader
 	if kind == "initiatives" {

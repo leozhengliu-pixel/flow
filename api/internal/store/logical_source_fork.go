@@ -249,7 +249,17 @@ func (s *metadataLogicalSource) Fork(ctx context.Context, before, next domain.Bo
 			ids = append(ids, write.ID)
 		}
 		hinted, _ := residentSelectedOrdinals(ctx, name, node, ids)
-		run := &metadataLogicalCopyRun{b: b}
+		var projectIndex *documentProjectIndex
+		if name == "projects" && scopedSelectionWrite(ctx) {
+			projectIndex = node.documentProjectIndex()
+		}
+		if projectIndex != nil {
+			hinted = make(map[int]bool, len(writes))
+			for _, ordinal := range projectIndex.selected(ids, nil) {
+				hinted[ordinal] = true
+			}
+		}
+		run := &metadataLogicalCopyRun{b: b, borrowSmall: projectIndex != nil}
 		defer run.abandon()
 		if slices.Contains(metadataAppendPrependKinds(ctx), name) {
 			var prepended []reflect.Value
@@ -280,10 +290,10 @@ func (s *metadataLogicalSource) Fork(ctx context.Context, before, next domain.Bo
 				}
 			}
 		}
-		err = node.Children(ctx, func(ordinal reflect.Value, item metadataLogicalNode) error {
+		visit := func(ordinal int, item metadataLogicalNode) error {
 			id := ""
 			selected := false
-			if hinted != nil && !hinted[int(ordinal.Int())] {
+			if hinted != nil && !hinted[ordinal] {
 				// The resident image of this frame holds no written ID at
 				// this ordinal: copied without reading its ID.
 			} else if err := item.Children(ctx, func(field reflect.Value, child metadataLogicalNode) error {
@@ -339,7 +349,21 @@ func (s *metadataLogicalSource) Fork(ctx context.Context, before, next domain.Bo
 			b.unavailable = b.unavailable || copy.unavailable
 			b.count++
 			return err
-		})
+		}
+		if projectIndex == nil {
+			err = node.Children(ctx, func(ordinal reflect.Value, item metadataLogicalNode) error {
+				return visit(int(ordinal.Int()), item)
+			})
+		} else {
+			for ordinal, row := range projectIndex.rows {
+				if err = ctx.Err(); err != nil {
+					break
+				}
+				if err = visit(ordinal, row.node); err != nil {
+					break
+				}
+			}
+		}
 		if err == nil {
 			err = run.flush()
 		}

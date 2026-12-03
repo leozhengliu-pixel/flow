@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"slices"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -25,7 +24,7 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
 	var err error
-	if simple && !slices.Contains(scope.Fields, "projects") {
+	if simple {
 		ctx := store.WithScopedSelectionWrite(r.Context())
 		err = s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
 	} else {

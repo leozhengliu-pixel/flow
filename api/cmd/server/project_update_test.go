@@ -23,6 +23,13 @@ import (
 // API-key authentication and workspace authorization, then the handler.
 func scaleProjectUpdateServe(f policyDifferentialFixture, source *store.SQLiteStore, token string, user domain.User, key *domain.APIKey, ref string, body any) *httptest.ResponseRecorder {
 	service := &server{store: source, realtime: newRealtimeHub(), uploadPath: f.testingT.TempDir()}
+	defer func() {
+		// Archiving can start detached suggestion cleanup. Stop it before
+		// measuring the work held after this request.
+		if service.background != nil {
+			<-service.background.stop()
+		}
+	}()
 	return scaleProjectUpdateRequest(f, service, token, user, key, ref, body)
 }
 

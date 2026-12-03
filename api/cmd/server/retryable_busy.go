@@ -83,13 +83,14 @@ const metadataWorkRefusedMessage = "The server cannot take on this change right 
 
 // writeMetadataWorkRefused answers a write the metadata work budget refused
 // outright: the work would not fit even an idle budget, so it is not a
-// server fault (500) and repeating it unchanged is refused the same way. It
-// answers 503 without Retry-After; contended refusals are writeStoreBusy's
-// retryable 503.
+// server fault (500). Return the same Retry-After as other budget refusals
+// so clients back off before sending more work.
 func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
 	}
+	noteWriteRefusal(w, err)
+	setRetryAfter(w, busyDeadlineRetryAfter)
 	if r := apiErrorRequest(w); r != nil {
 		slog.WarnContext(r.Context(), "metadata work refused",
 			"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))

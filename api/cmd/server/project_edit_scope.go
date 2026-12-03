@@ -46,35 +46,23 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, updated *
 
 // boundedProjectEditScope routes a project edit with bounded metadata on. It
 // answers the scoped writer's declared inputs and true for an edit whose
-// callback reads and writes metadata records only: the project record, the
-// workspace users, settings and project relations, and the statuses, labels,
-// teams and dependency projects its input names. The portfolio image handles
-// edits with further effects:
+// callback uses the project and the validation records named by its input.
+// The portfolio image handles edits with further effects:
 //
-//   - updateSchedule: "never" archives the project's reminder notifications
-//     and clears its updates' due state (content records);
-//   - startDate: rebuilds the project's progress history from its issues;
+//   - updateSchedule keeps the project resource scope: "never" also archives
+//     reminder notifications and clears its updates' due state;
 //   - teamIds: re-derives the scope of every document attached to the
 //     project (refreshProjectDocuments reads all documents);
 //   - an ID the record key cannot hold (empty, over 191 bytes, NUL), which
 //     the image resolves by native project ID.
 func boundedProjectEditScope(id string, input domain.ProjectMutationInput) (store.MetadataRecordScope, bool) {
 	if id == "" || len(id) > 191 || strings.ContainsRune(id, '\x00') ||
-		input.UpdateSchedule != nil || input.StartDate != nil || input.TeamIDs != nil ||
+		input.UpdateSchedule != nil || input.TeamIDs != nil ||
 		input.Archived != nil && *input.Archived {
 		return store.MetadataRecordScope{}, false
 	}
 	scope := projectRecordRequirements("project", "edit", id, input)
-	// Only dependency edits need the relation collection. Reading it for
-	// a title or archive edit can exceed the record-page limit.
-	scope.Fields = slices.DeleteFunc(scope.Fields, func(field string) bool {
-		switch field {
-		case "workspaceSettings":
-			return len(input.Initiatives) == 0 && len(input.Customers) == 0
-		case "projectRelations":
-			return input.DependencyIDs == nil && input.DependencyRelations == nil
-		}
-		return false
-	})
-	return scope, true
+	// Leave room for the scoped writer's actor record.
+	return scope, len(scope.Read)+len(scope.Write) < store.MetadataRecordBatchMaxKeys &&
+		!slices.Contains(scope.Fields, "users") && !slices.Contains(scope.Fields, "projects")
 }

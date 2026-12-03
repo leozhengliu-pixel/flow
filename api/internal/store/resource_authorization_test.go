@@ -32,6 +32,8 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 			domain.Project{ID: target, SlugID: prefix + "current-123456789abc", PreviousSlugIDs: []string{prefix + "old"}, TeamIDs: []string{public}},
 			domain.Project{ID: prefix + "secret", SlugID: prefix + "collision", TeamIDs: []string{private}},
 			domain.Project{ID: prefix + "alias", PreviousSlugIDs: []string{prefix + "collision"}, TeamIDs: []string{public}},
+			domain.Project{ID: prefix + "first-exact", SlugID: prefix + "exact-collision", TeamIDs: []string{private}},
+			domain.Project{ID: prefix + "exact-collision", TeamIDs: []string{public}},
 			domain.Project{ID: prefix + "inherited", TeamIDs: []string{child}},
 			domain.Project{ID: prefix + "unscoped"},
 		)
@@ -83,6 +85,7 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 	}
 	refs := []struct{ kind, ref string }{
 		{"projects", target}, {"projects", prefix + "old"}, {"projects", prefix + "collision"},
+		{"projects", prefix + "current-123456789abc"}, {"projects", prefix + "exact-collision"},
 		{"projects", prefix + "inherited"}, {"projects", prefix + "unscoped"},
 		{"projects", prefix + "duplicate"}, {"projects", "missing"}, {"projects", prefix + "other-123456789abc"},
 		{"initiatives", linked}, {"initiatives", prefix + "initiative-old"},
@@ -198,6 +201,9 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.installMetadataLogicalSource(workspace, source)
+	if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil); err != nil || index == nil {
+		t.Fatal("native duplicate fixture requires the project index", err)
+	}
 	for _, item := range []struct{ kind, ref string }{{"projects", "alias"}, {"projects", "duplicate"}, {"initiatives", "parent"}} {
 		_, want, err := resourceReadMetadata(access.policy, data, item.kind, item.ref)
 		if err != nil {

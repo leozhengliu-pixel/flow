@@ -94,7 +94,10 @@ func (p *portfolioProjectImage) inputFields() []string {
 func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{}
 	p.projectIndex, p.projectOrdinal, p.documentOrdinals = -1, -1, nil
-	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "users"); err != nil {
+	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole"); err != nil {
+		return data, err
+	}
+	if err := p.readUsers(ctx, owner, source, &data); err != nil {
 		return data, err
 	}
 	if err := portfolioReadFields(ctx, owner, source, &data, p.inputFields()...); err != nil {
@@ -199,6 +202,46 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 		}
 	}
 	return data, nil
+}
+
+func (p *portfolioProjectImage) readUsers(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, data *domain.Bootstrap) error {
+	ids := slices.Clone(p.input.MemberIDs)
+	if p.input.LeadID != nil && *p.input.LeadID != "" {
+		ids = append(ids, *p.input.LeadID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	index, _, _ := metadataLogicalField("users")
+	visit := func(_ int, node metadataLogicalNode) error {
+		value, err := cycleScheduleNativeValue(ctx, owner, node)
+		if err == nil {
+			data.Users = append(data.Users, value.Interface().(domain.User))
+		}
+		return err
+	}
+	if records, ok, err := scopedIndexedRecords(ctx, "users", source.fields[index], ids); err != nil {
+		return err
+	} else if ok {
+		for _, record := range records {
+			if err := visit(record.position, record.node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	return scopedImageVisit(ctx, source, "users", func(ordinal int, node metadataLogicalNode) error {
+		return owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
+			if wanted[value.Interface().(domain.User).ID] {
+				return visit(ordinal, node)
+			}
+			return nil
+		})
+	})
 }
 
 func (p *portfolioProjectImage) validate(before, after domain.Bootstrap) error {

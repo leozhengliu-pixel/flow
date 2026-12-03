@@ -18,6 +18,7 @@ type documentProjectIndex struct {
 	present   bool
 	rows      []documentProjectRow
 	projects  map[string][]int
+	slugs     map[string][]int
 	resources map[string][]int
 	display   atomic.Pointer[documentProjectDisplay]
 	bytes     int64
@@ -26,6 +27,7 @@ type documentProjectIndex struct {
 type documentProjectRow struct {
 	node      metadataLogicalNode
 	id        string
+	slug      string
 	resources []string
 }
 
@@ -118,6 +120,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	}()
 	index.rows = make([]documentProjectRow, 0, count)
 	index.projects = make(map[string][]int, count)
+	index.slugs = make(map[string][]int, count)
 	index.resources = make(map[string][]int, count)
 	patches := map[int]domain.Project{}
 	if prior != nil {
@@ -139,10 +142,10 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 		project, replaced := patches[ordinal]
 		switch {
 		case replaced:
-			if err := index.reserve(int64(len(project.ID))); err != nil {
+			if err := index.reserve(int64(len(project.ID) + len(project.SlugID))); err != nil {
 				return err
 			}
-			row.id = project.ID
+			row.id, row.slug = project.ID, project.SlugID
 			for _, resource := range project.Resources {
 				if err := index.reserve(128 + int64(len(resource.ID))); err != nil {
 					return err
@@ -151,10 +154,10 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 			}
 		case prior != nil && sameDocumentProjectFrame(node, prior.rows[ordinal].node):
 			previous := prior.rows[ordinal]
-			if err := index.reserve(int64(len(previous.id))); err != nil {
+			if err := index.reserve(int64(len(previous.id) + len(previous.slug))); err != nil {
 				return err
 			}
-			row.id, row.resources = previous.id, previous.resources
+			row.id, row.slug, row.resources = previous.id, previous.slug, previous.resources
 			for _, id := range row.resources {
 				if err := index.reserve(128 + int64(len(id))); err != nil {
 					return err
@@ -167,6 +170,9 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 		}
 		index.rows = append(index.rows, row)
 		index.projects[row.id] = append(index.projects[row.id], ordinal)
+		if row.slug != "" && row.slug != row.id {
+			index.slugs[row.slug] = append(index.slugs[row.slug], ordinal)
+		}
 		for _, id := range row.resources {
 			index.resources[id] = append(index.resources[id], ordinal)
 		}
@@ -245,8 +251,8 @@ func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadat
 }
 
 func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProjectRow) error {
-	readID := func(record metadataLogicalNode, overhead int64) (string, error) {
-		id, err := legacyMetadataRecordField(ctx, record, "ID")
+	readString := func(record metadataLogicalNode, field string, overhead int64) (string, error) {
+		id, err := legacyMetadataRecordField(ctx, record, field)
 		if err != nil {
 			return "", err
 		}
@@ -260,7 +266,11 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 		return value, err
 	}
 	var err error
-	row.id, err = readID(row.node, 0)
+	row.id, err = readString(row.node, "ID", 0)
+	if err != nil {
+		return err
+	}
+	row.slug, err = readString(row.node, "SlugID", 0)
 	if err != nil {
 		return err
 	}
@@ -269,12 +279,25 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 		return err
 	}
 	return resources.Children(ctx, func(_ reflect.Value, resource metadataLogicalNode) error {
-		id, err := readID(resource, 128)
+		id, err := readString(resource, "ID", 128)
 		if err == nil {
 			row.resources = append(row.resources, id)
 		}
 		return err
 	})
+}
+
+func (i *documentProjectIndex) exactMatches(ref string) []int {
+	ids, slugs := i.projects[ref], i.slugs[ref]
+	if len(ids) == 0 {
+		return slugs
+	}
+	if len(slugs) == 0 {
+		return ids
+	}
+	matches := slices.Concat(ids, slugs)
+	slices.Sort(matches)
+	return matches
 }
 
 func (i *documentProjectIndex) selected(projects, documents []string) []int {

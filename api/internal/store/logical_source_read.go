@@ -731,6 +731,31 @@ func (s *metadataLogicalSource) selectMetadata(ctx context.Context, scope Metada
 				}
 			}
 			hinted, _ = residentSelectedOrdinals(ctx, name, node, ids)
+			if scopedSelectionWrite(ctx) {
+				records, indexed, err := scopedIndexedRecords(ctx, name, node, ids)
+				if err != nil {
+					return err
+				}
+				if indexed {
+					for _, record := range records {
+						if seen[record.id] {
+							return fmt.Errorf("%w: ambiguous logical record in %s", ErrMetadataRecordQuery, name)
+						}
+						seen[record.id] = true
+						var cached reflect.Value
+						if hinted != nil && decoded.IsValid() && decoded.Kind() == reflect.Slice {
+							cached = decoded.Index(record.position)
+						}
+						owned, err := valueOf(record.node, cached)
+						if err != nil {
+							return err
+						}
+						remaining -= int(record.node.cost)
+						target.Set(reflect.Append(target, owned))
+					}
+					return nil
+				}
+			}
 		}
 		return node.Children(ctx, func(key reflect.Value, item metadataLogicalNode) error {
 			if hinted != nil && !hinted[int(key.Int())] {
@@ -801,4 +826,45 @@ func (s *metadataLogicalSource) selectMetadata(ctx context.Context, scope Metada
 		})
 	})
 	return data, err
+}
+
+type scopedIndexedRecord struct {
+	id string
+	metadataLogicalIndexed
+}
+
+// Point inputs can use the installed frame's ID indexes even with decoded
+// image caching disabled. Keep collection order and duplicate occurrences.
+func scopedIndexedRecords(ctx context.Context, name string, node metadataLogicalNode, ids []string) ([]scopedIndexedRecord, bool, error) {
+	var records []scopedIndexedRecord
+	if name == "projects" {
+		index := node.documentProjectIndex()
+		if index == nil {
+			return nil, false, nil
+		}
+		for _, ordinal := range index.selected(ids, nil) {
+			row := index.rows[ordinal]
+			records = append(records, scopedIndexedRecord{row.id, metadataLogicalIndexed{ordinal, row.node}})
+		}
+		return records, true, nil
+	}
+	if name != "users" {
+		return nil, false, nil
+	}
+	index, ok, err := metadataAggregateUserIndexOf(ctx, node)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		for _, record := range index.users[id] {
+			records = append(records, scopedIndexedRecord{id, record})
+		}
+	}
+	slices.SortFunc(records, func(a, b scopedIndexedRecord) int { return a.position - b.position })
+	return records, true, nil
 }

@@ -91,3 +91,19 @@ func TestMutationBusyPreservesPermanentRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestMutationWorkRefusalCarriesRetryAfterAndCause(t *testing.T) {
+	logs := captureServerLogs(t)
+	handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondMutation(w, fmt.Errorf("scoped inputs: %w", store.ErrMetadataWorkBudget), http.StatusOK, nil)
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/api/projects/project", nil))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" ||
+		!strings.Contains(w.Body.String(), "UNAVAILABLE") || !strings.Contains(w.Body.String(), metadataWorkRefusedMessage) {
+		t.Fatalf("status %d Retry-After %q: %s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "metadata work refused") || !strings.Contains(logs.String(), "cause=work_budget") {
+		t.Fatal("expected the metadata refusal and its cause in the log")
+	}
+}

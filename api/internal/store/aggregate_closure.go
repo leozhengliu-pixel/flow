@@ -380,6 +380,19 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 		return nil, ctx.Err()
 	}
 	field, terminal := metadataAggregatePrefixField(id)
+	if field == "projects" && scopedSelectionWrite(ctx) && image.Source != nil && image.Selected != nil &&
+		!slices.Contains(image.Scope.Fields, field) && metadataRecordSelected(image.Scope, field, id, true) {
+		// The project prefix prefers an exact top-level project ID. The
+		// installed index proves the selected row is its only occurrence.
+		index, _, _ := metadataLogicalField(field)
+		if projects := image.Source.fields[index].documentProjectIndex(); projects != nil && len(projects.projects[id]) == 1 {
+			for i := range image.Selected.Projects {
+				if image.Selected.Projects[i].ID == id {
+					return metadataAggregateNativeNode{reflect.ValueOf(&image.Selected.Projects[i]).Elem()}, ctx.Err()
+				}
+			}
+		}
+	}
 	var found metadataAggregateNode
 	if field != "" {
 		err := image.visit(ctx, func(name string, node metadataAggregateNode) error {
