@@ -68,6 +68,8 @@ data:
     server:
       agent:
         model: gpt-5-mini
+      documents:
+        teamRestrictions: true
       workspaces:
         regionSelector: false
     version: 1
@@ -205,9 +207,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: 536222581061db3b27076be15fded2425b3a0dbc2fd597f4714f3a345a4a9e3a
+        checksum/config: 78a245c82714240b4ff5c7b97f1fcdcfdc89eb3d3b9f33ca06a83bec3b33b0da
         checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
-        checksum/config-file: a3fd1d7ba8ecd35974937d697b604026848adb7f88e77aa0f7acd25280bf65f1
+        checksum/config-file: beebf7dbd62e14fcdc1312d3a834628ecb01faf4e1bdb189b14be1c0ec2ac2a3
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

@@ -281,6 +281,7 @@ type SAMLProvider struct {
 func Load() (Config, error) {
 	appURL := strings.TrimRight(value("FLOW_APP_URL", "http://localhost:5173"), "/")
 	redisResultCache := strings.ToLower(value("FLOW_REDIS_CACHE", "off"))
+	teamRestrictions := fileSettings().DocumentTeamRestrictions
 	config := Config{
 		HTTPAddr:   value("FLOW_HTTP_ADDR", ":8080"),
 		StaticPath: value("FLOW_STATIC_PATH", ""),
@@ -341,7 +342,7 @@ func Load() (Config, error) {
 		UploadMaxBytes:       uploadMaxBytes(fileSettings()),
 		// File only (server.documents.requestBodyMaxBytes); 0 is automatic.
 		DocumentRequestBodyMaxBytes: fileSettings().DocumentRequestBodyMaxBytes,
-		DocumentTeamRestrictions:    fileSettings().DocumentTeamRestrictions,
+		DocumentTeamRestrictions:    teamRestrictions == nil || *teamRestrictions,
 		Storage: objectstore.Config{
 			Driver:          value("FLOW_STORAGE_DRIVER", "local"),
 			LocalPath:       value("FLOW_STORAGE_LOCAL_PATH", value("FLOW_UPLOAD_PATH", "data/uploads")),

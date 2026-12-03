@@ -44,6 +44,8 @@ metadata:
 data:
   config.yaml: |
     server:
+      documents:
+        teamRestrictions: true
       telemetry:
         diagnostics:
           heapProfileDir: /app/data/telemetry/profiles
@@ -201,7 +203,7 @@ spec:
       annotations:
         checksum/config: 78a245c82714240b4ff5c7b97f1fcdcfdc89eb3d3b9f33ca06a83bec3b33b0da
         checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
-        checksum/config-file: 11e0ba8f4439ae2c122ed6205dd95158cdd4e414484994a85ee64d93a4c3c2a4
+        checksum/config-file: 48d7f085d9aff37ebb17d713f1f3e4a87cf279c3a2949a74f25f7e9910c8f82d
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

@@ -66,6 +66,26 @@ stringData:
   FLOW_CODING_SECRET_KEY: "dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktdGVzdC0="
 
 ---
+# Source: flow/templates/configmap-file.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-config
+  namespace: flow
+  labels:
+    helm.sh/chart: flow-0.1.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: flow
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: flow
+    app.kubernetes.io/instance: flow
+data:
+  config.yaml: |
+    server:
+      documents:
+        teamRestrictions: true
+
+---
 # Source: flow/templates/configmap.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -85,6 +105,8 @@ data:
   FLOW_STATIC_PATH: /app/web
   FLOW_ASSET_PREVIOUS_PATH: /app/web-previous
   FLOW_ASSET_PEERS: "flow-peers.flow.svc:8080"
+  # The YAML configuration file; variables marked "# config.file" carry its value.
+  FLOW_CONFIG_FILE: /etc/flow/config.yaml
   FLOW_LOG_LEVEL: "info"
   FLOW_LOG_FORMAT: "json"
   FLOW_DATABASE_DRIVER: "sqlite"
@@ -360,8 +382,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: 894c09e5df3bcc649571cf3b0de7916b71bdd2b196d56afb5d9b1ed9c2252d02
+        checksum/config: 8de2e7d4eccf438923e65f98f7edb5aabeea45ebbd7b5f49bbc47aa343ed8908
         checksum/secret: 32b320635f1cf58bf2db6ac6de15332abefefb3a4cb238796640b193b004203e
+        checksum/config-file: 23189814f39256d8d2324b1b4241a99f2c6a5a43210560f0f568f7365be39743
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.
@@ -434,6 +457,9 @@ spec:
               mountPath: /app/data
             - name: tmp
               mountPath: /tmp
+            - name: config-file
+              mountPath: /etc/flow
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -441,3 +467,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi
+        - name: config-file
+          configMap:
+            name: flow-config
+            items:
+              - key: config.yaml
+                path: config.yaml

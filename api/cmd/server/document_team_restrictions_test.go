@@ -105,7 +105,7 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 			t.Fatal(err)
 		}
 	}
-	s := &server{store: reader, uploadPath: t.TempDir(), realtime: newRealtimeHub()}
+	s := &server{store: reader, uploadPath: t.TempDir(), realtime: newRealtimeHub(), documentTeamRestrictions: true}
 	handler := newTestHandler(t, s)
 	origin, err := url.Parse(f.host.URL)
 	if err != nil {
@@ -161,10 +161,9 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 	accessPath := path + "/access"
 	var access publicapi.DocumentAccess
 	teamRestrictionResponse(t, call(t, owner, http.MethodGet, accessPath, nil), http.StatusOK, &access)
-	if access.CanRestrict {
-		t.Fatal("rollout disabled but new team restriction is available")
+	if !access.CanRestrict {
+		t.Fatal("new team restriction is unavailable")
 	}
-	teamRestrictionResponse(t, call(t, owner, http.MethodPatch, accessPath, map[string]string{"level": "restricted"}), http.StatusBadRequest, nil)
 	recent := map[string]string{"type": "document", "id": doc.ID}
 	for _, actor := range []teamDocumentReader{filed, filedAll, filedSelected} {
 		teamRestrictionResponse(t, call(t, actor, http.MethodPost, "/api/recent", recent), http.StatusNoContent, nil)
@@ -192,7 +191,6 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 		return bodies
 	}
 	before := controlRead(filed)
-	s.documentTeamRestrictions = true
 	level := "restricted"
 	access = publicapi.DocumentAccess{}
 	setRestricted := publicapi.DocumentAccessUpdateInput{Level: &level, Grants: []publicapi.DocumentAccessGrantInput{
@@ -235,7 +233,7 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 		}
 	}
 
-	// Exercise the same saved restriction with the rollout switch off. No
+	// Exercise the same saved restriction with the setting off. No
 	// reader should make a saved ACL conditional on the write gate.
 	s.documentTeamRestrictions = false
 	teamRestrictionResponse(t, call(t, owner, http.MethodPost, path+"/comments", map[string]string{"body": "Shared discussion"}), http.StatusCreated, nil)
@@ -380,6 +378,10 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 	}
 	teamRestrictionResponse(t, call(t, owner, http.MethodPatch, accessPath, map[string]string{"level": "team"}), http.StatusOK, nil)
 	teamRestrictionResponse(t, call(t, filed, http.MethodGet, path, nil), http.StatusOK, nil)
+	teamRestrictionResponse(t, call(t, owner, http.MethodGet, accessPath, nil), http.StatusOK, &access)
+	if access.CanRestrict {
+		t.Fatal("opt-out left new team restrictions available")
+	}
 	teamRestrictionResponse(t, call(t, owner, http.MethodPatch, accessPath, map[string]string{"level": "restricted"}), http.StatusBadRequest, nil)
 }
 

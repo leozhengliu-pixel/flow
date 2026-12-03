@@ -10,7 +10,7 @@
 # pass them as environment variables from a Kubernetes Secret.
 version: 1
 
-# Server settings. Each key sets the FLOW_* variable named in the comment,
+# Server settings. If the comment names a FLOW_* variable, the key sets it
 # unless the environment already sets it. With the Helm chart (config.file)
 # a key wins over the chart's value for the same variable; the keys marked
 # "not with Helm" follow from the chart's Pod and stay commented out there.
@@ -29,6 +29,8 @@ server:
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
     # url: is a secret: set FLOW_DATABASE_URL from a Secret.
+  documents:
+    teamRestrictions: true                  # Default. Set false to block new team restrictions.
   redis:
     # mode: standalone                      # FLOW_REDIS_MODE: disabled | standalone | cluster (not with Helm: redis.mode)
     prefix: flow                            # FLOW_REDIS_PREFIX

@@ -416,9 +416,10 @@ documents:
   # flag rollback. A boolean renders as server.documents.checkpoints in
   # config.yaml. With config.fileConfigMap, set it in that file instead.
   checkpoints: null
-  # Enable after every reader understands restricted document access. Setting
-  # false disables new team restrictions and keeps saved restrictions in force.
-  teamRestrictions: null
+  # Allow document owners to choose Private for team-filed documents. Set
+  # false to block new team restrictions while enforcing saved restrictions.
+  # With config.fileConfigMap, set server.documents.teamRestrictions there.
+  teamRestrictions: true
 
 projects:
   # Set true after all writers support the compact progress format. Null

@@ -199,8 +199,9 @@ changes. The environment-variable ConfigMap keeps working as before.
 Chart values for [file-only settings](#file-only-settings), such as
 `storage.uploadMaxBytes`, are written into the rendered `config.yaml` (so the
 chart renders a config file for them even without `config.file`); a key
-`config.file` sets itself wins. They cannot be combined with
-`config.fileConfigMap`: set the keys in that file instead.
+`config.file` sets itself wins. By default the rendered file enables
+[Private team documents](#private-team-documents). With `config.fileConfigMap`,
+set file-only overrides in the external file.
 
 #### Precedence with Helm
 
@@ -244,8 +245,7 @@ Server settings the chart does not set (most of them: agent, sign-in,
 retention, SMTP, ...) reach Flow from the file directly. With
 `config.fileConfigMap` the chart cannot read the file, so its own variables
 win over the file's `server:` keys for the same settings; set those through
-chart values there. Deployments without `config.file` render exactly as
-before.
+chart values there.
 
 ### Docker Compose
 
@@ -281,7 +281,7 @@ Every key is optional. This is
 # pass them as environment variables from a Kubernetes Secret.
 version: 1
 
-# Server settings. Each key sets the FLOW_* variable named in the comment,
+# Server settings. If the comment names a FLOW_* variable, the key sets it
 # unless the environment already sets it. With the Helm chart (config.file)
 # a key wins over the chart's value for the same variable; the keys marked
 # "not with Helm" follow from the chart's Pod and stay commented out there.
@@ -292,11 +292,16 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
+    # Remove FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
+    # FLOW_METADATA_CATALOG=shadow from the deployment environment. Bounded
+    # startup prepares the database. Use server metadata-prepare to run it ahead of time.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
     maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
     # url: is a secret: set FLOW_DATABASE_URL from a Secret.
+  documents:
+    teamRestrictions: true                  # Default. Set false to block new team restrictions.
   redis:
     # mode: standalone                      # FLOW_REDIS_MODE: disabled | standalone | cluster (not with Helm: redis.mode)
     prefix: flow                            # FLOW_REDIS_PREFIX
@@ -719,6 +724,25 @@ Set `server.projects.compactProgressHistory: true` in YAML or
 online conversion of existing project histories. It defaults to `false`.
 See [Project progress history](project-progress-history.md) for the retention
 rules and downgrade procedure.
+
+#### Private team documents
+
+`server.documents.teamRestrictions` defaults to `true`. Document owners can
+choose **Private** in Share for team-filed documents. The document keeps its
+filing team and explicit shares.
+
+To block new team restrictions, set the following in the YAML file. Saved
+restrictions continue to apply.
+
+```yaml
+server:
+  documents:
+    teamRestrictions: false
+```
+
+In Helm values, set `documents.teamRestrictions: false`. With
+`config.fileConfigMap`, set `server.documents.teamRestrictions` in the
+external file.
 
 ### What stays out of the file
 

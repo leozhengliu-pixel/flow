@@ -21,6 +21,7 @@ config:
         tls: true
       documents:
         checkpoints: false
+        teamRestrictions: false
       assets:
         fallbackUrls:
           - https://cdn.example.com/flow

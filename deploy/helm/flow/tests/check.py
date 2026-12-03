@@ -367,13 +367,15 @@ if mounts.get("assets-shared", {}).get("mountPath") != "/app/assets-shared" or v
     fail("production-ha", "shared assets claim mounted at /app/assets-shared")
 
 # The YAML configuration file: its own ConfigMap, mounted read-only at
-# /etc/flow, named by FLOW_CONFIG_FILE, rolled by a checksum; absent unless set.
+# /etc/flow, named by FLOW_CONFIG_FILE and rolled by a checksum.
 scenario_values = yaml.safe_load((repo / "deploy/helm/flow/tests/scenarios/config-file.yaml").read_text())
+expected_file = scenario_values["config"]["file"]
+expected_file.setdefault("server", {})["documents"] = {"teamRestrictions": True}
 docs = load("config-file")
 env = flow_env(docs)
 file_maps = find(docs, "ConfigMap", "flow-config")
-if not file_maps or yaml.safe_load(file_maps[0]["data"]["config.yaml"]) != scenario_values["config"]["file"]:
-    fail("config-file", "flow-config ConfigMap must hold config.file as config.yaml")
+if not file_maps or yaml.safe_load(file_maps[0]["data"]["config.yaml"]) != expected_file:
+    fail("config-file", "flow-config ConfigMap must hold config.file and the team restrictions default")
 if env.get("FLOW_CONFIG_FILE") != "/etc/flow/config.yaml":
     fail("config-file", f"FLOW_CONFIG_FILE={env.get('FLOW_CONFIG_FILE')!r}")
 deployment = find(docs, "Deployment", "flow")[0]
@@ -395,25 +397,24 @@ if volumes.get("config-file", {}).get("configMap") != {"name": "external-flow-co
     fail("telemetry-disabled-external-config", "the external config map and key must be preserved")
 if find(docs, "ConfigMap", "flow-config") or "telemetry-headers" in volumes or "telemetry-headers" in mounts:
     fail("telemetry-disabled-external-config", "disabled telemetry must not create a config map or mount a collector Secret")
-for name in ("default",):
-    docs = load(name)
-    pod = find(docs, "Deployment", "flow")[0]["spec"]["template"]
-    if find(docs, "ConfigMap", "flow-config") or "FLOW_CONFIG_FILE" in flow_env(docs) or "checksum/config-file" in pod["metadata"]["annotations"] or any(v["name"] == "config-file" for v in pod["spec"]["volumes"]):
-        fail(name, "no config file unless config.file, config.fileConfigMap or a file-only value is set")
+docs = load("default")
+file_maps = find(docs, "ConfigMap", "flow-config")
+if not file_maps or yaml.safe_load(file_maps[0]["data"]["config.yaml"]) != {"server": {"documents": {"teamRestrictions": True}}}:
+    fail("default", "team restrictions must be enabled in config.yaml by default")
 
-for name, expected in (("bundled-mysql", {}), ("bundled-postgres", {"checkpoints": False})):
+for name, expected in (("bundled-mysql", {"teamRestrictions": False}), ("bundled-postgres", {"checkpoints": False, "teamRestrictions": True})):
     docs = load(name)
     file_map = find(docs, "ConfigMap", "flow-config")[0]
     documents = yaml.safe_load(file_map["data"]["config.yaml"])["server"].get("documents", {})
     if documents != expected or any("CHECKPOINT" in key for key in flow_env(docs)):
-        fail(name, f"checkpoint setting must preserve the YAML override or leave the driver default: {documents}")
+        fail(name, f"unexpected file-only document settings: {documents}")
 
 # File-only settings (no environment variable): storage.uploadMaxBytes and
 # documents.requestBodyMaxBytes are rendered into the chart's config file,
 # never into the environment.
 docs = load("production-ha")
 file_maps = find(docs, "ConfigMap", "flow-config")
-if not file_maps or yaml.safe_load(file_maps[0]["data"]["config.yaml"]) != {"server": {"storage": {"uploadMaxBytes": 262144000}, "documents": {"requestBodyMaxBytes": 134217728}}}:
+if not file_maps or yaml.safe_load(file_maps[0]["data"]["config.yaml"]) != {"server": {"storage": {"uploadMaxBytes": 262144000}, "documents": {"requestBodyMaxBytes": 134217728, "teamRestrictions": True}}}:
     fail("production-ha", "storage.uploadMaxBytes and documents.requestBodyMaxBytes must be rendered into config.yaml under server")
 if flow_env(docs).get("FLOW_CONFIG_FILE") != "/etc/flow/config.yaml" or "FLOW_UPLOAD_MAX_BYTES" in flow_env(docs) or any("DOCUMENT" in name for name in flow_env(docs)):
     fail("production-ha", "the upload and document request limits travel only in the config file")
@@ -442,7 +443,7 @@ cm_text = (rendered / "config-file-server.yaml").read_text()
 if cm_text.count("FLOW_AGENT_MODEL:") != 1 or cm_text.count("FLOW_LOG_LEVEL:") != 1:
     fail("config-file-server", "each variable appears once")
 file_values = yaml.safe_load(find(docs, "ConfigMap", "flow-config")[0]["data"]["config.yaml"])
-if file_values["server"]["log"]["level"] != "debug" or file_values["server"]["documents"]["checkpoints"] is not False:
+if file_values["server"]["log"]["level"] != "debug" or file_values["server"]["documents"] != {"checkpoints": False, "teamRestrictions": False}:
     fail("config-file-server", "the file keeps its server settings")
 # The documented example works as config.file.
 example_env = flow_env(load("example"))

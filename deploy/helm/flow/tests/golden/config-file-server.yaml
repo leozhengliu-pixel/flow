@@ -59,6 +59,7 @@ data:
         maxOpenConns: 40
       documents:
         checkpoints: false
+        teamRestrictions: false
       env:
         FLOW_CHAT_PLATFORM: lark
         FLOW_CODING_MAX_SESSIONS: 40
@@ -207,7 +208,7 @@ spec:
       annotations:
         checksum/config: fa49c86505f86f19466fb57467a1c1379f2299e6e7202ea10d3d7c54af4de303
         checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
-        checksum/config-file: 31bd003210e3197cc16bccc98a02adae4b28fb5dcc58ccfd76c718f4cbabc4d1
+        checksum/config-file: 272f30be7e401b8a334f9741f0d65e04fcf2456096b6f438f66f1fe3805dba5a
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

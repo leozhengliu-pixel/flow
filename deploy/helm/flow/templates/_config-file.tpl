@@ -103,12 +103,11 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}
 {{- end -}}
-{{- $teamRestrictions := (default dict .Values.documents).teamRestrictions -}}
-{{- if ne $teamRestrictions nil -}}
+{{- if not .Values.config.fileConfigMap.name -}}
 {{- $server := default dict $file.server -}}
 {{- $documents := default dict $server.documents -}}
 {{- if not (hasKey $documents "teamRestrictions") -}}
-{{- $_ := set $documents "teamRestrictions" $teamRestrictions -}}
+{{- $_ := set $documents "teamRestrictions" (ne (default dict .Values.documents).teamRestrictions false) -}}
 {{- end -}}
 {{- $_ := set $server "documents" $documents -}}
 {{- $_ := set $file "server" $server -}}

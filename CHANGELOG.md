@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Enable Private for team-filed documents by default. The document keeps its filing team and explicit shares. To block new team restrictions, set `server.documents.teamRestrictions: false` in YAML or `documents.teamRestrictions: false` in Helm. Saved restrictions continue to apply.
 - Let the assistant attach files from the current conversation to documents you can edit and insert file cards in open editors (#290).
 - Allow document owners to choose Private for team-filed documents when `server.documents.teamRestrictions` is enabled in YAML (`documents.teamRestrictions` in Helm). The document keeps its filing team and explicit shares. Turning the setting off blocks new team restrictions and continues to enforce saved ones.
 - Update DOMPurify to 3.4.18 to fix GHSA-qm7q-q8h9-jg8q and drop the withdrawn picomatch advisory from OSV's ignore lists.

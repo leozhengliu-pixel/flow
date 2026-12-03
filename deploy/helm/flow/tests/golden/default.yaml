@@ -30,6 +30,26 @@ type: Opaque
 stringData:
 
 ---
+# Source: flow/templates/configmap-file.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-config
+  namespace: flow
+  labels:
+    helm.sh/chart: flow-0.1.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: flow
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: flow
+    app.kubernetes.io/instance: flow
+data:
+  config.yaml: |
+    server:
+      documents:
+        teamRestrictions: true
+
+---
 # Source: flow/templates/configmap.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -49,6 +69,8 @@ data:
   FLOW_STATIC_PATH: /app/web
   FLOW_ASSET_PREVIOUS_PATH: /app/web-previous
   FLOW_ASSET_PEERS: "flow-peers.flow.svc:8080"
+  # The YAML configuration file; variables marked "# config.file" carry its value.
+  FLOW_CONFIG_FILE: /etc/flow/config.yaml
   FLOW_LOG_LEVEL: "info"
   FLOW_LOG_FORMAT: "json"
   FLOW_DATABASE_DRIVER: "sqlite"
@@ -164,8 +186,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: 9c5cf654e51052b6368f94d2920abd5f5052c41b95e2b9ccb18f6434d163e2a6
+        checksum/config: 78a245c82714240b4ff5c7b97f1fcdcfdc89eb3d3b9f33ca06a83bec3b33b0da
         checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
+        checksum/config-file: 23189814f39256d8d2324b1b4241a99f2c6a5a43210560f0f568f7365be39743
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.
@@ -238,6 +261,9 @@ spec:
               mountPath: /app/data
             - name: tmp
               mountPath: /tmp
+            - name: config-file
+              mountPath: /etc/flow
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -245,3 +271,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi
+        - name: config-file
+          configMap:
+            name: flow-config
+            items:
+              - key: config.yaml
+                path: config.yaml

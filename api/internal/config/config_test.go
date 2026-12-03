@@ -222,6 +222,27 @@ func TestDocumentRequestBodyMaxBytesConfig(t *testing.T) {
 	}
 }
 
+func TestDocumentTeamRestrictionsConfig(t *testing.T) {
+	t.Cleanup(func() { useFileSettings(FileSettings{}) })
+	for _, test := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"no file", "", true},
+		{"unset", "server:\n  documents: {}\n", true},
+		{"true", "server:\n  documents: {teamRestrictions: true}\n", true},
+		{"false", "server:\n  documents: {teamRestrictions: false}\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useFileSettings(mustParse(t, test.content).Settings)
+			loaded, err := Load()
+			if err != nil || loaded.DocumentTeamRestrictions != test.want {
+				t.Fatalf("teamRestrictions = %v, err = %v, want %v", loaded.DocumentTeamRestrictions, err, test.want)
+			}
+		})
+	}
+}
+
 func TestWorkspaceTutorialConfig(t *testing.T) {
 	for value, want := range map[string]bool{"": true, "on": true, "true": true, "off": false, "OFF": false, "false": false, "0": false} {
 		t.Setenv("FLOW_WORKSPACE_TUTORIAL", value)

@@ -404,6 +404,7 @@ data:
     server:
       documents:
         requestBodyMaxBytes: 134217728
+        teamRestrictions: true
       storage:
         uploadMaxBytes: 262144000
 ---
@@ -838,9 +839,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: 4fd7c3acc34fc71d469e553a81ac32ed765ae0bd298d61566305cc309ecc3ddd
-        checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
-        checksum/config-file: d3c783d8054df89f2673ee9d57c431780219fc7be04835d6e4c1e2eeb23b2b53
+        checksum/config: b188cc152bc232af4ca54f8c0c7a38f4317d41a9e18a8689ff3c606640d75a50
+        checksum/secret: 3f434575e090a61f03f6ee1e4baeb75bbd9b7684ff15a2bc1de8279f633b8dc2
+        checksum/config-file: 6fe0f754a95963820811d91db5ad8ca045fd9d74993e17dae10f8731884e0111
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

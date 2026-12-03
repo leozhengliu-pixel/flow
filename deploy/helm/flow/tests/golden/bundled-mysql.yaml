@@ -67,6 +67,9 @@ data:
     server:
       database:
         recordJournalCapture: application
+      documents:
+        teamRestrictions: false
+
 ---
 # Source: flow/templates/configmap.yaml
 apiVersion: v1
@@ -225,7 +228,7 @@ spec:
       annotations:
         checksum/config: df91052d55183c9108567e5cad6b9d11ce7f35910c0c8a4056cab1424750bb20
         checksum/secret: d1e4e43209659e5f96a903ab5ffe80627373972b6f9ba9cf97da66cefa5ad30d
-        checksum/config-file: a0c2815accda7606454db45364da5f1a8a3aa7e8d905017d2bf00536bcc023c2
+        checksum/config-file: 65d0f7dd88c07e175d7e8317ca87c75e3f8cdbd78a0acf6c495b47b3282f7ede
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

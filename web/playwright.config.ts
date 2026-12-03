@@ -23,7 +23,7 @@ export function browserWebServers(
     {
       command: "sh -c 'rm -f \"$FLOW_E2E_DATABASE_PATH\" && cd ../api && FLOW_DATABASE_PATH=\"$FLOW_E2E_DATABASE_PATH\" ${FLOW_E2E_API_BIN:-go run ./cmd/server} >> \"${FLOW_E2E_API_LOG:-/dev/stderr}\" 2>&1'",
       env: {
-        FLOW_CONFIG_FILE: '../web/e2e/fixtures/server.yaml',
+        FLOW_CONFIG_FILE: '',
         FLOW_E2E_DATABASE_PATH: process.env.FLOW_E2E_DATABASE_PATH ?? databasePath,
         FLOW_AUTH_DISABLED: 'true',
         FLOW_HTTP_ADDR: apiAddress,

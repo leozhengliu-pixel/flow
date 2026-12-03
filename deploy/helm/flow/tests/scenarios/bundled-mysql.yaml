@@ -2,6 +2,8 @@
 database:
   driver: mysql
   recordJournalCapture: application
+documents:
+  teamRestrictions: false
 mysql:
   enabled: true
   auth:

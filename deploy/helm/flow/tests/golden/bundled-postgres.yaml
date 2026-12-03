@@ -88,6 +88,7 @@ data:
     server:
       documents:
         checkpoints: false
+        teamRestrictions: true
 
 ---
 # Source: flow/templates/configmap.yaml
@@ -252,7 +253,7 @@ spec:
       annotations:
         checksum/config: 63fc8651d362220d7f95ac1939e5d1132de266d0df3cf362429db88fef89f09e
         checksum/secret: 55b57d949fb7e4ce1572edb5c2363a2db1f4784cb97506773ec43608ffdc324a
-        checksum/config-file: 0ef62b6fc3a99cab19e8ee594654d04a077116f71e121a5bb66fa3837eeacc15
+        checksum/config-file: 431d6dbfd2333b05496fa50f2ede776164411b63b3059a9e50e5648d71abf159
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.

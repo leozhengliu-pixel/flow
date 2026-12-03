@@ -359,6 +359,26 @@ stringData:
   FLOW_CODING_EGRESS_ACL_SECRET: "test-acl-secret"
 
 ---
+# Source: flow/templates/configmap-file.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-config
+  namespace: flow
+  labels:
+    helm.sh/chart: flow-0.1.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: flow
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: flow
+    app.kubernetes.io/instance: flow
+data:
+  config.yaml: |
+    server:
+      documents:
+        teamRestrictions: true
+
+---
 # Source: flow/templates/configmap.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -378,6 +398,8 @@ data:
   FLOW_STATIC_PATH: /app/web
   FLOW_ASSET_PREVIOUS_PATH: /app/web-previous
   FLOW_ASSET_PEERS: "flow-peers.flow.svc:8080"
+  # The YAML configuration file; variables marked "# config.file" carry its value.
+  FLOW_CONFIG_FILE: /etc/flow/config.yaml
   FLOW_LOG_LEVEL: "info"
   FLOW_LOG_FORMAT: "json"
   FLOW_DATABASE_DRIVER: "sqlite"
@@ -771,8 +793,9 @@ spec:
         app.kubernetes.io/instance: flow
         app.kubernetes.io/component: api
       annotations:
-        checksum/config: 85964d9023b2c3a1be73d343fee2c6aa2afc8811f4bd3a3d16cd9eb9eedc1144
+        checksum/config: 2961eb7f9ad0aee25fd29be975fe7977ba539d25ab49d71563ae832bc7972e63
         checksum/secret: 191b05a309042a4c5fef2dc1fda00c51382fde225ef3d456615981a2d8048b38
+        checksum/config-file: 23189814f39256d8d2324b1b4241a99f2c6a5a43210560f0f568f7365be39743
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.
@@ -845,6 +868,9 @@ spec:
               mountPath: /app/data
             - name: tmp
               mountPath: /tmp
+            - name: config-file
+              mountPath: /etc/flow
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -852,6 +878,12 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi
+        - name: config-file
+          configMap:
+            name: flow-config
+            items:
+              - key: config.yaml
+                path: config.yaml
 
 ---
 # Source: flow/templates/egress/deployment.yaml
