@@ -30,7 +30,9 @@ func commentActionReadScopeHandler(s *server, gate *metadataReadGate, original b
 	return boundedLegacyIssueWrites(gate.holdProjections(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, release := beginRequestResourceReads(r)
 		defer release()
-		s.resolveIssuePathReference(r)
+		if err := s.resolveIssuePathReference(r); writeAuthorizationReadFailure(w, r, err) {
+			return
+		}
 		workspace, userID := workspaceKey(r), authUser(r).ID
 		var originalData domain.Bootstrap
 		var handoff *issueRecordAuthorization
@@ -46,7 +48,9 @@ func commentActionReadScopeHandler(s *server, gate *metadataReadGate, original b
 				originalData, err = s.issueRecordAuthorizationRows(r, originalData, query, false)
 			}
 			if err != nil {
-				writeError(w, http.StatusForbidden, "This resource is outside your teams")
+				if !writeAuthorizationReadFailure(w, r, err) {
+					writeError(w, http.StatusForbidden, "This resource is outside your teams")
+				}
 				return
 			}
 			handoff = &issueRecordAuthorization{path: r.URL.Path, workspace: workspace, userID: userID, data: originalData}
@@ -293,39 +297,41 @@ func TestCommentActionReadDifferential(t *testing.T) {
 		name, ref, query string
 		user             domain.User
 		key              *domain.APIKey
-		allowed          bool
+		status           int
 	}{
-		{name: "admin-private-member", ref: id, user: admin, allowed: true},
-		{name: "member-private-member", ref: id, user: teammate, allowed: true},
-		{name: "member-inherited-grant", ref: id, user: member, allowed: true},
+		{name: "admin-private-member", ref: id, user: admin, status: http.StatusOK},
+		{name: "member-private-member", ref: id, user: teammate, status: http.StatusOK},
+		{name: "member-inherited-grant", ref: id, user: member, status: http.StatusOK},
 		{name: "guest-viewer", ref: id, user: guest},
 		{name: "admin-private-outsider", ref: id, user: outsider},
-		{name: "selected-team", ref: id, user: admin, key: selected, allowed: true},
+		{name: "selected-team", ref: id, user: admin, key: selected, status: http.StatusOK},
 		{name: "excluded-team", ref: id, user: member, key: excluded},
 		{name: "empty-team-selection", ref: id, user: admin, key: empty},
-		{name: "identifier", ref: "sw240-42", user: admin, allowed: true},
-		{name: "historical-identifier", ref: "old240-42", user: member, allowed: true},
+		{name: "identifier", ref: "sw240-42", user: admin, status: http.StatusOK},
+		{name: "historical-identifier", ref: "old240-42", user: member, status: http.StatusOK},
 		{name: "historical-identifier-outsider", ref: "old240-42", user: outsider},
 		{name: "missing", ref: prefix + "missing", user: admin},
-		{name: "malformed-filter", ref: id, query: "?filter=%7B", user: admin},
+		{name: "malformed-filter", ref: id, query: "?filter=%7B", user: admin, status: http.StatusBadRequest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			code := test.status
+			if code == 0 {
+				code = http.StatusForbidden
+			}
 			for _, base := range []string{"/api/issue-records/", "/api/issues/"} {
 				path := base + test.ref + "/comment-actions" + test.query
 				var original *httptest.ResponseRecorder
 				for mode, handler := range handlers {
 					w := httptest.NewRecorder()
 					handler.ServeHTTP(w, commentActionReadScopeRequest(workspace, path, test.user, test.key))
-					code := http.StatusForbidden
-					if test.allowed {
-						code = http.StatusOK
+					if w.Code != code {
+						t.Fatalf("%s mode %d: status %d, want %d (%s)", path, mode, w.Code, code, w.Body.String())
+					}
+					if code == http.StatusOK {
 						var got []domain.CommentAction
 						if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
 							t.Fatalf("%s mode %d: unexpected visible actions %s (%v)", path, mode, w.Body.String(), err)
 						}
-					}
-					if w.Code != code {
-						t.Fatalf("%s mode %d: status %d, want %d (%s)", path, mode, w.Code, code, w.Body.String())
 					}
 					if original == nil {
 						original = w

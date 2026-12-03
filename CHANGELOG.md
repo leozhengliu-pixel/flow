@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fix project start date edits returning a conflict when the project already has progress history. The edit rebuilds the project's history from its issues.
 - Restore the Move to team keyboard shortcut in paged issue lists.
 - Keep Escape from leaving Flow when a page was opened directly.
 - Keep project creation controls reachable and waiting labels readable while writes wait for workspace confirmation.

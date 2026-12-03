@@ -158,8 +158,21 @@ func (s *SQLiteStore) rebuildScopedProjectStartDate(ctx context.Context, tx *sql
 		return nil
 	}
 	// Serialize with issue writes that update the same project's history.
-	if _, err := lockMetadataRecords(ctx, tx, workspace, "projects", []string{project.ID}); err != nil {
+	stored, err := lockMetadataRecords(ctx, tx, workspace, "projects", []string{project.ID})
+	if err != nil {
 		return err
+	}
+	if row, ok := stored[project.ID]; ok {
+		// The installed image can omit the stored series. Rebase the record
+		// diff on the locked history before replacing it with the rebuilt one.
+		old, next := reflect.ValueOf(before[previous]), reflect.ValueOf(*project)
+		grafted, err := graftStoredProjectProgress(row, &old, &next)
+		if err != nil {
+			return err
+		}
+		if grafted {
+			before[previous], *project = old.Interface().(domain.Project), next.Interface().(domain.Project)
+		}
 	}
 	if err := source.Retain(); err != nil {
 		return err

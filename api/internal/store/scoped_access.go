@@ -708,10 +708,15 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			releasePayload = nil
 			committed.PreviousValues = eventPublication.PreviousValues
 			realtime = eventPublication.RealtimePayload
+			diff := &ResourceRead{store: s}
+			defer diff.Close()
+			recordBefore := before
 			// The callback and event keep the pre-rebuild progress histories.
 			// Rebuild only the edited project before persisting its row.
 			if dateProject != nil {
-				if err := s.rebuildScopedProjectStartDate(ctx, tx, workspace, logicalSource, before.Projects, dateProject); err != nil {
+				recordBefore.Projects = slices.Clone(before.Projects)
+				rebuildCtx := withLegacyMetadataDeltaReadBudget(ctx, diff)
+				if err := s.rebuildScopedProjectStartDate(rebuildCtx, tx, workspace, logicalSource, recordBefore.Projects, dateProject); err != nil {
 					return err
 				}
 			}
@@ -737,9 +742,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := s.persistWorkspaceTx(inputCtx, tx, workspace, &persistBefore, &complete, nil, &committed, nil); err != nil {
 				return err
 			}
-			diff := &ResourceRead{store: s}
-			defer diff.Close()
-			changes, _, err := scaleRecordChanges(ctx, diff, before, next)
+			changes, _, err := scaleRecordChanges(ctx, diff, recordBefore, next)
 			if err != nil {
 				return err
 			}
