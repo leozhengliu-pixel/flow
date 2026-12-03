@@ -31,27 +31,14 @@ func releaseHydratedProducer(ctx context.Context) {
 }
 
 func (g *hydratedLegacyAdmission) acquire(ctx context.Context, bytes int64) (func(), error) {
-	bytes = max(1<<20, min(bytes, store.HydratedSnapshotReservationMaxBytes))
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		g.mu.Lock()
-		if g.readers < 4 && bytes <= store.HydratedSnapshotReservationMaxBytes-g.bytes {
-			g.bytes += bytes
-			g.readers++
-			g.mu.Unlock()
-			return func() {
-				g.mu.Lock()
-				g.bytes -= bytes
-				g.readers--
-				close(g.changed)
-				g.changed = make(chan struct{})
-				g.mu.Unlock()
-			}, nil
+		release, changed := g.tryAcquire(bytes)
+		if release != nil {
+			return release, nil
 		}
-		changed := g.changed
-		g.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -60,23 +47,60 @@ func (g *hydratedLegacyAdmission) acquire(ctx context.Context, bytes int64) (fun
 	}
 }
 
+func (g *hydratedLegacyAdmission) tryAcquire(bytes int64) (release func(), changed <-chan struct{}) {
+	bytes = max(1<<20, min(bytes, store.HydratedSnapshotReservationMaxBytes))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.readers >= 4 || bytes > store.HydratedSnapshotReservationMaxBytes-g.bytes {
+		return nil, g.changed
+	}
+	g.bytes += bytes
+	g.readers++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.bytes -= bytes
+		g.readers--
+		close(g.changed)
+		g.changed = make(chan struct{})
+	}, nil
+}
+
 // Once the shared spool fills, a download retains its snapshot until the
 // client drains it. Admit these producers before they copy metadata, across
-// both bootstrap routes and exports, so their snapshots cannot accumulate.
+// routes that still use legacy workspace snapshots.
 func boundHydratedLegacyDownloads(next http.Handler, estimates ...func(*http.Request) int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		compatibility := r.Method == http.MethodGet && (r.URL.Path == "/api/bootstrap" || r.URL.Path == "/api/issue-records/bootstrap" ||
-			strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/download"))
+		route, admitted := r.Context().Value(legacyDownloadAdmissionKey{}).(string)
+		compatibility := admitted || r.Method == http.MethodGet && (r.URL.Path == "/api/bootstrap" ||
+			r.URL.Path == "/api/issue-records/bootstrap" || strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/download"))
 		if !compatibility || !store.RecordHydrationEnabled(r.Context()) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-		defer cancel()
 		bytes := store.HydratedSnapshotReservationMaxBytes
 		if len(estimates) > 0 {
 			bytes = estimates[0](r)
 		}
+		if admitted {
+			// The route owns a slot and a deadline. Legacy producers still
+			// reserve heap space immediately, since a full spool can keep the
+			// whole snapshot alive while writing to the socket.
+			if bytes != 0 {
+				releaseAdmission, _ := hydratedLegacyDownloads.tryAcquire(bytes)
+				if releaseAdmission == nil {
+					writeLegacyDownloadBusy(w, r, route, false)
+					return
+				}
+				defer releaseAdmission()
+			}
+			ctx, release := beginHydratedLegacyDownload(r.Context())
+			defer release()
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
 		if bytes != 0 {
 			releaseAdmission, err := hydratedLegacyDownloads.acquire(ctx, bytes)
 			if err != nil {
@@ -94,23 +118,28 @@ func boundHydratedLegacyDownloads(next http.Handler, estimates ...func(*http.Req
 		defer controller.SetWriteDeadline(time.Time{})
 		if bytes != 0 {
 			var release func()
-			ctx, release = store.BeginHydratedSnapshotReuse(ctx)
+			ctx, release = beginHydratedLegacyDownload(ctx)
 			defer release()
-			ctx = context.WithValue(ctx, hydratedProducerReleaseKey{}, release)
 		}
 		ctx = context.WithValue(ctx, hydratedLegacyDownloadKey{}, true)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
+func beginHydratedLegacyDownload(ctx context.Context) (context.Context, func()) {
+	ctx, release := store.BeginHydratedSnapshotReuse(ctx)
+	ctx = context.WithValue(ctx, hydratedProducerReleaseKey{}, release)
+	return context.WithValue(ctx, hydratedLegacyDownloadKey{}, true), release
+}
+
 // hydratedLegacySnapshotReservation estimates a compatibility download's
-// admission. The bounded issue bootstrap has its own read gate and store
-// work reservations. Zero lets it use that admission without a second gate
-// or a legacy buffer pool. Other bounded downloads keep the fixed allowance.
+// admission. The bounded bootstraps use store work reservations. Other
+// bounded downloads keep the fixed legacy allowance.
 func (s *server) hydratedLegacySnapshotReservation(r *http.Request) int64 {
 	if s.store != nil {
 		if s.store.BoundedMetadataEnabled() {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/issue-records/bootstrap" && s.metadataGate != nil {
+			if r.Context().Value(legacyDownloadAdmissionKey{}) == compatibilityBootstrapRoute ||
+				r.Method == http.MethodGet && r.URL.Path == "/api/issue-records/bootstrap" && s.metadataGate != nil {
 				return 0
 			}
 			return store.HydratedSnapshotReservationMaxBytes

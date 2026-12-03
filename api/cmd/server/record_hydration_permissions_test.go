@@ -178,7 +178,7 @@ func TestScaleReadSnapshotReleasedBeforeSocket(t *testing.T) {
 			_, err := repo.AccountForUser(context.Background(), f.data.Viewer.ID)
 			return err
 		}}
-		serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, release, err := repo.BeginWorkspaceRead(r.Context(), f.data.Workspace.URLKey)
 			if err != nil {
 				t.Fatal(err)

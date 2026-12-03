@@ -49,6 +49,7 @@ const (
 	interactiveDuration
 	metadataReadDuration
 	documentBodyAckDuration
+	downloadStageDuration
 )
 
 type aggregation uint8
@@ -103,6 +104,7 @@ var measurements = [...]metricSpec{
 	interactiveDuration:        {"flow.http.server.interactive.duration", "s", timeHistogram},
 	metadataReadDuration:       {"flow.metadata.read.duration", "s", timeHistogram},
 	documentBodyAckDuration:    {"flow.document.collaboration.ack.duration", "s", timeHistogram},
+	downloadStageDuration:      {"flow.http.server.download.stage.duration", "s", timeHistogram},
 }
 
 const bucketCount = 15
@@ -190,6 +192,18 @@ func (r *Recorder) requests(l labels, elapsed time.Duration, read, written int64
 	}
 	if unavailable {
 		i.add(seriesKey{httpUnavailable, l}, 1)
+	}
+}
+
+func (r *Recorder) downloadStages(l labels, stages *[stageCount]stageSample) {
+	i := &r.instruments
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, stage := range [...]Stage{DownloadAdmission, FirstByte, ResponseBody} {
+		if sample := stages[stage]; sample.count > 0 {
+			l.kind = stage.String()
+			i.observe(seriesKey{downloadStageDuration, l}, sample.total.Seconds())
+		}
 	}
 }
 

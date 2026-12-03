@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Give compatibility bootstrap and export downloads independent admission. A busy route returns HTTP 503 with `Retry-After` immediately. Compatibility bootstraps have a 24-second work deadline. Traces and histograms report admission, time to first byte, and body duration (#291).
 - Bound paged bootstrap queue waits and return a service-time-based `Retry-After` when the read gate is busy (#289). Track gate wait and read service separately, include the wait in first-byte deadline diagnostics, and exclude streams from the rolling interactive latency percentiles.
 - Save collaborative document bodies over the WebSocket and keep unacknowledged edits on the device for retry. Leaving the editor no longer waits for a body save (#284).
 - Authorize project detail, updates, and history using the named project's teams. Issue label lists use the viewer's own team memberships to compute visibility and counts (#289).

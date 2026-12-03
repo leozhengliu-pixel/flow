@@ -213,7 +213,7 @@ func teamScopedBootstrap(t *testing.T, f teamScopedFixture, source *store.SQLite
 	defer closeOutput()
 	w := httptest.NewRecorder()
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/bootstrap", serializeLegacyBootstrap(http.HandlerFunc(service.bootstrap)))
+	mux.Handle("GET /api/bootstrap", detachLegacyDownload(http.HandlerFunc(service.bootstrap)))
 	mux.HandleFunc("GET /api/issue-records/bootstrap", service.issueRecordsBootstrap)
 	service.signedFileURLs(mux).ServeHTTP(w, request)
 	if w.Code != http.StatusOK {

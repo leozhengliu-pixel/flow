@@ -205,7 +205,7 @@ func (w scaleHeapHashWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestScaleHeapDownloadsShareAdmission(t *testing.T) {
+func TestScaleHeapDownloadsUseIndependentAdmission(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15-heap-test-key")
 	for _, spoolBytes := range []string{"0", "32768", "268435456"} {
@@ -217,17 +217,17 @@ func TestScaleHeapDownloadsShareAdmission(t *testing.T) {
 				calls.Add(1)
 				writeStreamedJSON(r.Context(), w, http.StatusOK, domain.Bootstrap{Projects: []domain.Project{{Description: strings.Repeat("body ", 16<<10) + " /uploads/asset.png"}}})
 			})
-			gate := make(chan struct{}, 1)
 			mux := http.NewServeMux()
-			mux.Handle("GET /api/bootstrap", serializeLegacyBootstrap(producer, gate))
-			mux.Handle("GET /api/exports/test/download", serializeLegacyBootstrap(producer, gate))
+			mux.Handle(compatibilityBootstrapRoute, detachLegacyDownload(producer))
+			mux.Handle(exportDownloadRoute, detachLegacyDownload(producer))
 			mux.Handle("GET /api/issue-records/bootstrap", producer)
-			handler := (&server{}).signedFileURLs(mux)
+			handler := admitLegacyDownloads(mux, (&server{}).signedFileURLs(mux), compatibilityBootstrapBudget)
+			ctx := context.WithValue(t.Context(), hydratedLegacyEstimateKey{}, int64(1<<20))
 			blocked, drained, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			release := func() { once.Do(func() { close(drained) }) }
 			t.Cleanup(release)
-			first := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/bootstrap", nil)
+			first := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/bootstrap", nil)
 			first.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
 			go func() {
 				defer close(done)
@@ -251,21 +251,20 @@ func TestScaleHeapDownloadsShareAdmission(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("first download did not reach the socket")
 			}
-			for _, path := range []string{"/api/bootstrap", "/api/issue-records/bootstrap", "/api/exports/test/download"} {
-				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-				r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-				w := httptest.NewRecorder()
-				handler.ServeHTTP(w, r)
-				cancel()
-				if w.Code != http.StatusServiceUnavailable || calls.Load() != 1 {
-					t.Fatalf("%s reached the producer before admission: status=%d calls=%d", path, w.Code, calls.Load())
-				}
-			}
-			// Small resource requests remain available during a slow download.
 			w := httptest.NewRecorder()
-			boundHydratedLegacyDownloads(producer).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/projects/test", nil))
-			if w.Code != http.StatusOK || calls.Load() != 2 {
-				t.Fatal("download admission blocked an ordinary resource read")
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/bootstrap", nil))
+			assertDownloadBusy(t, w.Code, w.Header(), w.Body.Bytes(), nil, "BOOTSTRAP_BUSY")
+			if calls.Load() != 1 {
+				t.Fatal("a busy bootstrap reached the producer")
+			}
+			for _, path := range []string{"/api/issue-records/bootstrap", "/api/exports/test/download"} {
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+				cancel()
+				if w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
+					t.Fatalf("slow bootstrap blocked %s: status=%d", path, w.Code)
+				}
 			}
 			release()
 			select {
@@ -274,7 +273,7 @@ func TestScaleHeapDownloadsShareAdmission(t *testing.T) {
 				t.Fatal("nested signing/bootstrap admission deadlocked")
 			}
 			for _, path := range []string{"/api/issue-records/bootstrap", "/api/bootstrap", "/api/exports/test/download"} {
-				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				ctx, cancel := context.WithTimeout(ctx, time.Second)
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 				cancel()

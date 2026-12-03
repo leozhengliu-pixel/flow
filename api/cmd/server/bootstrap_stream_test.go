@@ -1,46 +1,228 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
-func TestLegacyBootstrapQueueCancelsWithoutEnteringHandler(t *testing.T) {
-	entered, release, finished := make(chan struct{}, 2), make(chan struct{}), make(chan struct{})
-	handler := serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		entered <- struct{}{}
-		<-release
-	}))
-	go func() {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/bootstrap", nil))
-		close(finished)
-	}()
-	<-entered
-	defer func() { close(release); <-finished }()
-	ctx, cancel := context.WithCancel(context.Background())
-	secondDone := make(chan struct{})
-	go func() {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/bootstrap", nil).WithContext(ctx))
-		close(secondDone)
-	}()
-	cancel()
-	select {
-	case <-secondDone:
-	case <-time.After(time.Second):
-		t.Fatal("cancelled bootstrap remained queued")
+func TestCompatibilityBootstrapConcurrentAdmission(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := issueBootstrapRoutesSeed(t, repo)
+	workspace := f.data.Workspace.URLKey
+	member, viewer := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Checking admission", idgen.New("admission-")+"@example.test", "member", f.public)
+	if err := repo.MutateWorkspace(t.Context(), workspace, "test.bootstrap_admission", "", nil, func(data *domain.Bootstrap) error {
+		data.ExportJobs = append(data.ExportJobs, domain.ExportJob{ID: "admission-export", UserID: f.data.Viewer.ID, Format: "csv", Status: "completed", Filename: "test.csv"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: view, uploadPath: t.TempDir()}
+	handler := newTestHandler(t, service)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	finish := func() { unblock.Do(func() { close(release) }) }
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test-Hold-Outline") == "yes" {
+			var once sync.Once
+			ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+				if strings.Contains(query, "FROM issue_records i WHERE i.workspace_key=") {
+					once.Do(func() {
+						close(entered)
+						select {
+						case <-release:
+						case <-r.Context().Done():
+						}
+					})
+				}
+			})
+			r = r.WithContext(ctx)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(host.Close)
+	t.Cleanup(finish)
+	type result struct {
+		status int
+		header http.Header
+		body   []byte
+		err    error
+	}
+	get := func(client *http.Client, path string, hold bool) result {
+		timeout := 2 * time.Second
+		if hold {
+			timeout = 20 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+path, nil)
+		request.Header.Set("X-Workspace-Key", workspace)
+		if hold {
+			request.Header.Set("X-Test-Hold-Outline", "yes")
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return result{err: err}
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		return result{response.StatusCode, response.Header, body, err}
+	}
+	first := make(chan result, 1)
+	go func() { first <- get(member, "/api/bootstrap", true) }()
 	select {
 	case <-entered:
-		t.Fatal("concurrent bootstrap entered the expensive handler")
-	default:
+	case got := <-first:
+		t.Fatalf("bootstrap did not reach the outline: status=%d err=%v", got.status, got.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("bootstrap did not start its outline")
+	}
+	others := make(chan result, 9)
+	for range cap(others) {
+		go func() { others <- get(member, "/api/bootstrap", false) }()
+	}
+	for range cap(others) {
+		got := <-others
+		assertDownloadBusy(t, got.status, got.header, got.body, got.err, "BOOTSTRAP_BUSY")
+	}
+	if got := get(f.admin, "/api/exports/admission-export/download", false); got.err != nil || got.status != http.StatusOK ||
+		!bytes.Contains(got.body, []byte("SW145_HAND_ISSUE")) || !strings.Contains(got.header.Get("Content-Disposition"), "test.csv") {
+		t.Fatalf("bootstrap blocked the export: status=%d err=%v body=%.*s", got.status, got.err, 200, got.body)
+	}
+	finish()
+	got := <-first
+	var data domain.Bootstrap
+	if got.err != nil || got.status != http.StatusOK || json.Unmarshal(got.body, &data) != nil || got.header.Get(changeCursorHeader) == "" {
+		t.Fatalf("bootstrap did not finish: status=%d err=%v body=%.*s", got.status, got.err, 200, got.body)
+	}
+	if data.Viewer.ID != viewer.ID || len(data.Comments[f.issue]) == 0 || data.Comments[f.issue][0].ID == "" ||
+		!bytes.Contains(got.body, []byte("SW145_HAND_COMMENT")) || !bytes.Contains(got.body, []byte("Issue body /uploads/sw145-issue.png")) ||
+		bytes.Contains(got.body, []byte("M2 private grant")) || bytes.Contains(got.body, []byte(`"id":"m2-unrelated"`)) {
+		t.Fatal("bootstrap did not deliver the member's full permission-filtered snapshot")
+	}
+}
+
+func assertDownloadBusy(t *testing.T, status int, header http.Header, body []byte, err error, code string) {
+	t.Helper()
+	var answer apiErrorBody
+	if err != nil || status != http.StatusServiceUnavailable || header.Get("Retry-After") != "3" ||
+		json.Unmarshal(body, &answer) != nil || answer.Code != code || answer.Type != apiErrorUnavailable {
+		t.Fatalf("want %s with Retry-After, got status=%d retry=%q err=%v body=%.*s", code, status, header.Get("Retry-After"), err, 200, body)
+	}
+}
+
+func TestCompatibilityBootstrapCancellationReleasesAdmission(t *testing.T) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "1048576")
+	t.Setenv("TMPDIR", t.TempDir())
+	mux := http.NewServeMux()
+	entered, finished := make(chan struct{}), make(chan struct{})
+	mux.Handle(compatibilityBootstrapRoute, detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "hold" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"issues":[`)
+			close(entered)
+			<-r.Context().Done()
+			return
+		}
+		writeBootstrapJSON(w, domain.Bootstrap{})
+	})))
+	handler := admitLegacyDownloads(mux, mux, compatibilityBootstrapBudget)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "hold" {
+			defer close(finished)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(host.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/bootstrap?hold", nil)
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		if response, err := host.Client().Do(request); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first bootstrap was not admitted")
+	}
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not release the cancelled request")
+	}
+	<-clientDone
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	if w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
+		t.Fatalf("admission did not recover: status=%d", w.Code)
+	}
+}
+
+func TestCompatibilityBootstrapDeadline(t *testing.T) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, spool := range []string{"1048576", "0"} {
+		t.Run("spool="+spool, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", spool)
+			mux := http.NewServeMux()
+			mux.Handle(compatibilityBootstrapRoute, detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(changeCursorHeader, "123")
+				_, _ = io.WriteString(w, `{"issues":[`)
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			})))
+			host := httptest.NewServer(admitLegacyDownloads(mux, compressAPIResponses(mux), 250*time.Millisecond))
+			defer host.Close()
+			client := host.Client()
+			client.Timeout = 2 * time.Second
+			response, err := client.Get(host.URL + "/api/bootstrap")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if spool == "0" {
+				if response.StatusCode != http.StatusOK || err == nil {
+					t.Fatalf("a timed-out direct stream must fail its body read: status=%d err=%v", response.StatusCode, err)
+				}
+				return
+			}
+			assertDownloadBusy(t, response.StatusCode, response.Header, body, err, "BOOTSTRAP_DEADLINE")
+			if response.Header.Get(changeCursorHeader) != "" {
+				t.Fatal("deadline refusal carried a snapshot cursor")
+			}
+		})
 	}
 }
 

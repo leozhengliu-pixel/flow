@@ -170,7 +170,7 @@ func TestScaleDetachedDownloadReleasesProducer(t *testing.T) {
 	}}
 	ctx := context.WithValue(t.Context(), legacyTransportBudgetKey{}, budget)
 	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/bootstrap", nil)
-	serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { done = true }()
 		writeBootstrapJSON(w, domain.Bootstrap{Projects: []domain.Project{{ID: "large", Description: strings.Repeat("body", 1<<20)}}})
 	})).ServeHTTP(w, r)
@@ -219,7 +219,7 @@ func TestScaleDownloadCancellationAndPanicRelease(t *testing.T) {
 				}
 				return errors.New("client disconnected")
 			}}
-			handler := serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if mode == "producer-panic" {
 					panic(http.ErrAbortHandler)
 				}

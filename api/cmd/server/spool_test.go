@@ -65,7 +65,7 @@ func TestScaleBHTTPSpoolCleanup(t *testing.T) {
 					})
 					var handler http.Handler = s.signedFileURLs(producer)
 					if path == "legacy" {
-						handler = serializeLegacyBootstrap(producer)
+						handler = detachLegacyDownload(producer)
 					}
 					panicked := false
 					func() {
@@ -155,7 +155,7 @@ func TestScaleBConcurrentLargeResponsesShareStoreBudget(t *testing.T) {
 				}{strings.Repeat("x", 4<<20)})
 			})
 			if i%2 == 0 {
-				serializeLegacyBootstrap(producer).ServeHTTP(w, r)
+				detachLegacyDownload(producer).ServeHTTP(w, r)
 			} else {
 				(&server{fileSigningAllowAll: true}).signedFileURLs(producer).ServeHTTP(w, r)
 			}
@@ -177,7 +177,7 @@ func TestScaleBUnavailableTemporaryDirectory(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	for _, handler := range []http.Handler{
-		serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeBootstrapJSON(w, domain.Bootstrap{}) })),
+		detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeBootstrapJSON(w, domain.Bootstrap{}) })),
 		(&server{fileSigningAllowAll: true}).signedFileURLs(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeStreamedJSON(r.Context(), w, 200, domain.Bootstrap{})
 		})),

@@ -123,6 +123,9 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 	failed := code >= 500
 	r.mu.Lock()
 	r.finished = true
+	if r.stages[DownloadAdmission].count > 0 {
+		rec.downloadStages(labels, &r.stages)
+	}
 	if !slow && !failed && !r.sampled {
 		r.mu.Unlock()
 		return

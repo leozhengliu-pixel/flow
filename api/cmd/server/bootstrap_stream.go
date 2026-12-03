@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -15,35 +16,174 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
-// A legacy snapshot is still large even without the output buffer. Queue
-// concurrent bootstrap requests without materializing their collections.
-func serializeLegacyBootstrap(next http.Handler, shared ...chan struct{}) http.Handler {
-	gate := make(chan struct{}, 1)
-	if len(shared) > 0 {
-		gate = shared[0]
-	}
+const (
+	compatibilityBootstrapRoute = "GET /api/bootstrap"
+	exportDownloadRoute         = "GET /api/exports/{id}/download"
+	// Leave time in the web client's 30 s window to send a refusal or finish a write.
+	compatibilityBootstrapBudget = 24 * time.Second
+	legacyDownloadWriteMargin    = 3 * time.Second
+)
+
+type legacyDownloadAdmissionKey struct{}
+
+var errLegacyDownloadDeadline = errors.New("legacy download reached its deadline")
+
+// A full snapshot owns metadata and may stream directly if spool space runs
+// out. Keep one active request per route through cleanup, with no waiters.
+func admitLegacyDownloads(mux *http.ServeMux, next http.Handler, bootstrapBudget time.Duration) http.Handler {
+	bootstraps, exports := make(chan struct{}, 1), make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-		defer cancel()
-		r = r.WithContext(ctx)
+		if (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+			(r.URL.Path != "/api/bootstrap" && !strings.HasPrefix(r.URL.Path, "/api/exports/")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		_, route := mux.Handler(r)
+		var gate chan struct{}
+		var budget time.Duration
+		switch route {
+		case compatibilityBootstrapRoute:
+			gate, budget = bootstraps, bootstrapBudget
+		case exportDownloadRoute:
+			gate, budget = exports, 5*time.Minute
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		parent := r.Context()
+		if parent.Err() != nil {
+			panic(http.ErrAbortHandler)
+		}
+		arrived := requestArrival(r)
+		writer := &legacyDownloadWriter{ResponseWriter: w, ctx: parent, arrived: arrived}
+		attempt := time.Now()
 		select {
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
-		case <-r.Context().Done():
-			writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
+		default:
+			telemetry.Record(parent, telemetry.DownloadAdmission, attempt, time.Since(attempt))
+			writeLegacyDownloadBusy(writer, r, route, false)
+			writer.finishBody()
 			return
 		}
-		controller := http.NewResponseController(w)
-		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Minute))
-		defer controller.SetWriteDeadline(time.Time{})
-		if r.Context().Err() == nil {
-			if store.RecordHydrationEnabled(r.Context()) {
-				serveDetachedLegacyJSON(w, r, next)
-			} else {
-				next.ServeHTTP(w, r)
+		telemetry.Record(parent, telemetry.DownloadAdmission, attempt, time.Since(attempt))
+		deadline := arrived.Add(budget)
+		ctx, cancel := context.WithDeadlineCause(parent, deadline, errLegacyDownloadDeadline)
+		defer cancel()
+		writer.ctx = ctx
+		// net/http resets the deadline after it finishes the response.
+		_ = http.NewResponseController(w).SetWriteDeadline(deadline.Add(legacyDownloadWriteMargin))
+		defer func() {
+			aborted := recover()
+			if aborted != nil && aborted != http.ErrAbortHandler {
+				panic(aborted)
 			}
+			if writer.firstByte.IsZero() && parent.Err() == nil && context.Cause(ctx) == errLegacyDownloadDeadline {
+				writer.ctx = parent
+				writeLegacyDownloadBusy(writer, r, route, true)
+			} else if aborted != nil || ctx.Err() != nil || writer.writeErr != nil {
+				// Once the status went out, abort the transport on a failed write
+				// or deadline so a partial snapshot cannot look complete.
+				panic(http.ErrAbortHandler)
+			}
+			writer.finishBody()
+		}()
+		if ctx.Err() == nil {
+			next.ServeHTTP(writer, r.WithContext(context.WithValue(ctx, legacyDownloadAdmissionKey{}, route)))
+		}
+	})
+}
+
+func writeLegacyDownloadBusy(w http.ResponseWriter, r *http.Request, route string, expired bool) {
+	message, code := "Workspace bootstrap is busy. Try again shortly.", "BOOTSTRAP_BUSY"
+	if route == exportDownloadRoute {
+		message, code = "Workspace export download is busy. Try again shortly.", "EXPORT_DOWNLOAD_BUSY"
+	}
+	if expired {
+		if route == compatibilityBootstrapRoute {
+			message, code = "Workspace bootstrap reached its deadline. Try again shortly.", "BOOTSTRAP_DEADLINE"
+		} else {
+			message, code = "Workspace export download reached its deadline. Try again shortly.", "EXPORT_DOWNLOAD_DEADLINE"
+		}
+	}
+	header := w.Header()
+	header.Del("Content-Length")
+	header.Del("Content-Encoding")
+	header.Del("Content-Disposition")
+	header.Del(changeCursorHeader)
+	header.Set("Cache-Control", "no-store")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Retry-After", "3")
+	writeJSON(w, http.StatusServiceUnavailable, apiErrorBody{Error: message, Code: code, Type: apiErrorUnavailable, RequestID: requestIDFrom(r.Context())})
+}
+
+type legacyDownloadWriter struct {
+	http.ResponseWriter
+	ctx                context.Context
+	arrived, firstByte time.Time
+	writeErr           error
+}
+
+func (w *legacyDownloadWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *legacyDownloadWriter) WriteHeader(status int) {
+	if w.ctx.Err() != nil {
+		return
+	}
+	if status >= 200 && w.firstByte.IsZero() {
+		w.firstByte = time.Now()
+		telemetry.Record(w.ctx, telemetry.FirstByte, w.arrived, w.firstByte.Sub(w.arrived))
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *legacyDownloadWriter) Write(p []byte) (int, error) {
+	if w.firstByte.IsZero() {
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.writeErr = err
+	}
+	return n, err
+}
+
+func (w *legacyDownloadWriter) FlushError() error {
+	if w.firstByte.IsZero() {
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		w.writeErr = err
+	}
+	return err
+}
+
+func (w *legacyDownloadWriter) finishBody() {
+	if !w.firstByte.IsZero() && w.writeErr == nil {
+		telemetry.Record(w.ctx, telemetry.ResponseBody, w.firstByte, time.Since(w.firstByte))
+	}
+}
+
+func detachLegacyDownload(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if store.RecordHydrationEnabled(r.Context()) {
+			serveDetachedLegacyJSON(w, r, next)
+		} else {
+			next.ServeHTTP(w, r)
 		}
 	})
 }

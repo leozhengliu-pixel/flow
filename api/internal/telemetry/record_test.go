@@ -12,6 +12,40 @@ import (
 	common "go.opentelemetry.io/proto/otlp/common/v1"
 )
 
+func TestDownloadStageTelemetry(t *testing.T) {
+	const route = "/api/bootstrap"
+	rec, err := New(Options{Enabled: true, SlowRequest: time.Hour, Routes: []string{route},
+		Targets: [3]Target{traces: {URL: "http://127.0.0.1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedRecorders.Add(1)
+	t.Cleanup(func() { startedRecorders.Add(-1) })
+	for _, status := range []int{200, 503} {
+		ctx := rec.BeginRequest(t.Context(), route, "GET")
+		start := time.Now().Add(-5 * time.Millisecond)
+		Record(ctx, DownloadAdmission, start, time.Millisecond)
+		Record(ctx, FirstByte, start, 2*time.Millisecond)
+		Record(ctx, ResponseBody, start.Add(2*time.Millisecond), 3*time.Millisecond)
+		rec.EndRequest(ctx, status, status == 503, 32)
+		for stage, want := range map[Stage]time.Duration{DownloadAdmission: time.Millisecond, FirstByte: 2 * time.Millisecond, ResponseBody: 3 * time.Millisecond} {
+			key := seriesKey{downloadStageDuration, labels{route: route, method: "GET", status: statusClass(status), kind: stage.String()}}
+			if got := rec.instruments.hist[key]; got == nil || got.count != 1 || got.sum != want.Seconds() {
+				t.Fatalf("missing or incorrect histogram for status %d and stage %s", status, stage)
+			}
+		}
+	}
+	if len(rec.traceQueue) != 1 {
+		t.Fatal("expected only the 503 to produce a trace at zero head sampling")
+	}
+	trace := <-rec.traceQueue
+	for _, stage := range []Stage{DownloadAdmission, FirstByte, ResponseBody} {
+		if trace.stages[stage].count != 1 {
+			t.Fatalf("missing %s from the refusal trace", stage)
+		}
+	}
+}
+
 func TestTelemetryStreamsAreExcludedFromSlowEventsAndDashboard(t *testing.T) {
 	streams := []string{"/api/events", "/api/realtime/events", "/api/realtime/socket",
 		"/api/agent/sessions/stream", "/api/agent/sessions/{id}/messages/stream",

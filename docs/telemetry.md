@@ -80,6 +80,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | --- | --- |
 | `flow.http.server.duration`, `.request.size`, `.response.size` | Seconds and byte histograms by registered `http.route`, `flow.method`, and `flow.status`. Sizes count body bytes read by the handler and written to its response. |
 | `flow.http.server.interactive.duration` | Seconds histogram with the same dimensions, restricted to registered interactive routes. Excludes SSE, realtime sockets, agent streams, and terminal sessions. Use `rate(...[5m])` over the cumulative buckets for rolling percentiles. |
+| `flow.http.server.download.stage.duration` | Compatibility bootstrap and export timing in seconds, by route, method, status class, and stage (`flow.kind`). |
 | `flow.http.server.in_flight`, `.body_in_flight_bytes`, `.busy`, `.unavailable` | In-flight requests by route and method, cumulative bytes read by requests still in flight, and HTTP 503 counters with and without `Retry-After` combined. `.busy` counts the subset with `Retry-After`. |
 | `flow.db.statement.duration`, `flow.db.transaction.{retries,failures}` | SQL dispatch duration and query count by route and statement kind. Retry and failure counters identify route, database family, and classified conflict reason. |
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
@@ -211,7 +212,18 @@ If the first-byte deadline expires, the bootstrap returns 503 with
 and the response includes `first-byte-deadline` and `first-byte-queue`
 entries in `Server-Timing`.
 
-The bootstrap first tries the workspace's shared decoded image and otherwise
+`GET /api/bootstrap` and `GET /api/exports/{id}/download` have independent
+admission. Their spans `download.admission`, `response.first_byte` and
+`response.body` measure the admission decision, arrival to the final status,
+and from that status through the finished server writes. The
+`flow.http.server.download.stage.duration` histogram uses the same names as
+`flow.kind` labels and records them even for unsampled requests. An aborted
+response does not record a completed body. A saturated slot answers 503 with
+`Retry-After: 3`. The compatibility bootstrap also returns a retryable 503 if
+its 24-second work deadline expires before it commits the status. After the
+status is committed, a deadline or failed write interrupts the stream.
+
+The paged bootstrap first tries the workspace's shared decoded image and otherwise
 builds its response with the bounded projection; both answer the same bytes.
 Its stages `bootstrap.image.wait` (waiting for an image build; kind `built`
 when this request started it, `shared` when another request did),

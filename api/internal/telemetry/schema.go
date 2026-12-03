@@ -84,6 +84,9 @@ const (
 	TriageCandidates
 	TriageProvider
 	TriageWrite
+	// Compatibility bootstrap and export download admission and delivery.
+	DownloadAdmission
+	ResponseBody
 	stageCount
 )
 
@@ -98,6 +101,7 @@ var stageNames = [stageCount]string{
 	"write.work_wait", "write.lock_wait", "write.refused", "cold.slot_wait", "metadata.read.service",
 	"credential.connection", "credential.row", "credential.policy", "credential.activity",
 	"triage.candidates", "triage.provider", "triage.write",
+	"download.admission", "response.body",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

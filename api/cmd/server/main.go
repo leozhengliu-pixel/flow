@@ -434,7 +434,6 @@ func runHealthcheck() int {
 }
 
 func newHandler(s *server) http.Handler {
-	legacyReadGate := make(chan struct{}, 1)
 	if s.metadataGate == nil {
 		s.metadataGate = metadataReadGateFromEnv(s.store != nil && s.store.BoundedMetadataEnabled())
 	}
@@ -889,7 +888,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("GET /api/exports", s.listExports)
 	mux.HandleFunc("GET /api/exports/{id}", s.getExport)
 	mux.HandleFunc("POST /api/exports/{id}/retry", s.retryExport)
-	mux.Handle("GET /api/exports/{id}/download", serializeLegacyBootstrap(http.HandlerFunc(s.downloadExport), legacyReadGate))
+	mux.Handle("GET /api/exports/{id}/download", detachLegacyDownload(http.HandlerFunc(s.downloadExport)))
 	mux.HandleFunc("GET /api/migrations", s.listMigrations)
 	mux.HandleFunc("POST /api/migrations/preview", s.previewMigration)
 	mux.HandleFunc("GET /api/migrations/{id}", s.getMigration)
@@ -972,7 +971,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PATCH /api/ai/conversations/{id}", s.updateAIConversation)
 	mux.HandleFunc("POST /api/ai/prompt-progress", s.createAIPromptProgress)
 	mux.HandleFunc("GET /api/issue-suggestions", s.previewIssueSuggestions)
-	mux.Handle("GET /api/bootstrap", serializeLegacyBootstrap(http.HandlerFunc(s.bootstrap), legacyReadGate))
+	mux.Handle("GET /api/bootstrap", detachLegacyDownload(http.HandlerFunc(s.bootstrap)))
 	mux.HandleFunc("PUT /api/workspace/project-display-default", s.updateProjectDisplayDefault)
 	mux.HandleFunc("PUT /api/workspace/settings", s.updateWorkspaceSettings)
 	mux.HandleFunc("GET /api/notifications", s.listNotifications)
@@ -1217,7 +1216,8 @@ func newHandler(s *server) http.Handler {
 	// The issue bootstrap's first-byte bound sits inside the detached response
 	// spool (which sends the status as soon as it is written) and outside
 	// authentication, whose authorization can wait for metadata work.
-	handler = s.cors(compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler))))))))
+	handler = compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler)))))))
+	handler = s.cors(admitLegacyDownloads(mux, handler, compatibilityBootstrapBudget))
 	handler = withForwardingPolicy(forwarding, withSecurityHeaders(security, recoverPanics(requestLog(mux, s.routeBrowserTelemetry(mux, handler)))))
 	return telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil)
 }

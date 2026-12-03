@@ -179,6 +179,10 @@ func removeLegacySpool(file *store.RecordSpool) {
 func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	release, err := legacyStreamLease(r.Context(), 256<<10)
 	if err != nil {
+		if route, ok := r.Context().Value(legacyDownloadAdmissionKey{}).(string); ok {
+			writeLegacyDownloadBusy(w, r, route, false)
+			return
+		}
 		writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
 		return
 	}
@@ -187,10 +191,10 @@ func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.H
 	// encoder, with cancellation/error handling still on the writer.
 	file, _ := newLegacySpool()
 	defer removeLegacySpool(file)
-	// The status goes out as soon as the producer writes it (early): a large
-	// workspace's body can take long to encode, and a client that saw no
-	// header for that long gave up on the request.
-	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file, early: true}
+	// While the compatibility bootstrap fits the spool, keep the status
+	// replaceable with a 503 until the snapshot has been encoded.
+	early := r.Context().Value(legacyDownloadAdmissionKey{}) != compatibilityBootstrapRoute
+	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file, early: early}
 	next.ServeHTTP(spool, r)
 	releaseHydratedProducer(r.Context())
 	if spool.err != nil || r.Context().Err() != nil {

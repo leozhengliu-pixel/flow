@@ -165,7 +165,7 @@ func generalBootstrapServe(t *testing.T, f issueBootstrapRoutesFixture, source *
 		t:                           t, source: source,
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/bootstrap", serializeLegacyBootstrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/bootstrap", detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if signing, _ := r.Context().Value(hydratedURLSigningKey{}).(*hydratedURLSigning); signing != nil {
 			signing.expires = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 		}
