@@ -151,7 +151,9 @@ for (const provider of ['email', 'google']) {
       await context.addCookies(fixture.memberState.cookies)
     }
     let hold = false
+    let exchanges = 0
     if (provider === 'email') {
+      page.on('request', request => { if (new URL(request.url()).pathname === '/api/auth/token-login') exchanges++ })
       page.on('response', response => {
         if (new URL(response.url()).pathname === '/api/auth/token-login' && response.ok()) hold = true
       })
@@ -174,6 +176,7 @@ for (const provider of ['email', 'google']) {
       await expect.poll(() => requested).toBe(true)
       await expect(page.getByRole('link', { name: 'Open Flow' })).toHaveAttribute('href', 'flow://auth')
       await expect(page).toHaveURL(/\/mobile-auth\?/)
+      if (provider === 'email') expect(exchanges).toBe(1)
       const shots = process.env.FLOW_CONFIRMED_WRITE_SHOTS
       if (shots) await page.screenshot({ path: join(shots, `sign-in-${provider}-handoff.png`), animations: 'disabled' })
     } finally {

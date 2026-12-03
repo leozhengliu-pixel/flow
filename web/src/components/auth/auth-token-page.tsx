@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { tokenAuthLogin } from '@/lib/api'
@@ -20,6 +20,7 @@ export function AuthTokenPage({ onAuthenticated }: Props) {
   const location = useLocation()
   const navigate = useNavigate()
   const params = useMemo(() => new URLSearchParams(location.search), [location.search])
+  const login = useRef<{ params: URLSearchParams; service: string; result: Promise<AuthSession> } | undefined>(undefined)
   const message = 'Signing in…'
 
   const service =
@@ -48,16 +49,15 @@ export function AuthTokenPage({ onAuthenticated }: Props) {
       return
     }
 
+    // Effect replay must keep listening to the same single-use token exchange.
+    if (login.current?.params !== params || login.current.service !== service) {
+      login.current = { params, service, result: tokenAuthLogin({ email, authToken: token, service, inviteLink, forceReauth }) }
+    }
+    const { result } = login.current
     let cancelled = false
     void (async () => {
       try {
-        const session = await tokenAuthLogin({
-          email,
-          authToken: token,
-          service,
-          inviteLink,
-          forceReauth,
-        })
+        const session = await result
         if (cancelled) return
         if (isMobileAppLogin) {
           const redirectUri = params.get('mobileRedirectUri') ?? params.get('redirectUri') ?? ''
