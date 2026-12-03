@@ -256,6 +256,7 @@ export function TeamOverviewPage({
     if (creatingDocument.current) return;
     creatingDocument.current = true;
     setDocumentCreating(true);
+    const notice = toast.loading(t('Creating document…'));
     try {
       // New documents start untitled; lists show "Untitled" and the page a placeholder.
       const document = await createDocument({
@@ -270,9 +271,10 @@ export function TeamOverviewPage({
       void onReload().catch(() => undefined);
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not create document",
+        error instanceof Error ? error.message : t('Could not create document'),
       );
     } finally {
+      toast.dismiss(notice);
       creatingDocument.current = false;
       setDocumentCreating(false);
     }

@@ -28,6 +28,7 @@ export const documentsCreateZhCN: Record<string, string> = {
   'Delete {count} documents?': '删除 {count} 篇文档？',
   documents: '篇文档',
   'Could not create document': '无法创建文档',
+  'Creating document…': '正在创建文档…',
   // Template chip and template editor
   Template: '模板',
   'Template applied': '已应用模板',
