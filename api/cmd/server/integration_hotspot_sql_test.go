@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -22,28 +23,20 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"legacy", "bounded"} {
 		t.Run(mode, func(t *testing.T) {
-			repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "hotspots.db"))
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			repo, err := store.OpenDatabase(config)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = repo.Close() })
-			workspaceID, workspace := "", ""
-			if data, ok := repo.WorkspaceMetadataFields("", "workspace"); ok {
-				workspaceID, workspace = data.Workspace.ID, data.Workspace.URLKey
-			} else {
-				t.Fatal("could not find fixture workspace")
-			}
-			_, admin, err := repo.Login(t.Context(), "admin@example.test", "test-password")
-			if err != nil {
-				t.Fatal("could not create admin fixture session", err)
-			}
-			memberSession, member, err := repo.Login(t.Context(), "member@example.test", "test-password")
-			if err != nil {
-				t.Fatal("could not create member fixture session", err)
-			}
-			if err := repo.UpdateMemberRole(t.Context(), workspaceID, memberSession.User.ID, "member"); err != nil {
-				t.Fatal(err)
-			}
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams", map[string]string{"name": "Hotspot team", "key": "HOT"}, "", http.StatusCreated)
+			authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]string{"title": "Hotspot issue", "teamId": team.ID}, workspace, http.StatusCreated)
+			member, _ := resourceAccessScaleJoin(t, f, "Hotspot member", idgen.New("hotspot-member-")+"@example.test", "member", team.ID)
+			admin := f.admin
+			origin, _ := url.Parse(f.host.URL)
+			f.host.Close()
 			seedIntegrationHotspots(t, repo, workspace, 0)
 			source := repo
 			if mode == "bounded" {
@@ -65,14 +58,16 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 			mux.HandleFunc("GET /api/workflow-runs", service.listWorkflowRuns)
 			mux.HandleFunc("GET /api/projects", connectionOr(service.listProjectRecords, service.listProjectsConnection))
 			handler := service.projectionGate.holdProjections(service.withColdMetadataRouteMux(mux, service.authenticate(mux)))
-			request := func(method, path, token string, status int) (*httptest.ResponseRecorder, []string) {
+			request := func(method, path string, client *http.Client, status int) (*httptest.ResponseRecorder, []string) {
 				t.Helper()
 				var statements []string
 				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 					statements = append(statements, strings.ToLower(strings.Join(strings.Fields(query), " ")))
 				})
 				r := httptest.NewRequest(method, path, nil).WithContext(ctx)
-				r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+				for _, cookie := range client.Jar.Cookies(origin) {
+					r.AddCookie(cookie)
+				}
 				r.Header.Set("X-Workspace-Key", workspace)
 				w := httptest.NewRecorder()
 				decodes := source.WorkspaceMetadataDecodes()
@@ -132,7 +127,7 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 				if summary == nil || !summary.UnknownCustomer || len(summary.Customers) != 1 || summary.Customers[0].ID != "hotspot-customer" || !summary.Customers[0].Important {
 					t.Fatalf("direct and linked customer requests were not merged: %+v", summary)
 				}
-				checkIntegrationHotspotSQL(t, writeSQL, historySQL, projectSQL)
+				checkIntegrationHotspotSQL(t, config.Driver, writeSQL, historySQL, projectSQL)
 				counts := [3]int{len(writeSQL), len(historySQL), len(projectSQL)}
 				t.Logf("unrelated rows per collection=%d workflow.run=%d workflow.runs=%d project.list=%d", growth, counts[0], counts[1], counts[2])
 				if growth == 0 {
@@ -150,11 +145,15 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 	}
 }
 
-func checkIntegrationHotspotSQL(t *testing.T, write, history, projects []string) {
+func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, projects []string) {
 	t.Helper()
 	appendNotification := false
-	for _, query := range write {
+	eventAt := 0
+	for i, query := range write {
 		appendNotification = appendNotification || strings.HasPrefix(query, "insert into workspace_content_records")
+		if strings.HasPrefix(query, "insert into domain_events(") {
+			eventAt = i + 1
+		}
 		if strings.Contains(query, "from issue_records") && !strings.Contains(query, "where workspace_key=? and id=?") ||
 			strings.Contains(query, "from workspace_content_records") && !strings.Contains(query, " and id=?") {
 			t.Fatalf("workflow.run touched an unbounded issue or content range: %s", query)
@@ -180,7 +179,17 @@ func checkIntegrationHotspotSQL(t *testing.T, write, history, projects []string)
 			summaries++
 		}
 	}
-	if summaries != 1 || len(write) > 64 || len(history) > 12 || len(projects) > 16 {
+	writeCount := len(write)
+	if driver == "mysql" {
+		// MySQL also exposes the journal flush, catalog bookkeeping and
+		// event numbering after the event insert in the statement observer.
+		// Bound those together with the rest of the request separately.
+		if eventAt == 0 || len(write) > 104 {
+			t.Fatalf("unexpected MySQL workflow.run SQL budget: event at %d, total %d", eventAt, len(write))
+		}
+		writeCount = eventAt
+	}
+	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > 16 {
 		t.Fatalf("unexpected SQL budget: summaries=%d workflow.run=%d workflow.runs=%d project.list=%d", summaries, len(write), len(history), len(projects))
 	}
 }
