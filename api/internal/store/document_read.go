@@ -922,6 +922,21 @@ func (r *DocumentRead) visitDocumentProjects(ctx context.Context, ids, documents
 	if projects.blocked || projects.typ.Kind() != reflect.Slice {
 		return ErrBoundedMetadataCoverage
 	}
+	if index := projects.documentProjectIndex(); index != nil {
+		for _, ordinal := range index.selected(ids, documents) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := index.rows[ordinal]
+			if err := visit(ordinal, row.node, row.id); err != nil {
+				if errors.Is(err, ErrMetadataIterationDone) {
+					return nil
+				}
+				return err
+			}
+		}
+		return nil
+	}
 	err := projects.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 		ordinal := int(key.Int())
 		return r.documentProjectMatch(ctx, node, ids, documents, func(id string, match bool) error {

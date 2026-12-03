@@ -25,7 +25,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The document save's request trace (StartMutationTrace) derives the
 	// request context with stage timings only: no source, snapshot or origin.
 	// document_read.go's project closure compares project and resource IDs in
-	// place on the read's own source and walks that collection's child index.
+	// place on the read's own source or uses its project index. The index
+	// yields the same selected rows from the source the reader already owns.
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
@@ -129,7 +130,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "a376122eb7df56ddc45cd5a4e64e9c8a087e09b8c9dc49464cd2d6d96cc2d8e8",
-		"document_read.go":                                    "8b76fbce83d1d4caeb986a4170457ae1e3ce578f784e4f7ef80303662ae00bf3",
+		"document_read.go":                                    "06989a819d51abe99b57ffc1843923d8d26acafb1a3800f16ad2830bab50a17e",
 		"general_bootstrap_read.go":                           "458aa3943b7acb48068833f838b5d30ccf021a0b4209e321404cd7f4b4e04432",
 		"installed_resource_point_read.go":                    "43ed3307c07d071da0a690578fe72c4c03c42fb47ab81809dd7776ebc3395fb6",
 		"issue_authorization_policy.go":                       "7e7c69be27eafff441911b6543d19185573dd1a3a40e84c239446b544e82054a",

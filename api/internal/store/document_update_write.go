@@ -378,23 +378,37 @@ type documentUpdateCollection struct {
 	base     metadataLogicalNode
 	ordinals []int
 	nodes    []metadataAggregateNode
+	projects *documentProjectIndex
 }
 
 func (n documentUpdateCollection) nodeType() reflect.Type           { return n.base.typ }
 func (n documentUpdateCollection) logicalBase() metadataLogicalNode { return n.base }
+func (n documentUpdateCollection) borrowSmallRuns() bool            { return n.projects != nil }
 func (n documentUpdateCollection) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
 	return metadataAggregateMaterializeChildren(ctx, n, limit)
 }
 func (n documentUpdateCollection) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
 	selected := 0
-	return n.base.Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+	child := func(ordinal reflect.Value, node metadataLogicalNode) error {
 		var value metadataAggregateNode = metadataAggregateStoredNode{value: node}
 		if selected < len(n.ordinals) && int(ordinal.Int()) == n.ordinals[selected] {
 			value = n.nodes[selected]
 			selected++
 		}
 		return visit(ordinal, value)
-	})
+	}
+	if n.projects != nil {
+		for ordinal, row := range n.projects.rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := child(reflect.ValueOf(ordinal), row.node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return n.base.Children(ctx, child)
 }
 
 func (r *documentUpdateAttempt) image(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {
@@ -437,9 +451,9 @@ func (r *documentUpdateAttempt) image(ctx context.Context, source *metadataLogic
 	return source.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		switch name {
 		case "documents":
-			return documentUpdateCollection{original, r.documentOrdinals, documents}, len(r.documentOrdinals) != 0, nil
+			return documentUpdateCollection{base: original, ordinals: r.documentOrdinals, nodes: documents}, len(r.documentOrdinals) != 0, nil
 		case "projects":
-			return documentUpdateCollection{original, r.projectOrdinals, projects}, len(r.projectOrdinals) != 0, nil
+			return documentUpdateCollection{base: original, ordinals: r.projectOrdinals, nodes: projects}, len(r.projectOrdinals) != 0, nil
 		case "favorites":
 			return legacyMetadataWriteNative{base: favoriteShape, value: reflect.ValueOf(r.data.Favorites)}, true, nil
 		}

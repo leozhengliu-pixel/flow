@@ -81,7 +81,11 @@ func (s *metadataLogicalStorage) lent(from, size int64) (pieces []metadataLogica
 // borrow appends size bytes of lender at from to s without copying them.
 // borrowed is false when the range is left to the caller to copy.
 func (s *metadataLogicalStorage) borrow(lender *metadataLogicalStorage, from, size int64) (borrowed bool, err error) {
-	if lender == nil || lender == s || size < metadataLogicalBorrowMinimum {
+	return s.borrowAtLeast(lender, from, size, metadataLogicalBorrowMinimum)
+}
+
+func (s *metadataLogicalStorage) borrowAtLeast(lender *metadataLogicalStorage, from, size, minimum int64) (borrowed bool, err error) {
+	if lender == nil || lender == s || size < minimum {
 		return false, nil
 	}
 	pieces, ok := lender.lent(from, size)
@@ -204,11 +208,17 @@ func (s *metadataLogicalStorage) releaseBorrowed() {
 
 // borrowRange appends size bytes of source at from to the builder's storage
 // without copying them when the storage can borrow them.
-func (b *metadataLogicalBuilder) borrowRange(source *metadataLogicalStorage, from, size int64) (bool, error) {
+func (b *metadataLogicalBuilder) borrowRange(source *metadataLogicalStorage, from, size int64, small bool) (bool, error) {
 	if b.finished || b.closed {
 		return false, errMetadataLogicalClosed
 	}
-	borrowed, err := b.storage.borrow(source, from, size)
+	var borrowed bool
+	var err error
+	if small {
+		borrowed, err = b.storage.borrowAtLeast(source, from, size, 1)
+	} else {
+		borrowed, err = b.storage.borrow(source, from, size)
+	}
 	if borrowed {
 		b.offset += size
 	}

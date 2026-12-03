@@ -58,11 +58,12 @@ func (b *metadataLogicalBuilder) copyNode(node metadataLogicalNode) (metadataLog
 // run is open: its owner flushes before any other write to the builder and
 // when the collection's children end.
 type metadataLogicalCopyRun struct {
-	b        *metadataLogicalBuilder
-	source   *metadataLogicalStorage
-	from, to int64
-	start    int64
-	nodes    []metadataLogicalNode
+	b           *metadataLogicalBuilder
+	source      *metadataLogicalStorage
+	from, to    int64
+	start       int64
+	nodes       []metadataLogicalNode
+	borrowSmall bool
 }
 
 // metadataLogicalCopyRunFrames counts frames copied through runs and the
@@ -124,9 +125,8 @@ func (r *metadataLogicalCopyRun) flush() error {
 		return ErrMetadataRecordQuery
 	}
 	size := r.to - r.from
-	// A large range of a settled storage is borrowed, not copied
-	// (logical_borrowed_range.go).
-	if borrowed, err := r.b.borrowRange(r.source, r.from, size); err != nil {
+	// A point update can borrow even a small run between selected rows.
+	if borrowed, err := r.b.borrowRange(r.source, r.from, size, r.borrowSmall); err != nil {
 		return err
 	} else if !borrowed {
 		pooled := metadataLogicalCopyBuffers.Get().(*[]byte)
@@ -485,7 +485,7 @@ func (n metadataLogicalNode) isNil(ctx context.Context) (bool, error) {
 		prefix, err := metadataGenericJSONPrefix(ctx, n.genericPart())
 		return prefix == 'n', err
 	}
-	c := metadataLogicalCursor{n, n.offset + 16, ctx}
+	c := n.shapeCursor(ctx)
 	present, err := c.byte()
 	return present == 0, err
 }

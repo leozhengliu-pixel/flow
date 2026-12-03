@@ -13,35 +13,28 @@ import (
 	"flow/api/internal/domain"
 )
 
-// documentPointSeed adds projects with progress and scope histories and a
-// few documents (one linked to the first project) to f's workspace.
-func documentPointSeed(t *testing.T, f scaleFixture, projects, history int) {
-	t.Helper()
-	workspace := f.data.Workspace.URLKey
-	clock := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
-	for batch := 0; batch < projects; batch += 100 {
-		if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
-			for i := batch; i < min(batch+100, projects); i++ {
-				points := make([]domain.ProjectProgressHistoryPoint, history)
-				for point := range points {
-					points[point] = domain.ProjectProgressHistoryPoint{Date: clock.AddDate(0, 0, point), Value: float64(point)}
-				}
-				id := fmt.Sprintf("project_point_%05d", i)
-				project := domain.Project{ID: id, Name: "Project " + id, Description: strings.Repeat("Unrelated description. ", 40),
-					TeamIDs: []string{}, ProgressHistory: points, ScopeHistory: points, CreatedAt: clock,
-					Resources: []domain.ProjectResource{{ID: id + "-link", ProjectID: id, Type: "link", Title: "Link", URL: "https://example.com/" + id, PinnedTeamIDs: []string{}, CreatedAt: clock}}}
-				if i == 0 {
-					project.Resources = append(project.Resources, domain.ProjectResource{ID: "document_point_linked", ProjectID: id, Type: "document", Title: "Linked",
-						URL: "/document/document_point_linked", PinnedTeamIDs: []string{}, CreatedAt: clock})
-				}
-				data.Projects = append(data.Projects, project)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+func documentPointProjects(count, history int, clock time.Time) []domain.Project {
+	points := make([]domain.ProjectProgressHistoryPoint, history)
+	for point := range points {
+		points[point] = domain.ProjectProgressHistoryPoint{Date: clock.AddDate(0, 0, point), Value: float64(point)}
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+	projects := make([]domain.Project, count)
+	for i := range projects {
+		id := fmt.Sprintf("project_point_%05d", i)
+		projects[i] = domain.Project{ID: id, Name: "Project " + id, Description: strings.Repeat("Unrelated description. ", 40),
+			TeamIDs: []string{}, ProgressHistory: points, ScopeHistory: points, CreatedAt: clock,
+			Resources: []domain.ProjectResource{{ID: id + "-link", ProjectID: id, Type: "link", Title: "Link", URL: "https://example.com/" + id, PinnedTeamIDs: []string{}, CreatedAt: clock}}}
+	}
+	if len(projects) > 0 {
+		projects[0].Resources = append(projects[0].Resources, domain.ProjectResource{ID: "document_point_linked", ProjectID: projects[0].ID, Type: "document", Title: "Linked",
+			URL: "/document/document_point_linked", PinnedTeamIDs: []string{}, CreatedAt: clock})
+	}
+	return projects
+}
+
+func seedDocumentPointDocuments(t *testing.T, f scaleFixture, clock time.Time) {
+	t.Helper()
+	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 20 {
 			id := fmt.Sprintf("document_point_%02d", i)
 			data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: "slug-" + id, Title: "Other " + id,
@@ -176,11 +169,11 @@ func documentPointStats() (made, fallbacks int64) {
 // workspace image dropped before each edit, as it is for a generation
 // another write installed. Each edit is a point write of the document's row
 // and the linked project's: it issues the same statements and writes the
-// same bytes at every size, decodes no unrelated record and builds no image.
+// same bytes at every size, reads a fixed amount from the spool, decodes no
+// unrelated record and builds no image.
 // Before, the edit waited up to 2 s for the image of the whole generation to
-// decode (#284). (The test view this package builds of a workspace does not
-// fit 2,000 projects with 300-point histories in its spool budget; the API
-// budget, TestScaleDocumentPatchHTTPBudget, measures those.)
+// decode (#284). TestScaleDocumentPatchHTTPBudget also covers the API with
+// 300-point histories.
 func TestScaleDocumentPointWriteBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -193,12 +186,20 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 		images, made, fallbacks int64
 	}
 	steps := []string{"body save", "title edit", "project link", "project unlink"}
+	// Check deterministic counts on every sample and compare median times.
+	const samples = 3
 	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-	measure := func(t *testing.T, projects int) map[string]cost {
+	measure := func(t *testing.T, projects int) map[string][]cost {
 		f := journalScaleDatabase(t)
-		documentPointSeed(t, f, projects, 60)
+		clock := at.Add(-time.Hour)
+		seedDocumentPointDocuments(t, f, clock)
 		workspace := f.data.Workspace.URLKey
 		view := documentPointView(t, f)
+		seedStarted := time.Now()
+		if err := view.SeedDocumentBudgetProjectsForTesting(t.Context(), workspace, documentPointProjects(projects, 60, clock)); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("project fixture imported in %s", time.Since(seedStarted).Round(time.Millisecond))
 		edits := func(ref string, round int) []documentPointEdit {
 			return []documentPointEdit{
 				{ref: ref, content: fmt.Sprintf("Saved body %d", round)},
@@ -210,17 +211,20 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 		for index, edit := range edits("document_point_01", 0) {
 			projectLinkWrite(t, documentPointWrite(view, workspace, edit, at.Add(time.Duration(index)*time.Minute)))
 		}
-		result := map[string]cost{}
-		for index, edit := range edits("document_point_02", 1) {
-			view.ForgetResidentImageForTesting(workspace)
-			before, images := counts(), ResidentImageStatsForTesting()["builds"]
-			made, fallbacks := documentPointStats()
-			c := cost{projectLinkWriteCost: projectLinkWrite(t, documentPointWrite(view, workspace, edit, at.Add(time.Duration(10+index)*time.Minute)))}
-			c.decoded = counts().DecodedBytes - before.DecodedBytes
-			c.images = ResidentImageStatsForTesting()["builds"] - images
-			madeAfter, fallbacksAfter := documentPointStats()
-			c.made, c.fallbacks = madeAfter-made, fallbacksAfter-fallbacks
-			result[steps[index]] = c
+		result := map[string][]cost{}
+		for round := range samples {
+			for index, edit := range edits("document_point_02", round+1) {
+				view.ForgetResidentImageForTesting(workspace)
+				before, images := counts(), ResidentImageStatsForTesting()["builds"]
+				made, fallbacks := documentPointStats()
+				editAt := at.Add(time.Duration(10+round*len(steps)+index) * time.Minute)
+				c := cost{projectLinkWriteCost: projectLinkWrite(t, documentPointWrite(view, workspace, edit, editAt))}
+				c.decoded = counts().DecodedBytes - before.DecodedBytes
+				c.images = ResidentImageStatsForTesting()["builds"] - images
+				madeAfter, fallbacksAfter := documentPointStats()
+				c.made, c.fallbacks = madeAfter-made, fallbacksAfter-fallbacks
+				result[steps[index]] = append(result[steps[index]], c)
+			}
 		}
 		if view.WorkspaceMetadataDecodes() != 0 || view.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("a document edit decoded the workspace or leaked work")
@@ -228,7 +232,7 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 		return result
 	}
 	sizes := []int{1, 400, 2000}
-	results := make([]map[string]cost, len(sizes))
+	results := make([]map[string][]cost, len(sizes))
 	for index, size := range sizes {
 		// Each size's fixture is released before the next one is seeded.
 		t.Run(fmt.Sprintf("%d-projects", size), func(t *testing.T) { results[index] = measure(t, size) })
@@ -238,33 +242,45 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 	}
 	for _, step := range steps {
 		var line strings.Builder
+		medians := make([]time.Duration, len(sizes))
 		for index, size := range sizes {
-			c := results[index][step]
-			fmt.Fprintf(&line, " | %d projects: SQL %d, written %d bytes, spool read %d bytes, decoded %d bytes, %s",
-				size, c.statements, c.written, c.read, c.decoded, c.elapsed.Round(time.Millisecond))
+			measurements := results[index][step]
+			var elapsed [samples]time.Duration
+			for sample, c := range measurements {
+				elapsed[sample] = c.elapsed
+			}
+			slices.Sort(elapsed[:])
+			medians[index] = elapsed[samples/2]
+			c := measurements[0]
+			fmt.Fprintf(&line, " | %d projects: SQL %d, written %d bytes, spool read %d bytes, decoded %d bytes, median %s",
+				size, c.statements, c.written, c.read, c.decoded, medians[index].Round(time.Millisecond))
 		}
 		t.Logf("%s%s", step, line.String())
-		small := results[0][step]
 		for index, size := range sizes {
-			c := results[index][step]
-			if c.made != 1 || c.fallbacks != 0 || c.images != 0 {
-				t.Errorf("%s with %d projects: point writes %d, fallbacks %d, image builds %d", step, size, c.made, c.fallbacks, c.images)
+			for sample, c := range results[index][step] {
+				if c.made != 1 || c.fallbacks != 0 || c.images != 0 {
+					t.Errorf("%s sample %d with %d projects: point writes %d, fallbacks %d, image builds %d", step, sample+1, size, c.made, c.fallbacks, c.images)
+				}
+				if index == 0 {
+					continue
+				}
+				small := results[0][step][sample]
+				if c.statements != small.statements {
+					t.Errorf("%s sample %d issued %d SQL statements with %d projects, %d with %d", step, sample+1, c.statements, size, small.statements, sizes[0])
+				}
+				// Only the event and journal sequence numbers can grow by a digit.
+				if c.written > small.written+256 {
+					t.Errorf("%s sample %d wrote %d bytes with %d projects, %d with %d", step, sample+1, c.written, size, small.written, sizes[0])
+				}
+				if c.decoded > small.decoded+16<<10 {
+					t.Errorf("%s sample %d decoded %d bytes with %d projects, %d with %d", step, sample+1, c.decoded, size, small.decoded, sizes[0])
+				}
+				if c.read > small.read+4<<10 {
+					t.Errorf("%s sample %d read %d spool bytes with %d projects, %d with %d", step, sample+1, c.read, size, small.read, sizes[0])
+				}
 			}
-			if index == 0 {
-				continue
-			}
-			if c.statements != small.statements {
-				t.Errorf("%s issued %d SQL statements with %d projects, %d with %d", step, c.statements, size, small.statements, sizes[0])
-			}
-			// Only the event and journal sequence numbers can grow by a digit.
-			if c.written > small.written+256 {
-				t.Errorf("%s wrote %d bytes with %d projects, %d with %d", step, c.written, size, small.written, sizes[0])
-			}
-			if c.decoded > small.decoded+16<<10 {
-				t.Errorf("%s decoded %d bytes with %d projects, %d with %d", step, c.decoded, size, small.decoded, sizes[0])
-			}
-			if limit := 3*small.elapsed + 300*time.Millisecond; c.elapsed > limit {
-				t.Errorf("%s took %s with %d projects, %s with %d", step, c.elapsed, size, small.elapsed, sizes[0])
+			if limit := 3*medians[0] + 300*time.Millisecond; medians[index] > limit {
+				t.Errorf("%s median %s with %d projects, %s with %d", step, medians[index], size, medians[0], sizes[0])
 			}
 		}
 	}
@@ -273,8 +289,8 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 // TestDocumentPointWriteDifferential makes the same document edits through
 // the point write and through the scoped image writer (the exact full path it
 // falls back to): body and title edits, edits by slug and by a previous slug,
-// project links added and removed, a linked document's rename (its project
-// resource follows) and a favorite (which the point write leaves to the
+// project links added and removed, a one-sided link repaired, a linked
+// document's rename and a favorite (which the point write leaves to the
 // scoped writer). The installed images, stored rows, record journal, domain
 // events and realtime events are identical.
 func TestDocumentPointWriteDifferential(t *testing.T) {
@@ -300,8 +316,21 @@ func TestDocumentPointWriteDifferential(t *testing.T) {
 	for _, mode := range modes {
 		restore := SetResidentWritesForTesting(mode == "point")
 		f := journalScaleDatabase(t)
-		documentPointSeed(t, f, 40, 30)
 		workspace := f.data.Workspace.URLKey
+		seedTime := clock.Add(-2 * time.Hour)
+		if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+			projects := documentPointProjects(40, 30, seedTime)
+			project := &projects[1]
+			// The document's first edit must remove this resource even
+			// though the document does not name its project.
+			project.Resources = append(project.Resources, domain.ProjectResource{ID: "document_point_03", ProjectID: project.ID,
+				Type: "document", Title: "Stale link", URL: "/document/document_point_03", PinnedTeamIDs: []string{}, CreatedAt: seedTime})
+			data.Projects = projects
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedDocumentPointDocuments(t, f, seedTime)
 		// One linked and unlinked project keeps its progress history in
 		// the compact storage; the edits must keep it there.
 		if changed, err := f.rewriteProjectProgress(t.Context(), projectProgressRecord{workspace, documentPointCompactProject}, false); err != nil || !changed {
@@ -335,6 +364,10 @@ func TestDocumentPointWriteDifferential(t *testing.T) {
 			}
 			installed := scaleHotDocumentInstalled(t, repo, workspace)
 			outcome = append(outcome, installed)
+		}
+		project := documentPointStoredProject(t, f, "project_point_00001")
+		if slices.ContainsFunc(project.Resources, func(resource domain.ProjectResource) bool { return resource.ID == "document_point_03" }) {
+			t.Fatalf("%s mode left the one-sided project link in place", mode)
 		}
 		madeAfter, fallbacksAfter := documentPointStats()
 		restore()
@@ -379,5 +412,50 @@ func TestDocumentPointWriteDifferential(t *testing.T) {
 		if !reflect.DeepEqual(outcomes[0][step], outcomes[1][step]) {
 			t.Fatalf("step %d differs between the scoped writer and the point write: %s", step, scaleHotDocumentDiff(outcomes[0][step], outcomes[1][step], ""))
 		}
+	}
+}
+
+func TestDocumentProjectIndexTracksUserDirectory(t *testing.T) {
+	ctx := t.Context()
+	lead := domain.User{ID: "lead", Name: "Project lead"}
+	data := domain.Bootstrap{
+		Users:    []domain.User{lead},
+		Projects: []domain.Project{{ID: "project", Lead: &lead}},
+	}
+	base, err := captureMetadataLogicalSource(ctx, data, copyStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	field, _, _ := metadataLogicalField("projects")
+	frame := base.fields[field]
+	defer func() {
+		base.Release()
+		if frame.documentProjectIndex() != nil {
+			t.Error("discarded frame kept its project index")
+		}
+	}()
+
+	residency := &metadataResidency{}
+	check := func(source *metadataLogicalSource, current bool) *documentProjectIndex {
+		t.Helper()
+		index, err := buildDocumentProjectIndex(ctx, source, nil, nil)
+		if err != nil || index == nil {
+			t.Fatalf("project index unavailable: %v", err)
+		}
+		got, err := residency.documentPointDisplayCurrent(ctx, "workspace", source)
+		if err != nil || got != current {
+			t.Fatalf("project display current = %v, want %v: %v", got, current, err)
+		}
+		return index
+	}
+	index := check(base, true)
+	data.Users[0].Name = "Renamed lead"
+	next, err := metadataLogicalReplaceFields(ctx, base, data, []string{"users"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Release()
+	if check(next, false) != index || check(base, true) != index {
+		t.Fatal("changing the users frame replaced the shared project index")
 	}
 }

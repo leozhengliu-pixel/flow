@@ -379,11 +379,20 @@ func (n metadataLogicalNode) materialize(ctx context.Context, depth int, wire bo
 	return v, nil
 }
 
+const metadataLogicalCollectionHeaderBytes = 16 + 1 + 8
+
+// A shape check only needs the presence byte and count, even on a large
+// collection whose child headers are already indexed.
+func (n metadataLogicalNode) shapeCursor(ctx context.Context) metadataLogicalCursor {
+	n.size = min(n.size, metadataLogicalCollectionHeaderBytes)
+	return metadataLogicalCursor{n, n.offset + 16, ctx}
+}
+
 func metadataLogicalCollectionSize(ctx context.Context, node metadataLogicalNode) (int, bool, error) {
 	if node.generic {
 		return node.genericCollectionSize(ctx)
 	}
-	cursor := metadataLogicalCursor{node, node.offset + 16, ctx}
+	cursor := node.shapeCursor(ctx)
 	present, err := cursor.byte()
 	if err != nil || present == 0 {
 		return 0, false, err

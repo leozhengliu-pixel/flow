@@ -1,0 +1,292 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"sync/atomic"
+
+	"flow/api/internal/domain"
+)
+
+// A document edit needs both the named projects and projects with a resource
+// pointing back to the document. Index both on the immutable projects frame
+// so a title edit can still repair old, one-sided links without a spool scan.
+type documentProjectIndex struct {
+	frame     metadataLogicalNode
+	present   bool
+	rows      []documentProjectRow
+	projects  map[string][]int
+	resources map[string][]int
+	display   atomic.Pointer[documentProjectDisplay]
+	bytes     int64
+}
+
+type documentProjectRow struct {
+	node      metadataLogicalNode
+	id        string
+	resources []string
+}
+
+type documentProjectDisplay struct {
+	users   coldFrameKey
+	current bool
+}
+
+const documentProjectIndexLimit = 32 << 20
+
+var documentProjectIndexBytes atomic.Int64
+
+func (n metadataLogicalNode) documentProjectIndex() *documentProjectIndex {
+	if n.source == nil {
+		return nil
+	}
+	n.source.memoMu.Lock()
+	defer n.source.memoMu.Unlock()
+	index := n.source.documentProjects
+	if index != nil && index.frame.offset == n.offset && index.frame.size == n.size && index.frame.typ == n.typ {
+		return index
+	}
+	return nil
+}
+
+func (s *metadataLogicalStorage) keepDocumentProjectIndex(index *documentProjectIndex) *documentProjectIndex {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if s.closed || !s.settled || index.frame.offset+index.frame.size > s.logicalSizeLocked() {
+		return nil
+	}
+	if prior := s.documentProjects; prior != nil {
+		if prior.frame == index.frame {
+			return prior
+		}
+		return nil
+	}
+	s.documentProjects = index
+	return index
+}
+
+func (i *documentProjectIndex) reserve(bytes int64) error {
+	if !reserveMetadataLogicalBytes(&documentProjectIndexBytes, bytes, documentProjectIndexLimit) {
+		return ErrMetadataWorkBudget
+	}
+	i.bytes += bytes
+	return nil
+}
+
+// buildDocumentProjectIndex indexes a settled collection's project and resource IDs.
+// A document publication already knows which rows changed, so it reuses all
+// other IDs and their display checks and takes the new offsets from the child
+// headers the builder just wrote.
+func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSource, prior *documentProjectIndex, changes []residentRecordChange) (_ *documentProjectIndex, err error) {
+	field, _, _ := metadataLogicalField("projects")
+	frame := source.fields[field]
+	if frame.source == nil || frame.generic || frame.blocked || frame.unavailable {
+		return nil, nil
+	}
+	frame.window = nil
+	usersField, _, _ := metadataLogicalField("users")
+	users, keyed := coldFrameKeyOf(source.fields[usersField])
+	if index := frame.documentProjectIndex(); index != nil {
+		// A publication can replace the directory while sharing the
+		// projects frame. Refresh the proof for that pairing once.
+		if keyed && !index.checkedDisplay(users) {
+			if err := index.checkDisplay(ctx, source, users, nil, nil); err != nil {
+				return nil, err
+			}
+		}
+		return index, nil
+	}
+	count, present, err := metadataLogicalCollectionSize(ctx, frame)
+	if err != nil {
+		return nil, err
+	}
+	if count > documentProjectIndexLimit/256 {
+		return nil, nil
+	}
+	index := &documentProjectIndex{frame: frame, present: present}
+	if err := index.reserve(256 + int64(count)*256); err != nil {
+		return nil, nil
+	}
+	defer func() {
+		if index != nil {
+			documentProjectIndexBytes.Add(-index.bytes)
+		}
+	}()
+	index.rows = make([]documentProjectRow, 0, count)
+	index.projects = make(map[string][]int, count)
+	index.resources = make(map[string][]int, count)
+	patches := map[int]domain.Project{}
+	if prior != nil {
+		if len(prior.rows) != count || prior.present != present {
+			return nil, ErrMetadataRecordQuery
+		}
+		for _, change := range changes {
+			if change.field == "projects" {
+				patches[change.ordinal] = change.after.(domain.Project)
+			}
+		}
+	}
+	visit := func(ordinal int, node metadataLogicalNode) error {
+		row := documentProjectRow{node: node}
+		row.node.window = nil
+		project, replaced := patches[ordinal]
+		switch {
+		case replaced:
+			if err := index.reserve(int64(len(project.ID))); err != nil {
+				return err
+			}
+			row.id = project.ID
+			for _, resource := range project.Resources {
+				if err := index.reserve(128 + int64(len(resource.ID))); err != nil {
+					return err
+				}
+				row.resources = append(row.resources, resource.ID)
+			}
+		case prior != nil:
+			previous := prior.rows[ordinal]
+			if err := index.reserve(int64(len(previous.id))); err != nil {
+				return err
+			}
+			row.id, row.resources = previous.id, previous.resources
+			for _, id := range row.resources {
+				if err := index.reserve(128 + int64(len(id))); err != nil {
+					return err
+				}
+			}
+		default:
+			if err := index.readRow(ctx, &row); err != nil {
+				return err
+			}
+		}
+		index.rows = append(index.rows, row)
+		index.projects[row.id] = append(index.projects[row.id], ordinal)
+		for _, id := range row.resources {
+			index.resources[id] = append(index.resources[id], ordinal)
+		}
+		return nil
+	}
+	if headers, found := frame.source.childIndex(frame.offset, frame.size, frame.offset+metadataLogicalCollectionHeaderBytes, count); found {
+		for ordinal, header := range headers {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			if err = visit(ordinal, header.node(frame.source, frame.typ.Elem())); err != nil {
+				break
+			}
+		}
+	} else {
+		err = frame.Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+			return visit(int(ordinal.Int()), node)
+		})
+	}
+	if errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrBoundedMetadataCoverage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(index.rows) != count {
+		return nil, ErrMetadataRecordQuery
+	}
+	if keyed {
+		if err := index.checkDisplay(ctx, source, users, prior, patches); err != nil {
+			return nil, err
+		}
+	}
+	kept := frame.source.keepDocumentProjectIndex(index)
+	if kept == index {
+		index = nil // The frame owns the index's budget charge.
+	}
+	return kept, nil
+}
+
+func (i *documentProjectIndex) checkedDisplay(users coldFrameKey) bool {
+	display := i.display.Load()
+	return display != nil && display.users == users
+}
+
+func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadataLogicalSource, users coldFrameKey, prior *documentProjectIndex, patches map[int]domain.Project) error {
+	known := false
+	if prior != nil {
+		display := prior.display.Load()
+		known = display != nil && display.users == users && display.current
+	}
+	current := true
+	for ordinal, row := range i.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, replaced := patches[ordinal]; known && !replaced {
+			continue
+		}
+		refresh := metadataAggregateRefreshRecord{source: source, field: "projects", base: metadataAggregateStoredNode{row.node}}
+		_, same, err := refresh.unchanged(ctx)
+		if err != nil {
+			return err
+		}
+		if !same {
+			current = false
+			break
+		}
+	}
+	i.display.Store(&documentProjectDisplay{users: users, current: current})
+	return nil
+}
+
+func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProjectRow) error {
+	readID := func(record metadataLogicalNode, overhead int64) (string, error) {
+		id, err := legacyMetadataRecordField(ctx, record, "ID")
+		if err != nil {
+			return "", err
+		}
+		if err := i.reserve(overhead + id.size); err != nil {
+			return "", err
+		}
+		value, plain, err := metadataLogicalPlainString(ctx, id)
+		if err == nil && !plain {
+			err = ErrBoundedMetadataCoverage
+		}
+		return value, err
+	}
+	var err error
+	row.id, err = readID(row.node, 0)
+	if err != nil {
+		return err
+	}
+	resources, err := legacyMetadataRecordField(ctx, row.node, "Resources")
+	if err != nil || resources.typ == nil {
+		return err
+	}
+	return resources.Children(ctx, func(_ reflect.Value, resource metadataLogicalNode) error {
+		id, err := readID(resource, 128)
+		if err == nil {
+			row.resources = append(row.resources, id)
+		}
+		return err
+	})
+}
+
+func (i *documentProjectIndex) selected(projects, documents []string) []int {
+	var ordinals []int
+	seen := map[int]bool{}
+	add := func(matches []int) {
+		for _, ordinal := range matches {
+			if !seen[ordinal] {
+				seen[ordinal] = true
+				ordinals = append(ordinals, ordinal)
+			}
+		}
+	}
+	for _, id := range projects {
+		add(i.projects[id])
+	}
+	for _, id := range documents {
+		add(i.resources[id])
+	}
+	slices.Sort(ordinals)
+	return ordinals
+}

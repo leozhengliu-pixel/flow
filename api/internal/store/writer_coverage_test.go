@@ -41,6 +41,7 @@ auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
 content_offload.go:migrateOffloadedRecord
+document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
 project_progress_maintenance.go:rewriteProjectProgress
 favorite_mutation.go:mutateStandaloneFavorite

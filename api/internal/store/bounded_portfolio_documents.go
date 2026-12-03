@@ -236,7 +236,7 @@ func (p *portfolioProjectImage) image(ctx context.Context, _ *ResourceRead, sour
 		case "projects":
 			if p.projectIndex >= 0 {
 				value := legacyMetadataWriteNativeRecord{reflect.ValueOf(after.Projects[p.projectIndex])}
-				return documentUpdateCollection{original, []int{p.projectOrdinal}, []metadataAggregateNode{value}}, true, nil
+				return documentUpdateCollection{base: original, ordinals: []int{p.projectOrdinal}, nodes: []metadataAggregateNode{value}}, true, nil
 			}
 		case "documents":
 			patches := map[int]map[string]reflect.Value{}

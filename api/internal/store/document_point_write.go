@@ -18,12 +18,11 @@ import (
 // user directory, the edited document and its subscriptions, and the
 // projects the edit may link or unlink (the request's projects, the
 // document's, and those that list it as a resource). Each is read at its
-// ordinal from the logical source; the other records of the workspace
-// (descriptions, progress histories, document bodies) are walked by their
-// frame headers and IDs and never decoded. Before, the edit took the decoded
-// image of the whole generation, which a generation written by another write
-// first had to decode: 2-5 s per edit in a workspace of a few thousand
-// projects, waited for under each edit (#284).
+// ordinal from the logical source. The project index provides the ordinals
+// of linked projects without reading unrelated project frames. Before, the
+// edit took the decoded image of the whole generation, which a generation
+// written by another write first had to decode: 2-5 s per edit in a workspace
+// of a few thousand projects, waited for under each edit (#284).
 
 // documentPointRecord is a stored record of the pinned generation and its
 // ordinal in its collection.
@@ -46,6 +45,7 @@ type documentPointBase struct {
 	documents     []documentPointRecord[domain.Document]
 	subscriptions []domain.Subscription
 	projects      []documentPointRecord[domain.Project]
+	projectIndex  *documentProjectIndex
 }
 
 // selectedDocument is the stored record at the selected ordinal.
@@ -238,6 +238,34 @@ func (b *documentPointBase) readSubscriptions(ctx context.Context, owner *Resour
 // those wanted (the request's and the document's) and those that list the
 // document as a resource.
 func (b *documentPointBase) readProjects(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, wanted []string) error {
+	read := func(ordinal int, node metadataLogicalNode) error {
+		value, err := cycleScheduleNativeValue(ctx, owner, node)
+		if err != nil {
+			return err
+		}
+		if err := owner.reserve(ctx, 128); err != nil {
+			return err
+		}
+		b.projects = append(b.projects, documentPointRecord[domain.Project]{ordinal, value.Interface().(domain.Project)})
+		return nil
+	}
+	lookup, err := buildDocumentProjectIndex(ctx, source, nil, nil)
+	if err != nil {
+		return err
+	}
+	if lookup != nil {
+		b.projectIndex, b.projectsPresent = lookup, lookup.present
+		var documents []string
+		if b.best >= 0 {
+			documents = []string{b.selectedID}
+		}
+		for _, ordinal := range lookup.selected(wanted, documents) {
+			if err := read(ordinal, lookup.rows[ordinal].node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	index, _, _ := metadataLogicalField("projects")
 	absent, err := source.fields[index].isNil(ctx)
 	if err != nil {
@@ -276,15 +304,7 @@ func (b *documentPointBase) readProjects(ctx context.Context, owner *ResourceRea
 		if !match {
 			return nil
 		}
-		value, err := cycleScheduleNativeValue(ctx, owner, node)
-		if err != nil {
-			return err
-		}
-		if err := owner.reserve(ctx, 128); err != nil {
-			return err
-		}
-		b.projects = append(b.projects, documentPointRecord[domain.Project]{ordinal, value.Interface().(domain.Project)})
-		return nil
+		return read(ordinal, node)
 	})
 }
 
@@ -364,7 +384,18 @@ func (r *metadataResidency) documentPointDisplayCurrent(ctx context.Context, wor
 	}
 	for _, name := range documentPointDisplayFields {
 		index, _, _ := metadataLogicalField(name)
-		same, err := walk(name, source.fields[index])
+		node := source.fields[index]
+		if name == "projects" && keyed {
+			if projects := node.documentProjectIndex(); projects != nil {
+				if display := projects.display.Load(); display != nil && display.users == usersKey {
+					if !display.current {
+						return false, nil
+					}
+					continue
+				}
+			}
+		}
+		same, err := walk(name, node)
 		if err != nil || !same {
 			return false, err
 		}

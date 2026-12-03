@@ -622,9 +622,13 @@ func (e *residentDocumentEdit) generation(ctx context.Context) (*metadataLogical
 		collection.ordinals = append(collection.ordinals, change.ordinal)
 		collection.nodes = append(collection.nodes, legacyMetadataWriteNativeRecord{value: reflect.ValueOf(change.after)})
 	}
-	return e.stored.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+	next, err := e.stored.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		if collection := nodes[name]; collection != nil {
-			return documentUpdateCollection{base: original, ordinals: collection.ordinals, nodes: collection.nodes}, true, nil
+			collection.base = original
+			if name == "projects" {
+				collection.projects = e.base.projectIndex
+			}
+			return *collection, true, nil
 		}
 		if name == "viewer" && e.viewerChanged {
 			// As prepareLegacyActorImage writes it.
@@ -632,6 +636,16 @@ func (e *residentDocumentEdit) generation(ctx context.Context) (*metadataLogical
 		}
 		return metadataAggregateStoredNode{value: original}, false, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	if nodes["projects"] != nil && e.base.projectIndex != nil {
+		if _, err := buildDocumentProjectIndex(ctx, next, e.base.projectIndex, e.changes); err != nil {
+			next.Release()
+			return nil, err
+		}
+	}
+	return next, nil
 }
 
 // commit writes the prepared edit when the stored metadata are still the

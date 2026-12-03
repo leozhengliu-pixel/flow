@@ -96,6 +96,10 @@ func metadataLogicalFrameOrigin(node metadataLogicalNode) metadataLogicalNode {
 func (s *metadataLogicalStorage) dropFrameMemo(offset, end int64) {
 	s.memoMu.Lock()
 	defer s.memoMu.Unlock()
+	if index := s.documentProjects; index != nil && index.frame.offset < end && offset < index.frame.offset+index.frame.size {
+		documentProjectIndexBytes.Add(-index.bytes)
+		s.documentProjects = nil
+	}
 	if len(s.copies) == 0 && len(s.indexes) == 0 && len(s.clones) == 0 && len(s.userIndexes) == 0 {
 		return
 	}

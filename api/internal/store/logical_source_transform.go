@@ -16,6 +16,10 @@ type metadataLogicalTransformMap interface {
 	logicalMapEntries(context.Context, func(metadataAggregateNode, metadataAggregateNode) error) error
 }
 
+type metadataLogicalBorrowSmallRuns interface {
+	borrowSmallRuns() bool
+}
+
 // Transform preserves unchanged field owners and streams rewritten frame
 // paths. Native replacement values are encoded through the same typed codec.
 func (s *metadataLogicalSource) Transform(ctx context.Context, transform func(string, metadataLogicalNode) (metadataAggregateNode, bool, error)) (_ *metadataLogicalSource, err error) {
@@ -215,6 +219,9 @@ func (b *metadataLogicalBuilder) writeAggregateNode(value metadataAggregateNode,
 	var run *metadataLogicalCopyRun
 	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Struct) && depth+1 < metadataLogicalDepth {
 		run = &metadataLogicalCopyRun{b: b}
+		if borrowing, ok := value.(metadataLogicalBorrowSmallRuns); ok {
+			run.borrowSmall = borrowing.borrowSmallRuns()
+		}
 		defer run.abandon()
 	}
 	child := func(child metadataAggregateNode) error {

@@ -134,6 +134,8 @@ type metadataLogicalStorage struct {
 	// userIndexes: the IDs of users frames (aggregate_user_index.go).
 	userIndexes map[int64]metadataLogicalUserIndex
 	userRanges  metadataLogicalMemoRanges
+	// documentProjects indexes an immutable projects field for point writes.
+	documentProjects *documentProjectIndex
 
 	// borrows are the ranges whose bytes other storages hold
 	// (logical_borrowed_range.go), replaced whole under pendingMu;
