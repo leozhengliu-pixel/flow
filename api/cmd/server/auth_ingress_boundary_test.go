@@ -201,8 +201,11 @@ func TestAuthorizationIngressBoundaries(t *testing.T) {
 		// A COLD request (default COLD routing) reads the legacy projection
 		// only when a matching owned snapshot was not already supplied.
 		const cold = `if !pinned && coldCapable(ctx) {
-	if view, release, handled := s.coldProjectionView(ctx, "PagedWorkspaceMetadata", workspace); handled {
+	if view, release, handled, err := s.coldAccessorViewKept(ctx, "PagedWorkspaceMetadata", workspace, nil, false, true); handled {
 		defer release()
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
 		if view == nil {
 			return domain.Bootstrap{}, ErrAuthForbidden
 		}

@@ -57,31 +57,30 @@ func favoriteMutationEvent(fallback string, input any) string {
 	return "favorite.removed"
 }
 
-func (s *server) preferenceReviewVisible(r *http.Request, id string) bool {
+func (s *server) preferenceReviewVisible(r *http.Request, id string) (bool, error) {
 	data, query, err := s.issueRecordsQuery(r)
 	if err != nil {
-		return false
+		return false, err
 	}
 	if s.store.BoundedMetadataEnabled() {
-		visible, err := s.store.InstalledReviewReferenceVisible(r.Context(), data.Workspace.URLKey, id, query)
-		return err == nil && visible
+		return s.store.InstalledReviewReferenceVisible(r.Context(), data.Workspace.URLKey, id, query)
 	}
 	// The general metadata projection omits reviews whose linked issues were
 	// not loaded. Resolve just these links through the indexed access query.
 	raw, ok := s.store.WorkspaceMetadata(data.Workspace.URLKey)
 	if !ok {
-		return false
+		return false, nil
 	}
 	for _, review := range raw.Reviews {
 		if review.ID == id || review.SlugID == id {
 			if len(review.IssueIDs) == 0 {
-				return true
+				return true, nil
 			}
 			visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, review.IssueIDs)
-			return err == nil && len(visible) > 0
+			return err == nil && len(visible) > 0, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Issue existence/visibility is checked by primary key before the metadata

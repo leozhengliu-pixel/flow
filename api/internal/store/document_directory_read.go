@@ -413,6 +413,119 @@ type DocumentDirectoryValue struct {
 	owner         *ResourceRead
 }
 
+// LoadRevisionPage uses the same native occurrence that supplied the history
+// authorization header. Only revisions within the requested page are decoded.
+func (r *DocumentRead) LoadRevisionPage(ctx context.Context, ref string, start, limit int) ([]domain.DocumentRevision, int, error) {
+	revisions, total, _, err := r.loadRevisionPage(ctx, DocumentReadRequest{Ref: ref}, start, limit, false)
+	if err == nil {
+		err = r.LoadRevisionBodies(ctx, revisions)
+	}
+	return revisions, total, err
+}
+
+// LoadRevisionSummaryPage returns body-free revision headers and whether
+// revision zero is the current version when it is on the page.
+func (r *DocumentRead) LoadRevisionSummaryPage(ctx context.Context, ref string, start, limit int) ([]domain.DocumentRevision, int, bool, error) {
+	return r.loadRevisionPage(ctx, DocumentReadRequest{Ref: ref, Suffix: true}, start, limit, true)
+}
+
+func (r *DocumentRead) loadRevisionPage(ctx context.Context, request DocumentReadRequest, start, limit int, summary bool) ([]domain.DocumentRevision, int, bool, error) {
+	if !r.InstalledSource() || r.owner == nil || r.owner.source == nil {
+		return nil, 0, false, errMetadataLogicalClosed
+	}
+	if start < 0 || limit < 1 || limit > 200 {
+		return nil, 0, false, ErrMetadataRecordQuery
+	}
+	choice, err := r.documentChoice(ctx, request)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if choice.id == "" || len(r.Data.Documents) != 1 || r.Data.Documents[0].ID != choice.id {
+		return nil, 0, false, ErrMetadataRecordQuery
+	}
+	var fields []string
+	if summary {
+		fields = directoryOutputFields(reflect.TypeFor[domain.DocumentRevision](), "Content", "ContentState", "ContentData", "Offloaded")
+	}
+	directory := &DocumentDirectoryRead{owner: r.owner}
+	var revisions []domain.DocumentRevision
+	var total int
+	var current bool
+	err = choice.node.Children(ctx, func(field reflect.Value, child metadataLogicalNode) error {
+		if field.String() != "Revisions" {
+			return nil
+		}
+		count, present, err := metadataLogicalCollectionSize(ctx, child)
+		if err != nil || !present {
+			return err
+		}
+		total = count
+		start = min(start, total)
+		end := start + min(limit, total-start)
+		revisions = make([]domain.DocumentRevision, 0, end-start)
+		if start == end {
+			return ErrMetadataIterationDone
+		}
+		return r.owner.nativeArray(ctx, child, func(index int, revision metadataLogicalNode) error {
+			if index < start {
+				return nil
+			}
+			var value reflect.Value
+			var err error
+			if summary {
+				value, err = directory.header(ctx, revision, fields)
+			} else {
+				value, err = r.owner.node(ctx, revision, true)
+			}
+			if err != nil {
+				return err
+			}
+			item := value.Interface().(domain.DocumentRevision)
+			if summary && index == 0 {
+				current, err = r.revisionIsCurrent(ctx, choice.node, revision, item.Title)
+				if err != nil {
+					return err
+				}
+			}
+			revisions = append(revisions, item)
+			if index+1 == end {
+				return ErrMetadataIterationDone
+			}
+			return nil
+		})
+	})
+	if err != nil && !errors.Is(err, ErrMetadataIterationDone) {
+		return nil, 0, false, err
+	}
+	return revisions, total, current, nil
+}
+
+func (r *DocumentRead) revisionIsCurrent(ctx context.Context, document, revision metadataLogicalNode, title string) (bool, error) {
+	match, err := documentPointStringEqual(ctx, document, "Title", title)
+	if err != nil || !match {
+		return false, err
+	}
+	offloaded, err := legacyMetadataRecordField(ctx, revision, "Offloaded")
+	if err != nil {
+		return false, err
+	}
+	if offloaded.typ != nil {
+		count, _, err := metadataLogicalCollectionSize(ctx, offloaded)
+		if err != nil || count > 0 {
+			return false, err
+		}
+	}
+	// Only the first revision can be current. Its inline content is needed
+	// for this comparison, but never returned by the summary projection.
+	var current bool
+	err = r.owner.withHeader(ctx, revision, []string{"Content"}, func(value reflect.Value) error {
+		var err error
+		current, err = documentPointStringEqual(ctx, document, "Content", value.Interface().(domain.DocumentRevision).Content)
+		return err
+	})
+	return current, err
+}
+
 func (r *DocumentDirectoryValue) Close() {
 	if r != nil {
 		r.Document, r.RevisionError = domain.Document{}, nil

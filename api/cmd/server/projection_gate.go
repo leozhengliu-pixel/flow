@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
 
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -58,8 +61,9 @@ type projectionHold struct {
 	mu   sync.Mutex
 	held bool
 	free func()
-	// retryAfter is set when a projection or authorization read is refused.
-	retryAfter time.Duration
+	// retryAfter is set when the projection gate refuses a request.
+	retryAfter       time.Duration
+	authorizationErr error
 }
 
 // holdProjections scopes the gate to each request: whatever slot the request
@@ -209,25 +213,107 @@ func registeredColdRoute(r *http.Request) bool {
 	return selected
 }
 
-// An authorization read can fail before it has made a permission decision.
-// Preserve the retry delay for the middleware that consumes the bool result.
-func noteAuthorizationBusy(r *http.Request, err error) {
-	retryAfter := storeBusyRetryAfter(err)
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrResourceAccessChanged) {
-		retryAfter = busyDeadlineRetryAfter
-	}
-	if retryAfter <= 0 {
+// Preserve the error for the middleware that consumes a boolean predicate.
+func noteAuthorizationError(r *http.Request, err error) {
+	if err == nil || authorizationDenied(err) {
 		return
 	}
 	hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold)
 	if hold == nil {
 		// Scoped authorization can run without a projection gate.
-		*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{retryAfter: retryAfter}))
+		*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{authorizationErr: err}))
 		return
 	}
 	hold.mu.Lock()
-	hold.retryAfter = max(hold.retryAfter, retryAfter)
+	if hold.authorizationErr == nil {
+		hold.authorizationErr = err
+	}
 	hold.mu.Unlock()
+}
+
+// A scoped lookup for the requested row treats an absent row as a denial.
+// Other SQL reads must preserve an unexpected missing row as a failure.
+func noteAuthorizationRecordError(r *http.Request, err error) {
+	if errors.Is(err, sql.ErrNoRows) && authorizationRetryAfter(err) == 0 {
+		return
+	}
+	noteAuthorizationError(r, err)
+}
+
+// No mutation has been attempted at this point. Even a request whose own
+// work exceeds the budget is safe to retry after a preflight refusal.
+func authorizationRetryAfter(err error) time.Duration {
+	if retryAfter := storeReadRetryAfter(err); retryAfter > 0 {
+		return retryAfter
+	}
+	switch {
+	case errors.Is(err, store.ErrMetadataWorkBudget), errors.Is(err, store.ErrMetadataPageBudget),
+		errors.Is(err, store.ErrRecordSpoolBudget), errors.Is(err, store.ErrEventSourceBudget), errors.Is(err, store.ErrResourceAccessChanged),
+		errors.Is(err, store.ErrIssueAuthorizationPolicyChanged), errors.Is(err, store.ErrEventAccessStale):
+		return busyDeadlineRetryAfter
+	}
+	return 0
+}
+
+func authorizationDenied(err error) bool {
+	return authorizationRetryAfter(err) == 0 && (errors.Is(err, store.ErrAuthForbidden) ||
+		errors.Is(err, store.ErrAuthInvalid) || errors.Is(err, store.ErrAuthExpired))
+}
+
+func logResourceReadFailure(r *http.Request, phase, cause string) {
+	slog.WarnContext(r.Context(), "resource read failed", "phase", phase, "cause", cause,
+		"request_id", serverRequestIDFrom(r.Context()))
+}
+
+func authorizationErrorCode(err error) string {
+	switch {
+	case errors.Is(err, store.ErrMetadataPageBudget):
+		return "page_budget"
+	case store.MetadataWorkContended(err):
+		return "work_contended"
+	case errors.Is(err, store.ErrRecordSpoolBudget) && !errors.Is(err, store.ErrRecordSpoolContended):
+		return "scratch_budget"
+	case errors.Is(err, store.ErrResourceAccessChanged), errors.Is(err, store.ErrIssueAuthorizationPolicyChanged):
+		return "access_changed"
+	default:
+		return requestErrorCode(err)
+	}
+}
+
+// writeAuthorizationReadFailure leaves the caller's scope-denial response
+// in place when the read established that decision.
+func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err error) bool {
+	if err == nil || authorizationDenied(err) {
+		return false
+	}
+	logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err))
+	if retryAfter := authorizationRetryAfter(err); retryAfter > 0 {
+		writeProjectionBusy(w, retryAfter)
+	} else if !writeRequestCanceled(w, err) {
+		if errors.Is(err, store.ErrIssueQuery) {
+			issueRecordsErrorFor(w, r, err)
+		} else {
+			writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		}
+	}
+	return true
+}
+
+func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) bool {
+	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold != nil {
+		hold.mu.Lock()
+		err, retryAfter := hold.authorizationErr, hold.retryAfter
+		hold.mu.Unlock()
+		if retryAfter > 0 && (err == nil || errors.Is(err, errIssueAuthorizationProjectionRefused)) {
+			logResourceReadFailure(r, telemetry.Authorization.String(), "projection_admission")
+			writeProjectionBusy(w, retryAfter)
+			return true
+		}
+		if err != nil {
+			return writeAuthorizationReadFailure(w, r, err)
+		}
+	}
+	return writeAuthorizationReadFailure(w, r, r.Context().Err())
 }
 
 // projectionRefused reports how long to wait after a projection or
@@ -239,7 +325,8 @@ func projectionRefused(r *http.Request) (time.Duration, bool) {
 	}
 	hold.mu.Lock()
 	defer hold.mu.Unlock()
-	return hold.retryAfter, hold.retryAfter > 0
+	retryAfter := max(hold.retryAfter, authorizationRetryAfter(hold.authorizationErr))
+	return retryAfter, retryAfter > 0
 }
 
 // writeProjectionBusy answers a refused read: 503 with Retry-After.

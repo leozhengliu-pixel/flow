@@ -70,6 +70,7 @@ func (s *server) boundedTeamResourceDecision(r *http.Request, workspace, userID,
 				read.Close()
 			}) {
 				read.Close()
+				noteAuthorizationError(r, store.ErrBoundedMetadataCoverage)
 				return false
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), teamResourcesReadKey{}, rows))
@@ -79,12 +80,12 @@ func (s *server) boundedTeamResourceDecision(r *http.Request, workspace, userID,
 			read.Close()
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			return false
 		}
 		if credential != nil {
 			user, current, selectedWorkspace, err := s.authenticateAPIKey(r)
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			if current == nil || user.ID != userID || selectedWorkspace != workspace || !apiKeyAllowsRequest(r, *current) {
 				return false
 			}

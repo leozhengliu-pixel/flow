@@ -37,9 +37,17 @@ func (s *server) serveDocumentRecordList(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if err != nil {
-		if errors.Is(err, store.ErrAuthForbidden) {
+		if authorizationDenied(err) {
 			writeError(w, http.StatusForbidden, "This resource is outside your teams")
 			return true
+		}
+		// The legacy directory uses this signal to fall back, including for
+		// duplicate document IDs it cannot represent in its lookup map.
+		if errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAuthForbidden) {
+			return false
+		}
+		if authorizationRetryAfter(err) > 0 {
+			return writeAuthorizationReadFailure(w, r, err)
 		}
 		return false
 	}
@@ -116,7 +124,7 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 			writeJSON(w, http.StatusOK, []domain.Document{})
 			return
 		}
-		documentDirectoryError(w, err)
+		documentDirectoryError(w, r, err)
 		return
 	}
 	defer read.Close()
@@ -141,7 +149,7 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	})
 	release, err := legacyStreamLease(r.Context(), 256<<10)
 	if err != nil {
-		documentDirectoryError(w, err)
+		documentDirectoryError(w, r, err)
 		return
 	}
 	defer release()
@@ -217,7 +225,7 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	releaseHydratedProducer(r.Context())
 	if err != nil || spool.err != nil || r.Context().Err() != nil {
 		if err != nil && !spool.passthrough && r.Context().Err() == nil {
-			documentDirectoryError(w, err)
+			documentDirectoryError(w, r, err)
 			return
 		}
 		panic(http.ErrAbortHandler)
@@ -229,9 +237,12 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	}
 }
 
-func documentDirectoryError(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrAuthForbidden) {
+func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
+	if authorizationDenied(err) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return
+	}
+	if authorizationRetryAfter(err) > 0 && writeAuthorizationReadFailure(w, r, err) {
 		return
 	}
 	writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")

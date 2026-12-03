@@ -50,8 +50,12 @@ func (s *server) boundedReviewPredicate(r *http.Request, workspace, userID, ref 
 			if err != nil {
 				return false, err
 			}
-			if slices.ContainsFunc(item.IssueIDs, func(id string) bool { return visible[id] && s.pagedIssueVisible(r, id) }) {
-				return true, nil
+			for _, id := range item.IssueIDs {
+				if visible[id] {
+					if allowed, err := s.readPagedIssueVisibility(r, id); err != nil || allowed {
+						return allowed, err
+					}
+				}
 			}
 		}
 		return false, nil
@@ -106,10 +110,14 @@ func (s *server) boundedReleaseMutationAllowed(r *http.Request, access store.Acc
 			}
 		}
 	}
-	if input.IssueIDs != nil && slices.ContainsFunc(*input.IssueIDs, func(id string) bool {
-		return strings.TrimSpace(id) != "" && !s.pagedIssueVisible(r, strings.TrimSpace(id))
-	}) {
-		return false, nil
+	if input.IssueIDs != nil {
+		for _, ref := range *input.IssueIDs {
+			if id := strings.TrimSpace(ref); id != "" {
+				if allowed, err := s.readPagedIssueVisibility(r, id); err != nil || !allowed {
+					return false, err
+				}
+			}
+		}
 	}
 	return true, nil
 }
@@ -219,8 +227,10 @@ func (s *server) boundedCustomerRequestTargetsAllowed(r *http.Request, access st
 			return false, err
 		}
 	}
-	if input.IssueID != nil && *input.IssueID != "" && !s.pagedIssueVisible(r, *input.IssueID) {
-		return false, nil
+	if input.IssueID != nil && *input.IssueID != "" {
+		if allowed, err := s.readPagedIssueVisibility(r, *input.IssueID); err != nil || !allowed {
+			return false, err
+		}
 	}
 	if input.ProjectID == nil || *input.ProjectID == "" {
 		return true, nil
@@ -263,7 +273,14 @@ func (s *server) boundedCustomerRequestAllowedWhere(r *http.Request, access stor
 			if err != nil {
 				return false, err
 			}
-			if !visible[item.IssueID] || !s.pagedIssueVisible(r, item.IssueID) {
+			if !visible[item.IssueID] {
+				continue
+			}
+			allowed, err := s.readPagedIssueVisibility(r, item.IssueID)
+			if err != nil {
+				return false, err
+			}
+			if !allowed {
 				continue
 			}
 		}

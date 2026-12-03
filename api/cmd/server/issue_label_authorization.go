@@ -32,5 +32,6 @@ func (s *server) boundedIssueLabelPointAuthorization(r *http.Request, workspace,
 		request.URL.RawQuery = query.Encode()
 	}
 	_, _, err := s.requestIssueQueryAccess(request)
+	noteAuthorizationError(r, err)
 	return err == nil, true
 }

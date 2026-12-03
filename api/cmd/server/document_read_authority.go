@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -13,17 +12,13 @@ import (
 )
 
 // A document comment list, a document's history and the plain document list
-// are authorized by a bounded read the authorization middleware opens
-// (documentAuthorizationMetadata). These routes hand that read on to their
-// handler, within the request, instead of building the viewer's projection
-// a second time:
+// are authorized by a bounded read the authorization middleware opens.
+// These routes hand that read to their handler within the request:
 //
 //   - comments and history authorize from the document's header (identity,
-//     linkage and grants; history adds its version list), never its current
-//     body. The handler reads the requested comments or version bodies and
-//     checks once, live, that the authority the read began with still holds
-//     (store.DocumentRead.ValidateAuthority). When it moved, the handler
-//     authorizes again before it answers.
+//     linkage and grants). The handler reads the requested comments or
+//     versions and validates the authority before responding. If the
+//     authority changed, the handler authorizes again.
 //   - the plain list's authorization opens the directory read itself; the
 //     handler encodes its items without a per-item check and validates once
 //     before it publishes the spooled response.
@@ -118,10 +113,12 @@ func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, user
 		}
 	}
 	if err != nil {
+		noteAuthorizationError(r, err)
 		return domain.Bootstrap{}, false
 	}
 	if !registerRequestReadClose(r.Context(), read.Close) {
 		read.Close()
+		noteAuthorizationError(r, store.ErrMetadataRecordQuery)
 		return domain.Bootstrap{}, false
 	}
 	handoff := &documentDirectoryHandoff{workspace: workspace, userID: userID, read: read}
@@ -139,6 +136,47 @@ func takeDocumentDirectoryRead(r *http.Request, workspace, userID string) *store
 		return nil
 	}
 	return handoff.read
+}
+
+func (s *server) documentHistoryAuthorization(r *http.Request, workspace, userID string) (domain.Bootstrap, error, bool) {
+	if !s.store.BoundedMetadataEnabled() || userID == "" || documentReadAuthorityRoute(r) != "history" {
+		return domain.Bootstrap{}, nil, false
+	}
+	ref := strings.Split(strings.Trim(r.URL.Path, "/"), "/")[2]
+	key := documentRecordCredential(r)
+	request := store.DocumentReadRequest{
+		Ref: ref, ReadOnly: true, Trash: true, AuthorizationOnly: true,
+		ProjectionFallback: true, SkipProjects: key == nil,
+	}
+	for attempt := range 3 {
+		read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, key, request)
+		if err == nil && read.Origin() == store.DocumentReadStaleInstalled {
+			read.Close()
+			err = store.ErrResourceAccessChanged
+		}
+		if errors.Is(err, store.ErrResourceAccessChanged) && attempt < 2 {
+			continue
+		}
+		if err != nil {
+			return domain.Bootstrap{}, err, true
+		}
+		if !registerRequestReadClose(r.Context(), read.Close) {
+			read.Close()
+			return domain.Bootstrap{}, store.ErrMetadataRecordQuery, true
+		}
+		handOffDocumentReadAuthority(r, workspace, userID, "history", read)
+		return read.Data, nil, true
+	}
+	return domain.Bootstrap{}, store.ErrResourceAccessChanged, true
+}
+
+func writeDocumentHistoryFailure(w http.ResponseWriter, r *http.Request, phase string, err error) {
+	logResourceReadFailure(r, phase, authorizationErrorCode(err))
+	if writeRequestCanceled(w, err) {
+		return
+	}
+	setRetryAfter(w, authorizationRetryAfter(err))
+	writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
 }
 
 // serveAuthorizedDocumentHistory answers GET /api/documents/{id}/history from
@@ -174,30 +212,27 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusNotFound, "document not found")
 			return true
 		}
-		// Older versions' bodies are loaded on demand; the copy keeps the
-		// read's references.
-		revisions := slices.Clone(document.Revisions)
-		start, end := pageBounds(r, len(revisions))
-		if err := authority.LoadRevisionBodies(r.Context(), revisions[start:end]); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
+		start, limit := pageRequest(r)
+		revisions, total, err := authority.LoadRevisionPage(r.Context(), r.PathValue("id"), start, limit)
+		if err != nil {
+			writeDocumentHistoryFailure(w, r, "history_page", err)
 			return true
 		}
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
 		}
-		if attempt == 0 {
-			if err := authority.ValidateAuthority(r.Context()); errors.Is(err, store.ErrResourceAccessChanged) {
-				// That authorization validated itself.
+		if err := authority.ValidateAuthority(r.Context()); err != nil {
+			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
+				authority.Close()
 				if !s.authorizeResourceRequest(w, r, workspaceKey(r), authUser(r).ID) {
 					return true
 				}
 				continue
-			} else if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
-				return true
 			}
+			writeDocumentHistoryFailure(w, r, "history_validation", err)
+			return true
 		}
-		writePage(w, r, revisions)
+		writeSelectedPage(w, revisions, min(start, total)+len(revisions), total)
 		return true
 	}
 }

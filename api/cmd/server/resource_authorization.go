@@ -83,12 +83,12 @@ func (s *server) boundedPointResourceDecision(r *http.Request, workspace, userID
 			}
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			return false
 		}
 		if credential != nil {
 			user, current, selectedWorkspace, err := s.authenticateAPIKey(r)
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			if current == nil || user.ID != userID || selectedWorkspace != workspace || !apiKeyAllowsRequest(r, *current) {
 				return false
 			}

@@ -34,7 +34,7 @@ func (s *server) agentTaskDetailOriginal(next http.HandlerFunc) http.HandlerFunc
 				return
 			}
 			if _, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID); err != nil {
-				noteAuthorizationBusy(r, err)
+				noteAuthorizationError(r, err)
 				refuse()
 				return
 			}

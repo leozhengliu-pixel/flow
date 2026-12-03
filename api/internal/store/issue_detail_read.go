@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -83,14 +84,16 @@ func (s *SQLiteStore) authorizedIssueLookupID(ctx context.Context, workspace, id
 	var resolved string
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&resolved); err == nil {
 		return resolved, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, strings.ToUpper(id)).Scan(&resolved); err == nil {
 		return resolved, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT issue_id FROM issue_identifier_aliases WHERE workspace_key=? AND identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&resolved); err == nil {
-		return resolved, nil
-	}
-	return "", sql.ErrNoRows
+	err := s.db.QueryRowContext(ctx, `SELECT issue_id FROM issue_identifier_aliases WHERE workspace_key=? AND identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&resolved)
+	return resolved, err
 }
 
 func authorizedIssueByIDStatement(query IssueRecordQuery, id, column string) (string, []any, error) {

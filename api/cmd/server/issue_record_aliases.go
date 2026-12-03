@@ -63,7 +63,7 @@ func (s *server) issueRecordAuthorizationData(r *http.Request) (domain.Bootstrap
 		*r = *r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, nil))
 		data, err = s.buildIssueRecordAuthorizationData(r)
 	}
-	noteAuthorizationBusy(r, err)
+	noteAuthorizationError(r, err)
 	if err == nil {
 		cached := &issueRecordAuthorization{path: r.URL.Path, workspace: workspaceKey(r), userID: userID, data: data}
 		if _, bounded := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); bounded {
@@ -290,6 +290,8 @@ func (s *server) issueRecordAuthorizationRows(r *http.Request, metadata domain.B
 				// one it had before it moved to another team.
 				if id, err := s.store.AuthorizedIssueRecordID(r.Context(), query, parts[2]); err == nil {
 					ids = append(ids, id)
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return metadata, err
 				}
 			}
 		}
@@ -337,8 +339,11 @@ func (s *server) issueRecordAuthorizationRows(r *http.Request, metadata domain.B
 		parent := issue.ParentID
 		for parent != nil && *parent != "" && !seen[*parent] && len(seen) < 64 {
 			ancestor, err := s.store.IssueRecord(r.Context(), query.Workspace, *parent)
-			if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
 				break
+			}
+			if err != nil {
+				return metadata, err
 			}
 			seen[ancestor.ID] = true
 			metadata.Issues = append(metadata.Issues, ancestor)
@@ -383,24 +388,28 @@ func issuePathReference(path string) (prefix, reference, rest string, ok bool) {
 // lookup is the viewer's authorized point read (indexed by id, identifier and
 // alias); a reference the viewer cannot read is left as it is and answers as
 // an unknown id does.
-func (s *server) resolveIssuePathReference(r *http.Request) {
+func (s *server) resolveIssuePathReference(r *http.Request) error {
 	prefix, reference, rest, ok := issuePathReference(r.URL.Path)
 	if !ok || !issueIdentifierPattern.MatchString(reference) {
-		return
+		return nil
 	}
 	data, access, err := s.requestIssueQueryAccess(r)
 	if err != nil || data.Workspace.URLKey == "" {
-		return
+		return err
 	}
 	query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
 	query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, data, access)
 	id, err := s.store.AuthorizedIssueRecordID(r.Context(), query, reference)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil || id == "" || id == reference {
-		return
+		return err
 	}
 	target := *r.URL
 	target.Path, target.RawPath = prefix+id+rest, ""
 	r.URL = &target
+	return nil
 }
 
 func (s *server) issueRecordAlias(handler http.HandlerFunc) http.HandlerFunc {

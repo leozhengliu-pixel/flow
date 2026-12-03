@@ -210,6 +210,9 @@ func TestScaleHotTeamMemberRequestSourceAndAuthority(t *testing.T) {
 	}
 	read.Close()
 	tx.Rollback()
+	if _, err := view.teamMemberRequestMemberships(snapshot, workspace, f.data.Workspace.ID, principal, &TeamMemberRequestRead{}); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("membership query on a closed snapshot returned %v", err)
+	}
 	forged := access
 	forged.WorkspaceID += "-foreign"
 	if _, _, err := view.BeginTeamMemberRequestRead(t.Context(), workspace, target, &forged, false); !errors.Is(err, ErrAuthForbidden) {

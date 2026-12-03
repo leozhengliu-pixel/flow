@@ -64,7 +64,11 @@ func TestScaleHotPreferenceReviewVisible(t *testing.T) {
 			if observe != nil {
 				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), observe))
 			}
-			return (&server{store: source}).preferenceReviewVisible(r, ref)
+			visible, err := (&server{store: source}).preferenceReviewVisible(r, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return visible
 		}
 		var counts [2]int
 		for mode, source := range []*store.SQLiteStore{repo, f.probe} {
@@ -103,7 +107,7 @@ func TestScaleHotPreferenceReviewVisible(t *testing.T) {
 				r.URL.Path = "/api/favorites/review/" + spec.ref
 				ctx, cancel := context.WithCancel(r.Context())
 				cancel()
-				if got := (&server{store: source, authDisabled: true}).preferenceReviewVisible(r.WithContext(ctx), spec.ref); got != spec.want {
+				if got, _ := (&server{store: source, authDisabled: true}).preferenceReviewVisible(r.WithContext(ctx), spec.ref); got != spec.want {
 					t.Fatalf("auth-disabled canceled reference=%q visible=%t want=%t", spec.ref, got, spec.want)
 				}
 			}
@@ -142,7 +146,7 @@ func TestScaleHotPreferenceReviewVisible(t *testing.T) {
 					cancel()
 					r = r.WithContext(ctx)
 				}
-				if (&server{store: source}).preferenceReviewVisible(r, "open") {
+				if visible, _ := (&server{store: source}).preferenceReviewVisible(r, "open"); visible {
 					t.Fatalf("%s gained review visibility", phase)
 				}
 			}

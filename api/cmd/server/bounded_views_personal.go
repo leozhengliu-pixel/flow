@@ -46,12 +46,12 @@ func (s *server) mutateSavedViewWithAggregate(r *http.Request, event, ref string
 			return err
 		}
 		if attempt >= 2 {
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			return store.ErrAuthForbidden
 		}
 		if _, keyed := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); keyed {
 			user, key, selectedWorkspace, err := s.authenticateAPIKey(r)
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			if key == nil || user.ID != binding.Access.PrincipalID || selectedWorkspace != workspace {
 				return store.ErrAuthForbidden
 			}
@@ -106,7 +106,7 @@ func (s *server) savedViewReauthorization(r *http.Request, workspace, event stri
 }
 
 func respondSavedViewMutation(w http.ResponseWriter, r *http.Request, err error, status int, value any) {
-	if err != nil && writeProjectionRefusal(w, r) {
+	if err != nil && writeResourceAuthorizationFailure(w, r) {
 		return
 	}
 	respondMutation(w, err, status, value)

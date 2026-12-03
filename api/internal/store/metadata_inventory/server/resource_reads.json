@@ -8,8 +8,17 @@
       "accessors": ["BeginDocumentRead"],
       "temperature": "hot",
       "reason": "Tier B resource windows adapter uses the proven owned BeginDocumentRead selection for exact IDs, old/suffix links and matching trash, with strict canonical-large rejection retained. Detail/history/revision/trash callers defer Close through final encoding; each batch materializes its item before closing, avoiding accumulation of fifty owners. The literal SelectedDocumentMetadata selector remains unchanged off mode and independently pending for arbitrary selectors. TestScaleHotDocumentReadHTTPMatrix compares route output across the full existing permission/credential matrix and warm/reloaded/canonical sources; persistent SQLite ran the HTTP matrix twice. EncodingLifetime and Batch50 checks cover cancellation, denied/missing records, ownership and batch release; targeted boundary race and the shared document primitive's persistent/race proofs passed.",
-      "temperatureReason": "Document detail, summary history, revision, trash lookup and resource-window batch reads.",
+      "temperatureReason": "Document detail, legacy summary history, revision, trash lookup and resource-window batch reads.",
       "callers": ["scaleTrash", "scaleHistory", "scaleRevision", "scaleBatch"]
+    },
+    "scaleHistory": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "Bounded summary history authorizes a live document from the existing reference selection and reads only revision headers in the requested page from its installed source. The read remains open through encoding. The existing access validation gates the response. Canonical and trash reads use their selected records, and off mode uses the legacy selector.",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "hot",
+      "temperatureReason": "Document history with projection=summary.",
+      "callers": ["documentContentHistory"]
     }
   }
 }

@@ -165,7 +165,7 @@ func (s *server) boundedFallbackAuthorization(r *http.Request, workspace, userID
 			return false, true
 		}
 		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return err == nil && status == "active", true
 	}
 	if _, cold := scaleColdAuthorizationRoute(r); cold {
@@ -187,13 +187,16 @@ func (s *server) boundedFallbackAuthorization(r *http.Request, workspace, userID
 	case fallbackMembership, fallbackNonGuest, fallbackReviewPreference:
 		data, err := s.membershipAccess(r, workspace, userID)
 		if err != nil {
+			noteAuthorizationError(r, err)
 			return false, true
 		}
 		switch shape.decision {
 		case fallbackNonGuest:
 			return data.ViewerRole != "guest", true
 		case fallbackReviewPreference:
-			return s.preferenceReviewVisible(r, shape.ref), true
+			visible, err := s.preferenceReviewVisible(r, shape.ref)
+			noteAuthorizationError(r, err)
+			return visible, true
 		}
 		return true, true
 	case fallbackPoint:

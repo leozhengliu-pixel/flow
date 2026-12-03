@@ -68,7 +68,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
 		"issue_records.go":      "be9f8c98917855684875a475b99d906e5607243072adecd59ee6c91f598f0546",
-		"issue_query.go":        "10c9523eaed9c77e8c1070cb3685e6584e5de8c6f42473bbcc28701b3ddfd223",
+		"issue_query.go":        "6dc55c443a06dcc104ccd7e0266f999c8ea29b04df431157f334f30212e616de",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -129,7 +129,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
-		"document_directory_read.go":                          "a376122eb7df56ddc45cd5a4e64e9c8a087e09b8c9dc49464cd2d6d96cc2d8e8",
+		"document_directory_read.go":                          "23706674f70406fa2dc4350b8ae9c1de1ee9441db38e5d90fd20e47f83eae3ec",
 		"document_read.go":                                    "06989a819d51abe99b57ffc1843923d8d26acafb1a3800f16ad2830bab50a17e",
 		"general_bootstrap_read.go":                           "2eacc0ba2df641639d0b6b8f5eea365a488ca9efa79e03a0d47a313a2a51e364",
 		"installed_resource_point_read.go":                    "43ed3307c07d071da0a690578fe72c4c03c42fb47ab81809dd7776ebc3395fb6",
@@ -151,7 +151,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"former_members.go":                                   "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":                                    "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":                               "b955812cd1104f1cc7bc602ead1abffc6bb63f7cee89ebd08f70916e65537943",
-		"team_member_request.go":                              "131cbc4c25f0dc1a5c3d222f9427e21fb350efcf62880559a6310af2e11fc7ac",
+		"team_member_request.go":                              "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "466595ea072fd669a445d7360a0ac1a2386b636b233b4c60408709f8a0accf48",

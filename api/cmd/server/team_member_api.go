@@ -431,16 +431,13 @@ func (s *server) teamForMemberRequest(w http.ResponseWriter, r *http.Request) (d
 					break
 				}
 				if attempt == 2 {
-					noteAuthorizationBusy(r, err)
-					if !writeProjectionRefusal(w, r) {
-						writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
-					}
+					writeAuthorizationReadFailure(w, r, err)
 					return domain.Bootstrap{}, domain.Team{}, nil, false
 				}
 				if credential != nil {
 					user, current, selectedWorkspace, authErr := s.authenticateAPIKey(r)
 					if current == nil || user.ID != authUser(r).ID || selectedWorkspace != workspace || !apiKeyAllowsRequest(r, *current) {
-						if !writeAuthCheckFailure(w, authErr) {
+						if !writeAuthorizationReadFailure(w, r, authErr) {
 							writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 						}
 						return domain.Bootstrap{}, domain.Team{}, nil, false
@@ -454,6 +451,9 @@ func (s *server) teamForMemberRequest(w http.ResponseWriter, r *http.Request) (d
 					return domain.Bootstrap{}, domain.Team{}, nil, false
 				}
 				err = store.ErrAuthForbidden
+			}
+			if authorizationRetryAfter(err) > 0 && writeAuthorizationReadFailure(w, r, err) {
+				return domain.Bootstrap{}, domain.Team{}, nil, false
 			}
 			if errors.Is(err, sql.ErrNoRows) {
 				writePublicRecordNotFound(w, "team")

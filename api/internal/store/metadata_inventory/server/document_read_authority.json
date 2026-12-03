@@ -10,6 +10,15 @@
       "temperature": "hot",
       "temperatureReason": "Authorization of every plain GET /api/documents list.",
       "callers": ["server/document_record_scopes.go:documentAuthorizationMetadata"]
+    },
+    "documentHistoryAuthorization": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "Plain history authorizes from the document's identity, links and grants. The handler uses the retained installed source to decode and hydrate only the requested revision page, checks the live stamp and epoch before writing, and retries authorization once when they change. The request owns the read until encoding ends.",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "hot",
+      "temperatureReason": "Plain document history authorization.",
+      "callers": ["server/auth.go:resourceAllowedLegacy"]
     }
   }
 }

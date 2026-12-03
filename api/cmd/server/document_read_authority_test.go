@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,6 +76,7 @@ func serveDocumentReadAuthority(t *testing.T, f policyDifferentialFixture, curre
 	service := &server{store: f.probe}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/documents", service.listDocuments)
+	mux.HandleFunc("GET /api/documents/{id}", service.getDocument)
 	mux.HandleFunc("GET /api/documents/{id}/comments", service.listDocumentComments)
 	mux.HandleFunc("GET /api/documents/{id}/history", service.documentContentHistory)
 	var call documentReadAuthorityCall
@@ -109,6 +112,148 @@ func serveDocumentReadAuthority(t *testing.T, f policyDifferentialFixture, curre
 
 func sameDocumentReadAuthorityResponse(a, b documentReadAuthorityCall) bool {
 	return a.code == b.code && reflect.DeepEqual(a.header, b.header) && bytes.Equal(a.body, b.body)
+}
+
+func TestDocumentHistoryAuthorizationRefusal(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	for _, repo := range scaleServerTestStores(t) {
+		d := seedDocumentReadAuthority(t, repo, 0)
+		viewer := d.principals[2].user
+		workspace := d.data.Workspace.URLKey
+		path := "/api/documents/" + d.granted + "/history"
+		s := &server{store: d.probe}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/documents/{id}/history", s.documentContentHistory)
+		handler := requestLog(mux, resourceAuthorizationStage(s, mux, workspace, viewer))
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+
+		// The selection cannot fit even without other requests holding work.
+		restore := d.probe.SetMetadataWorkLimitForTesting(1 << 20)
+		t.Cleanup(restore)
+		read, err := d.probe.BeginDocumentRead(t.Context(), workspace, viewer.ID, nil, store.DocumentReadRequest{
+			Ref: d.granted, ReadOnly: true, Trash: true, AuthorizationOnly: true, ProjectionFallback: true, SkipProjects: true,
+		})
+		if read != nil {
+			read.Close()
+		}
+		if err != store.ErrMetadataWorkBudget {
+			t.Fatalf("history selection error = %v, want the plain work budget error", err)
+		}
+		for _, projection := range []string{"", "&projection=summary"} {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+"?limit=1&test=untrusted-query"+projection, nil)
+			r.Header.Set("X-Workspace-Key", workspace)
+			r.Header.Set("X-Request-ID", "untrusted-request-id")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+				t.Fatalf("history work refusal%s = %d, Retry-After %q", projection, w.Code, w.Header().Get("Retry-After"))
+			}
+		}
+		restore()
+		logged := logs.String()
+		if strings.Count(logged, "phase=authorization cause=work_budget request_id=") != 2 ||
+			strings.Contains(logged, "untrusted-") || strings.Contains(logged, d.granted) || strings.Contains(logged, workspace) {
+			t.Fatal("history refusal did not emit sanitized authorization telemetry")
+		}
+
+		allowed := resourceAuthorizationRequest(t, handler, workspace, http.MethodGet, path, "")
+		denied := resourceAuthorizationRequest(t, handler, workspace, http.MethodGet, "/api/documents/"+d.private+"/history", "")
+		if allowed.Code != http.StatusOK || denied.Code != http.StatusForbidden || denied.Header().Get("Retry-After") != "" {
+			t.Fatalf("permitted and denied history = %d/%d, denial Retry-After %q", allowed.Code, denied.Code, denied.Header().Get("Retry-After"))
+		}
+		logs.Reset()
+		failure := fmt.Errorf("private read detail: %w", io.ErrUnexpectedEOF)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/initiatives", nil)
+		r.Header.Set("X-Workspace-Key", workspace)
+		r = r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, issueRequestAccess{workspace: workspace, userID: viewer.ID, err: failure}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" ||
+			!strings.Contains(logs.String(), "phase=authorization cause=unexpected_eof") ||
+			strings.Contains(logs.String(), failure.Error()) || strings.Contains(w.Body.String(), failure.Error()) {
+			t.Fatalf("collection authorization read failure = %d, want a sanitized 500", w.Code)
+		}
+	}
+}
+
+func TestDocumentHistoryPageBounds(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	for _, repo := range scaleServerTestStores(t) {
+		d := seedDocumentReadAuthority(t, repo, 0)
+		workspace, viewer := d.data.Workspace.URLKey, d.principals[2].user
+		path := "/api/documents/" + d.granted
+		var pageWork map[string]int
+		for _, total := range []int{3, 100} {
+			if err := repo.MutateWorkspace(t.Context(), workspace, "document_history.page_bounds", d.granted, nil, func(data *domain.Bootstrap) error {
+				for index := range data.Documents {
+					doc := &data.Documents[index]
+					if doc.ID != d.granted {
+						continue
+					}
+					doc.Revisions[0].Title, doc.Revisions[0].Content = doc.Title, doc.Content
+					for i := len(doc.Revisions); i < total; i++ {
+						doc.Revisions = append(doc.Revisions, domain.DocumentRevision{
+							ID: fmt.Sprintf("%s-v%d", doc.ID, i+1), DocumentID: doc.ID, Title: "Earlier version",
+							Content: strings.Repeat("earlier draft ", 512), Author: doc.Creator, CreatedAt: doc.CreatedAt,
+						})
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+			get := func(suffix string) documentReadAuthorityCall {
+				t.Helper()
+				call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer, nil, path+suffix)
+				if call.code != http.StatusOK {
+					t.Fatalf("%d revisions: GET %s returned %d %s", total, suffix, call.code, call.body)
+				}
+				return call
+			}
+			var detail domain.Document
+			if err := json.Unmarshal(get("").body, &detail); err != nil || detail.ID != d.granted || len(detail.Revisions) != total {
+				t.Fatal("document detail did not return the saved document and its revisions", err)
+			}
+			var comments []domain.Comment
+			if err := json.Unmarshal(get("/comments").body, &comments); err != nil || len(comments) != 3 {
+				t.Fatal("document comments disappeared as history grew", err)
+			}
+			if pageWork == nil {
+				pageWork = make(map[string]int)
+			}
+			for _, query := range []string{"", "&projection=summary"} {
+				for _, cursor := range []int{0, 1} {
+					suffix := fmt.Sprintf("/history?limit=1&cursor=%d%s", cursor, query)
+					call := get(suffix)
+					var page struct {
+						Nodes      []scaleRevisionHeader `json:"nodes"`
+						NextCursor string                `json:"nextCursor"`
+						Total      int                   `json:"total"`
+					}
+					if err := json.Unmarshal(call.body, &page); err != nil || page.Total != total || page.NextCursor != fmt.Sprint(cursor+1) || len(page.Nodes) != 1 {
+						t.Fatalf("%d revisions: %s returned %d nodes, total %d and cursor %q", total, suffix, len(page.Nodes), page.Total, page.NextCursor)
+					}
+					item, expected := page.Nodes[0], detail.Revisions[cursor]
+					if item.ID != expected.ID || query == "" && item.Content != expected.Content || query != "" && (!item.BodyOmitted || item.Current != (cursor == 0) || item.Content != "" || item.ContentData != nil || len(item.Offloaded) != 0) {
+						t.Fatalf("%d revisions: %s returned the wrong revision or projection", total, suffix)
+					}
+					if before, ok := pageWork[suffix]; ok && call.held > before+(64<<10) {
+						t.Fatalf("work for %s grew from %d to %d with the unrequested history", suffix, before, call.held)
+					}
+					pageWork[suffix] = call.held
+				}
+			}
+		}
+	}
 }
 
 // documentReadAuthorityFixture is the documents both tests read: a team

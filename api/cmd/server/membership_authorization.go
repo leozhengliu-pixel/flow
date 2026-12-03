@@ -90,6 +90,7 @@ func (s *server) boundedMembershipAuthorization(r *http.Request, workspace, user
 	}
 	data, _, err := s.requestIssueQueryAccess(request)
 	if err != nil {
+		noteAuthorizationError(r, err)
 		return false, true
 	}
 	switch r.URL.Path {

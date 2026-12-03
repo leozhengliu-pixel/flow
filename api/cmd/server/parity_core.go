@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func pageBounds(r *http.Request, total int) (int, int) {
+func pageRequest(r *http.Request) (int, int) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit < 1 {
 		limit = 50
@@ -27,19 +27,24 @@ func pageBounds(r *http.Request, total int) (int, int) {
 	if start < 0 {
 		start = 0
 	}
-	if start > total {
-		start = total
-	}
-	end := min(total, start+limit)
-	return start, end
+	return start, limit
+}
+func pageBounds(r *http.Request, total int) (int, int) {
+	start, limit := pageRequest(r)
+	start = min(start, total)
+	return start, start + min(limit, total-start)
 }
 func writePage[T any](w http.ResponseWriter, r *http.Request, items []T) {
 	start, end := pageBounds(r, len(items))
+	writeSelectedPage(w, items[start:end], end, len(items))
+}
+
+func writeSelectedPage[T any](w http.ResponseWriter, nodes []T, end, total int) {
 	next := ""
-	if end < len(items) {
+	if end < total {
 		next = strconv.Itoa(end)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": items[start:end], "nextCursor": next, "total": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "nextCursor": next, "total": total})
 }
 func parityID(kind string) string { return idgen.New(kind + "_") }
 
@@ -561,15 +566,15 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 		var err error
 		auxiliary, err = s.store.BeginDocumentAuxiliaryRead(ctx, workspaceKey(r), userID, credential, store.DocumentAuxiliaryReadRequest{Ref: r.PathValue("id"), History: true})
 		if err != nil {
-			if errors.Is(err, store.ErrAuthForbidden) {
+			if authorizationDenied(err) {
 				writeError(w, http.StatusNotFound, "document not found")
 			} else {
-				writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
+				writeDocumentHistoryFailure(w, r, "history_selection", err)
 			}
 			return
 		}
 		if err := auxiliary.TransferOutput(r.Context()); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
+			writeDocumentHistoryFailure(w, r, "history_selection", err)
 			return
 		}
 		data = auxiliary.Data
@@ -591,19 +596,19 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 	}
 	// Older versions' bodies are loaded on demand; the copy keeps the
 	// workspace snapshot's references.
-	revisions = slices.Clone(revisions)
 	start, end := pageBounds(r, len(revisions))
+	page := slices.Clone(revisions[start:end])
 	var bodyErr error
 	if auxiliary != nil {
-		bodyErr = auxiliary.LoadRevisionBodies(r.Context(), revisions[start:end])
+		bodyErr = auxiliary.LoadRevisionBodies(r.Context(), page)
 	} else {
-		bodyErr = s.store.LoadDocumentRevisionBodies(r.Context(), data.Workspace.URLKey, revisions[start:end])
+		bodyErr = s.store.LoadDocumentRevisionBodies(r.Context(), data.Workspace.URLKey, page)
 	}
 	if bodyErr != nil {
-		writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
+		writeDocumentHistoryFailure(w, r, "history_page", bodyErr)
 		return
 	}
-	writePage(w, r, revisions)
+	writeSelectedPage(w, page, end, len(revisions))
 }
 
 func (s *server) archiveCustomerNeed(w http.ResponseWriter, r *http.Request) {

@@ -178,7 +178,10 @@ func (s *SQLiteStore) BeginTeamMemberRequestRead(ctx context.Context, workspace,
 		if policy.Workspace.ID != access.WorkspaceID {
 			origin := metadataLogicalOrigin{workspace: selectedWorkspace, stamp: copyStamp{workspaceID: policy.Workspace.ID}}
 			if err := s.validateMetadataLogicalOrigin(ctx, origin, access.WorkspaceID); err != nil {
-				return nil, true, ErrAuthForbidden
+				if errors.Is(err, ErrResourceAccessChanged) {
+					return nil, true, ErrAuthForbidden
+				}
+				return nil, true, err
 			}
 		}
 		policy.Viewer, policy.ViewerRole = access.policy.metadata.Viewer, access.policy.metadata.ViewerRole
@@ -251,21 +254,20 @@ func (s *SQLiteStore) BeginTeamMemberRequestRead(ctx context.Context, workspace,
 	return read, true, nil
 }
 
-// publicMetadata ignores the entire ListTeamMembers result on any SQL/Scan
-// error, including errors in another person's row. Validate every original
-// column before retaining only this principal's team/role scalars.
+// Validate the same columns as ListTeamMembers before retaining only this
+// principal's team/role scalars. A failed query cannot establish visibility.
 func (s *SQLiteStore) teamMemberRequestMemberships(ctx context.Context, workspace, workspaceID, principal string, read *TeamMemberRequestRead) ([]domain.TeamMember, error) {
 	var tx *sqlTx
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && snapshot.workspace == workspace {
 		tx = snapshot.reader
 		if tx == nil {
-			return nil, nil
+			return nil, ErrMetadataRecordQuery
 		}
 	} else {
 		var err error
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
-			return nil, nil
+			return nil, err
 		}
 		defer tx.Rollback()
 	}
@@ -292,7 +294,7 @@ func (s *SQLiteStore) teamMemberRequestMemberships(ctx context.Context, workspac
 	rows, err := tx.QueryContext(ctx, `SELECT m.target_match,COALESCE(`+length("m.team_id")+`,0),COALESCE(`+length("m.role")+`,0),`+
 		empty("m.team_id")+","+empty("m.user_id")+","+empty("m.role")+","+empty("m.joined_at")+","+managed+","+empty("m.origin")+source+` ORDER BY `+teamMemberOrder(s.dialect, "m"), params...)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	count, bytes := 0, 0
 	err = func() error {
@@ -318,31 +320,25 @@ func (s *SQLiteStore) teamMemberRequestMemberships(ctx context.Context, workspac
 		return rows.Err()
 	}()
 	if err != nil {
-		if errors.Is(err, ErrMetadataWorkBudget) {
-			return nil, err
-		}
-		return nil, nil
+		return nil, err
 	}
 	if err := read.charge(ctx, s, count*1024+bytes*32); err != nil {
 		return nil, err
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT m.team_id,m.role`+source+` WHERE m.target_match=1 ORDER BY `+teamMemberOrder(s.dialect, "m"), params...)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	defer rows.Close()
 	result := make([]domain.TeamMember, 0, count)
 	for rows.Next() {
 		member := domain.TeamMember{UserID: principal}
 		if err := rows.Scan(&member.TeamID, &member.Role); err != nil {
-			return nil, nil
+			return nil, err
 		}
 		result = append(result, member)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil
-	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *SQLiteStore) teamMemberRequestSnapshotPolicy(ctx context.Context, source domain.Bootstrap, read *TeamMemberRequestRead) (domain.Bootstrap, error) {

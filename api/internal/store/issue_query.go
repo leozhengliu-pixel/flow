@@ -117,8 +117,11 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 		// A COLD request's projection is the legacy one, from the legacy
 		// view of the installed workspace (default_cold.go).
 		// An owned point read already supplied its policy and transaction.
-		if view, release, handled := s.coldProjectionView(ctx, "PagedWorkspaceMetadata", workspace); handled {
+		if view, release, handled, err := s.coldAccessorViewKept(ctx, "PagedWorkspaceMetadata", workspace, nil, false, true); handled {
 			defer release()
+			if err != nil {
+				return domain.Bootstrap{}, err
+			}
 			if view == nil {
 				return domain.Bootstrap{}, ErrAuthForbidden
 			}

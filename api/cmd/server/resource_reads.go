@@ -550,19 +550,76 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.Query().Get("projection") != "summary" {
 		return false
 	}
-	access, allowed := s.syncAccess(w, r)
-	if !allowed {
+	key := documentRecordCredential(r)
+	access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, key)
+	if err != nil {
+		if !writeAuthorizationReadFailure(w, r, err) {
+			writeSyncError(w, err)
+		}
 		return true
 	}
-	_, doc, _, closeRead, ok := s.scaleDocumentMetadata(w, r, r.PathValue("id"), false)
-	defer closeRead()
-	if ok {
-		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-			writeSyncError(w, err)
+	ref := r.PathValue("id")
+	var doc domain.Document
+	if s.store.BoundedMetadataEnabled() {
+		userID := authUser(r).ID
+		if s.authDisabled {
+			userID = ""
+		}
+		read, err := s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, store.DocumentReadRequest{
+			Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true,
+		})
+		if err != nil {
+			if !writeAuthorizationReadFailure(w, r, err) {
+				writeSyncError(w, err)
+			}
 			return true
 		}
-		writePage(w, r, scaleRevisionHeaders(doc))
+		defer read.Close()
+		data := read.Data
+		filterBootstrapForAPIKey(&data, r)
+		selected, entry, ok := s.selectScaleDocument(w, data, ref, false)
+		if !ok {
+			return true
+		}
+		if entry == nil && read.InstalledSource() {
+			start, limit := pageRequest(r)
+			page, total, current, err := read.LoadRevisionSummaryPage(r.Context(), ref, start, limit)
+			if err != nil {
+				writeDocumentHistoryFailure(w, r, "history_page", err)
+				return true
+			}
+			headers := make([]scaleRevisionHeader, len(page))
+			for index, item := range page {
+				headers[index] = scaleRevisionHeader{DocumentRevision: item, BodyOmitted: true, Current: index == 0 && current}
+			}
+			if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+				writeSyncError(w, err)
+				return true
+			}
+			writeSelectedPage(w, headers, min(start, total)+len(page), total)
+			return true
+		}
+		doc = selected
+	} else {
+		_, selected, _, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, false)
+		defer closeRead()
+		if !ok {
+			return true
+		}
+		doc = selected
 	}
+	total := len(doc.Revisions)
+	start, end := pageBounds(r, total)
+	doc.Revisions = doc.Revisions[start:end]
+	headers := scaleRevisionHeaders(doc)
+	if start > 0 && len(headers) > 0 {
+		headers[0].Current = false
+	}
+	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+		writeSyncError(w, err)
+		return true
+	}
+	writeSelectedPage(w, headers, end, total)
 	return true
 }
 

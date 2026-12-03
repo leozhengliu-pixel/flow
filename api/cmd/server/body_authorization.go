@@ -13,14 +13,20 @@ import (
 // member's user, and for a guest only themselves and members of their
 // visible teams.
 func (s *server) boundedProjectedUser(r *http.Request, access store.AccessContext, userID, id string) (bool, error) {
-	members, _ := s.store.ListMembers(r.Context(), access.WorkspaceID)
+	members, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
 	if !slices.ContainsFunc(members, func(member domain.WorkspaceMember) bool { return member.User.ID == id }) {
 		return false, nil
 	}
 	if access.ViewerRole() != "guest" || id == userID {
 		return true, nil
 	}
-	teams, _ := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
+	teams, err := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
 	return slices.ContainsFunc(teams, func(membership domain.TeamMember) bool {
 		return membership.UserID == id && access.TeamRowVisible(membership.TeamID)
 	}), nil
@@ -245,8 +251,8 @@ func (s *server) boundedDocumentCreatePredicate(r *http.Request) recordPredicate
 				return false, err
 			}
 		}
-		if input.IssueID != nil && strings.TrimSpace(*input.IssueID) != "" && !s.pagedIssueVisible(r, strings.TrimSpace(*input.IssueID)) {
-			return false, nil
+		if id := trimmedValue(input.IssueID); id != "" {
+			return s.readPagedIssueVisibility(r, id)
 		}
 		return true, nil
 	}

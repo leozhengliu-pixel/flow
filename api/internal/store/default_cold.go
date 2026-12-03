@@ -169,11 +169,14 @@ func (s *SQLiteStore) ColdRequestView(ctx context.Context, workspace string) (*S
 		copyCtx, scope.copyReuse, _ = beginColdCopyReuse(ctx)
 	}
 	copyCtx = context.WithValue(copyCtx, coldCopyReuseKey{}, scope.copyReuse)
-	view, release, handled := s.coldAccessorViewKept(copyCtx, "ColdRequestView", workspace, nil, true, false)
+	view, release, handled, err := s.coldAccessorViewKept(copyCtx, "ColdRequestView", workspace, nil, true, false)
 	if !handled {
 		return s, nil
 	}
 	release()
+	if err != nil {
+		return nil, err
+	}
 	if view == nil {
 		// A missing workspace: the live store answers it as before.
 		return s, nil
@@ -369,22 +372,24 @@ func (r *metadataResidency) accessorLane() chan struct{} {
 // resident skeleton). view is nil when the workspace does not exist. release
 // must be called once the accessor's answer is built.
 func (s *SQLiteStore) coldAccessorView(ctx context.Context, accessor, workspace string, fields []string) (view *SQLiteStore, release func(), handled bool) {
-	return s.coldAccessorViewKept(ctx, accessor, workspace, fields, false, false)
+	view, release, handled, _ = s.coldAccessorViewKept(ctx, accessor, workspace, fields, false, false)
+	return view, release, handled
 }
 
 // coldProjectionView lends an immutable image to a legacy accessor that
 // deep-copies its projection before filtering or returning it.
 func (s *SQLiteStore) coldProjectionView(ctx context.Context, accessor, workspace string) (view *SQLiteStore, release func(), handled bool) {
-	return s.coldAccessorViewKept(ctx, accessor, workspace, nil, false, true)
+	view, release, handled, _ = s.coldAccessorViewKept(ctx, accessor, workspace, nil, false, true)
+	return
 }
 
 // coldAccessorViewKept is coldAccessorView; with keep, release returns the
 // lane and the installed source but leaves the decoded view usable (its
 // values are its own memory) for the caller to keep.
-func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, workspace string, fields []string, keep, borrow bool) (view *SQLiteStore, release func(), handled bool) {
+func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, workspace string, fields []string, keep, borrow bool) (view *SQLiteStore, release func(), handled bool, err error) {
 	r := s.metadataResidency
 	if r == nil || s.coldParent != nil {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	if fields != nil {
 		residency := metadataResidencyFields()
@@ -397,7 +402,7 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 			}
 		}
 		if resident {
-			return nil, nil, false
+			return nil, nil, false, nil
 		}
 	}
 	s.mu.RLock()
@@ -411,12 +416,12 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	r.mu.Unlock()
 	if !exists {
 		// Not found, as the legacy accessor answers.
-		return nil, func() {}, true
+		return nil, func() {}, true, nil
 	}
 	if !logical {
 		// No installed logical image of this workspace (a test view that
 		// captured another one): the resident read as before.
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	if observe, ok := skeletalReadObservers.Load(s); ok {
 		observe.(func(string))(accessor)
@@ -424,9 +429,8 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	coldAccessorReads.Add(1)
 	none := func() {}
 	lane := r.accessorLane()
-	if r.waitLegacyViewLane(ctx, lane, accessor) != nil {
-		// Cancelled, or refused (legacy_view_lane.go).
-		return nil, none, true
+	if err := r.waitLegacyViewLane(ctx, lane, accessor); err != nil {
+		return nil, none, true, err
 	}
 	release = func() { <-lane }
 	s.mu.RLock()
@@ -434,7 +438,6 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	source := r.logical[workspace]
 	view = s.newColdFacadeLocked(1)
 	view.lastWorkspaceKey = workspace
-	var err error
 	if source == nil {
 		err = ErrBoundedMetadataCoverage
 	} else {
@@ -444,7 +447,7 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	s.mu.RUnlock()
 	if err != nil {
 		coldAccessorFailures.Add(1)
-		return nil, release, true
+		return nil, release, true, err
 	}
 	done := release
 	release = func() {
@@ -460,12 +463,12 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	if err := view.decodeColdWorkspace(ctx, workspace, source, fields, borrow); err != nil {
 		coldAccessorFailures.Add(1)
 		release()
-		return nil, none, true
+		return nil, none, true, err
 	}
 	decoded := int64(time.Since(decodeStarted))
 	coldAccessorDecodeNanos.Add(decoded)
 	storeMaxInt64(&coldAccessorDecodeMax, decoded)
-	return view, release, true
+	return view, release, true, nil
 }
 
 // coldAccessorReads counts the legacy views served.

@@ -159,9 +159,10 @@ func TestFilterSuggestionAuthorizationBoundary(t *testing.T) {
 				continue
 			}
 			count++
-			if branch.Init != nil || branch.Else != nil || len(branch.Body.List) != 2 ||
+			if branch.Init != nil || branch.Else != nil || len(branch.Body.List) != 3 ||
 				text(branch.Body.List[0]) != "_, _, err := s.requestIssueQueryAccess(r)" ||
-				text(branch.Body.List[1]) != "return err == nil" {
+				text(branch.Body.List[1]) != "noteAuthorizationError(r, err)" ||
+				text(branch.Body.List[2]) != "return err == nil" {
 				t.Fatal("bounded-only filter authorization lost its exact owned dispatch")
 			}
 		}

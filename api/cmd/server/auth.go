@@ -737,7 +737,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	// Authorization and handlers share the visible issue's canonical ID.
-	s.resolveIssuePathReference(r)
+	if err := s.resolveIssuePathReference(r); writeAuthorizationReadFailure(w, r, err) {
+		return false
+	}
 	if key == "" || r.URL.Path == "/api/account/bootstrap" || r.URL.Path == "/api/invitations/accept" || (r.Method == http.MethodPost && r.URL.Path == "/api/workspaces") {
 		return true
 	}
@@ -756,7 +758,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		var accessErr error
 		data, _, accessErr = s.requestIssueQueryAccess(r)
 		ok = accessErr == nil
-		if writeStoreReadUnavailable(w, accessErr) {
+		if writeAuthorizationReadFailure(w, r, accessErr) {
 			return false
 		}
 		if accessErr != nil && data.Workspace.ID != "" {
@@ -780,7 +782,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					var readErr error
 					repository, readErr = s.legacyColdAuthorizationRepository(r, false)
 					if readErr != nil {
-						respondMutation(w, readErr, http.StatusOK, nil)
+						if !writeAuthorizationReadFailure(w, r, readErr) {
+							respondMutation(w, readErr, http.StatusOK, nil)
+						}
 						return false
 					}
 				}
@@ -833,7 +837,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, user.ID)
 	}
 	if err != nil || status != "active" {
-		if !writeAuthCheckFailure(w, err) {
+		if !writeAuthorizationReadFailure(w, r, err) {
 			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 		}
 		return false
@@ -924,6 +928,11 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if writeRequestCanceled(w, r.Context().Err()) {
 		return false
 	}
+	// Route variants may clone the request during authorization. Keep their
+	// read failures visible at this boundary even without a projection gate.
+	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold == nil {
+		*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{}))
+	}
 	// A document body is decoded here, once the caller is authenticated, so
 	// its errors (413, 400) answer as such rather than as a refused peek.
 	if !s.authDisabled && !s.decodeRequestDocumentBody(w, r) {
@@ -945,7 +954,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if allowed {
 		return true
 	}
-	if !writeProjectionRefusal(w, r) {
+	if !writeResourceAuthorizationFailure(w, r) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 	}
 	return false
@@ -1291,7 +1300,7 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 		if recordAccessMode() == "on" {
 			result := s.requestResourceRead(r, workspace, userID)
 			defer result.releaseUnscoped()
-			noteAuthorizationBusy(r, result.err)
+			noteAuthorizationError(r, result.err)
 			return result.err == nil && result.allowed
 		}
 		allowed := s.resourceAllowedLegacy(r, workspace, userID)
@@ -1310,14 +1319,14 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return false
 		}
 		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return err == nil && status == "active"
 	}
 	if strings.HasSuffix(r.URL.Path, "/default-favorites") {
 		teamID := s.store.ResolveTeamID(workspace, teamIDFromWorkspacePath(r.URL.Path))
 		data, access, err := s.requestIssueQueryAccess(r)
 		if err != nil {
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationError(r, err)
 			return false
 		}
 		// A team setting: workspace admins manage it for private teams they have not joined.
@@ -1333,7 +1342,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return false
 		}
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return err == nil && status == "active" && role != "guest"
 	}
 	legacyListRead := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
@@ -1345,12 +1354,12 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return false
 		}
 		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return err == nil && status == "active"
 	}
 	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/notifications/") && len(strings.Split(strings.Trim(r.URL.Path, "/"), "/")) == 3 {
 		_, err := s.store.NotificationRecord(r.Context(), workspace, userID, strings.TrimPrefix(r.URL.Path, "/api/notifications/"))
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationRecordError(r, err)
 		return err == nil
 	}
 	// Bootstrap performs the viewer projection itself. Repeating it here loads
@@ -1385,11 +1394,12 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return false
 		}
 		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return err == nil && status == "active"
 	}
 	if s.store.BoundedMetadataEnabled() && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/api/search/filter-suggestions" {
 		_, _, err := s.requestIssueQueryAccess(r)
+		noteAuthorizationError(r, err)
 		return err == nil
 	}
 	if allowed, handled := s.boundedHotCollectionAuthorization(r, workspace, userID); handled {
@@ -1397,6 +1407,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	if boundedIssueAuthorizationRequest(r) {
 		_, _, err := s.requestIssueQueryAccess(r)
+		noteAuthorizationError(r, err)
 		return err == nil
 	}
 	if allowed, handled := s.boundedIssueLabelPointAuthorization(r, workspace, userID); handled {
@@ -1411,6 +1422,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	if boundedSettingsDeletionRequest(r) {
 		data, access, err := s.requestIssueQueryAccess(r)
 		if err != nil {
+			noteAuthorizationError(r, err)
 			return false
 		}
 		teamID := s.store.ResolveTeamID(workspace, teamIDFromWorkspacePath(r.URL.Path))
@@ -1435,7 +1447,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				return false
 			}
 			_, err := s.store.NotificationRecord(r.Context(), metadata.Workspace.URLKey, userID, parts[2])
-			noteAuthorizationBusy(r, err)
+			noteAuthorizationRecordError(r, err)
 			return err == nil
 		}
 		return true
@@ -1454,6 +1466,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if selected, readErr, handled := s.projectRecordAuthorizationMetadata(r, workspace, userID); handled {
+		data, err, ok = selected, readErr, readErr == nil
+	} else if selected, readErr, handled := s.documentHistoryAuthorization(r, workspace, userID); handled {
 		data, err, ok = selected, readErr, readErr == nil
 	} else if selected, readErr, handled := s.documentAuthorizationMetadata(r, workspace, userID, false); handled {
 		data, err, ok = selected, readErr, readErr == nil
@@ -1479,6 +1493,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if repo.BoundedMetadataEnabled() {
 			repo, err = s.legacyColdAuthorizationRepository(r, true)
 			if err != nil {
+				noteAuthorizationError(r, err)
 				return false
 			}
 		}
@@ -1486,7 +1501,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		ok = err == nil
 	}
 	if err != nil || !ok {
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return false
 	}
 	documentCommentWrite := len(parts) >= 5 && parts[1] == "documents" && parts[3] == "comments" && (r.Method == http.MethodPatch || r.Method == http.MethodDelete)
@@ -1514,7 +1529,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	if documentCommentWrite {
 		comment, readErr := s.store.ResourceComment(r.Context(), data.Workspace.URLKey, parts[2], parts[4])
 		if readErr != nil {
-			noteAuthorizationBusy(r, readErr)
+			noteAuthorizationRecordError(r, readErr)
 			return false
 		}
 		data.Comments[parts[2]] = []domain.Comment{comment}
@@ -1547,7 +1562,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				return issueAnswersTo(item, issueID) && keyTeamOK(item.Team.ID) && (teamAllowed(item.Team.ID) || issueRole(s, data, item) != "none")
 			})
 		}
-		return s.pagedIssueVisible(r, issueID)
+		visible, err := s.readPagedIssueVisibility(r, issueID)
+		noteAuthorizationError(r, err)
+		return visible
 	}
 	// Project and initiative paths take an id or a slug (GET /api/projects/{id}
 	// accepts a current, stale-prefix or legacy slug); the record it names is checked.
@@ -1670,8 +1687,13 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	knownPerson := func(id string) bool {
 		known, err := s.workspacePersonKnown(r.Context(), workspace, data.Users, id)
-		noteAuthorizationBusy(r, err)
+		noteAuthorizationError(r, err)
 		return known
+	}
+	reviewReferenceAllowed := func(id string) bool {
+		visible, err := s.preferenceReviewVisible(r, id)
+		noteAuthorizationError(r, err)
+		return visible
 	}
 	mutationAllowed := func(input domain.IssueUpdateInput) bool {
 		if input.TeamID != nil && *input.TeamID != "" && !teamAllowed(*input.TeamID) {
@@ -1724,7 +1746,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return pipelineAllowed(id)
 		case "review":
 			if resourcePreferenceRequest(r) {
-				return s.preferenceReviewVisible(r, id)
+				return reviewReferenceAllowed(id)
 			}
 			return slices.ContainsFunc(data.Reviews, func(review domain.CodeReview) bool {
 				return (review.ID == id || review.SlugID == id) && (len(review.IssueIDs) == 0 || slices.ContainsFunc(review.IssueIDs, issueAllowed))
@@ -2080,7 +2102,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		return resourceReferenceAllowed(parts[2], parts[3])
 	case "reviews":
 		if embeddedFavoriteRequest(r) {
-			return s.preferenceReviewVisible(r, parts[2])
+			return reviewReferenceAllowed(parts[2])
 		}
 		if len(parts) < 3 {
 			return true
@@ -2230,6 +2252,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return true
 		}
 		_, err := s.store.NotificationRecord(r.Context(), data.Workspace.URLKey, userID, parts[2])
+		noteAuthorizationRecordError(r, err)
 		return err == nil
 	case "workspaces":
 		if len(parts) >= 5 && parts[3] == "teams" {

@@ -118,7 +118,7 @@ func (s *server) boundedReferencePredicate(r *http.Request, workspace, userID, k
 		}
 		switch kind {
 		case "issue":
-			return s.pagedIssueVisible(r, id), nil
+			return s.readPagedIssueVisibility(r, id)
 		case "team":
 			return access.TeamContentAllowed(id) && access.TeamActiveRow(id), nil
 		case "label":
@@ -136,7 +136,7 @@ func (s *server) boundedReferencePredicate(r *http.Request, workspace, userID, k
 			}
 			return s.boundedPipelineAllowed(r, access, id)
 		case "review":
-			return s.preferenceReviewVisible(r, id), nil
+			return s.preferenceReviewVisible(r, id)
 		case "project":
 			return s.boundedProjectAllowed(r, access, id)
 		case "initiative":

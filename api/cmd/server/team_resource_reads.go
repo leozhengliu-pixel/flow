@@ -47,7 +47,9 @@ func (s *server) listTeamResources(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeError(w, http.StatusForbidden, "Team access required")
+		if !writeResourceAuthorizationFailure(w, r) {
+			writeError(w, http.StatusForbidden, "Team access required")
+		}
 		return
 	}
 	// Development mode skips authorization middleware. Read metadata explicitly

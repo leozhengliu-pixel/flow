@@ -324,12 +324,17 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 }
 
 func (s *server) pagedIssueVisible(r *http.Request, id string) bool {
+	visible, _ := s.readPagedIssueVisibility(r, id)
+	return visible
+}
+
+func (s *server) readPagedIssueVisibility(r *http.Request, id string) (bool, error) {
 	_, query, err := s.pagedRealtimeMetadata(r)
 	if err != nil {
-		return false
+		return false, err
 	}
 	visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, []string{id})
-	return err == nil && visible[id]
+	return err == nil && visible[id], err
 }
 
 func (s *server) writePresenceResponse(w http.ResponseWriter, r *http.Request, presence []domain.Presence) {

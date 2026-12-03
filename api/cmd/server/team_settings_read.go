@@ -27,7 +27,7 @@ func teamSettingsPatchRef(r *http.Request) (string, bool) {
 func (s *server) authorizeTeamSettingsPatch(w http.ResponseWriter, r *http.Request, ref string) bool {
 	read, err := s.readTeamSettings(r, ref, true)
 	if err != nil {
-		if !writeStoreReadUnavailable(w, err) {
+		if errors.Is(err, errNotFound) || !writeAuthorizationReadFailure(w, r, err) {
 			writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		}
 		return false
@@ -90,10 +90,12 @@ func (s *server) getTeamSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	read, err := s.readTeamSettings(r, id, false)
 	if err != nil {
-		if errors.Is(err, store.ErrAuthForbidden) {
+		if authorizationDenied(err) {
 			writeError(w, http.StatusForbidden, "This resource is outside your teams")
-		} else {
+		} else if authorizationRetryAfter(err) == 0 {
 			publicResourceDirectoryError(w, err)
+		} else {
+			writeAuthorizationReadFailure(w, r, err)
 		}
 		return
 	}
