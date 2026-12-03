@@ -115,7 +115,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 			return
 		}
 		binding += fmt.Sprintf(":%s:%x", detail, sha256.Sum256(raw))
-		position, err := s.store.OpenScaleCursor(r.Context(), access, kind, binding, r.URL.Query().Get("cursor"))
+		position, err := access.Open(r.Context(), kind, binding, r.URL.Query().Get("cursor"))
 		if err != nil {
 			writeSyncError(w, err)
 			return
@@ -131,7 +131,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 		end := min(offset+32<<10, len(raw))
 		next := ""
 		if end < len(raw) {
-			next, err = s.store.SealScaleCursor(r.Context(), access, kind, binding, strconv.Itoa(end))
+			next, err = access.Seal(r.Context(), kind, binding, strconv.Itoa(end))
 			if err != nil {
 				writeSyncError(w, err)
 				return
@@ -140,11 +140,11 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 		if finish != nil && !finish(w) {
 			return
 		}
-		if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+		if err := access.Validate(r.Context()); err != nil {
 			writeSyncError(w, err)
 			return
 		}
-		s.writeSyncJSON(w, r, map[string]any{"schema": 1, "revision": revision, "authzEpoch": access.AuthzEpoch, "encoding": "base64-json", "data": base64.StdEncoding.EncodeToString(raw[offset:end]), "offset": offset, "hasMore": end < len(raw), "nextCursor": next}, store.MetadataRecordPageMaxBytes)
+		s.writeSyncJSON(w, r, map[string]any{"schema": 1, "revision": revision, "authzEpoch": access.Epoch(), "encoding": "base64-json", "data": base64.StdEncoding.EncodeToString(raw[offset:end]), "offset": offset, "hasMore": end < len(raw), "nextCursor": next}, store.MetadataRecordPageMaxBytes)
 		return
 	}
 	limit, err := syncPageNumber(r.URL.Query().Get("limit"), 20, 1, 100)
@@ -152,7 +152,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 		writeSyncError(w, err)
 		return
 	}
-	position, err := s.store.OpenScaleCursor(r.Context(), access, kind, binding, r.URL.Query().Get("cursor"))
+	position, err := access.Open(r.Context(), kind, binding, r.URL.Query().Get("cursor"))
 	if err != nil {
 		writeSyncError(w, err)
 		return
@@ -165,7 +165,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 			return
 		}
 	}
-	page := scaleUpdatePage{Schema: 1, Items: []json.RawMessage{}, Details: map[string]bool{}, Total: total, Offset: offset, Revision: revision, AuthzEpoch: access.AuthzEpoch}
+	page := scaleUpdatePage{Schema: 1, Items: []json.RawMessage{}, Details: map[string]bool{}, Total: total, Offset: offset, Revision: revision, AuthzEpoch: access.Epoch()}
 	type encoded struct {
 		id  string
 		raw []byte
@@ -202,7 +202,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 	}
 	page.HasMore = offset+len(page.Items) < total
 	if page.HasMore {
-		page.NextCursor, err = s.store.SealScaleCursor(r.Context(), access, kind, binding, strconv.Itoa(offset+len(page.Items)))
+		page.NextCursor, err = access.Seal(r.Context(), kind, binding, strconv.Itoa(offset+len(page.Items)))
 		if err != nil {
 			writeSyncError(w, err)
 			return
@@ -211,7 +211,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 	if finish != nil && !finish(w) {
 		return
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+	if err := access.Validate(r.Context()); err != nil {
 		writeSyncError(w, err)
 		return
 	}
@@ -221,11 +221,21 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 // updateWindowAccess is the request's access for cursor sealing. A project or
 // initiative route reuses the authority its point authorization resolved when
 // it is still valid; otherwise it resolves access as syncAccess does.
-func (s *server) updateWindowAccess(w http.ResponseWriter, r *http.Request, kind string) (store.AccessContext, bool) {
-	if access, ok := requestPointResourceAuthority(r, kind, r.PathValue("id")); ok && s.store.ValidateAccess(r.Context(), access) == nil {
-		return access, true
+func (s *server) updateWindowAccess(w http.ResponseWriter, r *http.Request, kind string) (store.ScaleWindowCursor, bool) {
+	if point := projectPointReadFor(r); kind == "projects" && point != nil {
+		if cursor, ok := point.authority.ScaleWindowCursor(); ok {
+			if err := cursor.Validate(r.Context()); err != nil {
+				writeSyncError(w, err)
+				return store.ScaleWindowCursor{}, false
+			}
+			return cursor, true
+		}
 	}
-	return s.syncAccess(w, r)
+	if access, ok := requestPointResourceAuthority(r, kind, r.PathValue("id")); ok && s.store.ValidateAccess(r.Context(), access) == nil {
+		return s.store.ScaleWindowCursor(access), true
+	}
+	access, ok := s.syncAccess(w, r)
+	return s.store.ScaleWindowCursor(access), ok
 }
 
 // scaleUpdateBinder digests a history's record values one at a time, so a

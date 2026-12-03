@@ -25,6 +25,15 @@ func (s *server) boundedHotCollectionAuthorization(r *http.Request, workspace, u
 	if !collectionAuthorizationRequest(r) || (!s.store.BoundedMetadataEnabled() && r.URL.Path != "/api/projects") {
 		return false, false
 	}
+	if s.pointRoute(r) && workspace != "" && r.URL.Path == "/api/issue-labels" {
+		settings, found := s.store.WorkspaceSettingsMetadata(workspace)
+		if !found {
+			return false, true
+		}
+		_, status, err := s.store.WorkspaceRole(r.Context(), settings.Workspace.ID, userID)
+		noteAuthorizationError(r, err)
+		return err == nil && status == "active", true
+	}
 	request := r
 	if workspaceKey(r) != workspace || authUser(r).ID != userID {
 		// The legacy wrapper binds its explicit arguments, even when its

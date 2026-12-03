@@ -1,0 +1,117 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"slices"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+)
+
+var (
+	errPresenceIssue    = errors.New("Issue is outside your teams")
+	errPresenceDocument = errors.New("Document is outside your permissions")
+)
+
+func presencePointRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/realtime/presence" && pointWorkspaceQuery(r)
+}
+
+func (s *server) presencePointAuthority(r *http.Request, issueID, documentID string) (*store.PointAuthorization, error) {
+	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
+	for attempt := 0; ; attempt++ {
+		point, err := s.beginPointAuthorization(r)
+		if err == nil {
+			err = s.authorizePresenceTargets(r, point, issueID, documentID)
+			if err == nil {
+				return point, nil
+			}
+			point.Close()
+		}
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+			return nil, err
+		}
+		// A preceding heartbeat can publish credential activity while this
+		// one is in flight. Recheck the credential before opening fresh policy.
+		if documentRecordCredential(r) != nil {
+			if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.ensureCurrentWorkspace(r.Context(), workspaceKey(r)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (s *server) authorizePresenceTargets(r *http.Request, point *store.PointAuthorization, issueID, documentID string) error {
+	if issueID != "" {
+		visible, err := point.VisibleIssues(r.Context(), store.IssueRecordQuery{}, []string{issueID})
+		if err != nil {
+			return err
+		}
+		if !visible[issueID] {
+			return errPresenceIssue
+		}
+	}
+	if documentID != "" {
+		document, found, err := point.PresenceDocument(r.Context(), documentID)
+		if err != nil {
+			return err
+		}
+		data := point.DocumentPolicy(document)
+		if !found || realtimeDocumentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document) {
+			return errPresenceDocument
+		}
+	}
+	return point.Validate(r.Context())
+}
+
+func writePresenceAuthorizationError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errPresenceIssue), errors.Is(err, errPresenceDocument):
+		writeError(w, http.StatusForbidden, err.Error())
+	case authorizationDenied(err):
+		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
+	}
+}
+
+func (s *server) pointPresenceRoster(r *http.Request, point *store.PointAuthorization, presence []domain.Presence) ([]domain.Presence, error) {
+	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
+	issues := make(map[string]bool)
+	documents := make(map[string]bool)
+	var ids []string
+	for _, item := range presence {
+		if item.IssueID != "" && !issues[item.IssueID] {
+			issues[item.IssueID] = true
+			ids = append(ids, item.IssueID)
+		}
+		if item.DocumentID == "" {
+			continue
+		}
+		if _, checked := documents[item.DocumentID]; checked {
+			continue
+		}
+		document, found, err := point.PresenceDocument(r.Context(), item.DocumentID)
+		if err != nil {
+			return nil, err
+		}
+		data := point.DocumentPolicy(document)
+		documents[item.DocumentID] = found && documentRole(s, data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document)
+	}
+	visible, err := point.VisibleIssues(r.Context(), store.IssueRecordQuery{}, ids)
+	if err != nil {
+		return nil, err
+	}
+	if err := point.Validate(r.Context()); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(presence, func(item domain.Presence) bool {
+		return item.IssueID != "" && !visible[item.IssueID] || item.DocumentID != "" && !documents[item.DocumentID]
+	}), nil
+}

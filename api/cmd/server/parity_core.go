@@ -176,11 +176,19 @@ func (s *server) projectHistory(w http.ResponseWriter, r *http.Request) {
 
 // resourceHistory serves a project's or initiative's audit history. The audit
 // log is admin-only, so the handler needs the workspace and the viewer's role,
-// not a projection. With bounded metadata it reuses the authority the point
-// authorization resolved for this request, validated live here; otherwise, or
-// when that authority is stale, it resolves access as before.
+// and reuses the authority resolved for this request when available. A stale
+// project handoff is refused before the audit entries reach the response.
 func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind string) {
 	id := r.PathValue("id")
+	if read := projectPointReadFor(r); kind == "project" && read != nil {
+		entries := s.resourceAuditHistory(r, read.authority.Workspace.ID, read.authority.Role, kind, id)
+		if err := read.authority.Validate(r.Context()); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		writePage(w, r, entries)
+		return
+	}
 	if s.store.BoundedMetadataEnabled() && !s.authDisabled {
 		if access, ok := requestPointResourceAuthority(r, kind+"s", id); ok && s.store.ValidateAccess(r.Context(), access) == nil {
 			writePage(w, r, s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id))

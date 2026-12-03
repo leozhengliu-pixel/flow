@@ -8,6 +8,12 @@ import (
 	"flow/api/internal/domain"
 )
 
+type legacyAgentTaskCredentialsKey struct{} // differential against the synchronous credential path
+
+func agentTaskPoll(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/api/agent-tasks"
+}
+
 func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Request) {
 	actor := authUser(r)
 	query := r.URL.Query()

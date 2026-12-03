@@ -27,7 +27,7 @@ type PropertySuggestion = IssueSuggestion & {
   type: 'assignee' | 'project' | 'label' | 'team'
 }
 
-type RemoteSuggestions = { suggestions: IssueSuggestion[]; generatedAt?: string; thinking?: string; pending: boolean }
+type RemoteSuggestions = { suggestions: IssueSuggestion[]; generatedAt?: string; thinking?: string; pending: boolean; failed: boolean }
 
 /** While suggestions are still being generated (model runs take 5–60 s), poll the list. */
 const POLL_MS = 3000
@@ -98,7 +98,11 @@ export function TriageIntelligenceSuggestions({
           if (controller.signal.aborted) return
           const next = normalizeRemote(result)
           setRemote(next)
-          if (inTriage && next.pending && attempts++ < POLL_LIMIT) timer = setTimeout(load, POLL_MS)
+          setFailed(next.failed)
+          if (inTriage && next.pending) {
+            if (attempts++ < POLL_LIMIT) timer = setTimeout(load, POLL_MS)
+            else setFailed(true)
+          }
         })
         .catch(() => {
           if (controller.signal.aborted) return
@@ -133,19 +137,22 @@ export function TriageIntelligenceSuggestions({
   const generatedAt = remote?.generatedAt ?? issue.suggestionsGeneratedAt
   // A run is pending while the issue was never generated, or the server reports a background run (first generation,
   // replacing heuristic suggestions, or regenerating after an edit), or "Run again" is in flight.
-  const pending = !failed && (refreshing || Boolean(remote?.pending) || (!generatedAt && !suggestions.length))
+  const pending = !failed && (refreshing || (remote?.pending ?? (!generatedAt && !suggestions.length)))
   const elapsed = usePendingSeconds(enabled && inTriage && pending)
 
   const runAgain = async () => {
     setRefreshing(true)
     setFailed(false)
     try {
-      await refreshIssueSuggestions(issue.id)
+      const result = await refreshIssueSuggestions(issue.id)
+      if (!Array.isArray(result) && result.pending) {
+        setRemote(current => ({ ...current, suggestions: current?.suggestions ?? data.issueSuggestions ?? [], pending: true, failed: false }))
+      }
       setRemoved(new Set())
       setReloadKey(key => key + 1)
     } catch (error) {
       setFailed(true)
-      toast.error(error instanceof Error ? error.message : 'Could not refresh suggestions')
+      toast.error(error instanceof Error ? error.message : t('Could not refresh suggestions'))
     } finally {
       setRefreshing(false)
     }
@@ -212,7 +219,7 @@ export function TriageIntelligenceSuggestions({
   }
 
   const empty = !pending && !failed && !suggestions.length
-  const footer = pending ? 'pending' : failed && !suggestions.length ? 'failed' : empty ? 'empty' : undefined
+  const footer = pending ? 'pending' : failed ? 'failed' : empty ? 'empty' : undefined
   const reasonsSummary = suggestions.flatMap(item => (item.metadata?.reasons ?? []).filter(reason => typeof reason === 'string'))
 
   const relationProps = {
@@ -229,7 +236,7 @@ export function TriageIntelligenceSuggestions({
       className={`triage-intelligence-panel${variant === 'compact' ? ' is-compact' : ''}${footer ? ' has-footer' : ''}`}
       aria-label="Triage Intelligence"
       aria-busy={pending || undefined}
-      data-state={pending ? 'pending' : failed && !suggestions.length ? 'failed' : empty ? 'empty' : 'ready'}
+      data-state={footer ?? 'ready'}
       data-triage-accept={isVisibleInTriageAccept || undefined}
     >
       <div className="triage-intelligence-card">
@@ -591,14 +598,15 @@ function useSuggestedIssues(suggestions: IssueSuggestion[], data: BootstrapData)
 }
 
 function normalizeRemote(result: unknown): RemoteSuggestions {
-  const value = (result ?? {}) as { suggestions?: unknown; suggestionsGeneratedAt?: unknown; thinking?: unknown; pending?: unknown }
+  const value = (result ?? {}) as { suggestions?: unknown; suggestionsGeneratedAt?: unknown; thinking?: unknown; pending?: unknown; failed?: unknown }
   const suggestions = Array.isArray(value.suggestions) ? (value.suggestions as IssueSuggestion[]) : []
   const generatedAt = typeof value.suggestionsGeneratedAt === 'string' ? value.suggestionsGeneratedAt : undefined
   return {
     suggestions,
     generatedAt,
     thinking: readThinking(value.thinking),
-    pending: value.pending === true || (!generatedAt && !suggestions.length),
+    pending: typeof value.pending === 'boolean' ? value.pending : !generatedAt && !suggestions.length,
+    failed: value.failed === true,
   }
 }
 

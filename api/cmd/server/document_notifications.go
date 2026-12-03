@@ -92,9 +92,10 @@ func documentNotificationText(kind, actor, detail string) string {
 // The stored workspace snapshot only lists people who wrote something, so
 // recipients and subscribers are resolved against the membership instead.
 type memberDirectory struct {
-	loaded bool
-	users  map[string]domain.User
-	roles  map[string]string
+	loaded     bool
+	activeOnly bool
+	users      map[string]domain.User
+	roles      map[string]string
 	// teams are each member's team memberships, read from the membership
 	// records: a mutation callback's TeamMembers do not carry them, and its
 	// ViewerTeamIDs are the actor's own.
@@ -191,6 +192,12 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 }
 
 func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain.User {
+	if directory.activeOnly {
+		if user, ok := directory.users[id]; ok {
+			return &user
+		}
+		return nil
+	}
 	if user := userByID(data, id); user != nil {
 		return user
 	}

@@ -125,6 +125,26 @@ func documentReadRequirements(data domain.Bootstrap, r *http.Request) (store.Met
 func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userID string, includeBody bool) (domain.Bootstrap, error, bool) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	documentPoint := len(parts) >= 3 && parts[0] == "api" && parts[1] == "documents"
+	attachment := r.Method == http.MethodPost && documentPoint && len(parts) == 4 && parts[3] == "attachments"
+	trash := r.Method == http.MethodDelete && documentPoint && len(parts) == 3
+	if (attachment || trash) && s.pointRoute(r) && !includeBody && !completeDocumentAuthorizationReads.Load() && !documentReadAuthorityOff.Load() && workspace == workspaceKey(r) && userID == authUser(r).ID {
+		point, err := s.beginPointAuthorization(r)
+		if err != nil && !errors.Is(err, store.ErrPointAuthorizationSource) {
+			return domain.Bootstrap{}, err, true
+		}
+		if err == nil {
+			data, err := point.DocumentAuthorization(r.Context(), parts[2])
+			if err != nil || !registerRequestReadClose(r.Context(), point.Close) {
+				point.Close()
+				if err == nil {
+					err = store.ErrBoundedMetadataCoverage
+				}
+				return domain.Bootstrap{}, err, true
+			}
+			return data, nil, true
+		}
+		// The bounded document reader can select the current canonical header.
+	}
 	if s.store.BoundedMetadataEnabled() && (documentRecordRequest(r) || documentPoint) {
 		request := store.DocumentReadRequest{Trash: len(parts) > 2, ReadOnly: r.Method == http.MethodGet || r.Method == http.MethodHead, ProjectionFallback: true}
 		if !includeBody && len(parts) == 2 && request.ReadOnly {

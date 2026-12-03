@@ -75,6 +75,13 @@ const (
 	// Waiting for the replica's COLD slot (a COLD route's write or legacy
 	// projection).
 	ColdSlotWait
+	CredentialConnection
+	CredentialRow
+	CredentialPolicy
+	CredentialActivity
+	TriageCandidates
+	TriageProvider
+	TriageWrite
 	stageCount
 )
 
@@ -87,6 +94,8 @@ var stageNames = [stageCount]string{
 	"metadata.read.queue", "bootstrap.read", "bootstrap.prepare", "response.first_byte", "response.first_byte_deadline",
 	"bootstrap.image.wait", "bootstrap.image.decode", "bootstrap.projection",
 	"write.work_wait", "write.lock_wait", "write.refused", "cold.slot_wait",
+	"credential.connection", "credential.row", "credential.policy", "credential.activity",
+	"triage.candidates", "triage.provider", "triage.write",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

@@ -808,7 +808,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		}
 		if data, ok := takePagedMetadata(r, workspace, userID); ok {
 			handed = &data
-		} else if !acquireProjection(r) {
+		} else if (kind != "labels" || !s.pointRoute(r)) && !acquireProjection(r) {
 			if retryAfter, refused := projectionRefused(r); refused {
 				writeProjectionBusy(w, retryAfter)
 			}

@@ -52,14 +52,29 @@ if (mode === 'seed') {
     readFile(join(output, 'browser.json'), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; return '' }),
   ])
   const records = jsonLines(stageText)
-  const traces = records.filter(row => row.kind === 'span' && row.root && row.fields['http.route'])
+  const traces = records.filter(row => row.kind === 'span' && row.root && row.name !== 'Background job' && row.fields['http.route'])
   const spans = new Map()
   for (const row of records) {
     if (row.kind !== 'span' || row.root) continue
     if (!spans.has(row.id)) spans.set(row.id, [])
     spans.get(row.id).push({ name: row.name, durationMs: row.durationMs, ...row.fields })
   }
-  const authorizationMs = id => spans.get(id)?.find(span => span.name === 'authorization')?.durationMs ?? null
+  const stageMs = (stages, name) => {
+    const matches = stages?.filter(span => span.name === name)
+    return matches?.length ? matches.reduce((total, span) => {
+      // The span interval is the longest occurrence, while the attribute
+      // includes all occurrences (for example, presence target and roster checks).
+      const totalUs = span['flow.stage.total_us']
+      return total + (typeof totalUs === 'number' ? totalUs / 1e3 : span.durationMs)
+    }, 0) : null
+  }
+  const authorizationMs = id => stageMs(spans.get(id), 'authorization')
+  const triageJobs = records.filter(row => row.kind === 'span' && row.root && row.name === 'Background job' && row.fields['flow.kind'] === 'triage')
+    .map(row => {
+      const stages = spans.get(row.id)
+      return { durationMs: row.durationMs, candidateMs: stageMs(stages, 'triage.candidates'),
+        providerMs: stageMs(stages, 'triage.provider'), writeMs: stageMs(stages, 'triage.write') }
+    })
   const rss = records.filter(row => row.kind === 'rss' && row.bytes > 0).sort((a, b) => a.at - b.at)
   const nearestRSS = at => rss.findLast(row => row.at <= at) ?? null
   const stage = row => ({ ...row, durationMs: row.end - row.at, rssSample: nearestRSS(row.end), stages: spans.get(row.id) ?? [] })
@@ -106,9 +121,10 @@ if (mode === 'seed') {
   }
   const slow = requests.filter(row => !row.stream ? row.ms > 10_000 : row.firstByteMs > 10_000)
   const routePatterns = [...routes].map(([route, rows]) => ({ rows, pattern: new RegExp(`^${route.replace(/\{[^}]+\}/g, '[^/]+')}$`) }))
-  const correlate = request => {
+  const correlate = (request, authorizationProbe = false) => {
     const candidates = routePatterns.flatMap(({ rows, pattern }) => pattern.test(request.path) ? rows.filter(row =>
       row.fields['flow.method'] === request.method &&
+        (!authorizationProbe || authorizationMs(row.id) !== null) &&
         row.at >= request.at - 50 && row.at <= request.at + 500 &&
         Math.abs(row.end - (request.at + request.ms)) <= 750) : [])
     return { ...request, log: requestLogs.get(request.requestId), traceCandidates: candidates.map(row => row.id),
@@ -118,8 +134,9 @@ if (mode === 'seed') {
   const browser = browserText ? JSON.parse(browserText) : null
   const authorization = browser?.authorization?.map(sample => {
     const request = accessByID.get(sample.requestId)
-    const match = request ? correlate(request) : null
-    return { ...sample, authorizationMs: authorizationMs(match?.candidateStage?.id) }
+    const match = request ? correlate(request, true) : null
+    const stages = match?.candidateStage?.stages ?? []
+    return { ...sample, authorizationMs: stageMs(stages, 'authorization'), authenticationMs: stageMs(stages, 'authentication'), stages }
   })
   const journeyWrites = browser?.scenarios.flatMap(scenario => scenario.journeys.flatMap(journey =>
     journey.actions.filter(action => action.write).map(action => ({ scenario: scenario.name, journey: journey.name, action: action.name,
@@ -176,6 +193,7 @@ if (mode === 'seed') {
     fullWorkspaceDecodes: fullWorkspaceDecodes.sort((a, b) => b.fields['flow.bootstrap.image.bytes'] - a.fields['flow.bootstrap.image.bytes']).slice(0, 20).map(stage),
     journeyWrites,
     authorization,
+    triageJobs,
     stageEvents: records.filter(row => row.kind === 'log' && row.name === 'flow.request.slow').slice(-30),
     limitations: [
       'OTLP spans do not export the gateway request ID. Route, method and timing matches are candidates.',

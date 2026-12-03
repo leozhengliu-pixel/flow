@@ -153,7 +153,8 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 				source = f.probe
 			}
 			if mode == resolvedMode {
-				request = request.WithContext(context.WithValue(request.Context(), pointResourceAuthorityKey{}, (*pointResourceAuthority)(nil)))
+				ctx := context.WithValue(request.Context(), pointResourceAuthorityKey{}, (*pointResourceAuthority)(nil))
+				request = request.WithContext(context.WithValue(ctx, projectPointReadKey{}, (*projectPointRead)(nil)))
 			}
 			service := &server{store: source}
 			mux := http.NewServeMux()
@@ -257,6 +258,10 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 		t.Run("revocation", func(t *testing.T) {
 			admin := f.principals[1].user
 			targets := []string{"/api/projects/" + private + "/history", "/api/projects/" + private + "/updates?window=1&limit=1"}
+			before, _, _ := call(t, boundedMode, admin, nil, targets[0])
+			if total, _ := before.Body.(map[string]any)["total"].(float64); before.Code != http.StatusOK || total != 1 {
+				t.Fatal("admin history control missing before revocation", before)
+			}
 			type held struct {
 				request *http.Request
 				release func()
@@ -271,13 +276,10 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 							release()
 							t.Fatalf("admin was refused %s before revocation: %d", target, w.Code)
 						}
+						t.Cleanup(release)
 						authorized[stage+mode+target] = append(authorized[stage+mode+target], held{request, release})
 					}
 				}
-			}
-			before, _, _ := call(t, boundedMode, admin, nil, targets[0])
-			if total, _ := before.Body.(map[string]any)["total"].(float64); before.Code != http.StatusOK || total != 1 {
-				t.Fatal("admin history control missing before revocation", before)
 			}
 			for _, stage := range []string{"demoted", "suspended"} {
 				var err error
@@ -296,18 +298,19 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 						outcomes[mode] = serve(t, mode, entry.request, httptest.NewRecorder(), strings.Contains(target, "window=1"))
 						entry.release()
 					}
-					if !reflect.DeepEqual(outcomes[boundedMode], outcomes[resolvedMode]) {
-						t.Fatalf("%s %s: handed-off and re-resolved authority differ: %s", stage, target, policyFirstDifference(outcomes[resolvedMode], outcomes[boundedMode]))
-					}
 					got := outcomes[boundedMode]
+					if got.Code != http.StatusForbidden {
+						t.Fatalf("%s %s accepted the stale point authority: %+v", stage, target, got)
+					}
 					if strings.HasSuffix(target, "/history") {
-						page, _ := got.Body.(map[string]any)
-						if total, _ := page["total"].(float64); got.Code == http.StatusOK && total != 0 {
-							t.Fatalf("%s admin still read audit history after revocation: %+v", stage, got)
+						resolved := outcomes[resolvedMode]
+						page, _ := resolved.Body.(map[string]any)
+						if total, _ := page["total"].(float64); resolved.Code == http.StatusOK && total != 0 {
+							t.Fatalf("%s admin still read audit history after revocation: %+v", stage, resolved)
 						}
 					}
-					if stage == "suspended" && got.Code == http.StatusOK {
-						t.Fatalf("suspended member still read %s: %+v", target, got)
+					if stage == "suspended" && outcomes[resolvedMode].Code == http.StatusOK {
+						t.Fatalf("suspended member still read %s: %+v", target, outcomes[resolvedMode])
 					}
 					t.Logf("%s %s -> %d", stage, target, got.Code)
 				}

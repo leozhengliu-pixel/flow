@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Authorize project detail, updates, and history using the named project's teams. Issue label lists use the viewer's own team memberships to compute visibility and counts (#289).
+- Keep agent task polling responsive with live credential lookups and background session activity recording (#295).
+- Check only the resources named by a presence update and its response roster (#297).
+- Check the named resource directly when recording a recent visit (#298).
+- Authorize document attachment uploads using the document header and its grants (#299).
+- Authorize document trash using the document header and look up only its notification recipients (#300).
+- Load triage suggestions using point authorization. Manual refresh runs in the background and the suggestions card shows progress until the run finishes (#301).
 - Fix project start date edits returning a conflict when the project already has progress history. The edit rebuilds the project's history from its issues.
 - Restore the Move to team keyboard shortcut in paged issue lists.
 - Keep Escape from leaving Flow when a page was opened directly.

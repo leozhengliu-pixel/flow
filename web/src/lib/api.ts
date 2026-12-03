@@ -3531,6 +3531,7 @@ export function fetchIssueSuggestions(
   suggestions: IssueSuggestion[];
   /** A generation is queued or running (first run, replacing heuristic suggestions, or after an edit). */
   pending?: boolean;
+  failed?: boolean;
   source?: "ai" | "heuristic";
   thinking?: string;
 }> {
@@ -3538,7 +3539,7 @@ export function fetchIssueSuggestions(
 }
 export function refreshIssueSuggestions(
   issueId: string,
-): Promise<IssueSuggestion[]> {
+): Promise<{ issueId: string; pending: true } | IssueSuggestion[]> {
   return request(
     `/api/issue-records/${issueId}/suggestions/refresh`,
     jsonRequest("POST", {}),

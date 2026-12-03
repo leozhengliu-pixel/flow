@@ -180,24 +180,16 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 	document := &DocumentRead{Data: r.Data, owner: r.owner}
 	if userID != "" && handed == nil {
 		document.Data = r.Data
-		project := s.projectDocumentRecordMetadata
 		if kind == "labels" {
-			// The label directory's closure is team visibility and the label,
-			// group, project and initiative policy: no member, invitation,
-			// favorite or other workspace collection reaches its output.
-			project = s.projectLabelDirectoryMetadata
-			err = document.labelDirectoryProjectionWork(snapshot, r.stamp.workspaceID, userID)
+			err = r.projectLabelDirectory(snapshot, userID)
 		} else {
 			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
+			if err == nil {
+				memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
+				r.Data, err = s.projectDocumentRecordMetadata(memoContext, r.workspace, userID, key, r.Data)
+				closeMemo()
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-		memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
-		func() {
-			defer closeMemo()
-			r.Data, err = project(memoContext, r.workspace, userID, key, r.Data)
-		}()
 		if err != nil {
 			return nil, err
 		}
@@ -282,7 +274,12 @@ const resourceDirectoryLabelWindowBytes = 64 << 10
 
 func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	count := 0
-	for _, kind := range []string{"projects", "initiatives", "labels", "labelGroups", "documents"} {
+	kinds := []string{"projects", "initiatives", "labels", "labelGroups", "documents"}
+	linkedProjects := map[string]bool{}
+	if r.kind == "labels" {
+		kinds = []string{"initiatives", "projects", "labels", "labelGroups"}
+	}
+	for _, kind := range kinds {
 		if kind == "documents" && r.kind != "documents" {
 			continue
 		}
@@ -290,7 +287,13 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 		if r.kind == "labels" {
 			fields = resourceDirectoryLabelPolicy[kind]
 		}
-		err := r.owner.visitNative(ctx, kind, func(index int, node metadataLogicalNode) error {
+		err := r.owner.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
+			if r.kind == "labels" && (kind == "projects" || kind == "initiatives") {
+				needed, err := labelCountContributor(ctx, node, linkedProjects)
+				if err != nil || !needed {
+					return err
+				}
+			}
 			read := node
 			if r.kind == "labels" && node.size <= resourceDirectoryLabelWindowBytes {
 				// A header reads every field's frame header twice: from one
@@ -305,6 +308,7 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 			if err := r.owner.reserve(ctx, 512); err != nil {
 				return err
 			}
+			index := len(r.nodes[kind])
 			r.nodes[kind] = append(r.nodes[kind], node)
 			count++
 			tag := strconv.Itoa(index)
@@ -315,6 +319,11 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 				r.Data.Projects = append(r.Data.Projects, item)
 			case "initiatives":
 				item := value.Interface().(domain.Initiative)
+				if r.kind == "labels" {
+					for _, id := range item.ProjectIDs {
+						linkedProjects[id] = true
+					}
+				}
 				item.Name = tag
 				r.Data.Initiatives = append(r.Data.Initiatives, item)
 			case "labels":

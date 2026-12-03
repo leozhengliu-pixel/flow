@@ -13,6 +13,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +199,10 @@ func sortSearchResults(results []domain.SearchResult) {
 	})
 }
 
+func recentPointRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/recent" && pointWorkspaceQuery(r)
+}
+
 func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Type string `json:"type"`
@@ -207,6 +212,19 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Type, input.ID = strings.TrimSpace(input.Type), strings.TrimSpace(input.ID)
+	if s.pointRoute(r) && recentPointRequest(r) && !s.authDisabled {
+		workspaceID, visible, err := s.authorizeRecentResource(r, input.Type, input.ID)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		if !visible {
+			writeError(w, http.StatusForbidden, "Resource is outside your workspace")
+			return
+		}
+		respondMutation(w, s.store.RecordRecent(r.Context(), workspaceID, authUser(r).ID, input.Type, input.ID), http.StatusNoContent, nil)
+		return
+	}
 	data, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
@@ -239,6 +257,20 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 		userID = data.Viewer.ID
 	}
 	respondMutation(w, s.store.RecordRecent(r.Context(), data.Workspace.ID, userID, input.Type, input.ID), http.StatusNoContent, nil)
+}
+
+func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (string, bool, error) {
+	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
+	point, err := s.beginPointAuthorization(r)
+	if err != nil {
+		return "", false, err
+	}
+	defer point.Close()
+	visible, err := point.RecentVisible(r.Context(), kind, id)
+	if err == nil && visible {
+		err = point.Validate(r.Context())
+	}
+	return point.Workspace.ID, visible, err
 }
 
 func buildSearchResults(data domain.Bootstrap, query string, types map[string]bool) []domain.SearchResult {

@@ -5,6 +5,10 @@ import "context"
 // Related IDs are checked independently of the current view's filters: an
 // issue outside the view can still be readable, but a private reference cannot.
 func (s *SQLiteStore) VisibleIssueRecordIDs(ctx context.Context, q IssueRecordQuery, ids []string) (map[string]bool, error) {
+	return s.visibleIssueRecordIDs(ctx, q, ids, false)
+}
+
+func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQuery, ids []string, point bool) (map[string]bool, error) {
 	result := map[string]bool{}
 	q = relatedIssueVisibilityScope(q)
 	for start := 0; start < len(ids); start += 500 {
@@ -14,6 +18,9 @@ func (s *SQLiteStore) VisibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 			return nil, err
 		}
 		prefix, prefixArgs := issueAccessCTE(q)
+		if point {
+			prefix, prefixArgs = issuePointAccessCTE(q, q.Filter.Values)
+		}
 		rows, err := s.db.QueryContext(ctx, prefix+"SELECT i.id FROM issue_records i WHERE "+where, append(prefixArgs, args...)...)
 		if err != nil {
 			return nil, err

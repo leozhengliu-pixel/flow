@@ -264,9 +264,9 @@ func TestHotCollectionAuthorization(t *testing.T) {
 												release()
 												t.Fatalf("collection authorization differs: literal=%+v bounded=%+v", want, got)
 											}
-											if allowed && item.binding == "" && request.Context().Value(issueRequestAccessKey{}) == nil {
+											if allowed && item.binding == "" && (request.Context().Value(issueRequestAccessKey{}) != nil) != (target != "/api/issue-labels") {
 												release()
-												t.Fatal("bounded collection authorization did not reuse issue access")
+												t.Fatal("unexpected issue access handoff for bounded collection authorization")
 											}
 											if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
 												release()

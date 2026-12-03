@@ -56,21 +56,21 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 		if result.bounded {
 			result.release()
 		}
-		result.access, result.err = s.store.ResolveAccess(r.Context(), workspace, userID, key)
-		if result.err == nil {
-			if result.bounded {
+		point := s.pointRoute(r) && kind == "projects" && recordAccessMode() == "on" && !strings.Contains(ref, "/") && (attempt == 0 || key != nil)
+		if point {
+			result.owner, result.access, result.err = s.store.BeginPointProjectRead(r.Context(), workspace, userID, key, ref)
+		}
+		if !point || errors.Is(result.err, store.ErrPointAuthorizationSource) {
+			result.access, result.err = s.store.ResolveAccess(r.Context(), workspace, userID, key)
+			if result.err == nil && result.bounded {
 				result.owner, result.err = s.store.BeginResourceRead(r.Context(), result.access, kind, ref)
-				if result.err == nil {
-					result.released = false
-					result.data, result.allowed = result.owner.Data, result.owner.Allowed
-					if scope, ok := r.Context().Value(requestResourceReadsKey{}).(*requestResourceReads); ok && !scope.add(result) {
-						result.release()
-						result.err = store.ErrMetadataRecordQuery
-					}
-				}
-			} else {
+			} else if result.err == nil {
 				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(r.Context(), result.access, kind, ref)
 			}
+		}
+		if result.err == nil && result.owner != nil {
+			result.released = false
+			result.data, result.allowed = result.owner.Data, result.owner.Allowed
 		}
 		if !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
 			break

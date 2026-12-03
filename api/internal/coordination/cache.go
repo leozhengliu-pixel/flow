@@ -36,6 +36,10 @@ func (r *Redis) CacheSetNX(ctx context.Context, key string, value []byte, ttl ti
 	return r.client.SetNX(ctx, key, value, ttl).Result()
 }
 
+func (r *Redis) CacheDeleteClaim(ctx context.Context, key, claim string) error {
+	return unlockScript.Run(ctx, r.client, []string{key}, claim).Err()
+}
+
 func (r *Redis) CacheDel(ctx context.Context, keys ...string) error {
 	if len(keys) == 0 {
 		return nil

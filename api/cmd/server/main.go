@@ -118,6 +118,7 @@ type server struct {
 	triageRuns                     sync.Map
 	triageEdits                    sync.Map      // debounced regeneration after material title/description edits
 	triageUpgrades                 sync.Map      // last attempt to replace heuristic suggestions with model ones
+	triageRefreshFailures          sync.Map      // recent manual refresh failures by issue
 	triageEditDebounce             time.Duration // zero means triageAIEditDebounce
 	recurringNormalized            sync.Map      // workspace keys whose legacy recurring schedules were upgraded
 	agentRuns                      sync.Map

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 type APIKeyAuthentication struct {
@@ -32,7 +33,7 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 	}
 	var raw []byte
 	var workspace string
-	err := s.db.QueryRowContext(ctx, `SELECT locator.workspace_key,record.data FROM api_key_lookup locator JOIN workspace_metadata_records record ON record.workspace_key=locator.workspace_key AND record.field='apiKeys' AND `+s.metadataRecordKeyEquals("record.record_key", "locator.key_id")+` WHERE `+where+` LIMIT 1`, args...).Scan(&workspace, &raw)
+	err := s.db.scanCredentialRow(ctx, `SELECT locator.workspace_key,record.data FROM api_key_lookup locator JOIN workspace_metadata_records record ON record.workspace_key=locator.workspace_key AND record.field='apiKeys' AND `+s.metadataRecordKeyEquals("record.record_key", "locator.key_id")+` WHERE `+where+` LIMIT 1`, args, &workspace, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrAuthForbidden
 	}
@@ -41,6 +42,9 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 	}
 	if err := json.Unmarshal(raw, &result.Key); err != nil {
 		return result, err
+	}
+	if ctx.Value(pollingCredentialKey{}) == true {
+		defer telemetry.Begin(ctx, telemetry.CredentialPolicy).End()
 	}
 	return s.checkLiveKeyRecord(ctx, result, workspace, hash, approved)
 }
@@ -157,7 +161,13 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 	}
 	if key.OAuthClientID != "" {
-		policy, err := oauthPolicyMetadata(ctx, s.db, workspace, "")
+		var policy domain.Bootstrap
+		var err error
+		if ctx.Value(pollingCredentialKey{}) == true {
+			policy, err = s.oauthPollingPolicy(ctx, workspace, key.OAuthClientID)
+		} else {
+			policy, err = oauthPolicyMetadata(ctx, s.db, workspace, "")
+		}
 		if err != nil {
 			return result, err
 		}

@@ -4,10 +4,46 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 
 	"flow/api/internal/domain"
 )
+
+// DocumentPolicy supplies only the teams the document's grants may name.
+func (r *PointAuthorization) DocumentPolicy(document domain.Document) domain.Bootstrap {
+	ids := append(slices.Clone(document.TeamIDs), document.InheritedTeamIDs...)
+	for _, grant := range document.Permissions {
+		if grant.SubjectType == "team" {
+			ids = append(ids, grant.SubjectID)
+		}
+	}
+	teams, settings := authorizationTeamPolicy(r.source, ids)
+	return domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role, Teams: teams, TeamSettings: settings, TeamMembers: r.members}
+}
+
+func (r *PointAuthorization) PresenceDocument(ctx context.Context, ref string) (document domain.Document, found bool, err error) {
+	err = r.owner.visitNative(ctx, "documents", func(_ int, node metadataLogicalNode) error {
+		matched := false
+		if err := node.Children(ctx, func(key reflect.Value, field metadataLogicalNode) error {
+			if key.String() != "ID" && key.String() != "SlugID" {
+				return nil
+			}
+			match, err := field.StringEqual(ctx, ref)
+			matched = matched || match
+			return err
+		}); err != nil || !matched {
+			return err
+		}
+		value, err := r.owner.presenceDocumentFields(ctx, node)
+		if err != nil {
+			return err
+		}
+		document, found = value, true
+		return ErrMetadataIterationDone
+	})
+	return document, found, err
+}
 
 // PresenceDocumentRead owns only literal documentRole inputs. It is a trusted
 // installed lookup, not authorization or a complete document.
@@ -76,39 +112,11 @@ func (s *SQLiteStore) BeginPresenceDocumentRead(ctx context.Context, workspace, 
 			}); err != nil || !matched {
 				return err
 			}
-			value, err := read.owner.projectNode(ctx, document, "ID", "SlugID", "TeamIDs", "InheritedTeamIDs", "Restricted")
+			result, err := read.owner.presenceDocumentFields(ctx, document)
 			if err != nil {
 				return err
 			}
-			read.Document = value.Interface().(domain.Document)
-			if err := document.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-				switch key.String() {
-				case "Creator":
-					value, err := read.owner.projectNode(ctx, node, "ID")
-					if err == nil {
-						read.Document.Creator = value.Interface().(domain.User)
-					}
-					return err
-				case "Permissions":
-					absent, err := node.isNil(ctx)
-					if err != nil {
-						return err
-					}
-					if !absent {
-						read.Document.Permissions = []domain.DocumentPermission{}
-					}
-					return node.Children(ctx, func(_ reflect.Value, permission metadataLogicalNode) error {
-						value, err := read.owner.projectNode(ctx, permission, "SubjectType", "SubjectID", "Role")
-						if err == nil {
-							read.Document.Permissions = append(read.Document.Permissions, value.Interface().(domain.DocumentPermission))
-						}
-						return err
-					})
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
+			read.Document = result
 			read.documentNode = document
 			read.Found = true
 			return ErrMetadataIterationDone
@@ -125,4 +133,37 @@ func (s *SQLiteStore) BeginPresenceDocumentRead(ctx context.Context, workspace, 
 		return nil, true, err
 	}
 	return read, true, nil
+}
+
+func (r *ResourceRead) presenceDocumentFields(ctx context.Context, node metadataLogicalNode) (domain.Document, error) {
+	value, err := r.projectNode(ctx, node, "ID", "SlugID", "TeamIDs", "InheritedTeamIDs", "Restricted")
+	if err != nil {
+		return domain.Document{}, err
+	}
+	document := value.Interface().(domain.Document)
+	err = node.Children(ctx, func(key reflect.Value, field metadataLogicalNode) error {
+		switch key.String() {
+		case "Creator":
+			value, err := r.projectNode(ctx, field, "ID")
+			if err == nil {
+				document.Creator = value.Interface().(domain.User)
+			}
+			return err
+		case "Permissions":
+			absent, err := field.isNil(ctx)
+			if err != nil || absent {
+				return err
+			}
+			document.Permissions = []domain.DocumentPermission{}
+			return field.Children(ctx, func(_ reflect.Value, permission metadataLogicalNode) error {
+				value, err := r.projectNode(ctx, permission, "SubjectType", "SubjectID", "Role")
+				if err == nil {
+					document.Permissions = append(document.Permissions, value.Interface().(domain.DocumentPermission))
+				}
+				return err
+			})
+		}
+		return nil
+	})
+	return document, err
 }

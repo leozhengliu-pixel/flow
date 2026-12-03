@@ -288,20 +288,20 @@ func (s *server) pulseHistoryReferenceRead(w http.ResponseWriter, r *http.Reques
 	return read, true
 }
 
-func redactPulseHistoryReferences(read *store.NotificationVisibilityRead, snapshot *store.PulseFeedSnapshot, diff *domain.PulseDiff, partial bool) (*domain.PulseDiff, error) {
+func redactPulseHistoryReferences(reference func(string, string) (bool, error), snapshot *store.PulseFeedSnapshot, diff *domain.PulseDiff, partial bool) (*domain.PulseDiff, error) {
 	var err error
 	visible := func(kind, id string) bool {
 		if err != nil {
 			return false
 		}
-		if read == nil {
+		if reference == nil {
 			if kind == "project" {
 				return pulseProjectIn(snapshot, id) != nil
 			}
 			return pulseInitiativeIn(snapshot, id) != nil
 		}
 		var allowed bool
-		allowed, err = read.ReferenceVisible(kind, id)
+		allowed, err = reference(kind, id)
 		return allowed
 	}
 	result := redactPulseReferences(diff, func(id string) bool { return visible("project", id) }, func(id string) bool { return visible("initiative", id) }, partial)
@@ -334,6 +334,7 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
 		if s.store.BoundedMetadataEnabled() {
 			var references *store.NotificationVisibilityRead
+			var reference func(string, string) (bool, error)
 			referenceSnapshot := snapshot
 			if s.authDisabled {
 				current, found := s.pulseSourceRead(w, r)
@@ -348,11 +349,12 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				defer references.Close()
+				reference = references.ReferenceVisible
 			}
 			partial := slices.ContainsFunc(pulseProjectIn(snapshot, id).TeamIDs, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
 			for i := range updates {
 				var err error
-				updates[i].Diff, err = redactPulseHistoryReferences(references, referenceSnapshot, updates[i].Diff, partial)
+				updates[i].Diff, err = redactPulseHistoryReferences(reference, referenceSnapshot, updates[i].Diff, partial)
 				if err != nil {
 					pulseHistoryReferenceError(w, err)
 					return
@@ -419,6 +421,20 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 	selected = selected && apiKeyTeamRestrictionSelected(key)
 	partial := selected && slices.ContainsFunc(project.TeamIDs, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
 	var references *store.NotificationVisibilityRead
+	var reference func(string, string) (bool, error)
+	if selected {
+		if point := projectPointReadFor(r); point != nil {
+			reference = func(kind, id string) (bool, error) {
+				return point.authority.ProjectUpdateReferenceVisible(ctx, kind, id)
+			}
+		} else {
+			var ok bool
+			if references, ok = s.pulseHistoryReferenceRead(w, r); !ok {
+				return
+			}
+			reference = references.ReferenceVisible
+		}
+	}
 	defer func() {
 		if references != nil {
 			references.Close()
@@ -426,7 +442,7 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 	}()
 	redact := func(update *domain.ProjectUpdate) error {
 		var err error
-		update.Diff, err = redactPulseHistoryReferences(references, read.Snapshot, update.Diff, partial)
+		update.Diff, err = redactPulseHistoryReferences(reference, read.Snapshot, update.Diff, partial)
 		if err != nil {
 			return err
 		}
@@ -434,12 +450,17 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 		return nil
 	}
 	finish := func(w http.ResponseWriter) bool {
-		if references == nil {
-			return true
+		if references != nil {
+			if err := references.FinishReferences(); err != nil {
+				pulseHistoryReferenceError(w, err)
+				return false
+			}
 		}
-		if err := references.FinishReferences(); err != nil {
-			pulseHistoryReferenceError(w, err)
-			return false
+		if point := projectPointReadFor(r); point != nil {
+			if err := point.authority.Validate(ctx); err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return false
+			}
 		}
 		return true
 	}
@@ -453,28 +474,18 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if selected {
-			var ok bool
-			if references, ok = s.pulseHistoryReferenceRead(w, r); !ok {
-				return
-			}
 			for index := range updates {
 				if err := redact(&updates[index]); err != nil {
 					pulseHistoryReferenceError(w, err)
 					return
 				}
 			}
-			if !finish(w) {
-				return
-			}
+		}
+		if !finish(w) {
+			return
 		}
 		writeJSON(w, http.StatusOK, updates)
 		return
-	}
-	if selected {
-		var ok bool
-		if references, ok = s.pulseHistoryReferenceRead(w, r); !ok {
-			return
-		}
 	}
 	records := func(want func(int) bool, visit func(int, scaleUpdateRecord) error) error {
 		var visitErr error
@@ -518,6 +529,7 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
 		if s.store.BoundedMetadataEnabled() {
 			var references *store.NotificationVisibilityRead
+			var reference func(string, string) (bool, error)
 			referenceSnapshot := snapshot
 			if s.authDisabled {
 				current, found := s.pulseSourceRead(w, r)
@@ -532,10 +544,11 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				defer references.Close()
+				reference = references.ReferenceVisible
 			}
 			for i := range updates {
 				var err error
-				updates[i].Diff, err = redactPulseHistoryReferences(references, referenceSnapshot, updates[i].Diff, true)
+				updates[i].Diff, err = redactPulseHistoryReferences(reference, referenceSnapshot, updates[i].Diff, true)
 				if err != nil {
 					pulseHistoryReferenceError(w, err)
 					return

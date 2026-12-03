@@ -371,18 +371,19 @@ func (s *SQLiteStore) CreatePortfolioDocument(ctx context.Context, workspace str
 	return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
 }
 
-func (s *SQLiteStore) DeletePortfolioDocument(ctx context.Context, workspace, ref string, mutate func(*domain.Bootstrap, string) error) error {
-	profile := &portfolioDocumentImage{ref: ref}
+func (s *SQLiteStore) DeletePortfolioDocument(ctx context.Context, workspace, ref string, prepareRecipients func(context.Context, string, []string) error, mutate func(*domain.Bootstrap, string) error) error {
+	profile := &portfolioDocumentImage{ref: ref, prepareRecipients: prepareRecipients}
 	return s.writePortfolioImage(ctx, workspace, "document.deleted", ref, nil, profile, func(data *domain.Bootstrap) (string, error) {
 		return ref, mutate(data, profile.documentID)
 	})
 }
 
 type portfolioDocumentImage struct {
-	create          *PortfolioDocumentCreate
-	ref, documentID string
-	documentOrdinal int
-	ordinals        map[string][]int
+	create            *PortfolioDocumentCreate
+	ref, documentID   string
+	documentOrdinal   int
+	ordinals          map[string][]int
+	prepareRecipients func(context.Context, string, []string) error
 }
 
 func (*portfolioDocumentImage) kind() scopedImageWriteKind { return scopedImagePortfolioDocument }
@@ -467,7 +468,7 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 	if p.documentOrdinal < 0 {
 		return data, nil
 	}
-	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "teams", "teamSettings", "members", "teamMembers", "workspaceSettings"); err != nil {
+	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "teams", "teamSettings", "workspaceSettings"); err != nil {
 		return data, err
 	}
 	if err := scopedImageVisit(ctx, source, "documents", func(ordinal int, node metadataLogicalNode) error {
@@ -486,8 +487,19 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 		return data, ErrBoundedMetadataCoverage
 	}
 	recipients := data.Documents[0].SubscriberIDs
-	if err := portfolioSelectRows(ctx, owner, source, "users", "ID", recipients, &data.Users, nil); err != nil {
-		return data, err
+	if p.prepareRecipients != nil {
+		// Resolve recipients for the document selected by this attempt. A retry
+		// may load a new document generation with different subscribers.
+		if err := p.prepareRecipients(ctx, data.Workspace.ID, recipients); err != nil {
+			return data, err
+		}
+	} else {
+		if err := portfolioReadFields(ctx, owner, source, &data, "members", "teamMembers"); err != nil {
+			return data, err
+		}
+		if err := portfolioSelectRows(ctx, owner, source, "users", "ID", recipients, &data.Users, nil); err != nil {
+			return data, err
+		}
 	}
 	if err := portfolioSelectRows(ctx, owner, source, "pushSubscriptions", "UserID", recipients, &data.PushSubscriptions, nil); err != nil {
 		return data, err

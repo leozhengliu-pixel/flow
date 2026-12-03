@@ -393,6 +393,9 @@ func (s *server) resolveIssuePathReference(r *http.Request) error {
 	if !ok || !issueIdentifierPattern.MatchString(reference) {
 		return nil
 	}
+	if _, triage := pointTriageReference(r); triage && s.pointRoute(r) {
+		return nil // The triage authorization resolves the alias with its point policy.
+	}
 	if s.store.BoundedMetadataEnabled() && !s.authDisabled && boundedIssuePointPatchRequest(r) {
 		// The point authorization read resolves the alias in its policy snapshot.
 		return nil
@@ -422,6 +425,10 @@ func rewriteIssuePathReference(r *http.Request, prefix, id, rest string) {
 
 func (s *server) issueRecordAlias(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(triagePointReadKey{}) != nil {
+			handler(w, r)
+			return
+		}
 		data, err := s.issueRecordAuthorizationData(r)
 		if err != nil {
 			if !writeAuthorizationBodyError(w, r) && (!errors.Is(err, errIssueAuthorizationProjectionRefused) || !writeProjectionRefusal(w, r)) {

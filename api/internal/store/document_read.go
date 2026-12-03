@@ -469,7 +469,7 @@ func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node
 	if request.AuthorizationOnly {
 		fields := []string{
 			"ID", "SlugID", "PreviousSlugIDs", "Creator", "TeamIDs",
-			"InheritedTeamIDs", "IssueTeamID", "ProjectIDs", "IssueID", "Permissions",
+			"InheritedTeamIDs", "IssueTeamID", "ProjectIDs", "IssueID", "Permissions", "Restricted",
 			"Version", "ContentVersion", "CollaborationID",
 		}
 		if request.Subscribers {

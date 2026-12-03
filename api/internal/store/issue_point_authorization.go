@@ -101,13 +101,16 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 }
 
 func (r *IssueWriteAuthorizationRead) issuePointVisibilityTeams(ctx context.Context, tx *sqlTx) ([]string, error) {
-	workspace, ids := r.query.Workspace, r.query.Filter.Values
+	return issuePointVisibilityTeams(ctx, tx, r.owner, r.query.Workspace, r.query.Filter.Values)
+}
+
+func issuePointVisibilityTeams(ctx context.Context, reader metadataReader, owner *ResourceRead, workspace string, ids []string) ([]string, error) {
 	prefix, args := issueAncestorsCTE(workspace, ids)
 	match, values := bindList("i.id", ids)
 	args = append(args, workspace)
 	args = append(args, values...)
 	args = append(args, workspace)
-	rows, err := tx.QueryContext(ctx, prefix+`SELECT i.team_id FROM issue_records i WHERE i.workspace_key=? AND `+match+`
+	rows, err := reader.QueryContext(ctx, prefix+`SELECT i.team_id FROM issue_records i WHERE i.workspace_key=? AND `+match+`
 	 UNION SELECT p.subject_id FROM issue_ancestors a CROSS JOIN issue_permission_records p
 	 WHERE p.workspace_key=? AND p.issue_id=a.id AND p.subject_type='team'`, args...)
 	if err != nil {
@@ -120,7 +123,7 @@ func (r *IssueWriteAuthorizationRead) issuePointVisibilityTeams(ctx context.Cont
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		if err := r.owner.reserve(ctx, uint64(len(id))*8+4096); err != nil {
+		if err := owner.reserve(ctx, uint64(len(id))*8+4096); err != nil {
 			return nil, err
 		}
 		teams = append(teams, id)

@@ -88,6 +88,8 @@ type SQLiteStore struct {
 	apiKeyUseMu      sync.Mutex
 	apiKeyUseTimes   map[string]time.Time
 	apiKeyUseQueue   chan apiKeyUse
+	sessionTouches   chan sessionTouch
+	sessionTouchKeys map[string]bool
 	teamMembershipMu sync.Mutex
 	// changeLogMinRows: see SetChangeLogMinRows.
 	changeLogMinRows atomic.Int64

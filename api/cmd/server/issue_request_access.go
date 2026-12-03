@@ -29,7 +29,7 @@ func (s issueQueryReader) requestIssueQueryAccess(r *http.Request) (domain.Boots
 	workspace, userID := workspaceKey(r), authUser(r).ID
 	// SSE reuses the HTTP request for its entire connection. Its individual
 	// events must observe membership changes instead of retaining login access.
-	cacheable := !pagedRealtimeRequest(r)
+	cacheable := !pagedRealtimeRequest(r) || r.URL.Path == "/api/realtime/presence" && r.Method == http.MethodPost
 	if cached, ok := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess); cacheable && ok && cached.workspace == workspace && cached.userID == userID {
 		return cached.metadata, cached.access, cached.err
 	}

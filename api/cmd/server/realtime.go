@@ -1081,8 +1081,36 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "clientId is required")
 		return
 	}
-	if input.Active != nil && !*input.Active {
-		if minimalPresenceRequest(r) {
+	active := input.Active == nil || *input.Active
+	minimal := minimalPresenceRequest(r)
+	var point *store.PointAuthorization
+	if s.pointRoute(r) && presencePointRequest(r) && (!minimal || active && (input.IssueID != "" || input.DocumentID != "")) {
+		issueID, documentID := input.IssueID, input.DocumentID
+		if !active {
+			issueID, documentID = "", ""
+		}
+		var err error
+		point, err = s.presencePointAuthority(r, issueID, documentID)
+		if err != nil {
+			writePresenceAuthorizationError(w, err)
+			return
+		}
+		defer point.Close()
+	}
+	respond := func(presence []domain.Presence) {
+		if point == nil {
+			s.writePresenceResponse(w, r, presence)
+			return
+		}
+		filtered, err := s.pointPresenceRoster(r, point, slices.Clone(presence))
+		if err != nil {
+			writePresenceAuthorizationError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, filtered)
+	}
+	if !active {
+		if minimal {
 			s.touchMinimalPresence(w, r, domain.Presence{ClientID: input.ClientID}, false)
 			return
 		}
@@ -1094,13 +1122,13 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.publishPresence(workspace, presence)
-			s.writePresenceResponse(w, r, presence)
+			respond(presence)
 			return
 		}
-		s.writePresenceResponse(w, r, s.realtime.removePresence(workspace, input.ClientID))
+		respond(s.realtime.removePresence(workspace, input.ClientID))
 		return
 	}
-	if input.IssueID != "" {
+	if point == nil && input.IssueID != "" {
 		visible := false
 		if s.store.BoundedMetadataEnabled() || pagedRealtimeRequest(r) {
 			visible = s.pagedIssueVisible(r, input.IssueID)
@@ -1113,7 +1141,7 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if input.DocumentID != "" {
+	if point == nil && input.DocumentID != "" {
 		allowed, err := s.presenceDocumentPermission(r, input.DocumentID)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
@@ -1126,7 +1154,7 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 	}
 	workspace := workspaceKey(r)
 	actor := requestActor(s, r)
-	if minimalPresenceRequest(r) {
+	if minimal {
 		s.touchMinimalPresence(w, r, domain.Presence{ClientID: input.ClientID, User: actor, IssueID: input.IssueID, DocumentID: input.DocumentID, Route: input.Route, LastSeenAt: time.Now().UTC()}, true)
 		return
 	}
@@ -1137,10 +1165,10 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.publishPresence(workspace, presence)
-		s.writePresenceResponse(w, r, presence)
+		respond(presence)
 		return
 	}
-	s.writePresenceResponse(w, r, s.realtime.updatePresenceWithDocument(workspace, input.ClientID, actor, input.IssueID, input.DocumentID, input.Route))
+	respond(s.realtime.updatePresenceWithDocument(workspace, input.ClientID, actor, input.IssueID, input.DocumentID, input.Route))
 }
 
 func (s *server) listPresence(w http.ResponseWriter, r *http.Request) {

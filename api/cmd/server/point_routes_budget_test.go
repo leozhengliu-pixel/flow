@@ -1,0 +1,149 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func TestScaleExtendedPointRoutesBudget(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	t.Setenv("FLOW_RECORD_ACCESS", "on")
+	database := newScaleDatabase(t)
+	repo, workspace := database.repo, database.key
+	viewer := database.users[0]
+	_, token, err := repo.Login(t.Context(), viewer.Email, scalePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docID, issueID, projectID = "point-routes-document", "point-routes-issue", "point-routes-project"
+	var team domain.Team
+	const bearer = "flow-point-budget-credential"
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "point_routes.budget_seed", "", nil, func(data *domain.Bootstrap) error {
+		team = data.Teams[0]
+		data.Documents = append(data.Documents, domain.Document{ID: docID, Title: "Point document", Creator: viewer, TeamIDs: []string{team.ID}, SubscriberIDs: []string{database.users[1].ID}})
+		data.Issues = append(data.Issues, domain.Issue{ID: issueID, Identifier: "PNT-301", Title: "Point issue", Creator: viewer, Team: team, State: domain.WorkflowState{Type: "backlog"}})
+		data.Projects = []domain.Project{{ID: projectID, Name: "Point project", TeamIDs: []string{team.ID}}}
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "point-initiative", ProjectIDs: []string{projectID}})
+		data.Customers = append(data.Customers, domain.Customer{ID: "point-customer"})
+		data.Releases = append(data.Releases, domain.Release{ID: "point-release", ProjectIDs: []string{projectID}})
+		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "point-view", Scope: "personal", OwnerID: viewer.ID})
+		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: "point-task-key", CreatorID: viewer.ID, SecretHash: secretHash(bearer), Scopes: []string{"read"}, TeamRestriction: "all"})
+		data.TeamSettings[team.ID] = domain.TeamSettings{TeamID: team.ID, TriageEnabled: true}
+		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForTesting(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: view, realtime: newTestRealtimeHub(t)}
+	// Exercise the accepted response without running generation during the
+	// authorization measurement.
+	service.triageRuns.Store(triageRunKey(workspace, issueID), struct{}{})
+	handler := newTestHandler(t, service)
+	counts := store.CountMetadataReadsForTesting()
+	requests := []struct {
+		name, method, path, body string
+		status                   int
+		minimal                  bool
+	}{
+		{"project detail", "GET", "/api/projects/" + projectID, "", 200, false},
+		{"project updates", "GET", "/api/projects/" + projectID + "/updates", "", 200, false},
+		{"project history", "GET", "/api/projects/" + projectID + "/history", "", 200, false},
+		{"issue labels", "GET", "/api/issue-labels?first=10", "", 200, false},
+		{"issue presence", "POST", "/api/realtime/presence", `{"clientId":"point-issue","issueId":"` + issueID + `"}`, 204, true},
+		{"document presence roster", "POST", "/api/realtime/presence", `{"clientId":"point-document","documentId":"` + docID + `"}`, 200, false},
+		{"project recent", "POST", "/api/recent", `{"type":"project","id":"` + projectID + `"}`, 204, false},
+		{"document recent", "POST", "/api/recent", `{"type":"document","id":"` + docID + `"}`, 204, false},
+		{"issue recent", "POST", "/api/recent", `{"type":"issue","id":"` + issueID + `"}`, 204, false},
+		{"member recent", "POST", "/api/recent", `{"type":"member","id":"` + database.users[1].ID + `"}`, 204, false},
+		{"initiative recent", "POST", "/api/recent", `{"type":"initiative","id":"point-initiative"}`, 204, false},
+		{"customer recent", "POST", "/api/recent", `{"type":"customer","id":"point-customer"}`, 204, false},
+		{"release recent", "POST", "/api/recent", `{"type":"release","id":"point-release"}`, 204, false},
+		{"view recent", "POST", "/api/recent", `{"type":"view","id":"point-view"}`, 204, false},
+		{"attachment authorization", "POST", "/api/documents/" + docID + "/attachments", "", 204, false},
+		{"trash authorization and recipients", "DELETE", "/api/documents/" + docID, "", 204, false},
+		{"triage read", "GET", "/api/issue-records/PNT-301/suggestions", "", 200, false},
+		{"triage refresh", "POST", "/api/issue-records/PNT-301/suggestions/refresh", "", 202, false},
+		{"agent task poll", "GET", "/api/agent-tasks?issueId=" + issueID, "", 200, false},
+		{"agent task bearer poll", "GET", "/api/agent-tasks?issueId=" + issueID, "", 200, false},
+	}
+	type routeCost struct {
+		sql     int
+		decoded int64
+	}
+	measure := func() []routeCost {
+		t.Helper()
+		cost := make([]routeCost, len(requests))
+		for index, request := range requests {
+			r := httptest.NewRequest(request.method, request.path, bytes.NewBufferString(request.body))
+			r.Header.Set("X-Workspace-Key", workspace)
+			r.Header.Set("X-Flow-Issue-Collection", "paged")
+			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+			if request.name == "agent task bearer poll" {
+				r.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			if request.minimal {
+				r.Header.Set("X-Flow-Presence", "minimal")
+			}
+			r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
+				cost[index].sql++
+				var pcs [64]uintptr
+				frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+				for {
+					frame, more := frames.Next()
+					for _, function := range []string{".projectBootstrapForUser", ".workspaceMemberDirectory", ".ViewerProjectionScope", ".ListMembers", ".ListTeamMembers"} {
+						if strings.HasSuffix(frame.Function, function) {
+							t.Errorf("%s used %s", request.name, function)
+						}
+					}
+					if !more {
+						break
+					}
+				}
+			}))
+			w := httptest.NewRecorder()
+			before, start := counts(), time.Now()
+			if strings.HasPrefix(request.name, "attachment") || strings.HasPrefix(request.name, "trash") {
+				service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if request.method == "DELETE" {
+						directory, err := service.documentTrashRecipients(r.Context(), database.workspaceID, viewer.ID, []string{database.users[1].ID})
+						if err != nil || len(directory.users) != 1 {
+							t.Errorf("trash subscriber count=%d: %v", len(directory.users), err)
+						}
+					}
+					w.WriteHeader(http.StatusNoContent)
+				})).ServeHTTP(w, r)
+			} else {
+				handler.ServeHTTP(w, r)
+			}
+			cost[index].decoded = counts().DecodedBytes - before.DecodedBytes
+			if w.Code != request.status || view.MetadataWorkUsedForTesting() != 0 {
+				t.Fatalf("%s status=%d, work=%d: %.250s", request.name, w.Code, view.MetadataWorkUsedForTesting(), w.Body)
+			}
+			t.Logf("%s: %d SQL, %d decoded bytes, %s", request.name, cost[index].sql, cost[index].decoded, time.Since(start).Round(time.Microsecond))
+		}
+		return cost
+	}
+	small := measure()
+	seedPointAuthorizationBudget(t, database, team)
+	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+		t.Fatal(err)
+	}
+	large := measure()
+	for i, request := range requests {
+		if small[i].sql != large[i].sql || small[i].decoded < large[i].decoded {
+			t.Errorf("%s grew with workspace size: small=%+v large=%+v", request.name, small[i], large[i])
+		}
+	}
+}

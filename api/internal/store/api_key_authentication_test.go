@@ -70,6 +70,11 @@ func TestAPIKeyAuthenticationChecksCurrentOAuthPolicyAndAuthorization(t *testing
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthAuthorizations", grant.ID, grant)
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "apiKeys", key.ID, key)
 	approved := func(policy *domain.Bootstrap, client string, scopes []string) bool {
+		for _, app := range policy.OAuthApplications {
+			if app.ClientID == client {
+				return !slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(app.Scopes, scope) })
+			}
+		}
 		if !policy.WorkspaceSettings.ReviewThirdPartyApplications {
 			return true
 		}
@@ -86,29 +91,36 @@ func TestAPIKeyAuthenticationChecksCurrentOAuthPolicyAndAuthorization(t *testing
 			return p.ID == client && p.Status == "approved" && !slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(p.Scopes, scope) })
 		})
 	}
-	if _, err := repo.AuthenticateAPIKeyRecord(ctx, "", key.SecretHash, approved); err != nil {
-		t.Fatal(err)
+	check := func(want error) {
+		t.Helper()
+		for _, authCtx := range []context.Context{ctx, repo.PollingCredentialContext(ctx)} {
+			if _, err := repo.AuthenticateAPIKeyRecord(authCtx, "", key.SecretHash, approved); !errors.Is(err, want) {
+				t.Fatalf("credential authorization: got %v, want %v", err, want)
+			}
+		}
 	}
+	check(nil)
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "workspaceSettings", "reviewThirdPartyApplications", true)
-	if _, err := repo.AuthenticateAPIKeyRecord(ctx, "", key.SecretHash, approved); !errors.Is(err, ErrAuthForbidden) {
-		t.Fatal("new application review policy ignored", err)
-	}
+	check(ErrAuthForbidden)
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "settings", "applicationPolicies", []map[string]any{{"id": "client", "status": "approved", "scopes": []string{"read"}}})
-	if _, err := repo.AuthenticateAPIKeyRecord(ctx, "", key.SecretHash, approved); err != nil {
-		t.Fatal(err)
-	}
+	check(nil)
+	app := domain.OAuthApplication{ID: "application", ClientID: key.OAuthClientID, Scopes: []string{"read"}}
+	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthApplications", app.ID, app)
+	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthApplications", "unrelated", domain.OAuthApplication{ID: "unrelated", ClientID: "unrelated"})
+	check(nil)
+	app.Scopes = []string{}
+	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthApplications", app.ID, app)
+	check(ErrAuthForbidden)
+	app.Scopes = key.Scopes
+	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthApplications", app.ID, app)
 	grant.Scopes = []string{}
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthAuthorizations", grant.ID, grant)
-	if _, err := repo.AuthenticateAPIKeyRecord(ctx, "", key.SecretHash, approved); !errors.Is(err, ErrAuthForbidden) {
-		t.Fatal("authorization scope removal ignored", err)
-	}
+	check(ErrAuthForbidden)
 	grant.Scopes = key.Scopes
 	now := time.Now().UTC()
 	grant.RevokedAt = &now
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthAuthorizations", grant.ID, grant)
-	if _, err := repo.AuthenticateAPIKeyRecord(ctx, "", key.SecretHash, approved); !errors.Is(err, ErrAuthForbidden) {
-		t.Fatal("authorization revocation ignored", err)
-	}
+	check(ErrAuthForbidden)
 }
 
 func TestAPIKeyUsageCoalescesTwentyConcurrentRequestsWithoutWorkspaceWrites(t *testing.T) {

@@ -1,0 +1,15 @@
+{
+  "source": "store/point_authorization.go",
+  "unmigrated": 0,
+  "consumers": {
+    "beginPointAuthorization": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Retains the installed generation and borrows workspace identity and team policy. Joins the viewer's active membership and grants, then checks only the named targets. Validates the live generation stamp and authorization epoch before returning the decision.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Project details and history, presence, recent visits, document authorization, and triage suggestions need only the records involved in the request.",
+      "callers": ["BeginPointAuthorization", "BeginPointProjectRead"]
+    }
+  }
+}

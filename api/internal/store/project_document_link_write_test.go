@@ -77,7 +77,7 @@ func projectLinkCreate(repo *SQLiteStore, workspace, id string, projects []strin
 // projects, as the document delete callback does.
 func projectLinkDelete(repo *SQLiteStore, workspace, id string, at time.Time) func(context.Context) error {
 	return func(ctx context.Context) error {
-		return repo.DeletePortfolioDocument(ctx, workspace, id, func(data *domain.Bootstrap, resolved string) error {
+		return repo.DeletePortfolioDocument(ctx, workspace, id, nil, func(data *domain.Bootstrap, resolved string) error {
 			index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == resolved })
 			if index < 0 {
 				return fmt.Errorf("document %s not supplied", resolved)

@@ -186,7 +186,12 @@ func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (do
 		return domain.User{}, false
 	}
 	timing := telemetry.Begin(r.Context(), telemetry.Authentication)
-	user, err := s.store.AuthenticateSession(telemetry.WithWork(r.Context(), telemetry.WorkAuth), cookie.Value)
+	ctx := telemetry.WithWork(r.Context(), telemetry.WorkAuth)
+	authenticate := s.store.AuthenticateSession
+	if agentTaskPoll(r) && r.Context().Value(legacyAgentTaskCredentialsKey{}) == nil {
+		authenticate = s.store.AuthenticatePollingSession
+	}
+	user, err := authenticate(ctx, cookie.Value)
 	timing.End()
 	if err != nil {
 		if !writeAuthCheckFailure(w, err) {
@@ -227,7 +232,15 @@ func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKe
 	defer telemetry.Begin(r.Context(), telemetry.Authentication).End()
 	user, key, workspace, err := s.apiKeyForRequest(r)
 	if err == nil {
-		_ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID)
+		if agentTaskPoll(r) {
+			defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
+		}
+		recordUse := func() { _ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID) }
+		// A heartbeat's own usage update can advance the installed revision
+		// while it filters the response roster. Queue it when the read closes.
+		if !s.pointRoute(r) || !presencePointRequest(r) || !registerRequestReadClose(r.Context(), recordUse) {
+			recordUse()
+		}
 	}
 	return user, key, workspace, err
 }
@@ -238,7 +251,11 @@ func (s *server) apiKeyForRequest(r *http.Request) (domain.User, *domain.APIKey,
 		return domain.User{}, nil, "", store.ErrAuthInvalid
 	}
 	secret := strings.TrimSpace(header[len("Bearer "):])
-	auth, err := s.store.AuthenticateAPIKeyRecord(r.Context(), workspaceKey(r), secretHash(secret), applicationApproved)
+	ctx := r.Context()
+	if agentTaskPoll(r) && r.Context().Value(legacyAgentTaskCredentialsKey{}) == nil {
+		ctx = s.store.PollingCredentialContext(ctx)
+	}
+	auth, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), secretHash(secret), applicationApproved)
 	if err != nil {
 		return domain.User{}, nil, "", err
 	}
@@ -763,7 +780,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	_, settingsPatch := teamSettingsPatchRef(r)
 	settingsRead := settingsReadRequest(r)
 	manageTeam := teamManagementRequest(r) && !settingsRead
-	if boundedIssueAuthorizationRequest(r) || boundedSettingsDeletionRequest(r) {
+	issuePolicy := boundedIssueAuthorizationRequest(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	if issuePolicy || boundedSettingsDeletionRequest(r) {
 		var accessErr error
 		data, _, accessErr = s.requestIssueQueryAccess(r)
 		ok = accessErr == nil
@@ -842,7 +860,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	role, status, err := data.ViewerRole, "active", error(nil)
-	if !boundedIssueAuthorizationRequest(r) && !boundedSettingsDeletionRequest(r) {
+	if !issuePolicy && !boundedSettingsDeletionRequest(r) {
 		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, user.ID)
 	}
 	if err != nil || status != "active" {
@@ -961,7 +979,12 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	}
 	// These point reads apply resource visibility in the same snapshot as
 	// their payload, after the workspace checks above.
-	allowed := s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
+	var allowed bool
+	if ref, ok := pointTriageReference(r); ok && s.pointRoute(r) {
+		allowed = s.triagePointAuthorization(r, ref)
+	} else {
+		allowed = s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
+	}
 	if writeAuthorizationBodyError(w, r) {
 		return false
 	}
@@ -1310,6 +1333,9 @@ func guestRestrictedPath(path string) bool {
 }
 
 func (s *server) resourceAllowed(r *http.Request, workspace string, userID string) bool {
+	if allowed, handled := s.projectPointAuthorization(r, workspace, userID); handled {
+		return allowed
+	}
 	if _, _, ok := recordAccessRoute(r); ok && recordAccessMode() != "off" {
 		if recordAccessMode() == "on" {
 			result := s.requestResourceRead(r, workspace, userID)
@@ -1418,6 +1444,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	if allowed, handled := s.boundedHotCollectionAuthorization(r, workspace, userID); handled {
 		return allowed
+	}
+	if s.pointRoute(r) && recentPointRequest(r) {
+		return true // The body names the resource, after the workspace membership check.
 	}
 	if boundedIssueAuthorizationRequest(r) {
 		_, _, err := s.requestIssueQueryAccess(r)

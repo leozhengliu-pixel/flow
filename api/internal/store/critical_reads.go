@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"sync"
 	"time"
+
+	"flow/api/internal/telemetry"
 )
 
 // Session and account reads (signing a request in, GET /api/auth/session,
@@ -27,6 +29,28 @@ const criticalConnections = 8
 type criticalReadKey struct{}
 
 type criticalAdmissionKey struct{}
+type pollingCredentialKey struct{}
+
+func (s *SQLiteStore) PollingCredentialContext(ctx context.Context) context.Context {
+	return context.WithValue(s.db.withCriticalReads(ctx), pollingCredentialKey{}, true)
+}
+
+func (d *sqlDatabase) scanCredentialRow(ctx context.Context, query string, args []any, dest ...any) error {
+	if ctx.Value(pollingCredentialKey{}) != true {
+		return d.QueryRowContext(ctx, query, args...).Scan(dest...)
+	}
+	wait := telemetry.Begin(ctx, telemetry.CredentialConnection)
+	conn, err := d.queryPool(ctx, query).Conn(ctx)
+	wait.End()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	defer telemetry.Begin(ctx, telemetry.CredentialRow).End()
+	defer telemetry.BeginSQL(ctx, query).End()
+	observeSQLStatement(ctx, query)
+	return conn.QueryRowContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...).Scan(dest...)
+}
 
 // withCriticalAdmission marks a small check every request makes (the
 // sign-in policy): its metadata work may use the budget's write reserve

@@ -32,6 +32,7 @@ type resourceAccessPolicy struct {
 	teams                       bootstrapTeamScope
 	settingsTeams               map[string]bool
 	key                         *domain.APIKey
+	pointContent                func(string) bool
 }
 
 // ResolveAccess reads policy and a ready journal's authoritative epoch in one
@@ -134,7 +135,7 @@ func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal st
 
 // One statement observes the principal, workspace role and explicit team
 // grants together. Close its rows before decorating an application user.
-func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, principal string) (user domain.User, role string, members []domain.TeamMember, err error) {
+func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, principal string, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,t.team_id,t.role
 		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
 		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
@@ -153,6 +154,13 @@ func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, 
 		if status != "active" {
 			rows.Close()
 			return user, role, members, ErrAuthForbidden
+		}
+		if len(reserve) != 0 {
+			bytes := len(user.ID) + len(email.String) + len(user.Name) + len(user.DisplayName) + len(user.AvatarURL) + len(role) + len(teamID.String) + len(teamRole.String)
+			if err := reserve[0](4096 + uint64(bytes)*32); err != nil {
+				rows.Close()
+				return user, role, members, err
+			}
 		}
 		user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
 		if teamID.Valid {
@@ -261,7 +269,14 @@ func (access AccessContext) checkBinding(s *SQLiteStore) error {
 }
 
 func (p *resourceAccessPolicy) teamAllowed(id string) bool {
-	return p.teams.Content[id] && (!p.selected() || slices.Contains(p.key.TeamIDs, id))
+	return p.teamContent(id) && (!p.selected() || slices.Contains(p.key.TeamIDs, id))
+}
+
+func (p *resourceAccessPolicy) teamContent(id string) bool {
+	if p.pointContent != nil {
+		return p.pointContent(id)
+	}
+	return p.teams.Content[id]
 }
 
 func (p *resourceAccessPolicy) selected() bool {
@@ -269,7 +284,7 @@ func (p *resourceAccessPolicy) selected() bool {
 }
 
 func (p *resourceAccessPolicy) projectVisible(project domain.Project) bool {
-	return len(project.TeamIDs) == 0 || slices.ContainsFunc(project.TeamIDs, func(id string) bool { return p.teams.Content[id] })
+	return len(project.TeamIDs) == 0 || slices.ContainsFunc(project.TeamIDs, p.teamContent)
 }
 
 func (p *resourceAccessPolicy) projectAllowed(project domain.Project) bool {
@@ -283,11 +298,11 @@ func (p *resourceAccessPolicy) projectByID(data domain.Bootstrap, id string, cre
 }
 
 func (p *resourceAccessPolicy) initiativeVisible(data domain.Bootstrap, item domain.Initiative) bool {
-	if p.metadata.ViewerRole == "guest" || item.LeadTeamID != "" && !p.teams.Content[item.LeadTeamID] {
+	if p.metadata.ViewerRole == "guest" || item.LeadTeamID != "" && !p.teamContent(item.LeadTeamID) {
 		return false
 	}
 	return item.LeadTeamID != "" || len(item.ContributingTeamIDs) == 0 && len(item.ProjectIDs) == 0 ||
-		slices.ContainsFunc(item.ContributingTeamIDs, func(id string) bool { return p.teams.Content[id] }) ||
+		slices.ContainsFunc(item.ContributingTeamIDs, p.teamContent) ||
 		slices.ContainsFunc(item.ProjectIDs, func(id string) bool { return p.projectByID(data, id, false) })
 }
 
@@ -295,7 +310,7 @@ func (p *resourceAccessPolicy) initiativeAllowed(data domain.Bootstrap, item dom
 	if item.LeadTeamID != "" {
 		return p.teamAllowed(item.LeadTeamID)
 	}
-	contributing := slices.ContainsFunc(item.ContributingTeamIDs, func(id string) bool { return p.teams.Content[id] })
+	contributing := slices.ContainsFunc(item.ContributingTeamIDs, p.teamContent)
 	projects := slices.ContainsFunc(item.ProjectIDs, func(id string) bool { return p.projectByID(data, id, false) })
 	if !contributing && !projects {
 		return p.metadata.ViewerRole != "guest"
@@ -425,7 +440,7 @@ func resourceReadMetadata(p *resourceAccessPolicy, source domain.Bootstrap, kind
 			}
 		}
 		project := cloneSnapshotValue(reflect.ValueOf(source.Projects[index])).Interface().(domain.Project)
-		project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teams.Content[id] })
+		project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamContent(id) })
 		project.DependencyIDs = slices.DeleteFunc(project.DependencyIDs, func(id string) bool { return !p.projectByID(source, id, true) })
 		if p.selected() || p.key != nil && p.key.Actor == "app" {
 			project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {

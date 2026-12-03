@@ -17,6 +17,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // Model-backed Triage Intelligence (the reference app's agentic Triage Intelligence).
@@ -105,6 +106,7 @@ type triageRunOptions struct {
 	reason      triageRunReason
 	bumpVersion bool
 	eventType   string
+	beforeWrite func() error
 }
 
 // triageIntelligenceTimeout follows the configured Agent timeout, capped at 120s.
@@ -273,7 +275,9 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 	if !options.reason.wanted(&issue) {
 		return domain.Issue{}, nil, store.ErrNoMutation
 	}
+	candidateTiming := telemetry.Begin(ctx, telemetry.TriageCandidates)
 	candidates, err := s.triageCandidateIssues(ctx, &issue, query)
+	candidateTiming.End()
 	if err != nil {
 		return domain.Issue{}, nil, err
 	}
@@ -289,7 +293,9 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		// noise, and record the run as final so it is not retried.
 		source, thinking = triageSourceAI, "The issue has too little content to compare against other work, so nothing was suggested."
 	} else if useAI {
+		modelTiming := telemetry.Begin(ctx, telemetry.TriageProvider)
 		plan, aiErr := s.requestTriageAIPlan(ctx, actor, query, &issue, candidates)
+		modelTiming.End()
 		if aiErr != nil {
 			log.Printf("triage intelligence model issue=%s: %v (using heuristic)", issueID, aiErr)
 			// Retrying the model to replace this fallback waits for triageAIUpgradeRetry.
@@ -314,6 +320,12 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 	}
 	var updated domain.Issue
 	var stored []domain.IssueSuggestion
+	if options.beforeWrite != nil {
+		if err := options.beforeWrite(); err != nil {
+			return domain.Issue{}, nil, err
+		}
+	}
+	defer telemetry.Begin(ctx, telemetry.TriageWrite).End()
 	writeCtx, release, err := write(ctx, scope, generated, triageTeamAutoMove(settings))
 	if err != nil {
 		return domain.Issue{}, nil, err

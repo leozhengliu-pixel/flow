@@ -240,7 +240,7 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 				if !mutated && strings.Contains(query, "FROM workspace_memberships m JOIN auth_users") {
 					resolveBytes = used
 				}
-				if !mutated && used > resolveBytes && strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+				if !mutated && resolveBytes > 0 && used > resolveBytes && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
 					mutated, heldBefore = true, used
 					mutationErr = repo.MutateWorkspace(t.Context(), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 						data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads

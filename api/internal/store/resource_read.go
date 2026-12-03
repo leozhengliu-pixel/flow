@@ -347,8 +347,18 @@ func (r *ResourceRead) nativeEqual(ctx context.Context, node metadataLogicalNode
 }
 
 func (r *ResourceRead) nativeID(ctx context.Context, node metadataLogicalNode, id string) (bool, error) {
-	if node.blocked || node.typ != reflect.TypeFor[domain.Project]() && node.typ != reflect.TypeFor[domain.Initiative]() && node.typ != reflect.TypeFor[domain.IssueLabel]() && node.typ != reflect.TypeFor[domain.Cycle]() {
+	if node.blocked || node.typ == nil || node.typ.Kind() != reflect.Struct || node.typ.NumField() == 0 || node.typ.Field(0).Name != "ID" || node.typ.Field(0).Type.Kind() != reflect.String {
 		return false, ErrBoundedMetadataCoverage
+	}
+	if node.generic {
+		field, err := issueHotField(ctx, node, "ID")
+		if err != nil {
+			return false, err
+		}
+		if field.typ != nil {
+			return field.StringEqual(ctx, id)
+		}
+		return false, nil
 	}
 	cursor := metadataLogicalCursor{node, node.offset + 16, ctx}
 	child, err := r.nativeChild(&cursor, reflect.TypeFor[string]())
@@ -418,7 +428,7 @@ func (r *ResourceRead) nativeRank(ctx context.Context, node metadataLogicalNode,
 func (r *ResourceRead) nativeProjectChoice(ctx context.Context, p *resourceAccessPolicy, id string) (metadataLogicalNode, int, error) {
 	var best metadataLogicalNode
 	score := 0
-	err := r.visitNativeID(ctx, "projects", id, func(_ int, node metadataLogicalNode) error {
+	err := (&DocumentRead{owner: r}).visitDocumentProjects(ctx, []string{id}, nil, func(_ int, node metadataLogicalNode, _ string) error {
 		return r.withHeader(ctx, node, []string{"TeamIDs"}, func(value reflect.Value) error {
 			item := value.Interface().(domain.Project)
 			flags := 0
@@ -444,7 +454,7 @@ func (r *ResourceRead) nativeProjectChoice(ctx context.Context, p *resourceAcces
 }
 
 func (r *ResourceRead) nativeInitiativeFlags(ctx context.Context, p *resourceAccessPolicy, item domain.Initiative) (visible, allowed, readable bool, err error) {
-	if p.metadata.ViewerRole == "guest" || item.LeadTeamID != "" && !p.teams.Content[item.LeadTeamID] {
+	if p.metadata.ViewerRole == "guest" || item.LeadTeamID != "" && !p.teamContent(item.LeadTeamID) {
 		return false, false, false, nil
 	}
 	linkedVisible, linkedAllowed, linkedCredential := false, false, false
@@ -457,7 +467,7 @@ func (r *ResourceRead) nativeInitiativeFlags(ctx context.Context, p *resourceAcc
 		linkedAllowed = linkedAllowed || score&2 != 0
 		linkedCredential = linkedCredential || score&4 != 0
 	}
-	contributing := slices.ContainsFunc(item.ContributingTeamIDs, func(id string) bool { return p.teams.Content[id] })
+	contributing := slices.ContainsFunc(item.ContributingTeamIDs, p.teamContent)
 	visible = item.LeadTeamID != "" || len(item.ContributingTeamIDs) == 0 && len(item.ProjectIDs) == 0 || contributing || linkedVisible
 	if item.LeadTeamID != "" {
 		allowed = p.teamAllowed(item.LeadTeamID)
@@ -549,7 +559,25 @@ func (r *ResourceRead) installed(ctx context.Context, p *resourceAccessPolicy, k
 		})
 	}
 	var err error
-	if residentRank != nil {
+	indexed := false
+	if kind == "projects" && p.pointContent != nil {
+		field, _, _ := metadataLogicalField(kind)
+		if index := r.source.fields[field].documentProjectIndex(); index != nil {
+			for _, ordinal := range index.exactMatches(strings.TrimSpace(ref)) {
+				err = visit(ordinal, index.rows[ordinal].node)
+				if errors.Is(err, ErrMetadataIterationDone) {
+					indexed, err = true, nil
+					break
+				}
+				if err != nil {
+					return data, err
+				}
+			}
+		}
+	}
+	if indexed {
+		// An exact match settled both the viewer and credential winners.
+	} else if residentRank != nil {
 		var ordinals []int
 		for i := range decoded.Len() {
 			if residentRank(i) != domain.SlugNoMatch {

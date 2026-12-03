@@ -16,8 +16,17 @@ import (
 )
 
 func oauthPolicyMetadata(ctx context.Context, tx metadataReader, workspace, lock string) (domain.Bootstrap, error) {
+	return readOAuthPolicy(ctx, tx, workspace, "field='oauthApplications'", nil, lock)
+}
+
+func (s *SQLiteStore) oauthPollingPolicy(ctx context.Context, workspace, clientID string) (domain.Bootstrap, error) {
+	clause := "(field='oauthApplications' AND " + s.jsonText("data", "clientId") + "=?)"
+	return readOAuthPolicy(ctx, s.db, workspace, clause, []any{clientID}, "")
+}
+
+func readOAuthPolicy(ctx context.Context, tx metadataReader, workspace, appClause string, args []any, lock string) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{Settings: map[string]any{}}
-	rows, err := tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND record_key='reviewThirdPartyApplications') OR (field='settings' AND record_key='applicationPolicies') OR field='oauthApplications')`+lock, workspace)
+	rows, err := tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND record_key='reviewThirdPartyApplications') OR (field='settings' AND record_key='applicationPolicies') OR `+appClause+`)`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return data, err
 	}

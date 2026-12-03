@@ -1230,6 +1230,10 @@ func (s *server) writeIssueSuggestionPreview(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
+	if read, ok := r.Context().Value(triagePointReadKey{}).(*triagePointRead); ok {
+		s.listPointTriageSuggestions(w, r, read)
+		return
+	}
 	if s.store.BoundedMetadataEnabled() {
 		s.listIssueSuggestionsBounded(w, r)
 		return
@@ -1306,9 +1310,11 @@ func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// refreshIssueSuggestions is "Run again": it regenerates synchronously (with
-// the model when the Agent is configured) and returns the fresh suggestions.
 func (s *server) refreshIssueSuggestions(w http.ResponseWriter, r *http.Request) {
+	if read, ok := r.Context().Value(triagePointReadKey{}).(*triagePointRead); ok {
+		s.enqueueTriageRefresh(w, r, read)
+		return
+	}
 	id := r.PathValue("id")
 	actor := mcpActor{WorkspaceKey: workspaceKey(r), User: authUser(r)}
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {

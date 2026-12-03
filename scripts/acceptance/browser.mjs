@@ -174,6 +174,11 @@ async function newContext({ width, height, locale, mobile }) {
 
 async function measureAuthorization() {
   const issuePath = `/api/issue-records/${seed.issue.id}`
+  const agentTasksPath = `/api/agent-tasks?issueId=${encodeURIComponent(seed.issue.id)}`
+  const projectPath = `/api/projects/${seed.project}`
+  const documentPath = `/api/documents/${seed.document}`
+  const { secret } = await (await probe('POST', '/api/api-keys', { name: 'Acceptance task poll', scopes: ['read'] })).json()
+  assert.ok(secret, 'fixture API key must have a secret')
   let { version } = await (await probe('GET', issuePath)).json()
   assert.ok(Number.isSafeInteger(version), 'fixture issue has a version')
   const context = await newContext(profiles[0])
@@ -182,29 +187,64 @@ async function measureAuthorization() {
     const page = await context.newPage()
     await page.goto('/api/health')
     status.authorization = []
+    let generation = (await (await probe('GET', `${issuePath}/suggestions`)).json()).suggestionsGeneratedAt
     for (let attempt = 0; attempt < 5 && !stopping; attempt++) {
       const text = `Authorization fixture save ${runId} ${attempt}.`
       const contentData = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
       const estimate = attempt % 2 ? 3 : 5
+      const disposed = await (await probe('POST', '/api/documents', { title: `Disposable ${runId} ${attempt}`, teamIds: [seed.teams[0].id] })).json()
       const samples = [
-        ['document save', 'PATCH', `/api/documents/${seed.document}`, { content: text, contentData }, result => result.content === text],
-        ['comments open', 'GET', `/api/documents/${seed.document}/comments`, undefined, result => Array.isArray(result) && result.length === 0],
+        ['document save', 'PATCH', documentPath, { content: text, contentData }, result => result.content === text],
+        ['comments open', 'GET', `${documentPath}/comments`, undefined, result => Array.isArray(result) && result.length === 0],
         ['estimate edit', 'PATCH', issuePath, { estimate, expectedVersion: version }, result => result.estimate === estimate && result.version > version],
+        ['project detail', 'GET', `/api/projects/${seed.projectSlug}`, undefined, result => result.id === seed.project],
+        ['project updates', 'GET', `${projectPath}/updates`, undefined, Array.isArray],
+        ['project history', 'GET', `${projectPath}/history`, undefined, () => true],
+        ['issue labels', 'GET', '/api/issue-labels?first=25', undefined, result => result.nodes.some(label => label.id === seed.labelId)],
+        ['issue presence minimal', 'POST', '/api/realtime/presence', { clientId: 'acceptance-issue', issueId: seed.issue.id }, (_, status) => status === 204, { 'X-Flow-Presence': 'minimal' }],
+        ['issue presence roster', 'POST', '/api/realtime/presence', { clientId: 'acceptance-issue', issueId: seed.issue.id }, result => result.some(item => item.issueId === seed.issue.id)],
+        ['document presence minimal', 'POST', '/api/realtime/presence', { clientId: 'acceptance-document', documentId: seed.document }, (_, status) => status === 204, { 'X-Flow-Presence': 'minimal' }],
+        ['document presence roster', 'POST', '/api/realtime/presence', { clientId: 'acceptance-document', documentId: seed.document }, result => result.some(item => item.documentId === seed.document)],
+        ['project recent', 'POST', '/api/recent', { type: 'project', id: seed.project }, (_, status) => status === 204],
+        ['document recent', 'POST', '/api/recent', { type: 'document', id: seed.document }, (_, status) => status === 204],
+        ['document attachment', 'POST', `${documentPath}/attachments`, undefined, result => result.title === 'fixture.txt', {}, true],
+        ['document trash', 'DELETE', `/api/documents/${disposed.id}`, undefined, (_, status) => status === 204],
+        ['triage suggestions', 'GET', `${issuePath}/suggestions`, undefined, result => result.issueId === seed.issue.id],
+        ['triage refresh', 'POST', `${issuePath}/suggestions/refresh`, undefined, (result, status) => status === 200 ? Array.isArray(result) : status === 202 && result.pending === true],
+        ['agent tasks session', 'GET', agentTasksPath, undefined, () => true],
+        ['agent tasks bearer', 'GET', agentTasksPath, undefined, () => true, { Authorization: `Bearer ${secret}` }],
       ]
-      for (const [name, method, path, body, check] of samples) {
-        const result = await page.evaluate(async ({ method, path, body, workspace }) => {
+      for (const [name, method, path, body, check, headers, attachment] of samples) {
+        const result = await page.evaluate(async ({ method, path, body, headers, attachment, workspace }) => {
+          let payload = body === undefined ? undefined : JSON.stringify(body)
+          if (attachment) {
+            payload = new FormData()
+            payload.append('file', new File(['Acceptance fixture'], 'fixture.txt', { type: 'text/plain' }))
+          }
           const start = performance.now()
           const response = await fetch(path, {
-            method, headers: { 'X-Workspace-Key': workspace, 'X-Acceptance-Client': 'authorization', 'Content-Type': 'application/json' },
-            body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+            method, headers: { 'X-Workspace-Key': workspace, 'X-Acceptance-Client': 'authorization', ...(body !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+            body: payload, signal: AbortSignal.timeout(30_000),
           })
-          const value = response.ok ? await response.json() : null
+          const value = response.ok && response.status !== 204 ? await response.json() : null
           return { value, status: response.status, requestId: response.headers.get('x-request-id'), ms: performance.now() - start }
-        }, { method, path, body, workspace: seed.workspace })
+        }, { method, path, body, headers, attachment, workspace: seed.workspace })
         status.authorization.push({ name, status: result.status, requestId: result.requestId, ms: result.ms })
-        assert.equal(result.status, 200, name)
-        assert.ok(check(result.value), `${name} did not return the expected result`)
+        assert.ok(result.status >= 200 && result.status < 300, `${name} returned ${result.status}`)
+        assert.ok(check(result.value, result.status), `${name} did not return the expected result`)
         if (name === 'estimate edit') version = result.value.version
+        if (name === 'triage refresh') {
+          await sleep(850)
+          await poll(async () => {
+            const current = await (await probe('GET', `${issuePath}/suggestions`)).json()
+            assert.ok(!current.failed, 'triage refresh failed in the background')
+            if (current.pending || !current.suggestionsGeneratedAt || current.suggestionsGeneratedAt === generation) return false
+            generation = current.suggestionsGeneratedAt
+            return true
+          })
+          version = (await (await probe('GET', issuePath)).json()).version
+        }
+        if (path === '/api/realtime/presence' || path === '/api/recent' || path === agentTasksPath || name === 'triage suggestions') await sleep(850)
       }
       // Keep successive requests to the same route outside the trace matching window.
       if (attempt < 4) await sleep(800)

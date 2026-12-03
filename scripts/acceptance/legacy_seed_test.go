@@ -105,6 +105,17 @@ func TestAcceptanceSeed(t *testing.T) {
 		t.Fatal("legacy workspace missing")
 	}
 	fixture.WorkspaceID = data.Workspace.ID
+	if profile == "authorization" {
+		if err := repo.MutateWorkspace(ctx, workspace, "acceptance.triage", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
+			settings := data.TeamSettings[teamIDs[0]]
+			settings.TriageEnabled = true
+			data.TeamSettings[teamIDs[0]] = settings
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	historyStart := now.Truncate(24*time.Hour).AddDate(0, 0, -points+1)
 	cycles := make([]domain.Cycle, 0, len(teamIDs)*12)
@@ -216,6 +227,14 @@ func TestAcceptanceSeed(t *testing.T) {
 			withinTeam := i / len(teamIDs)
 			states := world.states[issue.Team.ID]
 			issue.State = states[(withinTeam+i%len(teamIDs))%len(states)]
+			if profile == "authorization" && i == len(teamIDs) {
+				for _, state := range states {
+					if state.Type == "backlog" {
+						issue.State, issue.TriagedAt = state, nil
+						break
+					}
+				}
+			}
 			issue.StartedAt, issue.CompletedAt, issue.CanceledAt = nil, nil, nil
 			switch issue.State.Type {
 			case "started":

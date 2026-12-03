@@ -257,6 +257,30 @@ describe('TriageIntelligenceSuggestions', () => {
     finish([])
   })
 
+  it('polls a queued refresh and preserves the last suggestions on failure', async () => {
+    const user = userEvent.setup()
+    const issue = triageIssue({ suggestionsGeneratedAt: GENERATED })
+    const assignee = suggestion({ suggestedUserId: viewer.id })
+    respond(issue.id, [assignee], { suggestionsGeneratedAt: GENERATED })
+    mocks.refreshIssueSuggestions.mockResolvedValue({ issueId: issue.id, pending: true })
+    renderCard(<TriageIntelligenceSuggestions issue={issue} data={bootstrap([issue])} />)
+    await screen.findByRole('button', { name: 'Assign to user: Viewer' })
+
+    const payload = { issueId: issue.id, suggestions: [assignee], suggestionsGeneratedAt: GENERATED }
+    mocks.fetchIssueSuggestions
+      .mockResolvedValueOnce({ ...payload, pending: true })
+      .mockResolvedValueOnce({ ...payload, pending: false, failed: true })
+    await user.click(screen.getByRole('button', { name: 'Triage Intelligence options' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Run again' }))
+    expect(await screen.findByRole('status')).toBeInTheDocument()
+    expect(await screen.findByText('Error while trying to find suggestions', {}, { timeout: 4500 })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assign to user: Viewer' })).toBeInTheDocument()
+
+    respond(issue.id, [], { suggestionsGeneratedAt: GENERATED, pending: false })
+    await user.click(screen.getByRole('button', { name: 'Run again' }))
+    expect(await screen.findByText('No suggestions found')).toBeInTheDocument()
+  })
+
   it('orders property chips before relation rows and folds long relation lists behind Show N more', async () => {
     const user = userEvent.setup()
     const issue = triageIssue({ suggestionsGeneratedAt: GENERATED })

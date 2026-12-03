@@ -456,8 +456,14 @@ func TestScaleResourceConnectionsSQLAndDevelopmentContext(t *testing.T) {
 					if w.Code != http.StatusOK {
 						t.Fatal(kind, dev, source.BoundedMetadataEnabled(), w.Code, w.Body.String())
 					}
-					if source.BoundedMetadataEnabled() && !dev && (canonicalPolicyReads != 1 || principalReads != 2) {
-						t.Fatal("canonical memo did not reuse once while preserving both live principal checks", kind, canonicalPolicyReads, principalReads)
+					if source.BoundedMetadataEnabled() && !dev {
+						wantPolicy, wantPrincipal := 1, 2
+						if kind == "labels" {
+							wantPolicy, wantPrincipal = 0, 1
+						}
+						if canonicalPolicyReads != wantPolicy || principalReads != wantPrincipal {
+							t.Fatal("unexpected policy or principal reads", kind, canonicalPolicyReads, principalReads)
+						}
 					}
 					counts = append(counts, statements)
 					bodies = append(bodies, w.Body.Bytes())

@@ -21,6 +21,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/telemetry"
 )
 
 var (
@@ -547,6 +548,41 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (domain.User, error) {
 	user, _, err := s.authenticatedSession(ctx, token)
 	return user, err
+}
+
+// AuthenticatePollingSession reads the live credential and identity in one
+// point query. Activity bookkeeping runs outside the authentication path.
+func (s *SQLiteStore) AuthenticatePollingSession(ctx context.Context, token string) (domain.User, error) {
+	ctx = s.PollingCredentialContext(ctx)
+	var user domain.User
+	var email, verified, deleted sql.NullString
+	var expires, seen string
+	var active int
+	hash := tokenHash(token)
+	err := s.db.scanCredentialRow(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
+		FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`, []any{hash},
+		&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &expires, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.User{}, ErrAuthInvalid
+	}
+	if err != nil {
+		return domain.User{}, err
+	}
+	now := time.Now().UTC()
+	until, err := time.Parse(time.RFC3339Nano, expires)
+	if err != nil || now.After(until) {
+		return domain.User{}, ErrAuthExpired
+	}
+	user.Email, user.EmailVerified, user.Active, user.Deleted = email.String, verified.Valid, active == 1, deleted.Valid
+	if err := s.decorateAppUser(ctx, &user); err != nil {
+		return domain.User{}, err
+	}
+	if !user.Active {
+		return domain.User{}, ErrAuthInvalid
+	}
+	defer telemetry.Begin(ctx, telemetry.CredentialActivity).End()
+	s.queueSessionTouch(hash, seen, now)
+	return user, nil
 }
 
 func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string) (domain.User, time.Time, error) {

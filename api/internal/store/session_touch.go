@@ -37,3 +37,53 @@ func (s *SQLiteStore) touchSession(ctx context.Context, hash, lastSeenRaw string
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE auth_sessions SET last_seen_at=? WHERE token_hash=? AND last_seen_at=?`, formatStoredTime(now), hash, lastSeenRaw)
 }
+
+type sessionTouch struct {
+	target     *SQLiteStore
+	hash, seen string
+	at         time.Time
+}
+
+func (s *SQLiteStore) queueSessionTouch(hash, seen string, at time.Time) {
+	if !sessionTouchDue(seen, at, sessionTouchInterval()) {
+		return
+	}
+	target := s
+	s = s.workerOwner()
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	if s.workersClosed || s.sessionTouchKeys[hash] {
+		return
+	}
+	if s.sessionTouches == nil {
+		s.sessionTouches = make(chan sessionTouch, 256)
+		s.sessionTouchKeys = make(map[string]bool)
+		s.workers.Add(1)
+		go s.runSessionTouches()
+	}
+	select {
+	case s.sessionTouches <- sessionTouch{target, hash, seen, at}:
+		s.sessionTouchKeys[hash] = true
+	default:
+	}
+}
+
+func (s *SQLiteStore) runSessionTouches() {
+	defer s.workers.Done()
+	ctx := s.WorkerContext()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case pending := <-s.sessionTouches:
+			pass, cancel := context.WithTimeout(ctx, 2*time.Second)
+			// Always compare the value read by authentication. A delayed touch
+			// must not replace a newer timestamp or recreate a revoked session.
+			_, _ = pending.target.db.ExecContext(pass, `UPDATE auth_sessions SET last_seen_at=? WHERE token_hash=? AND last_seen_at=?`, formatStoredTime(pending.at), pending.hash, pending.seen)
+			cancel()
+			s.workerMu.Lock()
+			delete(s.sessionTouchKeys, pending.hash)
+			s.workerMu.Unlock()
+		}
+	}
+}
