@@ -1,0 +1,398 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"flow/api/internal/domain"
+)
+
+// AgentPromptRead owns only records selected for an agent request. The team
+// policy is supplied by IssueQueryAccess and stays separate from the bodies.
+type AgentPromptRead struct {
+	Data  domain.Bootstrap
+	owner *ResourceRead
+}
+
+func (r *AgentPromptRead) Close() {
+	r.Data = domain.Bootstrap{}
+	r.owner.Close()
+}
+
+type AgentPromptSelection struct {
+	Projects, Documents, Initiatives, Users, Skills, Loops []string
+	ProjectLinks, DocumentLinks                            []string
+	Message                                                string
+	IncludePrompt                                          bool
+	Unrestricted                                           bool
+	AllowedTeams                                           []string
+}
+
+// ReadAgentPromptRecords loads explicit references, prompt settings and the
+// resources named in the latest message. Only the referencing predicates run
+// across a collection in SQL. Unrelated record bodies never reach Go.
+func (s *SQLiteStore) ReadAgentPromptRecords(ctx context.Context, policy domain.Bootstrap, selection AgentPromptSelection) (_ *AgentPromptRead, err error) {
+	read := &AgentPromptRead{Data: policy, owner: &ResourceRead{store: s}}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	workspace := policy.Workspace.URLKey
+	owner := read.owner
+	if err := owner.reserve(ctx, 128<<10); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	data := &read.Data
+	if err := loadAgentChoices(ctx, tx, owner, workspace, selection.Skills, selection.Loops, data); err != nil {
+		return nil, err
+	}
+	if selection.IncludePrompt {
+		var settings domain.UserSettings
+		if found, err := readAgentRecord(ctx, tx, owner, workspace, "userSettings", data.Viewer.ID, &settings); err != nil {
+			return nil, err
+		} else if found {
+			data.UserSettings = map[string]domain.UserSettings{data.Viewer.ID: settings}
+		}
+		var policies any
+		if found, err := readAgentRecord(ctx, tx, owner, workspace, "settings", "applicationPolicies", &policies); err != nil {
+			return nil, err
+		} else if found {
+			data.Settings = map[string]any{"applicationPolicies": policies}
+		}
+	}
+	var guestTeams []string
+	if !selection.Unrestricted && data.ViewerRole == "guest" && len(selection.Users) > 0 {
+		guestTeams = visibleIssueTeams(*data, data.Viewer.ID, data.ViewerRole)
+	}
+	for _, id := range selection.Users {
+		var user domain.User
+		if selection.Unrestricted {
+			if found, err := readAgentRecord(ctx, tx, owner, workspace, "users", id, &user); err != nil {
+				return nil, err
+			} else if found {
+				data.Users = append(data.Users, user)
+			}
+			continue
+		}
+		query, args := workspaceMembersSQL+` AND u.id=?`, []any{data.Workspace.ID, id}
+		if data.ViewerRole == "guest" && id != data.Viewer.ID {
+			if len(guestTeams) == 0 {
+				continue
+			}
+			teams, teamArgs := bindList("tm.team_id", guestTeams)
+			query += ` AND EXISTS (SELECT 1 FROM team_memberships tm WHERE tm.workspace_id=m.workspace_id AND tm.user_id=u.id AND ` + teams + `)`
+			args = append(args, teamArgs...)
+		}
+		member, err := scanWorkspaceMember(tx.QueryRowContext(ctx, query, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		data.Users = append(data.Users, member.User)
+	}
+	if err := s.readAgentPromptResources(ctx, tx, owner, data, selection); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+func loadAgentChoices(ctx context.Context, query agentPointQuery, owner *ResourceRead, workspace string, skillIDs, loopIDs []string, data *domain.Bootstrap) error {
+	for _, id := range skillIDs {
+		var skill domain.PersonalAgentSkill
+		if found, err := readAgentRecord(ctx, query, owner, workspace, "agentSkills", id, &skill); err != nil {
+			return err
+		} else if found {
+			data.AgentSkills = append(data.AgentSkills, skill)
+		}
+	}
+	for _, id := range loopIDs {
+		var loop domain.Loop
+		if found, err := readAgentRecord(ctx, query, owner, workspace, "loops", id, &loop); err != nil {
+			return err
+		} else if found {
+			data.Loops = append(data.Loops, loop)
+		}
+	}
+	return nil
+}
+
+func readAgentRecord(ctx context.Context, query agentPointQuery, owner *ResourceRead, workspace, field, id string, value any) (bool, error) {
+	var order int
+	return readOrderedAgentRecord(ctx, query, owner, workspace, field, id, value, &order)
+}
+
+func readOrderedAgentRecord(ctx context.Context, query agentPointQuery, owner *ResourceRead, workspace, field, id string, value any, order *int) (bool, error) {
+	if id == "" || strings.ContainsRune(id, 0) {
+		return false, nil
+	}
+	s := owner.store
+	expression := "data"
+	if field == "projects" {
+		expression = projectRecordWithoutProgressSQL(s.dialect)
+	}
+	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND ` + s.metadataRecordKeyEquals("record_key", "?")
+	var size int
+	if err := query.QueryRowContext(ctx, "SELECT "+owner.byteLength(expression)+",collection_order"+where, workspace, field, id).Scan(&size, order); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := reserveAgentRecord(ctx, owner, size); err != nil {
+		return false, err
+	}
+	var raw []byte
+	if err := query.QueryRowContext(ctx, "SELECT "+expression+where, workspace, field, id).Scan(&raw); err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal(raw, value)
+}
+
+func (s *SQLiteStore) readAgentPromptResources(ctx context.Context, tx *sqlTx, owner *ResourceRead, data *domain.Bootstrap, selection AgentPromptSelection) error {
+	workspace := data.Workspace.URLKey
+	readable := visibleIssueTeams(*data, data.Viewer.ID, data.ViewerRole)
+	teamAllowed := func(id string) bool {
+		return selection.Unrestricted || slices.Contains(readable, id) && (selection.AllowedTeams == nil || slices.Contains(selection.AllowedTeams, id))
+	}
+	teamRows := visibleTeamSet(data, data.Viewer.ID, data.ViewerRole)
+	documentScope := viewerTeamScope(*data, teamRows, data.Viewer.ID, data.ViewerRole)
+	visibleTeams := slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return !teamRows[team.ID] })
+	links := NewDocumentLinkScope(visibleTeams, data.TeamSettings)
+	projectOrders := map[string]int{}
+	initiativeOrders := map[string]int{}
+	readProject := func(id string) error {
+		if slices.ContainsFunc(data.Projects, func(item domain.Project) bool { return item.ID == id }) {
+			return nil
+		}
+		var item domain.Project
+		var order int
+		found, err := readOrderedAgentRecord(ctx, tx, owner, workspace, "projects", id, &item, &order)
+		if !found || err != nil {
+			return err
+		}
+		if len(item.TeamIDs) == 0 && selection.AllowedTeams == nil || slices.ContainsFunc(item.TeamIDs, teamAllowed) {
+			item.TeamIDs = slices.DeleteFunc(item.TeamIDs, func(id string) bool { return !teamAllowed(id) })
+			data.Projects = append(data.Projects, item)
+			projectOrders[id] = order
+		}
+		return nil
+	}
+	readDocument := func(id string) error {
+		if slices.ContainsFunc(data.Documents, func(item domain.Document) bool { return item.ID == id }) {
+			return nil
+		}
+		var item domain.Document
+		found, err := readAgentRecord(ctx, tx, owner, workspace, "documents", id, &item)
+		if !found || err != nil {
+			return err
+		}
+		if selection.Unrestricted {
+			data.Documents = append(data.Documents, item)
+			return nil
+		}
+		if bootstrapDocumentVisible(data, item, documentScope, links) {
+			item.TeamIDs = slices.DeleteFunc(item.TeamIDs, func(id string) bool { return !teamRows[id] })
+			data.Documents = append(data.Documents, item)
+		}
+		return nil
+	}
+	for _, id := range selection.Projects {
+		if err := readProject(id); err != nil {
+			return err
+		}
+	}
+	for _, id := range selection.Documents {
+		if err := readDocument(id); err != nil {
+			return err
+		}
+	}
+	slug := s.jsonText("data", "slugId")
+	exact := s.metadataRecordKeyEquals("record_key", "?") + " OR " + s.metadataRecordKeyEquals(slug, "?")
+	for _, ref := range selection.ProjectLinks {
+		where := exact + " OR " + s.searchJSONArrayMember("data", "previousSlugIds")
+		args := []any{ref, ref, ref}
+		if suffix := domain.SlugSuffix(ref); suffix != "" {
+			where += " OR " + slug + " LIKE ?"
+			args = append(args, "%"+suffix)
+		}
+		if err := s.visitAgentRecordKeys(ctx, tx, workspace, "projects", "("+where+")", args, readProject); err != nil {
+			return err
+		}
+	}
+	for _, ref := range selection.DocumentLinks {
+		if err := s.visitAgentRecordKeys(ctx, tx, workspace, "documents", "("+exact+")", []any{ref, ref}, readDocument); err != nil {
+			return err
+		}
+	}
+	if selection.Message != "" {
+		name := "LOWER(TRIM(" + s.jsonText("data", "name") + "))"
+		contains, length := "INSTR(?,"+name+")", "LENGTH("+name+")"
+		if s.dialect == "postgres" {
+			contains = "STRPOS(?," + name + ")"
+		} else if s.dialect == "mysql" {
+			length = "CHAR_LENGTH(" + name + ")"
+		}
+		start := len(data.Projects)
+		if err := s.visitAgentRecordKeys(ctx, tx, workspace, "projects", length+`>=4 AND `+contains+`>0`, []any{selection.Message}, func(id string) error {
+			if len(data.Projects) >= start+5 {
+				return ErrMetadataIterationDone
+			}
+			return readProject(id)
+		}); err != nil {
+			return err
+		}
+	}
+	readInitiative := func(id, parent string) error {
+		if !selection.Unrestricted && data.ViewerRole == "guest" {
+			return nil
+		}
+		if index := slices.IndexFunc(data.Initiatives, func(item domain.Initiative) bool { return id == item.ID }); index >= 0 {
+			item := &data.Initiatives[index]
+			if parent != "" && !slices.Contains(item.ParentInitiativeIDs, parent) {
+				item.ParentInitiativeIDs = append(item.ParentInitiativeIDs, parent)
+			}
+			return nil
+		}
+		var item domain.Initiative
+		var order int
+		found, err := readOrderedAgentRecord(ctx, tx, owner, workspace, "initiatives", id, &item, &order)
+		if err != nil || !found {
+			return err
+		}
+		if !selection.Unrestricted && item.LeadTeamID != "" && !slices.Contains(readable, item.LeadTeamID) {
+			return nil
+		}
+		scoped := item.LeadTeamID != "" || len(item.ContributingTeamIDs) > 0 || len(item.ProjectIDs) > 0
+		projects := len(data.Projects)
+		for _, project := range item.ProjectIDs {
+			if err := readProject(project); err != nil {
+				return err
+			}
+		}
+		item.ProjectIDs = slices.DeleteFunc(item.ProjectIDs, func(id string) bool {
+			return !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
+		})
+		hiddenFromViewer := scoped && item.LeadTeamID == "" && !slices.ContainsFunc(item.ContributingTeamIDs, teamAllowed) && len(item.ProjectIDs) == 0
+		if !selection.Unrestricted && (hiddenFromViewer || selection.AllowedTeams != nil && len(item.ProjectIDs) == 0) {
+			data.Projects = data.Projects[:projects]
+			return nil
+		}
+		item.ContributingTeamIDs = slices.DeleteFunc(item.ContributingTeamIDs, func(id string) bool { return !teamAllowed(id) })
+		if parent != "" && !slices.Contains(item.ParentInitiativeIDs, parent) {
+			item.ParentInitiativeIDs = append(item.ParentInitiativeIDs, parent)
+		}
+		initiativeOrders[id] = order
+		data.Initiatives = append(data.Initiatives, item)
+		return nil
+	}
+	for _, id := range selection.Initiatives {
+		if err := readInitiative(id, ""); err != nil {
+			return err
+		}
+	}
+	if selection.IncludePrompt {
+		for _, initiative := range slices.Clone(data.Initiatives) {
+			if err := s.visitAgentRecordKeys(ctx, tx, workspace, "projects", s.searchJSONArrayMember("data", "initiatives"), []any{initiative.ID}, readProject); err != nil {
+				return err
+			}
+			if err := s.readAgentInitiativeContext(ctx, tx, owner, data, initiative.ID, readInitiative); err != nil {
+				return err
+			}
+		}
+	}
+	slices.SortStableFunc(data.Projects, func(a, b domain.Project) int { return projectOrders[a.ID] - projectOrders[b.ID] })
+	slices.SortStableFunc(data.Initiatives, func(a, b domain.Initiative) int { return initiativeOrders[a.ID] - initiativeOrders[b.ID] })
+	if !selection.Unrestricted {
+		data.Teams = slices.DeleteFunc(visibleTeams, func(team domain.Team) bool {
+			return selection.AllowedTeams != nil && !slices.Contains(selection.AllowedTeams, team.ID)
+		})
+		settings := make(map[string]domain.TeamSettings, len(data.Teams))
+		for _, team := range data.Teams {
+			if value, ok := data.TeamSettings[team.ID]; ok {
+				settings[team.ID] = value
+			}
+		}
+		data.TeamSettings = settings
+	}
+	return nil
+}
+
+// visitAgentRecordKeys closes each lookup before visiting its row. MySQL
+// permits only one live result on a transaction's connection.
+func (s *SQLiteStore) visitAgentRecordKeys(ctx context.Context, tx *sqlTx, workspace, field, predicate string, values []any, visit func(string) error) error {
+	order, id := -1, ""
+	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND (` + predicate + `)`
+	args := append([]any{workspace, field}, values...)
+	for {
+		err := tx.QueryRowContext(ctx, `SELECT record_key,collection_order`+where+` AND (collection_order>? OR (collection_order=? AND record_key>?)) ORDER BY collection_order,record_key LIMIT 1`,
+			append(args, order, order, id)...).Scan(&id, &order)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := visit(id); err != nil {
+			if errors.Is(err, ErrMetadataIterationDone) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func (s *SQLiteStore) readAgentInitiativeContext(ctx context.Context, tx *sqlTx, owner *ResourceRead, data *domain.Bootstrap, initiative string, readInitiative func(string, string) error) error {
+	workspace := data.Workspace.URLKey
+	child := func(id string) error {
+		if id == initiative {
+			return nil
+		}
+		return readInitiative(id, initiative)
+	}
+	if err := s.visitAgentRecordKeys(ctx, tx, workspace, "initiatives", s.searchJSONArrayMember("data", "parentInitiativeIds"), []any{initiative}, child); err != nil {
+		return err
+	}
+	where := s.jsonText("data", "type") + `='parent' AND ` + s.metadataRecordKeyEquals(s.jsonText("data", "relatedInitiativeId"), "?")
+	if err := s.visitAgentRecordKeys(ctx, tx, workspace, "initiativeRelations", where, []any{initiative}, func(key string) error {
+		var relation domain.InitiativeRelation
+		found, err := readAgentRecord(ctx, tx, owner, workspace, "initiativeRelations", key, &relation)
+		if err != nil || !found {
+			return err
+		}
+		return child(relation.InitiativeID)
+	}); err != nil {
+		return err
+	}
+	if data.InitiativeUpdates == nil {
+		data.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
+	}
+	where = s.metadataRecordKeyEquals(s.jsonText("data", "parent"), "?") + ` AND ` + s.jsonText("data", "item.id") + ` IS NOT NULL`
+	return s.visitAgentRecordKeys(ctx, tx, workspace, "initiativeUpdates", where, []any{initiative}, func(id string) error {
+		var row metadataUpdate
+		found, err := readAgentRecord(ctx, tx, owner, workspace, "initiativeUpdates", id, &row)
+		if err != nil || !found {
+			return err
+		}
+		var update domain.InitiativeUpdate
+		if err := json.Unmarshal(row.Item, &update); err != nil {
+			return err
+		}
+		data.InitiativeUpdates[initiative] = append(data.InitiativeUpdates[initiative], update)
+		return nil
+	})
+}

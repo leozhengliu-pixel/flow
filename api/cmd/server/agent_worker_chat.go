@@ -182,20 +182,24 @@ func workerRunPromptMessages(messages []agentProviderMessage) []agentRunPromptMe
 
 // runAgentSessionOnWorker queues the session's next reply for the worker and follows it until it settles: writer
 // gets the stream events as the worker's activities arrive here, and the finished session is returned.
-func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap, session *domain.AgentSession, writer *agentEventWriter) (domain.AgentSession, error) {
-	prompt, err := s.buildAgentChatPrompt(r, &data, *session)
+func (s *server) runAgentSessionOnWorker(r *http.Request, policy domain.Bootstrap, query store.IssueRecordQuery, read *store.AgentConversationRead, writer *agentEventWriter) (domain.AgentSession, error) {
+	session := &read.Session
+	sessionID, owner := session.ID, session.UserID
+	prompt, inputs, err := s.buildAgentChatPrompt(r, policy, query, *session)
 	if err != nil {
 		return domain.AgentSession{}, err
 	}
+	defer inputs.Close()
+	data := &inputs.Data
 	// Files sent with the conversation's messages reach the model as the in-process reply gives them: a loop draft's
 	// files with the first message, the newest images as image inputs, every other file as a note the file tools
 	// (served through /mcp) read.
-	s.addLoopAttachmentInputs(r.Context(), data, *session, prompt.messages)
+	s.addLoopAttachmentInputs(r.Context(), *data, *session, prompt.messages)
 	s.addAgentAttachmentInputs(r.Context(), prompt.messages)
 	latest := agentLatestUserMessage(*session)
 	runID := newWorkerChatRunID()
 	started := time.Now().UTC()
-	info := workerChatRunInfo{MessageID: "agent_message_" + runID, LinkBase: agentLinkBaseURL(r), MaxTurns: s.agentMaxToolTurns(), MaxCalls: s.agentMaxToolCalls(), Request: latest, Chinese: containsHan(latest), Started: started.UnixMilli(), Groups: newAgentChatToolset(*session).names(), LoopBuilder: len(session.LoopIDs) > 0, LoopQuestions: writer != nil && sessionHasDraftLoop(data, *session), HostedWebSearch: s.agentRunHostedWebSearch(prompt.web)}
+	info := workerChatRunInfo{MessageID: "agent_message_" + runID, LinkBase: agentLinkBaseURL(r), MaxTurns: s.agentMaxToolTurns(), MaxCalls: s.agentMaxToolCalls(), Request: latest, Chinese: containsHan(latest), Started: started.UnixMilli(), Groups: newAgentChatToolset(*session).names(), LoopBuilder: len(session.LoopIDs) > 0, LoopQuestions: writer != nil && sessionHasDraftLoop(*data, *session), HostedWebSearch: s.agentRunHostedWebSearch(prompt.web)}
 	if scope, ok := chatGroupRequestsFrom(r.Context()); ok {
 		info.GroupRequests = &scope
 	}
@@ -206,13 +210,25 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 		}
 	}
 	promptContext := agentRunPromptContext{System: prompt.system, Messages: workerRunPromptMessages(prompt.messages), LatestPrompt: latest, WebAccess: prompt.web}
-	snapshot := s.withAgentBodies(r, *session)
-	// The reply exists before the run is queued, so a reloaded page or another tab sees it working at once.
-	err = s.store.MutateWorkspace(store.WithMetadataFields(r.Context(), "agentSessions"), workspaceKey(r), "agent.message_updated", session.ID, nil, func(next *domain.Bootstrap) error {
-		current, err := ownedAgentSession(next, session.ID)
-		if err != nil {
-			return err
+	titleDone := s.startAgentSessionTitle(r, *session, prompt.mentions, data.Loops)
+	principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: owner})
+	run := store.AgentRun{ID: runID, WorkspaceKey: workspaceKey(r), SessionID: sessionID, Kind: store.AgentRunKindChat, Principal: principal}
+	if err := s.saveWorkerChatPrompt(r.Context(), run, promptContext); err != nil {
+		return domain.AgentSession{}, err
+	}
+	queued := false
+	defer func() {
+		if !queued {
+			_ = s.store.DiscardUnqueuedAgentRunKey(context.WithoutCancel(r.Context()), run, workerChatContextKey)
 		}
+	}()
+	// The queued run will read the rendered prompt from storage. Release both
+	// reads before acquiring write work for its placeholder.
+	promptContext, prompt = agentRunPromptContext{}, agentChatPrompt{}
+	inputs.Close()
+	read.Close()
+	// The reply exists before the run is queued, so a reloaded page or another tab sees it working at once.
+	err = s.mutateAgentConversationFor(store.WithMetadataFields(r.Context(), "agentSessions"), workspaceKey(r), owner, sessionID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if hasHeld {
 			for mi := range current.Messages {
 				if current.Messages[mi].ID != heldMessage {
@@ -224,7 +240,7 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 						continue
 					}
 					if part.Question.Approval.Decision != "" {
-						return fmt.Errorf("%w: this approval was already handled", errInvalid)
+						return nil, fmt.Errorf("%w: this approval was already handled", errInvalid)
 					}
 					question, resolved := *part.Question, *part.Question.Approval
 					resolved.Decision = map[bool]string{true: "approved", false: "rejected"}[decision == agentApprovalApprove]
@@ -234,25 +250,24 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 		}
 		stamp := started
 		current.Messages = append(current.Messages, domain.AgentMessage{ID: info.MessageID, Role: "assistant", Parts: []domain.AgentMessagePart{}, Status: agentMessageStreaming, CreatedAt: started, UpdatedAt: &stamp})
-		return nil
+		return nil, nil
 	})
 	if err != nil {
 		return domain.AgentSession{}, err
 	}
 	events, unsubscribe := workerChatSubscribe(info.MessageID)
 	defer unsubscribe()
-	principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: data.Viewer.ID})
-	if _, err := s.enqueueWorkerChatRun(r.Context(), store.AgentRun{ID: runID, WorkspaceKey: workspaceKey(r), SessionID: session.ID, Principal: principal}, info, &promptContext, ""); err != nil {
-		run := store.AgentRun{ID: runID, WorkspaceKey: workspaceKey(r), SessionID: session.ID, Kind: store.AgentRunKindChat, Principal: principal}
+	if _, err := s.enqueueWorkerChatRun(r.Context(), run, info, ""); err != nil {
 		if reply, replyErr := s.workerChatReplyFor(context.WithoutCancel(r.Context()), run, info); replyErr == nil {
 			reply.finishFailure(context.WithoutCancel(r.Context()), "The reply could not be queued for the agent worker.", agentReasonWorkerUnavailable, false)
 		}
 		return domain.AgentSession{}, err
 	}
-	titleDone := s.startAgentSessionTitle(r, *session, prompt.mentions)
+	queued = true
+	var clientDone <-chan struct{}
 	if writer != nil {
-		writer.lenient = true
-		if err := writer.send(agentStreamEvent{Type: "session.started", Session: &snapshot, MessageID: info.MessageID}); err != nil {
+		clientDone = writer.client.Done()
+		if err := s.sendWorkerChatStarted(r, policy, sessionID, info.MessageID, heldMessage, heldPart, writer); err != nil {
 			return domain.AgentSession{}, err
 		}
 	}
@@ -272,19 +287,21 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 				_ = writer.send(event)
 			}
 		case now := <-ticker.C:
-			if !s.workerChatStoredReplyStreaming(r.Context(), workspaceKey(r), session.ID, data.Viewer.ID, info.MessageID) {
+			if !s.workerChatStoredReplyStreaming(r.Context(), workspaceKey(r), sessionID, owner, info.MessageID) {
 				settled = true
 				break
 			}
 			// No worker took the run (or a resume) in time, or its held calls waited too long.
 			if now.Sub(started) >= min(s.agentWorkerClaimTimeout(), agentApprovalTimeout) && now.Sub(expiryChecked) >= workerChatExpiryCheck {
 				expiryChecked = now
-				if latest, latestInfo, ok := s.workerChatRunOf(r.Context(), workspaceKey(r), session.ID, info.MessageID); ok {
+				if latest, latestInfo, ok := s.workerChatRunOf(r.Context(), workspaceKey(r), sessionID, info.MessageID); ok {
 					s.expireWorkerChatRun(r.Context(), latest, latestInfo, now)
 				}
 			}
 		case <-r.Context().Done():
 			return domain.AgentSession{}, r.Context().Err()
+		case <-clientDone:
+			return domain.AgentSession{}, writer.client.Err()
 		}
 	}
 	if titleDone != nil {
@@ -293,11 +310,12 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	fresh := s.workspaceData(r)
-	completed, err := ownedAgentSession(&fresh, session.ID)
+	fresh, err := s.readAgentConversation(r, sessionID, false)
 	if err != nil {
 		return domain.AgentSession{}, err
 	}
+	defer fresh.Close()
+	completed := &fresh.Session
 	// A failed or stopped reply ends the request the way an in-process one does.
 	for _, message := range completed.Messages {
 		if message.ID != info.MessageID || len(message.Parts) == 0 {
@@ -316,6 +334,37 @@ func (s *server) runAgentSessionOnWorker(r *http.Request, data domain.Bootstrap,
 		}
 	}
 	return *completed, nil
+}
+
+func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap, sessionID, messageID, heldMessage, heldPart string, writer *agentEventWriter) error {
+	if writer.client.Err() != nil {
+		return writer.client.Err()
+	}
+	read, err := s.readAgentConversationFor(r.Context(), policy, sessionID, false)
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	session := &read.Session
+	// The started event shows the transcript from before the worker's reply.
+	session.Messages = slices.DeleteFunc(session.Messages, func(message domain.AgentMessage) bool { return message.ID == messageID })
+	if heldMessage != "" {
+		for i := range session.Messages {
+			message := &session.Messages[i]
+			if message.ID != heldMessage {
+				continue
+			}
+			for _, part := range message.Parts {
+				if part.ID == heldPart && part.Question != nil && part.Question.Approval != nil {
+					part.Question.Approval.Decision = ""
+				}
+			}
+		}
+	}
+	if err := read.LoadBodies(r.Context(), policy.Workspace.URLKey); err != nil {
+		log.Printf("load agent session %s: %v", sessionID, err)
+	}
+	return writer.send(agentStreamEvent{Type: "session.started", Session: session, MessageID: messageID})
 }
 
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
@@ -380,24 +429,21 @@ func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, 
 	return streaming
 }
 
-// enqueueWorkerChatRun queues a chat run for the reply info names. run carries the id (generated when empty),
-// workspace, session and principal; promptContext (a new reply) is kept with the run; copyFrom names the run whose
-// ledger and tool budget the new one continues (a resume).
-func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, promptContext *agentRunPromptContext, copyFrom string) (store.AgentRun, error) {
+func (s *server) saveWorkerChatPrompt(ctx context.Context, run store.AgentRun, prompt agentRunPromptContext) error {
+	raw, err := json.Marshal(prompt)
+	if err != nil {
+		return err
+	}
+	return s.store.SaveAgentRunKey(ctx, run, workerChatContextKey, raw)
+}
+
+// copyFrom names the run whose ledger and tool budget a resumed run continues.
+func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, copyFrom string) (store.AgentRun, error) {
 	if run.ID == "" {
 		run.ID = newWorkerChatRunID()
 	}
 	ctx = context.WithoutCancel(ctx)
 	run.Kind = store.AgentRunKindChat
-	if promptContext != nil {
-		raw, err := json.Marshal(promptContext)
-		if err != nil {
-			return store.AgentRun{}, err
-		}
-		if err := s.store.SaveAgentRunKey(ctx, run, workerChatContextKey, raw); err != nil {
-			return store.AgentRun{}, err
-		}
-	}
 	if copyFrom != "" {
 		s.copyAgentRunState(ctx, copyFrom, run, workerChatBudgetKey)
 	}
@@ -1691,7 +1737,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	if _, budget := s.workerChatBudgetState(ctx, current); budget.Turns > next.TurnsBefore {
 		next.TurnsBefore = budget.Turns
 	}
-	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, nil, current.ID); err != nil {
+	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {
 		log.Printf("resume worker chat reply %s: %v", info.MessageID, err)
 	}
 }

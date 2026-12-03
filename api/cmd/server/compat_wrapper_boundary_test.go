@@ -781,9 +781,8 @@ func TestSnapshotReservationHotBoundaries(t *testing.T) {
 func workspaceDataCold() map[string]int {
 	return compatWrapperBoundaryCounts(
 		"manageableWebhook", "testWebhook",
-		"checkAgentMentions", "listAgentSessions", "getAgentSession", "listAgentSkillsHTTP",
-		"applyAgentMessageChangesLocked", "resolveAgentElicitation", "resolveAgentApproval", "runAgentSession",
-		"stopAgentSession", "runAgentSessionOnWorker", "listAgentFeedback", "listImports", "getImport",
+		"listAgentSkillsHTTP", "applyAgentMessageChangesLocked", "resolveAgentElicitation", "resolveAgentApproval",
+		"listAgentFeedback", "listImports", "getImport",
 		"listExports", "getExport", "workspaceAnalytics", "rotateApplicationWebhookSecret",
 		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions",
 		"retryWorkflowRun", "listPushSubscriptions", "createPushSubscription", "deletePushSubscription",

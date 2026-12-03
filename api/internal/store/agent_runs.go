@@ -861,6 +861,13 @@ func (s *SQLiteStore) SaveAgentRunKey(ctx context.Context, run AgentRun, key str
 	return err
 }
 
+// DiscardUnqueuedAgentRunKey removes data staged for a run that did not start.
+func (s *SQLiteStore) DiscardUnqueuedAgentRunKey(ctx context.Context, run AgentRun, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_run_keys WHERE workspace_key=? AND run_id=? AND idem_key=?
+		AND NOT EXISTS(SELECT 1 FROM agent_runs WHERE id=?)`, run.WorkspaceKey, run.ID, key, run.ID)
+	return err
+}
+
 // ClaimAgentRunKey reserves a call before it can write. An empty result marks
 // a call whose outcome is not yet recorded, including after a worker crash.
 func (s *SQLiteStore) ClaimAgentRunKey(ctx context.Context, run AgentRun, key string) (bool, error) {

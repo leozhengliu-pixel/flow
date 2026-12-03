@@ -352,15 +352,42 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 }
 
 func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request) {
-	task, _, err := s.authorizedAgentTask(r, r.PathValue("id"), false)
+	policy, _, err := s.agentConversationPolicy(r)
 	if err != nil {
 		respondMutation(w, err, 200, nil)
+		return
+	}
+	task, err := s.store.AgentTask(r.Context(), policy.Workspace.URLKey, r.PathValue("id"))
+	if err != nil {
+		respondMutation(w, errNotFound, 200, nil)
+		return
+	}
+	viewer, allowed := agentTaskListViewer(policy), false
+	if codingAnchorResource(task) {
+		allowed = codingAnchorAccess(policy.Viewer, policy.ViewerRole, task) == nil
+	} else {
+		kind, ref := firstNonEmpty(task.ResourceType, "issue"), task.ResourceID
+		if kind == "issue" {
+			ref = task.IssueID
+		}
+		viewer, allowed = s.agentTaskListResource(r, kind, ref)
+	}
+	if !allowed || !agentTaskVisibleToViewer(task, viewer.user, viewer.role) {
+		respondMutation(w, errNotFound, 200, nil)
 		return
 	}
 	activities, err := s.store.AgentActivities(r.Context(), task.WorkspaceKey, task.ID, r.URL.Query().Get("after"))
 	if err != nil {
 		respondMutation(w, err, 200, nil)
 		return
+	}
+	if !s.authDisabled && r.Pattern == "GET /api/agent-tasks/{id}" {
+		if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
+			if !writeAuthCheckFailure(w, err) {
+				writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+			}
+			return
+		}
 	}
 	task.DeriveTimedState(time.Now())
 	writeJSON(w, 200, map[string]any{"session": task, "activities": activities})

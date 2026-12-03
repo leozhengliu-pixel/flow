@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Authorize document trash using the document header and look up only its notification recipients (#300).
 - Load triage suggestions using point authorization. Manual refresh runs in the background and the suggestions card shows progress until the run finishes (#301).
 - Fix project start date edits returning a conflict when the project already has progress history. The edit rebuilds the project's history from its issues.
+- Reduce memory used by agent chat follow-ups and history reads in large workspaces. A reply still saves after the browser leaves the stream (#288).
 - Restore the Move to team keyboard shortcut in paged issue lists.
 - Keep Escape from leaving Flow when a page was opened directly.
 - Keep project creation controls reachable and waiting labels readable while writes wait for workspace confirmation.

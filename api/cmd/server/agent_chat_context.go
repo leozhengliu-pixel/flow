@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -9,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 // Before the first model call, a chat request is scanned for the resources it names in plain text: issue
@@ -99,38 +97,6 @@ func agentIdentifierBoundary(text string, start, end int) bool {
 
 func isASCIIWordByte(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-}
-
-// agentReferencedIssues loads the issues named by identifier that the viewer can see and that are not loaded
-// already. Unknown or hidden identifiers are skipped silently; the model can still look them up.
-func (s *server) agentReferencedIssues(r *http.Request, identifiers []string, loaded []domain.Issue) []domain.Issue {
-	identifiers = slices.DeleteFunc(slices.Clone(identifiers), func(identifier string) bool {
-		return slices.ContainsFunc(loaded, func(issue domain.Issue) bool { return strings.EqualFold(issue.Identifier, identifier) })
-	})
-	if len(identifiers) == 0 || s.store == nil {
-		return nil
-	}
-	data, q, err := s.pagedRealtimeMetadata(r)
-	if err != nil {
-		return nil
-	}
-	q.Filter = store.IssueFilter{Field: "identifier", Values: identifiers}
-	q.Archived = "all"
-	q.Limit = agentReferencedIssueLimit
-	q.Text = ""
-	q.Cursor = ""
-	page, err := s.store.QueryIssueRecords(r.Context(), q)
-	if err != nil || len(page.Items) == 0 {
-		return nil
-	}
-	issues, err := s.projectIssueRecordReferences(r, data, q, page.Items)
-	if err != nil {
-		return nil
-	}
-	for index := range issues {
-		issues[index].Description = truncateSettingsText(strings.TrimSpace(issues[index].Description), agentReferencedDescriptionRunes)
-	}
-	return issues
 }
 
 // agentLatestUserMessage is the request the reply answers.

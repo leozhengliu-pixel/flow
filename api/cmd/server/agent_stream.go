@@ -164,10 +164,9 @@ func (s *server) waitForAgentApproval(ctx context.Context, approvalID string, ap
 type agentEventWriter struct {
 	w       http.ResponseWriter
 	flusher http.Flusher
-	// detached: the client went away but the run continues (loop builder
-	// sessions navigate to the new loop mid-turn); later events are dropped.
+	client  context.Context
+	// A failed connection drops later events while the reply continues.
 	detached bool
-	lenient  bool
 	// mu orders events and keep-alive comments written from the heartbeat.
 	mu sync.Mutex
 }
@@ -182,16 +181,17 @@ var agentStreamKeepAlive = 15 * time.Second
 func (w *agentEventWriter) keepAlive() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.detached {
+	if w.detached || w.client.Err() != nil {
 		return
 	}
-	// A failed write is left to the next event, which handles a gone client (lenient or not).
 	if _, err := fmt.Fprint(w.w, ": keep-alive\n\n"); err == nil {
 		w.flusher.Flush()
+	} else {
+		w.detached = true
 	}
 }
 
-func newAgentEventWriter(w http.ResponseWriter) (*agentEventWriter, error) {
+func newAgentEventWriter(w http.ResponseWriter, client context.Context) (*agentEventWriter, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return nil, fmt.Errorf("streaming is not supported")
@@ -200,25 +200,22 @@ func newAgentEventWriter(w http.ResponseWriter) (*agentEventWriter, error) {
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	return &agentEventWriter{w: w, flusher: flusher}, nil
+	return &agentEventWriter{w: w, flusher: flusher, client: client}, nil
 }
 
 func (w *agentEventWriter) send(event agentStreamEvent) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.detached || w.client.Err() != nil {
+		return nil
+	}
 	raw, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.detached {
-		return nil
-	}
 	if _, err := fmt.Fprintf(w.w, "event: %s\ndata: %s\n\n", event.Type, raw); err != nil {
-		if w.lenient {
-			w.detached = true
-			return nil
-		}
-		return err
+		w.detached = true
+		return nil
 	}
 	w.flusher.Flush()
 	return nil
@@ -284,7 +281,7 @@ func (s *server) updateAgentSessionMessageStream(w http.ResponseWriter, r *http.
 }
 
 func (s *server) streamAgentSession(w http.ResponseWriter, r *http.Request, id string) {
-	writer, err := newAgentEventWriter(w)
+	writer, err := newAgentEventWriter(w, r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -315,8 +312,12 @@ func (s *server) streamAgentSession(w http.ResponseWriter, r *http.Request, id s
 		_ = writer.send(agentStreamEvent{Type: "error", Error: err.Error()})
 		return
 	}
-	completed = s.withAgentBodies(r, completed)
-	_ = writer.send(agentStreamEvent{Type: "session.completed", Session: &completed})
+	if r.Context().Err() != nil {
+		return
+	}
+	s.withCompletedAgentSession(r, completed, func(session domain.AgentSession) {
+		_ = writer.send(agentStreamEvent{Type: "session.completed", Session: &session})
+	})
 }
 
 func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventWriter) (domain.AgentSession, error) {
@@ -325,21 +326,7 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	if s.telemetry != nil {
 		r = r.WithContext(telemetryCtx)
 	}
-	data := s.workspaceData(r)
-	if err := agentWorkspacePolicy(data.WorkspaceSettings, data.ViewerRole); err != nil {
-		return domain.AgentSession{}, err
-	}
-	session, err := ownedAgentSession(&data, id)
-	if err != nil {
-		return domain.AgentSession{}, err
-	}
-	if s.agentChatOnWorker(*session) {
-		// FLOW_AGENT_RUNTIME=worker: the reply runs on the agent worker and is saved here (agent_worker_chat.go).
-		return s.runAgentSessionOnWorker(r, data, session, writer)
-	}
-	// Like the reference app, a reply keeps going when the page that asked goes away
-	// (navigating, reloading, closing the tab) and is saved when it finishes;
-	// only an explicit stop (POST …/stop) ends it early.
+	// After the message commits, the reply survives a browser disconnect.
 	parent := context.WithoutCancel(r.Context())
 	if chatDMSessionOrigin(r.Context()) != "" {
 		// Unlike a browser stream, a DM is owned by a renewable queue lease.
@@ -347,19 +334,39 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	}
 	parent, stop := s.bindBackground(parent)
 	defer stop()
-	runCtx, cancelRun := context.WithCancelCause(parent)
+	r = r.WithContext(store.AgentReplyContext(parent))
+	policy, query, err := s.agentConversationPolicy(r)
+	if err != nil {
+		return domain.AgentSession{}, err
+	}
+	if err := agentWorkspacePolicy(policy.WorkspaceSettings, policy.ViewerRole); err != nil {
+		return domain.AgentSession{}, err
+	}
+	read, err := s.readAgentConversationFor(r.Context(), policy, id, false)
+	if err != nil {
+		return domain.AgentSession{}, err
+	}
+	defer read.Close()
+	session := &read.Session
+	onWorker := s.agentChatOnWorker(*session)
+	if err := read.LoadBodies(r.Context(), policy.Workspace.URLKey); err != nil {
+		return domain.AgentSession{}, err
+	}
+	if onWorker {
+		return s.runAgentSessionOnWorker(r, policy, query, read, writer)
+	}
+	runCtx, cancelRun := context.WithCancelCause(r.Context())
 	defer cancelRun(nil)
 	// A stop (stopAgentRun) cancels with errAgentReplyStopped, so the reply is saved as stopped, not interrupted.
 	release := s.registerAgentRun(workspaceKey(r), session.ID, func() { cancelRun(errAgentReplyStopped) })
 	defer release()
 	r = r.WithContext(withAgentRunContext(runCtx))
-	if writer != nil {
-		writer.lenient = true
-	}
-	prompt, err := s.buildAgentChatPrompt(r, &data, *session)
+	prompt, inputs, err := s.buildAgentChatPrompt(r, policy, query, *session)
 	if err != nil {
 		return domain.AgentSession{}, err
 	}
+	defer inputs.Close()
+	data := inputs.Data
 	mentions, messages := prompt.mentions, prompt.messages
 	if prompt.web {
 		r = r.WithContext(withAgentWebTools(r.Context()))
@@ -373,16 +380,32 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	r = r.WithContext(withAgentSessionFiles(r.Context(), *session))
 	s.addAgentAttachmentInputs(r.Context(), messages)
 	s.rememberAgentOrigin(r)
-	titleDone := s.startAgentSessionTitle(r, *session, mentions)
+	titleDone := s.startAgentSessionTitle(r, *session, mentions, data.Loops)
 	messageID := idgen.New("agent_message_")
 	started := time.Now()
 	parts := []domain.AgentMessagePart{}
+	// The model and tools share the selected transcript during the run. Drop
+	// preparation and history before a terminal write acquires its own work.
+	identity := domain.AgentSession{ID: session.ID, UserID: session.UserID}
+	finishInputs := func() {
+		messages, prompt = nil, agentChatPrompt{}
+		data = domain.Bootstrap{}
+		inputs.Close()
+		read.Close()
+	}
+	fail := func(r *http.Request, text, reason string, cause error) (domain.AgentSession, error) {
+		finishInputs()
+		return s.persistAgentFailure(r, identity, messageID, text, parts, started, reason, cause)
+	}
 	partIndex := map[string]int{}
 	partText := map[string]*strings.Builder{}
 	streamBytes := 0
 	// While it runs, the reply is saved to the conversation so a reloaded page or another tab sees it (agent_live_reply.go).
 	var live *agentLiveReply
-	defer func() { live.release() }()
+	defer func() {
+		finishInputs()
+		live.release()
+	}()
 	send := func(event agentStreamEvent) error {
 		live.observe(parts, agentLiveEventForcesSave(event.Type))
 		return writer.send(event)
@@ -418,9 +441,8 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	}
 	r = r.WithContext(context.WithValue(r.Context(), agentExtraToolsKey{}, extraTools))
 	if writer != nil {
-		live = s.startAgentLiveReply(r, session.ID, messageID, started)
-		snapshot := s.withAgentBodies(r, *session)
-		if err := send(agentStreamEvent{Type: "session.started", Session: &snapshot, MessageID: messageID}); err != nil {
+		live = s.startAgentLiveReply(r, session.ID, session.UserID, messageID, started)
+		if err := send(agentStreamEvent{Type: "session.started", Session: session, MessageID: messageID}); err != nil {
 			return domain.AgentSession{}, err
 		}
 	}
@@ -428,8 +450,11 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	connectorCtx, _, err := s.withConnectorTools(r.Context(), data, connectorContext)
 	r = r.WithContext(connectorCtx)
 	if err != nil {
-		return s.persistAgentFailure(r, *session, messageID, "", parts, started, agentReasonRunFailed, err)
+		return fail(r, "", agentReasonRunFailed, err)
 	}
+	// The prompt, attachment inputs and connector setup consumed the resource
+	// records. The run keeps the policy and its referenced loops for tools.
+	data = domain.Bootstrap{Workspace: data.Workspace, Viewer: data.Viewer, ViewerRole: data.ViewerRole, WorkspaceSettings: data.WorkspaceSettings, Loops: data.Loops}
 	emit := func(event agentProviderEvent) error {
 		streamBytes += len(event.Delta)
 		if streamBytes > 8<<20 || len(parts) > 1024 {
@@ -528,7 +553,7 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	// The user answered an approval the previous reply stopped on: run the held calls (or drop them) first.
 	resumed, err := s.resumeAgentApproval(r, data, session, messageID, writer, &parts, partIndex)
 	if err != nil {
-		return s.persistAgentFailure(r, *session, messageID, "", parts, started, agentReasonRunFailed, err)
+		return fail(r, "", agentReasonRunFailed, err)
 	}
 	messages = append(messages, resumed...)
 	finalText := ""
@@ -617,7 +642,7 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				failureRequest = r.Clone(context.WithoutCancel(r.Context()))
 			}
-			return s.persistAgentFailure(failureRequest, *session, messageID, finalText, parts, started, agentTurnFailureReason(err), err)
+			return fail(failureRequest, finalText, agentTurnFailureReason(err), err)
 		}
 		if wrapUp && len(turn.ToolCalls) > 0 {
 			// The last word calls no tools, even when the provider ignored tool_choice: its streamed rows go.
@@ -701,7 +726,7 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 				return domain.AgentSession{}, err
 			}
 			if textApprovalRetried {
-				return s.persistAgentFailure(r, *session, messageID, finalText, parts, started, agentReasonTextApproval, errors.New(agentTextApprovalError))
+				return fail(r, finalText, agentReasonTextApproval, errors.New(agentTextApprovalError))
 			}
 			textApprovalRetried = true
 			messages = append(messages, agentProviderMessage{Role: "assistant", Content: turn.Text, Reasoning: turn.Reasoning}, agentProviderMessage{Role: "user", Content: agentTextApprovalNudge})
@@ -1105,7 +1130,8 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	// browser refreshes the title after completion while this goroutine persists
 	// it independently, so a slow title model cannot delay the first answer.
 	_ = titleDone
-	return s.persistAgentCompletion(r, *session, domain.AgentMessage{ID: messageID, Role: "assistant", Content: strings.TrimSpace(finalText), Parts: parts, DurationMS: time.Since(started).Milliseconds(), CreatedAt: time.Now().UTC(), Outcome: &outcome})
+	finishInputs()
+	return s.persistAgentCompletion(r, identity, domain.AgentMessage{ID: messageID, Role: "assistant", Content: strings.TrimSpace(finalText), Parts: parts, DurationMS: time.Since(started).Milliseconds(), CreatedAt: time.Now().UTC(), Outcome: &outcome})
 }
 
 // agentChatPrompt is what a chat reply starts from: the system prompt and the conversation so far (with the latest
@@ -1119,14 +1145,25 @@ type agentChatPrompt struct {
 	web bool
 }
 
-// buildAgentChatPrompt renders a chat session's prompt for its next reply. data gets the issues the reply may see.
-func (s *server) buildAgentChatPrompt(r *http.Request, data *domain.Bootstrap, session domain.AgentSession) (agentChatPrompt, error) {
-	contextData, err := s.agentAvailableIssueContext(r, session.IssueIDs)
+// buildAgentChatPrompt renders the next turn from selected and readable records.
+func (s *server) buildAgentChatPrompt(r *http.Request, policy domain.Bootstrap, query store.IssueRecordQuery, session domain.AgentSession) (agentChatPrompt, *store.AgentPromptRead, error) {
+	latest := agentLatestUserMessage(session)
+	projectLinks, documentLinks := agentMessageLinks(latest)
+	inputs, err := s.readAgentPromptRecords(r, policy, query, store.AgentPromptSelection{
+		Projects: session.ProjectIDs, Documents: session.DocumentIDs, Initiatives: session.InitiativeIDs,
+		Users: session.UserIDs, Skills: session.SkillIDs, Loops: session.LoopIDs,
+		ProjectLinks: projectLinks, DocumentLinks: documentLinks, Message: strings.ToLower(latest), IncludePrompt: true,
+	})
 	if err != nil {
-		return agentChatPrompt{}, err
+		return agentChatPrompt{}, nil, err
 	}
-	data.Issues = contextData.Issues
-	issues := selectedAgentIssues(data.Issues, session.IssueIDs)
+	data := &inputs.Data
+	issues, err := s.loadAgentIssues(r, policy, query, "id", session.IssueIDs)
+	if err != nil {
+		inputs.Close()
+		return agentChatPrompt{}, nil, err
+	}
+	data.Issues = issues
 	skills := selectedAgentSkills(data.AgentSkills, session.SkillIDs, session.UserID)
 	initiatives := selectedAgentInitiatives(data.Initiatives, session.InitiativeIDs)
 	prompt := agentChatPrompt{web: agentWebAccess(data.WorkspaceSettings)}
@@ -1136,8 +1173,15 @@ func (s *server) buildAgentChatPrompt(r *http.Request, data *domain.Bootstrap, s
 		webNote = s.agentWebNote()
 	}
 	// Resources the request names in plain text are loaded up front, so a simple question needs one model call.
-	refs := findAgentMessageReferences(*data, agentLatestUserMessage(session))
-	contextIssues := append(slices.Clone(issues), s.agentReferencedIssues(r, refs.IssueIdentifiers, issues)...)
+	refs := findAgentMessageReferences(*data, latest)
+	identifiers := slices.DeleteFunc(refs.IssueIdentifiers, func(identifier string) bool {
+		return slices.ContainsFunc(issues, func(issue domain.Issue) bool { return strings.EqualFold(issue.Identifier, identifier) })
+	})
+	referenced, _ := s.loadAgentIssues(r, policy, query, "identifier", identifiers)
+	for i := range referenced {
+		referenced[i].Description = truncateSettingsText(strings.TrimSpace(referenced[i].Description), agentReferencedDescriptionRunes)
+	}
+	contextIssues := append(slices.Clone(issues), referenced...)
 	contextMentions := agentMentionPrompt(mergeAgentProjects(selectedAgentProjects(data.Projects, session.ProjectIDs), refs.Projects), mergeAgentDocuments(selectedAgentDocuments(data.Documents, session.DocumentIDs), refs.Documents), selectedAgentUsers(data.Users, session.UserIDs))
 	contextMentions += agentInitiativePrompt(*data, initiatives)
 	contextTeams := append(agentProjectTeamIDs(mergeAgentProjects(selectedAgentProjects(data.Projects, session.ProjectIDs), refs.Projects)), agentInitiativeTeamIDs(initiatives)...)
@@ -1145,9 +1189,8 @@ func (s *server) buildAgentChatPrompt(r *http.Request, data *domain.Bootstrap, s
 	group, _ := r.Context().Value(chatGroupContextKey{}).(chatGroupAgentContext)
 	contextTeams = append(contextTeams, group.TeamIDs...)
 	prompt.system = buildWorkspaceAgentPrompt(*data, contextIssues, skills, agentChatToolRule, s.agentWriteAccessNote()+webNote, contextMentions+loopBuilderPrompt(*data, session)+group.Prompt, contextTeams...)
-	// Replayed replies need their offloaded text and tool results.
-	prompt.messages = agentProviderHistory(s.withAgentBodies(r, session), prompt.system, agentIssueTitles(contextIssues))
-	return prompt, nil
+	prompt.messages = agentProviderHistory(session, prompt.system, agentIssueTitles(contextIssues))
+	return prompt, inputs, nil
 }
 
 // agentChatCacheKey groups one user's chat requests in a workspace for provider prompt caching: they share the
@@ -1218,27 +1261,21 @@ Rules: 3 to 7 words; use the language of the request; name the concrete subject 
 
 // startAgentSessionTitle names a new chat the way the reference app does ("Summarize Compare Test Project Status")
 // instead of echoing the first line. It runs beside the main turn and only replaces the default title.
-func (s *server) startAgentSessionTitle(r *http.Request, session domain.AgentSession, extra string) <-chan struct{} {
+func (s *server) startAgentSessionTitle(r *http.Request, session domain.AgentSession, extra string, loops []domain.Loop) <-chan struct{} {
 	if !s.agentAutoTitle || s.store == nil || len(session.Messages) != 1 || session.Messages[0].Role != "user" || session.Title != agentSessionTitle(session.Messages[0].Content) {
 		return nil
 	}
 	done := make(chan struct{})
-	workspace := workspaceKey(r)
+	workspace, sessionID, userID := workspaceKey(r), session.ID, session.UserID
 	// Setting up a loop from a template: the reference app titles the conversation with the loop's name.
 	if len(session.LoopIDs) > 0 {
-		if metadata, ok := s.store.WorkspaceMetadata(workspace); ok {
-			if loop := loopByID(&metadata, session.LoopIDs[0]); loop != nil && loop.TemplateID != "" && strings.TrimSpace(loop.Name) != "" {
-				_ = s.store.MutateWorkspace(context.WithoutCancel(r.Context()), workspace, "agent.session_titled", session.ID, nil, func(data *domain.Bootstrap) error {
-					current, err := ownedAgentSession(data, session.ID)
-					if err != nil {
-						return err
-					}
-					current.Title = loop.Name
-					return nil
-				})
-				close(done)
-				return done
-			}
+		if loop := loopByID(&domain.Bootstrap{Loops: loops}, session.LoopIDs[0]); loop != nil && loop.TemplateID != "" && strings.TrimSpace(loop.Name) != "" {
+			_ = s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspace, userID, sessionID, "agent.session_titled", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+				current.Title = loop.Name
+				return nil, nil
+			})
+			close(done)
+			return done
 		}
 	}
 	request := session.Messages[0].Content
@@ -1265,13 +1302,12 @@ func (s *server) startAgentSessionTitle(r *http.Request, session domain.AgentSes
 		if title == "" {
 			return
 		}
-		_ = s.store.MutateWorkspace(ctx, workspace, "agent.session_titled", session.ID, nil, func(data *domain.Bootstrap) error {
-			current, err := ownedAgentSession(data, session.ID)
-			if err != nil || len(current.Messages) == 0 || current.Title != agentSessionTitle(current.Messages[0].Content) {
-				return err
+		_ = s.mutateAgentConversationFor(ctx, workspace, userID, sessionID, "agent.session_titled", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+			if len(current.Messages) == 0 || current.Title != agentSessionTitle(current.Messages[0].Content) {
+				return nil, store.ErrNoMutation
 			}
 			current.Title = title
-			return nil
+			return nil, nil
 		})
 	}) {
 		close(done)
@@ -1457,7 +1493,7 @@ func (s *server) runAgentToolCall(r *http.Request, data domain.Bootstrap, call d
 	ctx := context.WithValue(r.Context(), authUserContextKey{}, data.Viewer)
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, workspaceKey(r))
 	ctx = store.ContextWithActor(ctx, data.Viewer)
-	ctx, finish := beginMetadataOutputReads(store.WithColdWork(ctx, "agent tool"))
+	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(ctx, "agent tool"))
 	defer finish()
 	// The agent's writes are made on the server, not by the tab that asked (it applies nothing itself): their realtime
 	// events go to that tab too. With the asking tab's client id it dropped them as its own echo, so the document a
@@ -1568,21 +1604,17 @@ func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSes
 	// The reply saved while it was written (status "streaming") is replaced by its final form.
 	s.finishAgentLiveReply(message.ID)
 	// A stopped run still saves what it produced.
-	err := s.store.MutateWorkspace(context.WithoutCancel(r.Context()), workspaceKey(r), "agent.message_completed", session.ID, nil, func(data *domain.Bootstrap) error {
-		current, err := ownedAgentSession(data, session.ID)
-		if err != nil {
-			return err
-		}
+	err := s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspaceKey(r), session.UserID, session.ID, "agent.message_completed", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if index := slices.IndexFunc(current.Messages, func(item domain.AgentMessage) bool { return item.ID == message.ID }); index >= 0 {
 			current.Messages[index] = message
 		} else {
 			current.Messages = append(current.Messages, message)
 		}
 		// The activity says how the run ended (agent_reply_outcome.go), not only that the reply was saved.
-		data.AgentActivities = append(data.AgentActivities, agentReplyActivity(session.ID, message, nil))
+		activity := agentReplyActivity(session.ID, message, nil)
 		current.UpdatedAt = message.CreatedAt
 		completed = *current
-		return nil
+		return &activity, nil
 	})
 	return completed, err
 }
@@ -1717,12 +1749,13 @@ func (s *server) stopAgentRun(workspace, sessionID string) bool {
 // stopAgentSession ends the reply running for the viewer's chat, if any.
 func (s *server) stopAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	data := s.workspaceData(r)
-	if _, err := ownedAgentSession(&data, id); err != nil {
+	read, err := s.readAgentConversation(r, id, false)
+	if err != nil {
 		respondMutation(w, err, http.StatusNoContent, nil)
 		return
 	}
-	session, _ := ownedAgentSession(&data, id)
+	defer read.Close()
+	session := &read.Session
 	if s.stopAgentRun(workspaceKey(r), session.ID) {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -1734,7 +1767,7 @@ func (s *server) stopAgentSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if slices.ContainsFunc(session.Messages, func(message domain.AgentMessage) bool { return message.Status == agentMessageStreaming }) {
 		// The reply may be running on another server.
-		s.forwardAgentAnswer(r, agentForwardedAnswer{Kind: "stop", SessionID: session.ID, UserID: data.Viewer.ID})
+		s.forwardAgentAnswer(r, agentForwardedAnswer{Kind: "stop", SessionID: session.ID, UserID: session.UserID})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

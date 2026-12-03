@@ -39,6 +39,7 @@ type agentLiveReply struct {
 	cancel    context.CancelFunc
 	workspace string
 	sessionID string
+	userID    string
 	template  domain.AgentMessage
 	// baseText names the text parts of the last full snapshot; only the run's goroutine (observe) uses it.
 	baseText map[string]bool
@@ -61,7 +62,7 @@ type agentLiveReply struct {
 }
 
 // startAgentLiveReply begins saving the reply messageID of session sessionID while it runs.
-func (s *server) startAgentLiveReply(r *http.Request, sessionID, messageID string, started time.Time) *agentLiveReply {
+func (s *server) startAgentLiveReply(r *http.Request, sessionID, userID, messageID string, started time.Time) *agentLiveReply {
 	ctx, stop := s.detachedContext(r.Context())
 	live := &agentLiveReply{
 		s:         s,
@@ -69,6 +70,7 @@ func (s *server) startAgentLiveReply(r *http.Request, sessionID, messageID strin
 		cancel:    stop,
 		workspace: workspaceKey(r),
 		sessionID: sessionID,
+		userID:    userID,
 		template:  domain.AgentMessage{ID: messageID, Role: "assistant", CreatedAt: started.UTC()},
 		wake:      make(chan struct{}, 1),
 		stop:      make(chan struct{}),
@@ -199,30 +201,28 @@ func (l *agentLiveReply) write(message domain.AgentMessage) {
 	created := l.written != nil
 	l.mu.Unlock()
 	gone := false
-	err := l.s.store.MutateWorkspace(l.ctx, l.workspace, "agent.message_updated", l.sessionID, nil, func(data *domain.Bootstrap) error {
-		session, err := ownedAgentSession(data, l.sessionID)
-		if err != nil {
-			gone = true
-			return errAgentLiveSkip
-		}
+	err := l.s.mutateAgentConversationFor(l.ctx, l.workspace, l.userID, l.sessionID, "agent.message_updated", nil, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
 		for index := range session.Messages {
 			if session.Messages[index].ID != message.ID {
 				continue
 			}
 			if session.Messages[index].Status != agentMessageStreaming {
-				return errAgentLiveSkip
+				return nil, errAgentLiveSkip
 			}
 			session.Messages[index] = message
-			return nil
+			return nil, nil
 		}
 		if created {
 			// The conversation was edited past this reply; do not bring it back.
 			gone = true
-			return errAgentLiveSkip
+			return nil, errAgentLiveSkip
 		}
 		session.Messages = append(session.Messages, message)
-		return nil
+		return nil, nil
 	})
+	if errors.Is(err, errNotFound) {
+		gone, err = true, errAgentLiveSkip
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if gone {
@@ -268,15 +268,12 @@ func (l *agentLiveReply) release() {
 	written, finalized, gone := l.written, l.finalized, l.gone
 	l.mu.Unlock()
 	if written != nil && !finalized && !gone {
-		_ = l.s.store.MutateWorkspace(withAgentReplyFields(l.ctx), l.workspace, "agent.message_completed", l.sessionID, nil, func(data *domain.Bootstrap) error {
-			session, err := ownedAgentSession(data, l.sessionID)
-			if err != nil {
-				return err
+		_ = l.s.mutateAgentConversationFor(withAgentReplyFields(l.ctx), l.workspace, l.userID, l.sessionID, "agent.message_completed", nil, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
+			var changes domain.Bootstrap
+			if !interruptAgentLiveMessages(&changes, session, agentReasonReplyAbandoned, func(message domain.AgentMessage) bool { return message.ID == written.ID }) {
+				return nil, errAgentLiveSkip
 			}
-			if !interruptAgentLiveMessages(data, session, agentReasonReplyAbandoned, func(message domain.AgentMessage) bool { return message.ID == written.ID }) {
-				return errAgentLiveSkip
-			}
-			return nil
+			return &changes.AgentActivities[0], nil
 		})
 	}
 	l.s.agentLiveReplies.Delete(l.template.ID)

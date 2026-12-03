@@ -142,6 +142,60 @@ func (f workerChatFixture) token(t *testing.T, run store.AgentRun) string {
 	}](t, f.handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/token", worker: "w1"}, http.StatusCreated).Token
 }
 
+func TestAgentFollowupStreamsOffloadedHistory(t *testing.T) {
+	for _, runtime := range []string{appconfig.AgentRuntimeInProcess, appconfig.AgentRuntimeWorker} {
+		t.Run(runtime, func(t *testing.T) {
+			f := newWorkerChatFixture(t)
+			f.s.agent.Runtime = runtime
+			if runtime == appconfig.AgentRuntimeInProcess {
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					writeAgentTestDelta(w, "Continued.")
+					finishAgentTestTurn(w)
+				}))
+				t.Cleanup(provider.Close)
+				f.s.agent.Protocol, f.s.agent.BaseURL, f.s.agent.Model = "openai-responses", provider.URL, "flow-test"
+				f.s.agentClient = provider.Client()
+			}
+			const id = "agent_session_prior_reply"
+			workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
+			previous := strings.Repeat("Earlier answer. ", 1024)
+			now := time.Now().UTC()
+			if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.seed", id, nil, func(data *domain.Bootstrap) error {
+				data.AgentSessions = append(data.AgentSessions, domain.AgentSession{ID: id, UserID: viewer, Title: "Previous turn", Location: "page",
+					CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{
+						{ID: "first", Role: "user", Content: "Begin", CreatedAt: now},
+						{ID: "previous", Role: "assistant", Content: previous, CreatedAt: now},
+					}})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read, err := f.s.store.ReadAgentConversation(t.Context(), workspace, viewer, id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offloaded := store.AgentSessionHasOffloaded(read.Session)
+			read.Close()
+			if !offloaded {
+				t.Fatal("the fixture did not offload the previous reply")
+			}
+			events := f.stream("/api/agent/sessions/"+id+"/messages/stream", `{"message":"Continue"}`)
+			started := nextEvent(t, events, "session.started")
+			if started.Session == nil || len(started.Session.Messages) != 3 || started.Session.Messages[1].Content != previous {
+				t.Error("session.started did not include the previous reply body")
+			}
+			if runtime == appconfig.AgentRuntimeWorker {
+				run := f.mustClaim(t)
+				f.post(t, run, map[string]any{"type": "response", "activityId": "end", "body": "Continued."})
+				f.complete(t, run, "done")
+			}
+			nextEvent(t, events, "session.completed")
+			drain(t, events)
+		})
+	}
+}
+
 type workerChatPayload struct {
 	Chat    workerChatRunInfo     `json:"chat"`
 	Context agentRunPromptContext `json:"context"`

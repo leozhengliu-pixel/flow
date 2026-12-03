@@ -345,11 +345,7 @@ func (s *server) resumeAgentApproval(r *http.Request, data domain.Bootstrap, ses
 		return nil, nil
 	}
 	// The decision is saved first, so a retried reply never runs the calls twice.
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.approval_resolved", session.ID, nil, func(next *domain.Bootstrap) error {
-		current, err := ownedAgentSession(next, session.ID)
-		if err != nil {
-			return err
-		}
+	err := s.mutateAgentConversationFor(r.Context(), workspaceKey(r), session.UserID, session.ID, "agent.approval_resolved", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		for messageIndex := range current.Messages {
 			if current.Messages[messageIndex].ID != replyID {
 				continue
@@ -358,7 +354,7 @@ func (s *server) resumeAgentApproval(r *http.Request, data domain.Bootstrap, ses
 				part := &current.Messages[messageIndex].Parts[index]
 				if part.ID == partID && part.Question != nil && part.Question.Approval != nil {
 					if part.Question.Approval.Decision != "" {
-						return fmt.Errorf("%w: this approval was already handled", errInvalid)
+						return nil, fmt.Errorf("%w: this approval was already handled", errInvalid)
 					}
 					resolved := *part.Question.Approval
 					resolved.Decision = map[string]string{agentApprovalApprove: "approved", agentApprovalReject: "rejected"}[decision]
@@ -368,7 +364,7 @@ func (s *server) resumeAgentApproval(r *http.Request, data domain.Bootstrap, ses
 				}
 			}
 		}
-		return nil
+		return nil, nil
 	})
 	if err != nil {
 		return nil, err

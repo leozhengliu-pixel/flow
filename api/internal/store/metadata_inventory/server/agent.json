@@ -1,48 +1,7 @@
 {
   "source": "server/agent.go",
-  "unmigrated": 17,
+  "unmigrated": 11,
   "consumers": {
-    "appendAgentSessionMessage": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.createAgentSessionMessage",
-        "server/server.createAgentSessionMessageStream"
-      ]
-    },
-    "beginAgentSession": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.createAgentSession",
-        "server/server.createAgentSessionStream"
-      ]
-    },
-    "checkAgentMentions": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.decodeAgentMessageInput",
-        "server/server.beginAgentSession"
-      ]
-    },
     "createAgentSessionFeedback": {
       "owner": "P18",
       "status": "unmigrated",
@@ -97,30 +56,6 @@
         "DELETE /api/agent/skills/{id} (server/main.go:490)"
       ]
     },
-    "getAgentSession": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "GET /api/agent/sessions/{id} (server/main.go:471)"
-      ]
-    },
-    "listAgentSessions": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "GET /api/agent/sessions (server/main.go:467)"
-      ]
-    },
     "listAgentSkillsHTTP": {
       "owner": "P18",
       "status": "unmigrated",
@@ -158,20 +93,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "server/server.maintainStorage"
-      ]
-    },
-    "replaceAgentSessionMessage": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.updateAgentSessionMessage",
-        "server/server.updateAgentSessionMessageStream"
       ]
     },
     "restoreAgentSession": {

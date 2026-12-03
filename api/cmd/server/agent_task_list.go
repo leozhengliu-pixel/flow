@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 type legacyAgentTaskCredentialsKey struct{} // differential against the synchronous credential path
@@ -106,7 +107,7 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 		if codingAnchorResource(task) {
 			// Standalone coding sessions also depend on the individual creator.
 			if codingViewer == nil {
-				data, _, err := s.pagedRealtimeMetadata(r)
+				data, _, err := s.agentConversationPolicy(r)
 				codingViewer = &struct {
 					user domain.User
 					role string
@@ -139,14 +140,16 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewer taskListViewer, allowed bool) {
 	switch kind {
 	case "issue":
-		data, err := s.agentIssueContext(r, []string{ref})
-		return agentTaskListViewer(data), err == nil && len(data.Issues) == 1
-	case codingAnchorAgentChat:
+		data, query, err := s.agentConversationPolicy(r)
+		if err != nil || ref == "" {
+			return agentTaskListViewer(data), false
+		}
+		query.Filter = store.IssueFilter{Field: "id", Values: []string{ref}}
+		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, []string{ref})
+		return agentTaskListViewer(data), err == nil && visible[ref]
+	case codingAnchorAgentChat, codingEnvironmentAnchorResource:
 		// The filter names no creator. Check the actual chat owner per task.
-		data, _, err := s.pagedRealtimeMetadata(r)
-		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
-	case codingEnvironmentAnchorResource:
-		data, _, err := s.pagedRealtimeMetadata(r)
+		data, _, err := s.agentConversationPolicy(r)
 		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
 	case "project", "document":
 		userID := authUser(r).ID

@@ -408,7 +408,6 @@ var backgroundWork = map[string]string{
 	"server/server.commitImport go server/server.commitImportSync":                             "inherits POST /api/imports/{id}/commit's COLD scope",
 	"server/server.queueProjectSuggestionPrune go server/server.pruneProjectRecordSuggestions": "COLD work: server.coldWorkerContext on the detached worker's context",
 	"server/server.codingEnvironmentTerminal go server/server.runCodingTerminalPrepareScript":  "COLD work: the terminal context is store.WithColdWork (SW557)",
-	"server/server.startAgentLiveReply go server/agentLiveReply.run":                           "inherits the agent-session route's COLD scope",
 	"server/server.startBoundedLoopRun go server/server.executeLoopRun":                        "COLD work: registerLoopWork's run context is store.WithColdWork (SW552)",
 	"server/server.replyLoopRun go server/server.executeLoopRun":                               "COLD work: registerLoopWork's run context is store.WithColdWork (SW552)",
 }

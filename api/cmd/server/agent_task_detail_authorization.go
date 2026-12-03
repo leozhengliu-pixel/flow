@@ -7,43 +7,18 @@ import (
 	"strings"
 )
 
-// legacyAgentTaskDetailAuthorization decides GET /api/agent-tasks/{id} and
-// POST /api/agent-tasks/{id}/activities in legacy metadata mode without the
-// viewer's whole workspace projection.
-//
-// The projection decided nothing for these routes: resourceAllowedLegacy has
-// no rule for agent tasks, so a projection that loaded allowed every active
-// member, and the handlers (authorizedAgentTask) made the real decision.
-// Under load, though, a read waited for a shared projection slot and answered
-// 503 after the admission timeout, so a saved agent reply could not be read.
-// A reply in the thread is a write, which waits for a slot until its client
-// leaves: behind a gateway it timed out and was never saved.
-//
-// Issue-anchored tasks and coding sessions without a resource are authorized
-// by the handler with scoped reads only: the task's owner, application and
-// guest rules (agentTaskVisibleToViewer), the issue's visibility through the
-// viewer's issue query access (private teams, guests, explicit grants and a
-// team-restricted key's teams), edit access to the issue for an activity,
-// and the coding anchor's role rule. The activity handler then applies its
-// own rules (who may approve, delete a reply or act as the application) and
-// appends with the expected version. Workspace membership and the credential
-// (scopes, revocation) were checked before this, as for the list (GET
-// /api/agent-tasks). A task that does not exist is answered by the handler
-// (404). Document, project and environment tasks, and a task that could not
-// be read, keep the projection: their handler reads the workspace data itself.
+// Task detail checks the selected anchor in its handler. Activity writes
+// use their existing edit rules and still need their resource context.
 func (s *server) legacyAgentTaskDetailAuthorization(r *http.Request, workspace string) (allowed, handled bool) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		_, ok := agentTaskDetailID(r.URL.Path)
+		return ok, ok
+	}
 	if s.store.BoundedMetadataEnabled() {
 		return false, false
 	}
-	var id string
-	var ok bool
-	switch r.Method {
-	case http.MethodGet, http.MethodHead:
-		id, ok = agentTaskDetailID(r.URL.Path)
-	case http.MethodPost:
-		id, ok = agentTaskActivityID(r.URL.Path)
-	}
-	if !ok {
+	id, ok := agentTaskActivityID(r.URL.Path)
+	if r.Method != http.MethodPost || !ok {
 		return false, false
 	}
 	task, err := s.store.AgentTask(r.Context(), workspace, id)

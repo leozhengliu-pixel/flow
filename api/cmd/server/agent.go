@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -141,16 +142,34 @@ type agentMentionIDs struct {
 	Issues, Projects, Documents, Initiatives, Users []string
 }
 
-// checkAgentMentions confirms the viewer can read every mentioned issue, project, document and initiative.
-// The workspace data is already narrowed to what the viewer can see, so a hidden resource reads as not found.
+// checkAgentMentions confirms that each explicit reference is readable.
 func (s *server) checkAgentMentions(r *http.Request, ids agentMentionIDs) error {
-	if _, err := s.agentIssueContext(r, ids.Issues); err != nil {
+	data, query, err := s.agentConversationPolicy(r)
+	if err != nil {
 		return err
+	}
+	issues := uniqueAgentIDs(ids.Issues)
+	if len(issues) != 0 {
+		query.Filter = store.IssueFilter{Field: "id", Values: issues}
+		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, issues)
+		if err != nil {
+			return err
+		}
+		if len(visible) != len(issues) {
+			return fmt.Errorf("one or more selected issues were not found")
+		}
 	}
 	if len(ids.Projects) == 0 && len(ids.Documents) == 0 && len(ids.Initiatives) == 0 && len(ids.Users) == 0 {
 		return nil
 	}
-	data := s.workspaceData(r)
+	read, err := s.readAgentPromptRecords(r, data, query, store.AgentPromptSelection{
+		Projects: uniqueAgentIDs(ids.Projects), Documents: uniqueAgentIDs(ids.Documents), Initiatives: uniqueAgentIDs(ids.Initiatives), Users: uniqueAgentIDs(ids.Users),
+	})
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	data = read.Data
 	if len(selectedAgentProjects(data.Projects, ids.Projects)) != len(uniqueAgentIDs(ids.Projects)) {
 		return fmt.Errorf("%w: one or more mentioned projects were not found", errInvalid)
 	}
@@ -315,7 +334,9 @@ func (s *server) completeAgentSessionResponse(w http.ResponseWriter, r *http.Req
 		writeErrorFor(w, r, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, status, s.withAgentBodies(r, completed))
+	s.withCompletedAgentSession(r, completed, func(session domain.AgentSession) {
+		writeJSON(w, status, session)
+	})
 }
 
 func (s *server) agentStatus(w http.ResponseWriter, _ *http.Request) {
@@ -376,33 +397,35 @@ func (s *server) agentChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	result := make([]domain.AgentSession, 0)
-	for _, session := range data.AgentSessions {
-		if session.UserID == data.Viewer.ID && session.DeletedAt == nil {
-			result = append(result, agentSessionSummary(session))
-		}
+	data, _, err := s.agentConversationPolicy(r)
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, func(sessions []domain.AgentSession) {
+		for i := range sessions {
+			sessions[i] = agentSessionSummary(sessions[i])
+		}
+		writeJSON(w, http.StatusOK, sessions)
+	})
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
 }
 
 func (s *server) getAgentSession(w http.ResponseWriter, r *http.Request) {
-	if internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
-		session, err := s.internalRequestConversation(r, r.PathValue("id"))
-		if err != nil {
-			writeError(w, http.StatusNotFound, "agent chat not found")
-			return
-		}
-		writeJSON(w, http.StatusOK, session)
-		return
-	}
-	data := s.workspaceData(r)
-	session, err := ownedAgentSession(&data, r.PathValue("id"))
-	if err != nil {
+	read, err := s.readAgentConversation(r, r.PathValue("id"), true)
+	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "agent chat not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.withAgentBodies(r, *session))
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	defer read.Close()
+	writeJSON(w, http.StatusOK, read.Session)
 }
 
 func (s *server) createAgentSession(w http.ResponseWriter, r *http.Request) {
@@ -452,16 +475,10 @@ func (s *server) beginAgentSession(r *http.Request, input agentSessionInput) (do
 	sessionID := idgen.New("agent_session_")
 	title := agentSessionTitle(firstNonEmpty(withoutAgentUploads(input.Message, images), agentUploadsTitle(images)))
 	session := domain.AgentSession{ID: sessionID, SlugID: agentSessionSlug(title, now), Title: title, Location: input.Location, Origin: chatDMSessionOrigin(r.Context()), OriginChat: chatDMSessionOriginChat(r.Context()), IssueIDs: uniqueAgentIDs(input.IssueIDs), ProjectIDs: uniqueAgentIDs(input.ProjectIDs), DocumentIDs: uniqueAgentIDs(input.DocumentIDs), InitiativeIDs: uniqueAgentIDs(input.InitiativeIDs), UserIDs: uniqueAgentIDs(input.UserIDs), LoopIDs: uniqueAgentIDs(input.LoopIDs), SkillIDs: uniqueAgentIDs(input.SkillIDs), Messages: []domain.AgentMessage{{ID: idgen.New("agent_message_"), Role: "user", Content: input.Message, Mentions: input.Mentions, Attachments: attachments, CreatedAt: now}}, CreatedAt: now, UpdatedAt: now, LastReadAt: agentReadStamp(now)}
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.session_created", sessionID, input, func(data *domain.Bootstrap) error {
-		session.UserID = data.Viewer.ID
-		if len(selectedAgentSkills(data.AgentSkills, session.SkillIDs, session.UserID)) != len(session.SkillIDs) {
-			return fmt.Errorf("%w: one or more selected skills were not found", errInvalid)
-		}
-		if err := checkAgentLoops(data, session.LoopIDs); err != nil {
-			return err
-		}
-		data.AgentSessions = append(data.AgentSessions, session)
-		return nil
+	err = s.mutateAgentConversation(r, sessionID, "agent.session_created", input, true, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+		session.UserID = current.UserID
+		*current = session
+		return nil, nil
 	})
 	if err != nil {
 		s.deleteAgentAttachments(r.Context(), agentUploads(attachments, false))
@@ -494,11 +511,7 @@ func (s *server) appendAgentSessionMessage(r *http.Request, id string, input age
 	}
 	attachments = append(attachments, s.withStoredSizes(r.Context(), agentMessageUploads(r, message))...)
 	now := time.Now().UTC()
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_created", id, input, func(data *domain.Bootstrap) error {
-		session, err := ownedAgentSession(data, id)
-		if err != nil {
-			return err
-		}
+	err = s.mutateAgentConversation(r, id, "agent.message_created", input, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
 		session.IssueIDs = mergeAgentIDs(session.IssueIDs, input.IssueIDs)
 		session.ProjectIDs = mergeAgentIDs(session.ProjectIDs, input.ProjectIDs)
 		session.DocumentIDs = mergeAgentIDs(session.DocumentIDs, input.DocumentIDs)
@@ -506,25 +519,19 @@ func (s *server) appendAgentSessionMessage(r *http.Request, id string, input age
 		session.UserIDs = mergeAgentIDs(session.UserIDs, input.UserIDs)
 		session.LoopIDs = mergeAgentIDs(session.LoopIDs, input.LoopIDs)
 		session.SkillIDs = mergeAgentIDs(session.SkillIDs, input.SkillIDs)
-		if err := checkAgentLoops(data, session.LoopIDs); err != nil {
-			return err
-		}
-		if len(selectedAgentSkills(data.AgentSkills, session.SkillIDs, session.UserID)) != len(session.SkillIDs) {
-			return fmt.Errorf("%w: one or more selected skills were not found", errInvalid)
-		}
 		if len(session.IssueIDs) > 25 || len(session.ProjectIDs) > 25 || len(session.DocumentIDs) > 25 || len(session.InitiativeIDs) > 25 || len(session.UserIDs) > 25 {
-			return fmt.Errorf("%w: a conversation can reference at most 25 issues, projects, documents and initiatives each", errInvalid)
+			return nil, fmt.Errorf("%w: a conversation can reference at most 25 issues, projects, documents and initiatives each", errInvalid)
 		}
 		// The next message answers a question the agent stopped on: a picked option or free text.
 		answerTo, err := answerAgentQuestion(session, message, input.Answer)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		session.Messages = append(session.Messages, domain.AgentMessage{ID: idgen.New("agent_message_"), Role: "user", Content: message, Mentions: input.Mentions, Attachments: attachments, AnswerTo: answerTo, CreatedAt: now})
-		data.AgentActivities = append(data.AgentActivities, domain.AgentActivity{ID: idgen.New("agent_activity_"), SessionID: id, Type: "message", Status: "completed", Body: message, CreatedAt: now, UpdatedAt: now})
+		activity := domain.AgentActivity{ID: idgen.New("agent_activity_"), SessionID: id, Type: "message", Status: "completed", Body: message, CreatedAt: now, UpdatedAt: now}
 		session.UpdatedAt = now
 		session.LastReadAt = agentReadStamp(now) // the owner is in the conversation they just wrote to
-		return nil
+		return &activity, nil
 	})
 	if err != nil {
 		s.deleteAgentAttachments(r.Context(), agentUploads(attachments, false))
@@ -559,12 +566,8 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 	input := map[string]any{"message": edit.Message, "attachments": edit.Attachments}
 	// Files of the replaced attachments and of the dropped later messages, removed once the edit is saved.
 	var removed []domain.AgentMessageAttachment
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_updated", id, input, func(data *domain.Bootstrap) error {
+	err = s.mutateAgentConversation(r, id, "agent.message_updated", input, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
 		removed = nil
-		session, err := ownedAgentSession(data, id)
-		if err != nil {
-			return err
-		}
 		for index := range session.Messages {
 			message := &session.Messages[index]
 			if message.ID == messageID && message.Role == "user" {
@@ -589,10 +592,10 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 				session.Messages = session.Messages[:index+1]
 				session.UpdatedAt = time.Now().UTC()
 				session.LastReadAt = agentReadStamp(session.UpdatedAt)
-				return nil
+				return nil, nil
 			}
 		}
-		return errNotFound
+		return nil, errNotFound
 	})
 	if err != nil {
 		s.deleteAgentAttachments(r.Context(), attachments)
@@ -1106,17 +1109,4 @@ func agentPromptContext(workspace string, issues []domain.Issue, skills []domain
 		}
 	}
 	return prompt.String()
-}
-
-// checkAgentLoops confirms the loops a conversation builds exist.
-func checkAgentLoops(data *domain.Bootstrap, ids []string) error {
-	if len(ids) > 10 {
-		return fmt.Errorf("%w: a conversation can build at most 10 loops", errInvalid)
-	}
-	for _, id := range ids {
-		if loopByID(data, id) == nil {
-			return fmt.Errorf("%w: loop not found", errInvalid)
-		}
-	}
-	return nil
 }

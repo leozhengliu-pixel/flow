@@ -135,7 +135,7 @@ func captureAgentPostimage(ctx context.Context, record any, parentID string) {
 // executeAgentToolRecordingChange runs a chat tool call and, when it is a successful Flow write, records what it changed
 // on call.Change using the preimage and the tool's written record.
 func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bootstrap, call *domain.AgentToolCall) ([]byte, error) {
-	capture := s.beginAgentChange(r, data, *call)
+	capture := s.captureAgentToolChange(r, data, *call)
 	if capture != nil {
 		r = r.WithContext(context.WithValue(r.Context(), agentChangeCaptureKey{}, capture))
 	}
@@ -144,6 +144,13 @@ func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bo
 		call.Change = finishAgentChange(data.Workspace.URLKey, capture, result)
 	}
 	return result, err
+}
+
+func (s *server) captureAgentToolChange(r *http.Request, data domain.Bootstrap, call domain.AgentToolCall) *agentChangeCapture {
+	// Keep the selected preimage, then release the projection before the write.
+	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(r.Context(), "agent tool preimage"))
+	defer finish()
+	return s.beginAgentChange(r.WithContext(ctx), data, call)
 }
 
 func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call domain.AgentToolCall) *agentChangeCapture {

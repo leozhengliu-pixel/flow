@@ -1,21 +1,7 @@
 {
   "source": "server/agent_worker_chat.go",
-  "unmigrated": 1,
+  "unmigrated": 0,
   "consumers": {
-    "runAgentSessionOnWorker": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.runAgentSession"
-      ]
-    },
     "save": {
       "owner": "P18",
       "status": "reviewed",

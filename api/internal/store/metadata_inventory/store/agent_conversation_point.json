@@ -1,0 +1,24 @@
+{
+  "source": "store/agent_conversation_point.go",
+  "unmigrated": 0,
+  "consumers": {
+    "writeAgentConversation": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "Writes the owned conversation and optional activity and actor rows. The viewer lookup supplies only account metadata. TestAgentConversationPointDifferential compares stored rows, journal, installed state and published events with the legacy callback.",
+      "accessors": ["DefaultViewer", "storedWorkspace"],
+      "temperature": "hot",
+      "temperatureReason": "Work is admitted for the selected records through commit and publication.",
+      "callers": ["store/agent_conversation_point.go:MutateAgentConversation"]
+    },
+    "installLegacyAgentPoint": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "Updates the legacy resident copy after commit when bounded metadata is disabled. The bounded path publishes a logical record overlay.",
+      "accessors": ["workspaces"],
+      "temperature": "hot",
+      "temperatureReason": "Legacy-only publication of the selected conversation, activity and actor.",
+      "callers": ["store/agent_conversation_point.go:writeAgentConversation"]
+    }
+  }
+}

@@ -1,20 +1,7 @@
 {
   "source": "server/agent_live_reply.go",
-  "unmigrated": 2,
+  "unmigrated": 0,
   "consumers": {
-    "release": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "runAgentSession -> deferred live.release() (agent_stream.go:378); actual AI run completion, separate from sweepAgentLiveReplies ticker"
-      ]
-    },
     "sweepAgentLiveReplies": {
       "owner": "P18",
       "status": "reviewed",
@@ -28,19 +15,6 @@
       "temperatureReason": "Always-started cleanup ticker probes installed agent sessions even without interactive agent use.",
       "callers": [
         "newHandler -> startAgentLiveReplySweeper -> sweepAgentLiveReplies -> sweepWorkerChatReplies"
-      ]
-    },
-    "write": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/agentLiveReply.run"
       ]
     }
   }
