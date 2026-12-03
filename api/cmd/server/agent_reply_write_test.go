@@ -221,6 +221,9 @@ func scaleAgentReplyDifferential(t *testing.T) {
 			} {
 				outcomes := f.writerDifferential(t, test.kind+"/"+test.shape+"/"+activity.Type, func(service *server) (*httptest.ResponseRecorder, any) {
 					service.notifyAgentReply(t.Context(), tasks[test.kind], activity)
+					// Compare delivery rows and work usage after the email dispatch
+					// has finished, before resetting the fixture for the next writer.
+					waitForCondition(t, func() bool { return !service.notificationEmailPending.Load() })
 					return nil, nil
 				})
 				legacy := outcomes[0]

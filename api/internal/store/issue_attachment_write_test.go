@@ -358,6 +358,9 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					if err != nil {
 						got.ErrorType, got.ErrorText = fmt.Sprintf("%T", err), err.Error()
 					}
+					if test.mode == "cancel-before" && (!errors.Is(err, context.Canceled) || got.Calls != 0 || statements.Load() != 0) {
+						t.Fatalf("pre-cancelled attachment: bounded=%t calls=%d SQL=%d error=%v", bounded, got.Calls, statements.Load(), err)
+					}
 					if test.mode == "callback-error" && !errors.Is(err, ErrIssueQuery) ||
 						(test.mode == "cancel-callback" || test.mode == "cancel-persist") && !errors.Is(err, context.Canceled) {
 						t.Fatal("attachment callback/cancellation error changed", err)

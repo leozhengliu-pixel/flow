@@ -64,21 +64,13 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 	if releases && releaseInput.issueID != ids[0] {
 		return fmt.Errorf("%w: unsupported bounded scoped issue releases", ErrBoundedMetadataCoverage)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
-	}
-	if ctx.Err() != nil {
-		if _, found := s.storedWorkspace(workspace); !found {
-			return fmt.Errorf("workspace not found")
-		}
-		// The literal scoped writer resolves live membership before its
-		// first context-returning SQL operation.
-		if _, actor := actorFromContext(ctx); actor && !timing {
-			return ErrAuthForbidden
-		}
-		return ctx.Err()
 	}
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)

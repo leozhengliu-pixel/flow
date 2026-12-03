@@ -119,23 +119,24 @@ func scaleStoreAt(t *testing.T, config DatabaseConfig) (*SQLiteStore, *scaleSQL)
 			t.Fatal(err)
 		}
 	}
-	base := repo.db.DB
 	stats := &scaleSQL{}
-	repo.db.DB = sql.OpenDB(sessionTouchScaleConnector{driver: base.Driver(), dsn: dsn, stats: stats})
-	repo.db.SetMaxOpenConns(config.MaxOpenConns)
-	repo.db.SetMaxIdleConns(1)
+	instrument := func(base *sql.DB, dsn string) *sql.DB {
+		pool := sql.OpenDB(sessionTouchScaleConnector{driver: base.Driver(), dsn: dsn, stats: stats})
+		pool.SetMaxOpenConns(base.Stats().MaxOpenConnections)
+		pool.SetMaxIdleConns(1)
+		t.Cleanup(func() { _ = base.Close() })
+		return pool
+	}
+	repo.db.DB = instrument(repo.db.DB, dsn)
 	if baseReads := repo.db.sqliteReads; baseReads != nil {
 		// SQLite routes the live authentication SELECTs to its point-read pool.
-		reads := sql.OpenDB(sessionTouchScaleConnector{driver: baseReads.Driver(), dsn: dsn + "&_pragma=query_only(1)", stats: stats})
-		reads.SetMaxOpenConns(baseReads.Stats().MaxOpenConnections)
-		reads.SetMaxIdleConns(1)
-		repo.db.sqliteReads = reads
-		t.Cleanup(func() { _ = baseReads.Close() })
+		repo.db.sqliteReads = instrument(baseReads, dsn+"&_pragma=query_only(1)")
 	}
-	t.Cleanup(func() {
-		_ = repo.Close()
-		_ = base.Close()
-	})
+	if critical := repo.db.critical; critical != nil {
+		// MySQL and PostgreSQL route both authentication reads and touches here.
+		repo.db.critical = instrument(critical, dsn)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
 	if repo.db.journalWrites != nil {
 		// Prepared journal statements belong to the pool that created them.
 		for _, statement := range repo.db.journalWrites {
