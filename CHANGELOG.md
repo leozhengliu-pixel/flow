@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Speed up document saves, comment requests and issue edits in bounded workspaces by limiting authorization to the viewer's own membership, relevant grants and named records.
 - Fix small project edits returning 503 in workspaces with a large people directory. Project edits select only the inputs they need, and metadata budget refusals include `Retry-After` (#287).
 - Reduce the work needed to open a page of document history. When an authorization read runs out of work budget, the API returns HTTP 503 with `Retry-After`. Permission denials return HTTP 403.
 - Let the delivery scheduler handle pending email when no mailer is configured, so confirmed writes do not start an extra delivery sweep.

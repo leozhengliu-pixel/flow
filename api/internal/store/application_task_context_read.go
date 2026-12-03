@@ -619,6 +619,9 @@ func (p taskIssueJSON) scalar(part metadataCollectionRange, target any, retained
 		if err := p.owner.reserve(p.ctx, cost); err != nil {
 			return err
 		}
+		if metadataLogicalSpoolCounting.Load() {
+			metadataLogicalDecodedBytes.Add(part.size)
+		}
 	} else {
 		_, release, err := p.owner.store.tryAdmitAdditionalMetadataWork(p.ctx, int(cost))
 		if err != nil {

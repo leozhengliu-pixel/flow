@@ -57,8 +57,9 @@ if (mode === 'seed') {
   for (const row of records) {
     if (row.kind !== 'span' || row.root) continue
     if (!spans.has(row.id)) spans.set(row.id, [])
-    spans.get(row.id).push({ name: row.name, ...row.fields })
+    spans.get(row.id).push({ name: row.name, durationMs: row.durationMs, ...row.fields })
   }
+  const authorizationMs = id => spans.get(id)?.find(span => span.name === 'authorization')?.durationMs ?? null
   const rss = records.filter(row => row.kind === 'rss' && row.bytes > 0).sort((a, b) => a.at - b.at)
   const nearestRSS = at => rss.findLast(row => row.at <= at) ?? null
   const stage = row => ({ ...row, durationMs: row.end - row.at, rssSample: nearestRSS(row.end), stages: spans.get(row.id) ?? [] })
@@ -97,6 +98,11 @@ if (mode === 'seed') {
   }
   const accessByID = new Map(requests.filter(row => row.requestId).map(row => [row.requestId, row]))
   const browser = browserText ? JSON.parse(browserText) : null
+  const authorization = browser?.authorization?.map(sample => {
+    const request = accessByID.get(sample.requestId)
+    const match = request ? correlate(request) : null
+    return { ...sample, authorizationMs: authorizationMs(match?.candidateStage?.id) }
+  })
   const journeyWrites = browser?.scenarios.flatMap(scenario => scenario.journeys.flatMap(journey =>
     journey.actions.filter(action => action.write).map(action => ({ scenario: scenario.name, journey: journey.name, action: action.name,
       feedbackMs: action.feedbackMs, completionMs: action.completionMs,
@@ -131,6 +137,7 @@ if (mode === 'seed') {
     }])),
     requestStages: traces.map(({ id, at, end, fields }) => ({
       traceId: id, method: fields['flow.method'], route: fields['http.route'], at, durationMs: end - at,
+      authorizationMs: authorizationMs(id),
       rssSample: nearestRSS(end),
       imageBuild: fields['flow.bootstrap.image.build'] ?? null,
       estimatedImageBytes: fields['flow.bootstrap.image.bytes'] ?? null,
@@ -140,6 +147,7 @@ if (mode === 'seed') {
     fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
     fullWorkspaceDecodes: fullWorkspaceDecodes.sort((a, b) => b.fields['flow.bootstrap.image.bytes'] - a.fields['flow.bootstrap.image.bytes']).slice(0, 20).map(stage),
     journeyWrites,
+    authorization,
     stageEvents: records.filter(row => row.kind === 'log' && row.name === 'flow.request.slow').slice(-30),
     limitations: [
       'OTLP spans do not export the gateway request ID. Route, method and timing matches are candidates.',
@@ -147,7 +155,7 @@ if (mode === 'seed') {
       'A request with no image stage has unknown decode volume.',
     ],
   })
-  if (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length) process.exitCode = 1
+  if (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length || authorization?.some(sample => sample.authorizationMs === null)) process.exitCode = 1
 } else {
   throw new Error('expected seed, startup or summarize mode')
 }

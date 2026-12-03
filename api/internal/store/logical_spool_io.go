@@ -102,8 +102,8 @@ var (
 	metadataLogicalSpoolCounting  atomic.Bool
 	metadataLogicalSpoolReadBytes atomic.Int64
 	metadataLogicalSpoolReadCalls atomic.Int64
-	// metadataLogicalDecodedBytes counts the frame bytes decoded into native
-	// values (node.Value and the decoded image's records) while counting.
+	// metadataLogicalDecodedBytes counts frame bytes and projected JSON
+	// scalars decoded into retained values while counting is enabled.
 	metadataLogicalDecodedBytes atomic.Int64
 )
 

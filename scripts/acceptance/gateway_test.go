@@ -215,7 +215,8 @@ func acceptOTLP(path string, r *http.Request, records *json.Encoder) error {
 			for _, scope := range resource.ScopeSpans {
 				for _, span := range scope.Spans {
 					if err := records.Encode(map[string]any{"kind": "span", "id": hex.EncodeToString(span.TraceId), "root": len(span.ParentSpanId) == 0,
-						"name": span.Name, "at": span.StartTimeUnixNano / 1e6, "end": span.EndTimeUnixNano / 1e6, "fields": acceptanceAttrs(span.Attributes)}); err != nil {
+						"name": span.Name, "at": span.StartTimeUnixNano / 1e6, "end": span.EndTimeUnixNano / 1e6,
+						"durationMs": float64(span.EndTimeUnixNano-span.StartTimeUnixNano) / 1e6, "fields": acceptanceAttrs(span.Attributes)}); err != nil {
 						return err
 					}
 				}

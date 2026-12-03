@@ -19,6 +19,7 @@ const tokens = await loadJSON('sessions.json')
 assert.ok(tokens.length, 'legacy seed did not supply load sessions')
 const token = await ownerToken()
 const probe = api(token, seed.workspace, 'probe')
+const authorizationOnly = process.env.ACCEPTANCE_PROFILE === 'authorization'
 const root = `/${seed.workspace}`
 const teamBase = `${root}/team/${seed.teams[0].key}`
 const issues = `${teamBase}/all`
@@ -65,6 +66,48 @@ async function newContext({ width, height, locale, mobile }) {
   }, { locale, origin: origin.origin })
   context.setDefaultTimeout(timeout)
   return context
+}
+
+async function measureAuthorization() {
+  const issuePath = `/api/issue-records/${seed.issue.id}`
+  let { version } = await (await probe('GET', issuePath)).json()
+  assert.ok(Number.isSafeInteger(version), 'fixture issue has a version')
+  const context = await newContext(profiles[0])
+  try {
+    await context.addCookies([{ name: 'flow_clone_session', value: token, url: origin.origin }])
+    const page = await context.newPage()
+    await page.goto('/api/health')
+    status.authorization = []
+    for (let attempt = 0; attempt < 5 && !stopping; attempt++) {
+      const text = `Authorization fixture save ${runId} ${attempt}.`
+      const contentData = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+      const estimate = attempt % 2 ? 3 : 5
+      const samples = [
+        ['document save', 'PATCH', `/api/documents/${seed.document}`, { content: text, contentData }, result => result.content === text],
+        ['comments open', 'GET', `/api/documents/${seed.document}/comments`, undefined, result => Array.isArray(result) && result.length === 0],
+        ['estimate edit', 'PATCH', issuePath, { estimate, expectedVersion: version }, result => result.estimate === estimate && result.version > version],
+      ]
+      for (const [name, method, path, body, check] of samples) {
+        const result = await page.evaluate(async ({ method, path, body, workspace }) => {
+          const start = performance.now()
+          const response = await fetch(path, {
+            method, headers: { 'X-Workspace-Key': workspace, 'X-Acceptance-Client': 'authorization', 'Content-Type': 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+          })
+          const value = response.ok ? await response.json() : null
+          return { value, status: response.status, requestId: response.headers.get('x-request-id'), ms: performance.now() - start }
+        }, { method, path, body, workspace: seed.workspace })
+        status.authorization.push({ name, status: result.status, requestId: result.requestId, ms: result.ms })
+        assert.equal(result.status, 200, name)
+        assert.ok(check(result.value), `${name} did not return the expected result`)
+        if (name === 'estimate edit') version = result.value.version
+      }
+      // Keep successive requests to the same route outside the trace matching window.
+      if (attempt < 4) await sleep(800)
+    }
+  } finally {
+    await context.close()
+  }
 }
 
 async function network(page, context, profile) {
@@ -282,7 +325,8 @@ async function profileRun(profile) {
 }
 
 try {
-  for (const profile of profiles) {
+  if (authorizationOnly) await measureAuthorization()
+  for (const profile of authorizationOnly ? [] : profiles) {
     if (stopping) break
     await profileRun(profile)
     await writeJSON(join(output, 'browser.json'), status)
@@ -295,7 +339,7 @@ try {
   await writeJSON(join(output, 'browser.json'), status)
 }
 
-if (status.infrastructure.length || status.scenarios.length !== profiles.length || status.scenarios.some(scenario =>
+if (status.infrastructure.length || status.scenarios.length !== (authorizationOnly ? 0 : profiles.length) || status.scenarios.some(scenario =>
   scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
   !scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length ||
   scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {

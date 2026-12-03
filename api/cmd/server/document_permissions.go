@@ -239,12 +239,10 @@ func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
 		}
-		if authority != nil && attempt == 0 {
-			// One live check that the authority the header read began with
-			// still holds. When it moved, authorize again as the middleware
-			// did and read again; that authorization validated itself.
+		if authority != nil {
+			// Keep the header's authority through comment retrieval.
 			if err := authority.ValidateAuthority(r.Context()); errors.Is(err, store.ErrResourceAccessChanged) {
-				if !s.authorizeResourceRequest(w, r, workspaceKey(r), authUser(r).ID) {
+				if !s.retryDocumentReadAuthorization(w, r, attempt) {
 					return
 				}
 				continue

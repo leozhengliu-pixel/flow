@@ -122,8 +122,13 @@ func (r *IssueWriteAuthorizationRead) loadIssueHeaders(ctx context.Context) erro
 		if err := r.issueRows(ctx, tx, headers[:limit], query.Summary); err != nil {
 			return err
 		}
-		if err := r.refreshReferences(ctx, tx, r.Data.Issues[begin:]); err != nil {
-			return err
+		if r.pointPathCandidate != "" && slices.ContainsFunc(headers[:limit], func(row issueAuthorizationRow) bool { return row.id == r.pointPathCandidate }) {
+			r.ResolvedPathID = r.pointPathCandidate
+		}
+		if !r.pointPolicy {
+			if err := r.refreshReferences(ctx, tx, r.Data.Issues[begin:]); err != nil {
+				return err
+			}
 		}
 		if query.Reverse {
 			slices.Reverse(r.Data.Issues[begin:])
@@ -256,6 +261,9 @@ func (r *IssueWriteAuthorizationRead) issuePageRows(ctx context.Context, tx *sql
 	prefix, prefixArgs, from, where, args, err := s.issueRecordSelection(ctx, query)
 	if err != nil {
 		return nil, err
+	}
+	if r.pointPolicy {
+		prefix, prefixArgs = issuePointAccessCTE(query, query.Filter.Values)
 	}
 	if cursor, ok := ctx.Value(issueAuthorizationCursorKey{}).(issueAuthorizationRow); ok {
 		if cursor.id == "" {

@@ -130,14 +130,7 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 		r.Data = data
 		return snapshot.Err()
 	}
-	principal := &DocumentRead{owner: r.owner}
-	if err := principal.documentProjectionRows(snapshot,
-		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "t.team_id", "t.role"},
-		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id WHERE m.workspace_id=? AND m.user_id=?`,
-		data.Workspace.ID, userID); err != nil {
-		return err
-	}
-	user, role, members, err := s.resourceAccessPrincipal(snapshot, data.Workspace.ID, userID)
+	user, role, members, err := r.owner.authorizationPrincipal(snapshot, data.Workspace.ID, userID)
 	if err != nil {
 		return err
 	}

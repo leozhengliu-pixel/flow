@@ -1504,6 +1504,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		noteAuthorizationError(r, err)
 		return false
 	}
+	if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() && read.ResolvedPathID != "" {
+		parts[2] = read.ResolvedPathID
+	}
 	documentCommentWrite := len(parts) >= 5 && parts[1] == "documents" && parts[3] == "comments" && (r.Method == http.MethodPatch || r.Method == http.MethodDelete)
 	if r.Method == http.MethodPatch && len(parts) == 3 && parts[1] == "documents" && s.store.BoundedMetadataEnabled() {
 		// The update handler refuses an edit this viewer cannot make before it
@@ -1686,6 +1689,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		return input.TeamIDs == nil || !slices.ContainsFunc(*input.TeamIDs, func(id string) bool { return strings.TrimSpace(id) != "" && !teamAllowed(strings.TrimSpace(id)) })
 	}
 	knownPerson := func(id string) bool {
+		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
+			return slices.ContainsFunc(data.Users, func(user domain.User) bool { return user.ID == id })
+		}
 		known, err := s.workspacePersonKnown(r.Context(), workspace, data.Users, id)
 		noteAuthorizationError(r, err)
 		return known

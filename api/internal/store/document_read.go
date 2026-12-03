@@ -21,6 +21,7 @@ import (
 type DocumentReadRequest struct {
 	Ref                string
 	ProjectIDs         []string
+	TeamIDs            []string
 	Trash              bool
 	TrashOnly          bool
 	Suffix             bool
@@ -28,6 +29,9 @@ type DocumentReadRequest struct {
 	ProjectionFallback bool
 	// AuthorizationOnly omits the body and history for a PATCH preflight.
 	AuthorizationOnly bool
+	// PointPolicy selects only the policy used by single-document routes.
+	PointPolicy bool
+	Subscribers bool
 	// History, with AuthorizationOnly, reads the document header the history
 	// route's auxiliary read selects: every field except the current body
 	// and attachments, versions included (their offloaded bodies unread).
@@ -252,13 +256,38 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	read.stamp, read.epoch, read.workspace = stamp, epoch, workspace
+	var policy domain.Bootstrap
+	if request.PointPolicy && !borrowed {
+		s.mu.RLock()
+		policy = s.workspaces[workspace]
+		ctx = metadataLogicalUnpinnedContext(ctx)
+	}
 	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if request.PointPolicy && !borrowed {
+		s.mu.RUnlock()
+	}
 	if err != nil {
 		return nil, err
 	}
 	owner.source = source
 	current := source.Stamp() == stamp
 	owner.image = s.metadataResidency.cachedResidentImage(workspace)
+	if request.PointPolicy && !borrowed && policy.Workspace.ID == stamp.workspaceID && source.Stamp().workspaceID == stamp.workspaceID && !source.behind.Load() && (current || source.Stamp().revision < 0) {
+		read.installed, read.origin = current, DocumentReadInstalled
+		if !current {
+			read.origin = DocumentReadUnverifiedInstalled
+		}
+		if err = read.readDocumentAuthorization(snapshot, request, policy, userID); err != nil {
+			return nil, err
+		}
+		if err = tx.Rollback(); err != nil {
+			return nil, err
+		}
+		if err = read.ValidateAuthority(ctx); err != nil {
+			return nil, err
+		}
+		return read, nil
+	}
 	canonical := false
 	scope, selected, err := read.documentLegacyScope(snapshot, request)
 	if err != nil {
@@ -366,8 +395,10 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 					return nil, err
 				}
 			}
-			if err = read.documentFavorites(snapshot); err != nil {
-				return nil, err
+			if !request.PointPolicy {
+				if err = read.documentFavorites(snapshot); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -384,7 +415,9 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		// change and finally answer it as retryable (503).
 		return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
-	if userID != "" {
+	if request.PointPolicy {
+		err = read.projectDocumentAuthorization(snapshot, request, read.Data, userID)
+	} else if userID != "" {
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)
 		if err == nil {
 			read.Data, err = s.projectDocumentRecordMetadata(snapshot, workspace, userID, key, read.Data)
@@ -434,10 +467,15 @@ func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node
 		return value.Interface().(domain.Document), nil
 	}
 	if request.AuthorizationOnly {
-		value, err := r.owner.projectNode(ctx, node,
+		fields := []string{
 			"ID", "SlugID", "PreviousSlugIDs", "Creator", "TeamIDs",
 			"InheritedTeamIDs", "IssueTeamID", "ProjectIDs", "IssueID", "Permissions",
-			"Version", "ContentVersion", "CollaborationID")
+			"Version", "ContentVersion", "CollaborationID",
+		}
+		if request.Subscribers {
+			fields = append(fields, "SubscriberIDs")
+		}
+		value, err := r.owner.projectNode(ctx, node, fields...)
 		if err != nil {
 			return domain.Document{}, err
 		}
@@ -900,6 +938,23 @@ func (r *DocumentRead) documentProjects(ctx context.Context, proposed []string, 
 }
 
 func (r *DocumentRead) visitDocumentProjects(ctx context.Context, ids, documents []string, visit func(int, metadataLogicalNode, string) error) error {
+	field, _, _ := metadataLogicalField("projects")
+	projects := r.owner.source.fields[field]
+	if index := projects.documentProjectIndex(); index != nil {
+		for _, ordinal := range index.selected(ids, documents) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := index.rows[ordinal]
+			if err := visit(ordinal, row.node, row.id); err != nil {
+				if errors.Is(err, ErrMetadataIterationDone) {
+					return nil
+				}
+				return err
+			}
+		}
+		return nil
+	}
 	if decoded := r.owner.residentField("projects"); decoded.IsValid() {
 		projects := decoded.Interface().([]domain.Project)
 		var ordinals []int
@@ -917,25 +972,8 @@ func (r *DocumentRead) visitDocumentProjects(ctx context.Context, ids, documents
 	// The collection's child index, not a sequential read of every project
 	// record's bytes (visitNative): a project's progress history makes its
 	// record large, and reading past it was most of this walk.
-	field, _, _ := metadataLogicalField("projects")
-	projects := r.owner.source.fields[field]
 	if projects.blocked || projects.typ.Kind() != reflect.Slice {
 		return ErrBoundedMetadataCoverage
-	}
-	if index := projects.documentProjectIndex(); index != nil {
-		for _, ordinal := range index.selected(ids, documents) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			row := index.rows[ordinal]
-			if err := visit(ordinal, row.node, row.id); err != nil {
-				if errors.Is(err, ErrMetadataIterationDone) {
-					return nil
-				}
-				return err
-			}
-		}
-		return nil
 	}
 	err := projects.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 		ordinal := int(key.Int())

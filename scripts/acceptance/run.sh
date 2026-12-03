@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
     --diagnostic-api) diagnostic_api=${2:?absolute binary path}; shift ;;
     --diagnostic-spool-bytes) diagnostic_spool_bytes=${2:?bytes}; shift ;;
     --help)
-      printf '%s\n' 'run.sh [--profile full|ci] [--db mysql|postgres] [--paged default|true]' \
+      printf '%s\n' 'run.sh [--profile full|ci|authorization] [--db mysql|postgres] [--paged default|true]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
         '       [--diagnostic-spool-bytes bytes]'
       exit 0 ;;
@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ $profile == full || $profile == ci ]] || exit 2
+[[ $profile == full || $profile == ci || $profile == authorization ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
 if [[ -n $diagnostic_api ]]; then

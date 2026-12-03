@@ -393,6 +393,10 @@ func (s *server) resolveIssuePathReference(r *http.Request) error {
 	if !ok || !issueIdentifierPattern.MatchString(reference) {
 		return nil
 	}
+	if s.store.BoundedMetadataEnabled() && !s.authDisabled && boundedIssuePointPatchRequest(r) {
+		// The point authorization read resolves the alias in its policy snapshot.
+		return nil
+	}
 	data, access, err := s.requestIssueQueryAccess(r)
 	if err != nil || data.Workspace.URLKey == "" {
 		return err
@@ -406,10 +410,14 @@ func (s *server) resolveIssuePathReference(r *http.Request) error {
 	if err != nil || id == "" || id == reference {
 		return err
 	}
+	rewriteIssuePathReference(r, prefix, id, rest)
+	return nil
+}
+
+func rewriteIssuePathReference(r *http.Request, prefix, id, rest string) {
 	target := *r.URL
 	target.Path, target.RawPath = prefix+id+rest, ""
 	r.URL = &target
-	return nil
 }
 
 func (s *server) issueRecordAlias(handler http.HandlerFunc) http.HandlerFunc {

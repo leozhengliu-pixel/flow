@@ -27,6 +27,9 @@ var issueAuthorizationRecurrenceTimingFields = func() map[reflect.Type][]string 
 }()
 
 func (r *IssueWriteAuthorizationRead) projectionFields() map[reflect.Type][]string {
+	if r.pointPolicy {
+		return issuePointAuthorizationFields
+	}
 	if r.recurrenceTiming {
 		return issueAuthorizationRecurrenceTimingFields
 	}

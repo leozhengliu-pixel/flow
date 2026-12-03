@@ -102,7 +102,7 @@ func authorizedIssueByIDStatement(query IssueRecordQuery, id, column string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	prefix, prefixArgs := issueAccessCTE(query)
+	prefix, prefixArgs := issuePointAccessCTE(query, []string{id})
 	args = append(prefixArgs, args...)
 	args = append(args, id)
 	return prefix + "SELECT " + column + " FROM issue_records i WHERE " + where + " AND i.id=? LIMIT 1", args, nil

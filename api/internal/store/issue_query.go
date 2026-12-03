@@ -331,6 +331,10 @@ func (s *SQLiteStore) IssueQueryAccess(ctx context.Context, workspace, userID st
 	}
 	role := membership.Role
 	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, membership.Teams
+	return data, issueAccessFromPolicy(data, userID, role), nil
+}
+
+func issueAccessFromPolicy(data domain.Bootstrap, userID, role string) IssueRecordAccess {
 	visible := visibleIssueTeams(data, userID, role)
 	active := 0
 	for _, team := range data.Teams {
@@ -339,8 +343,7 @@ func (s *SQLiteStore) IssueQueryAccess(ctx context.Context, workspace, userID st
 		}
 	}
 	admin := isWorkspaceAdminRole(role)
-	access := IssueRecordAccess{UserID: userID, WorkspaceID: data.Workspace.ID, Admin: admin && len(visible) == active, WorkspaceAdmin: admin, VisibleTeamIDs: visible, ArchivedTeamIDs: ArchivedTeamIDs(data)}
-	return data, access, nil
+	return IssueRecordAccess{UserID: userID, WorkspaceID: data.Workspace.ID, Admin: admin && len(visible) == active, WorkspaceAdmin: admin, VisibleTeamIDs: visible, ArchivedTeamIDs: ArchivedTeamIDs(data)}
 }
 
 func issueAccessCTE(query IssueRecordQuery) (string, []any) {
@@ -348,23 +351,50 @@ func issueAccessCTE(query IssueRecordQuery) (string, []any) {
 	if access == nil || access.Admin {
 		return "", nil
 	}
-	team, teamArgs := bindList("p.subject_id", access.VisibleTeamIDs)
+	grant, grantArgs := issueGrantPredicate(query)
 	// The recursive step reads each shared issue's children through the
 	// (workspace_key, parent_id) index. Written as a plain join, SQLite made
 	// issue_records the outer loop and scanned the whole workspace once per
 	// shared issue; CROSS JOIN fixes the shared issue as the outer table there
 	// and is an inner join elsewhere.
 	prefix := `WITH RECURSIVE shared_issues(id) AS (
-	 SELECT p.issue_id FROM issue_permission_records p WHERE p.workspace_key=? AND (
-	 (p.subject_type='user' AND p.subject_id=?) OR
-	 (p.subject_type='workspace' AND p.subject_id IN ('',?,?)) OR
-	 (p.subject_type='team' AND ` + team + `))
+	 SELECT p.issue_id FROM issue_permission_records p WHERE ` + grant + `
 	 UNION SELECT child.id FROM shared_issues parent CROSS JOIN issue_records child WHERE child.workspace_key=? AND child.parent_id=parent.id
 	) `
-	args := []any{query.Workspace, access.UserID, access.WorkspaceID, query.Workspace}
-	args = append(args, teamArgs...)
-	args = append(args, query.Workspace)
-	return prefix, args
+	return prefix, append(grantArgs, query.Workspace)
+}
+
+func issueGrantPredicate(query IssueRecordQuery) (string, []any) {
+	access := query.Access
+	team, teamArgs := bindList("p.subject_id", access.VisibleTeamIDs)
+	return `p.workspace_key=? AND (
+	 (p.subject_type='user' AND p.subject_id=?) OR
+	 (p.subject_type='workspace' AND p.subject_id IN ('',?,?)) OR
+	 (p.subject_type='team' AND ` + team + `))`, append([]any{query.Workspace, access.UserID, access.WorkspaceID, query.Workspace}, teamArgs...)
+}
+
+// A point read can walk up from its candidates and probe grants by issue ID.
+// Collection reads walk down from grants to avoid visiting every candidate.
+func issuePointAccessCTE(query IssueRecordQuery, ids []string) (string, []any) {
+	if query.Access == nil || query.Access.Admin {
+		return "", nil
+	}
+	prefix, args := issueAncestorsCTE(query.Workspace, ids)
+	grant, grantArgs := issueGrantPredicate(query)
+	return prefix + `, shared_issues(id) AS (
+	 SELECT DISTINCT a.target_id FROM issue_ancestors a CROSS JOIN issue_permission_records p
+	 WHERE p.issue_id=a.id AND ` + grant + `
+	) `, append(args, grantArgs...)
+}
+
+func issueAncestorsCTE(workspace string, ids []string) (string, []any) {
+	point, pointArgs := bindList("i.id", ids)
+	prefix := `WITH RECURSIVE issue_ancestors(target_id,id) AS (
+	 SELECT i.id,i.id FROM issue_records i WHERE i.workspace_key=? AND ` + point + `
+	 UNION SELECT a.target_id,i.parent_id FROM issue_ancestors a CROSS JOIN issue_records i
+	 WHERE i.workspace_key=? AND i.id=a.id AND i.parent_id<>''
+	) `
+	return prefix, append(append([]any{workspace}, pointArgs...), workspace)
 }
 
 type IssueRecordPage struct {

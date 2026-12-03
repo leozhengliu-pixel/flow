@@ -12,22 +12,32 @@ import (
 
 type boundedIssueRecordAuthorizationQueryContext struct{}
 
+func boundedIssuePointPatchRequest(r *http.Request) bool {
+	_, ref, rest, ok := issuePathReference(r.URL.Path)
+	return ok && !completeIssueWriteReads.Load() && isIssueRecordsRequest(r) && r.Method == http.MethodPatch && rest == "" && ref != "batch" && r.URL.RawQuery == ""
+}
+
 // The general alias authorization reads the same issue headers as child writes.
 // Destination collections are used only for existence checks; they are never
 // advertised as the complete workspace passed to a legacy handler.
 func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domain.Bootstrap, error) {
-	previous, _ := r.Context().Value(boundedIssueRecordAuthorizationQueryContext{}).(bool)
-	*r = *r.WithContext(context.WithValue(r.Context(), boundedIssueRecordAuthorizationQueryContext{}, true))
-	_, query, err := s.issueRecordsQuery(r)
-	*r = *r.WithContext(context.WithValue(r.Context(), boundedIssueRecordAuthorizationQueryContext{}, previous))
-	if err != nil {
-		return domain.Bootstrap{}, err
+	point := !s.authDisabled && boundedIssuePointPatchRequest(r)
+	query := store.IssueRecordQuery{Workspace: workspaceKey(r)}
+	if !point {
+		previous, _ := r.Context().Value(boundedIssueRecordAuthorizationQueryContext{}).(bool)
+		*r = *r.WithContext(context.WithValue(r.Context(), boundedIssueRecordAuthorizationQueryContext{}, true))
+		var err error
+		_, query, err = s.issueRecordsQuery(r)
+		*r = *r.WithContext(context.WithValue(r.Context(), boundedIssueRecordAuthorizationQueryContext{}, previous))
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	ids := []string{}
 	if len(parts) > 2 && parts[2] != "batch" {
 		ids = append(ids, parts[2])
-		if issueIdentifierPattern.MatchString(parts[2]) {
+		if !point && issueIdentifierPattern.MatchString(parts[2]) {
 			if id, err := s.store.AuthorizedIssueRecordID(r.Context(), query, parts[2]); err == nil {
 				ids = append(ids, id)
 			}
@@ -37,7 +47,10 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
-	request := store.IssueWriteAuthorizationRequest{Query: query, IDs: append(ids, targets...)}
+	request := store.IssueWriteAuthorizationRequest{Query: query, IDs: append(ids, targets...), PointPolicy: point}
+	if point && issueIdentifierPattern.MatchString(parts[2]) {
+		request.PathReference = parts[2]
+	}
 	if len(parts) > 4 && parts[3] == "comments" {
 		request.CommentIssueID, request.CommentID = parts[2], parts[4]
 	}
@@ -49,9 +62,33 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 			credential = &key
 		}
 	}
+	var update domain.IssueUpdateInput
+	if request.PointPolicy {
+		if !peekStrictRequestJSON(r, &update) {
+			return domain.Bootstrap{}, authorizationBodyError(r)
+		}
+		if update.TeamID != nil {
+			request.TeamIDs = []string{*update.TeamID}
+		}
+		if update.ProjectID != nil {
+			request.ProjectID = *update.ProjectID
+		}
+		if update.CycleID != nil {
+			request.CycleID = *update.CycleID
+		}
+		if update.AssigneeID != nil {
+			request.AssigneeID = *update.AssigneeID
+		}
+	}
 	read, err := s.store.BeginIssueWriteAuthorizationRead(r.Context(), userID, credential, request)
 	if err != nil {
 		return domain.Bootstrap{}, err
+	}
+	if read.HasPointPolicy() {
+		if err := read.ValidatePointPolicy(r.Context()); err != nil {
+			read.Close()
+			return domain.Bootstrap{}, err
+		}
 	}
 	ctx, err := read.Context(r.Context())
 	if err != nil {
@@ -64,11 +101,16 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	ctx = context.WithValue(ctx, boundedIssueWriteAuthorizationContext{}, read)
 	*r = *r.WithContext(ctx)
 	data := read.Data
+	if read.HasPointPolicy() {
+		if read.ResolvedPathID != "" && read.ResolvedPathID != request.PathReference {
+			rewriteIssuePathReference(r, "/api/issue-records/", read.ResolvedPathID, "")
+		}
+		return data, nil
+	}
 	scope, err := read.AuthorizationProjectionScope(ctx)
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
-	var update domain.IssueUpdateInput
 	destinationChecks := false
 	if r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "batch" {
 		var input domain.BatchIssueUpdateInput

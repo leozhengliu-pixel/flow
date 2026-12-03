@@ -622,6 +622,22 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 				}
 			}
 		}
+		for _, tail := range []string{"/comments", "/history"} {
+			reset()
+			fired := false
+			documentReadPreparedHook = func() {
+				if !fired {
+					fired = true
+					setGrant(false)
+				}
+			}
+			key := &domain.APIKey{ID: "document-authority-key", Scopes: []string{"read"}}
+			during := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer.user, key, "/api/documents/"+d.granted+tail)
+			documentReadPreparedHook = nil
+			if !fired || during.code != http.StatusServiceUnavailable || during.header.Get("Retry-After") == "" {
+				t.Fatalf("%s: an epoch change with a key must be retryable, got %d %s", tail, during.code, during.body)
+			}
+		}
 	}
 }
 

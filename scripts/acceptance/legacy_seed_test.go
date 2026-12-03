@@ -57,9 +57,15 @@ func TestAcceptanceSeed(t *testing.T) {
 
 	teamCount, userCount, projectCount, issueCount := 20, 300, 2000, 40000
 	documentCount, viewCount, initiativeCount, points, labelCount := 3000, 100, 100, 300, 80
-	if os.Getenv("ACCEPTANCE_PROFILE") == "ci" {
+	profile := os.Getenv("ACCEPTANCE_PROFILE")
+	sampleDocument := 0
+	switch profile {
+	case "ci":
 		teamCount, userCount, projectCount, issueCount = 3, 18, 24, 360
 		documentCount, viewCount, initiativeCount, points, labelCount = 36, 8, 6, 30, 12
+	case "authorization":
+		issueCount, documentCount, viewCount, initiativeCount, points, labelCount = 360, 36, 8, 6, 30, 12
+		sampleDocument = 1 // This fixture document has no links.
 	}
 	call := func(method, path string, input, result any) {
 		t.Helper()
@@ -222,8 +228,10 @@ func TestAcceptanceSeed(t *testing.T) {
 			if len(issue.Labels) == 0 && withinTeam%3 == 0 && len(world.labels) > 0 {
 				issue.Labels = append(issue.Labels, world.labels[(withinTeam+i)%len(world.labels)])
 			}
-			project := projects[i%len(projects)]
-			issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name, Color: project.Color}
+			if profile != "authorization" || i != len(teamIDs) {
+				project := projects[i%len(projects)]
+				issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name, Color: project.Color}
+			}
 			if i%13 == 0 {
 				attachment := domain.Attachment{ID: issue.ID + "-note", IssueID: issue.ID, Title: "Incident notebook", URL: fmt.Sprintf("https://handbook.example.test/issues/%d", i+1), Creator: admin, CreatedAt: issue.CreatedAt}
 				items = append(items, store.LoadRigContent{Kind: "attachment", Resource: issue.ID, Item: attachment})
@@ -259,7 +267,7 @@ func TestAcceptanceSeed(t *testing.T) {
 		"workspace": workspace, "workspaceId": data.Workspace.ID, "alternate": acceptanceAlternate, "ownerId": admin.ID,
 		"teams": fixture.Teams, "teamNames": []string{"Harbor Team 01", "Harbor Team 02"},
 		"project": projects[0].ID, "projectSlug": projects[0].SlugID, "projectName": projects[0].Name,
-		"document": documents[0].ID, "documentSlug": documents[0].SlugID, "documentTitle": documents[0].Title,
+		"document": documents[sampleDocument].ID, "documentSlug": documents[sampleDocument].SlugID, "documentTitle": documents[sampleDocument].Title,
 		"pinDocumentTitle": documents[len(teamIDs)].Title,
 		"issue":            world.ref(len(teamIDs)), "label": "Harbor Label 01", "labelId": fixture.LabelIDs[0],
 		"counts":     map[string]int{"teams": teamCount, "users": userCount, "projects": projectCount, "pointsPerSeries": points, "issues": issueCount, "documents": documentCount, "views": viewCount, "initiatives": initiativeCount, "labels": labelCount, "cycles": len(cycles), "pins": len(pins)},

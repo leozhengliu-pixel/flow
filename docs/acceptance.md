@@ -51,6 +51,13 @@ when it opens the resulting database. The second build arm reuses the upgraded
 database, including generated activity from the first arm. The `ci` profile
 uses 3 teams, 18 users, 24 projects, 360 issues, and 36 documents.
 
+Use `--profile authorization` to measure the authenticated requests for
+document save, comments open, and estimate edit in Chromium at 300 users,
+20 teams, and 2,000 projects. This profile keeps the issue and document
+counts from `ci` and sends five requests per route without concurrent load.
+`server-evidence.json` reports the server authorization duration and browser
+elapsed time for each checked response.
+
 ## Browser and load
 
 The full run starts 24 read clients, three write clients, and ten authenticated

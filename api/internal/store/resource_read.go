@@ -347,7 +347,7 @@ func (r *ResourceRead) nativeEqual(ctx context.Context, node metadataLogicalNode
 }
 
 func (r *ResourceRead) nativeID(ctx context.Context, node metadataLogicalNode, id string) (bool, error) {
-	if node.blocked || node.typ != reflect.TypeFor[domain.Project]() && node.typ != reflect.TypeFor[domain.Initiative]() && node.typ != reflect.TypeFor[domain.IssueLabel]() {
+	if node.blocked || node.typ != reflect.TypeFor[domain.Project]() && node.typ != reflect.TypeFor[domain.Initiative]() && node.typ != reflect.TypeFor[domain.IssueLabel]() && node.typ != reflect.TypeFor[domain.Cycle]() {
 		return false, ErrBoundedMetadataCoverage
 	}
 	cursor := metadataLogicalCursor{node, node.offset + 16, ctx}

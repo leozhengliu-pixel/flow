@@ -1,0 +1,15 @@
+{
+  "source": "store/issue_point_authorization.go",
+  "unmigrated": 0,
+  "consumers": {
+    "loadPointIssuePolicy": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Borrows workspace identity and team policy from the generation retained by the issue authorization read. Reads the viewer and their team memberships from the same SQL snapshot as the issue and its ancestor grants. Destination lookups select the named project, cycle or assignee. Live generation and epoch checks precede authorization and handler reuse.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Policy inputs for a single issue record edit.",
+      "callers": ["store/SQLiteStore.BeginIssueWriteAuthorizationRead"]
+    }
+  }
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -24,6 +25,17 @@ import (
 // the write.
 func (s *server) boundedIssueUpdateTargets(w http.ResponseWriter, r *http.Request, workspace string, input domain.IssueUpdateInput) (domain.Bootstrap, func(), bool) {
 	ctx := r.Context()
+	if read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
+		if err := read.ValidatePointPolicy(ctx); err != nil {
+			if errors.Is(err, store.ErrResourceAccessChanged) {
+				writeProjectionBusy(w, busyDeadlineRetryAfter)
+			} else {
+				issueRecordsErrorFor(w, r, err)
+			}
+			return domain.Bootstrap{}, nil, false
+		}
+		return read.Data, func() {}, true
+	}
 	userID := authUser(r).ID
 	// Like the legacy accessor, the installed read ignores cancellation.
 	installed, found, err := s.store.BeginInstalledMetadataRead(context.WithoutCancel(ctx), workspace)

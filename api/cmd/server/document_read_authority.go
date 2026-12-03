@@ -31,6 +31,9 @@ import (
 // route made before them. Tests compare the two paths.
 var documentReadAuthorityOff atomic.Bool
 
+// completeDocumentAuthorizationReads selects the previous authorization inputs in tests.
+var completeDocumentAuthorizationReads atomic.Bool
+
 // documentListEncodedHook, when set (tests only), runs after the bounded
 // document list encodes an item.
 var documentListEncodedHook func()
@@ -94,6 +97,15 @@ func takeDocumentReadAuthority(r *http.Request, route string) *store.DocumentRea
 		return nil
 	}
 	return handoff.read
+}
+
+func (s *server) retryDocumentReadAuthorization(w http.ResponseWriter, r *http.Request, attempt int) bool {
+	// A new request must authenticate the credential against the new epoch.
+	if attempt > 0 || documentRecordCredential(r) != nil {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return false
+	}
+	return s.authorizeResourceRequest(w, r, workspaceKey(r), authUser(r).ID)
 }
 
 // documentDirectoryAuthorization authorizes the plain bounded document list
@@ -222,9 +234,9 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 			documentReadPreparedHook()
 		}
 		if err := authority.ValidateAuthority(r.Context()); err != nil {
-			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
+			if errors.Is(err, store.ErrResourceAccessChanged) {
 				authority.Close()
-				if !s.authorizeResourceRequest(w, r, workspaceKey(r), authUser(r).ID) {
+				if !s.retryDocumentReadAuthorization(w, r, attempt) {
 					return true
 				}
 				continue

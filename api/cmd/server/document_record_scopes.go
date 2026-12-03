@@ -137,6 +137,14 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		if len(parts) > 2 {
 			request.Ref = parts[2]
 		}
+		// Restore and response reads still need their own payloads. All other
+		// point routes authorize from the document header and named targets.
+		request.PointPolicy = documentPoint && !includeBody && !completeDocumentAuthorizationReads.Load() && !documentReadAuthorityOff.Load() && !(len(parts) == 4 && parts[3] == "restore" && r.Method == http.MethodPost)
+		if request.PointPolicy {
+			request.AuthorizationOnly = true
+			request.Trash = false
+			request.Subscribers = request.ReadOnly && len(parts) == 4 && parts[3] == "subscribers"
+		}
 		if len(parts) == 3 && r.Method == http.MethodPatch || documentCheckpointRoute(r) {
 			request.AuthorizationOnly = true
 			request.Trash = false
@@ -166,6 +174,9 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 			if input.ProjectIDs != nil {
 				request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 			}
+			if request.PointPolicy && input.TeamIDs != nil {
+				request.TeamIDs = normalizedStrings(*input.TeamIDs)
+			}
 		}
 		// The detail read and an edit that names no project use the document
 		// and the viewer's policy only: the projects that list the document
@@ -173,9 +184,14 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		// projection filters the document's project links by the projects
 		// read, so keys keep the closure.
 		request.SkipProjects = (len(parts) == 3 || documentCheckpointRoute(r) || authorityRoute != "") && documentRecordCredential(r) == nil && (request.ReadOnly || r.Method == http.MethodPatch && len(request.ProjectIDs) == 0)
+		if request.PointPolicy {
+			request.SkipProjects = len(request.ProjectIDs) == 0
+		}
+		credential := documentRecordCredential(r)
 		for attempt := 0; attempt < 3; attempt++ {
-			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, documentRecordCredential(r), request)
-			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
+			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, credential, request)
+			// A point read must not retry across an epoch change with the old key.
+			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 && (!request.PointPolicy || credential == nil) {
 				continue
 			}
 			if err != nil {

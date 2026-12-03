@@ -58,8 +58,17 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			policyChecks := 0
+			pointChecks := 0
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-				if !strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs ") {
+				if test.method == http.MethodPatch {
+					if !strings.Contains(query, "m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode") {
+						return
+					}
+					pointChecks++
+					if pointChecks%2 == 1 {
+						return // The first check in each point read is inside its snapshot.
+					}
+				} else if !strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs ") {
 					return
 				}
 				policyChecks++
@@ -105,10 +114,16 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 			if test.bearer && w.Header().Get("Retry-After") == "" {
 				t.Fatal("stale bearer authorization omitted Retry-After")
 			}
-			cached, ok := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess)
-			wantTeamAccess := !test.revoke
-			if !ok || slices.Contains(cached.access.VisibleTeamIDs, team) != wantTeamAccess {
-				t.Fatal("request query retained the wrong team access")
+			if test.method == http.MethodPatch {
+				read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+				if read.HasPointPolicy() == test.bearer {
+					t.Fatal("request retained the wrong point policy")
+				}
+			} else {
+				cached, ok := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess)
+				if !ok || slices.Contains(cached.access.VisibleTeamIDs, team) == test.revoke {
+					t.Fatal("request query retained the wrong team access")
+				}
 			}
 			closeReads()
 			if got := view.MetadataWorkUsedForTesting(); got != 0 {

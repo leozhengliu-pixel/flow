@@ -641,8 +641,10 @@ dialect	./cmd/server	TestScalePermissionDifferentialResourceWindowPermissions
 dialect	./cmd/server	TestScalePermissionMatrix
 dialect	./cmd/server	TestScalePermissionMatrixAdmission
 dialect	./cmd/server	TestScalePermissionMatrixMutationInputs
+dialect	./cmd/server	TestScalePermissionMatrixPointAuthorization
 dialect	./cmd/server	TestScalePermissionSideEffectsDifferential
 dialect	./cmd/server	TestScalePolicyDifferential
+dialect	./cmd/server	TestScalePointAuthorizationBudget
 dialect	./cmd/server	TestScalePresencePermissionDifferential
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
