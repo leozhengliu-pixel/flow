@@ -411,6 +411,16 @@ import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
 
+function authReturnPath(value?: string | null) {
+  if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/';
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.origin === window.location.origin && !url.pathname.startsWith('//') ? url.pathname + url.search + url.hash : '/';
+  } catch {
+    return '/';
+  }
+}
+
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
 const realtimeMetadataBootstrap = createRealtimeCoalescer((workspaceKey: string) => fetchPagedBootstrap(workspaceKey))
 // Recipient inbox events are additive and may be rolled out after this adapter.
@@ -905,7 +915,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setAccount(null);
     setData(null);
     setError(false);
-    navigateTo(returnTo || "/", { replace: true });
+    navigateTo(authReturnPath(returnTo), { replace: true });
     refreshAfterConfirmedWrite(loadAccount);
   }, [loadAccount, navigateTo]);
   const refreshAccountAfterWrite = (viewerId: string) => refreshAfterConfirmedWrite(async () => {
@@ -1103,7 +1113,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     mobileAuthPath;
   useEffect(() => {
     if (authReady && !session && (oauthPath || connectPath)) {
-      const returnTo = `${location.pathname}${location.search}`;
+      const returnTo = `${location.pathname}${location.search}${location.hash}`;
       navigateTo(`/login?returnTo=${encodeURIComponent(returnTo)}`, {
         replace: true,
       });
@@ -1111,6 +1121,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [
     authReady,
     connectPath,
+    location.hash,
     location.pathname,
     location.search,
     navigateTo,
@@ -1131,9 +1142,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       !authGoogleCallbackPath &&
       !mobileAuthPath
     ) {
-      navigateTo("/", { replace: true });
+      const destination = authReturnPath(new URLSearchParams(location.search).get("returnTo"));
+      const current = location.pathname + location.search + location.hash;
+      navigateTo(destination === current ? "/" : destination, { replace: true });
     }
-  }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, navigateTo, session]);
+  }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, location.search, location.hash, navigateTo, session]);
   useEffect(() => {
     if (!account) return;
     if (oauthPath || connectPath) return;

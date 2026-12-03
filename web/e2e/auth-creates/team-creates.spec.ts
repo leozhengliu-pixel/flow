@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import { join } from 'node:path'
 import { seedFixtureIssues } from '../issue-list-fixture'
 import { createFixtureWorkspace } from '../workspace-fixture'
+import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance } from '../acceptance-fixture'
 import type { BootstrapData, Cycle, FlowDocument, Issue, Project, Release, ReleasePipeline, TeamPinnedResource } from '../../src/types/flow'
 
 // Document creation and Team resources against the real API with authentication on, as a workspace member who is
@@ -16,7 +17,7 @@ const LOAD = 45_000
 
 type Team = { id: string; key: string }
 type SessionState = Awaited<ReturnType<APIRequestContext['storageState']>>
-type Fixture = { workspace: string; email: string; ownerState: SessionState; memberState: SessionState; password: string; publicTeam: Team; privateTeam: Team }
+type Fixture = { workspace: string; alternateWorkspace: string; ownerEmail: string; email: string; ownerState: SessionState; memberState: SessionState; password: string; publicTeam: Team; privateTeam: Team }
 
 async function call<T>(context: APIRequestContext, method: 'GET' | 'POST' | 'PATCH', path: string, data?: unknown, workspace?: string): Promise<T> {
   const response = await context.fetch(`${API}${path}`, { method, data, headers: workspace ? { 'X-Workspace-Key': workspace } : {} })
@@ -48,11 +49,49 @@ test.beforeAll(async () => {
   const member = await account('Team Member', email, password)
   const invitations = await call<Array<{ token: string }>>(owner, 'POST', `/api/workspaces/${workspace}/invitations`, { emails: [email], role: 'member', teamIds: [publicTeam.id, privateTeam.id] })
   await call(member, 'POST', '/api/invitations/accept', { token: invitations[0].token })
+  const alternateWorkspace = `alternate-${run}`
+  await createFixtureWorkspace(owner, 'Alternate', alternateWorkspace)
   const ownerState = await owner.storageState()
   const memberState = await member.storageState()
   await owner.dispose()
   await member.dispose()
-  fixture = { workspace, email, ownerState, memberState, password, publicTeam, privateTeam }
+  fixture = { workspace, alternateWorkspace, ownerEmail, email, ownerState, memberState, password, publicTeam, privateTeam }
+})
+
+for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
+  test.use({ viewport: profile.viewport, colorScheme: profile.colorScheme, hasTouch: profile.phone, isMobile: profile.phone })
+
+  test('keeps the requested workspace across fresh sign-in and an existing session', async ({ page }) => {
+    const rememberAlternate = async (context: APIRequestContext) => {
+      const response = await context.put('/api/account/last-workspace', { data: { workspaceKey: fixture.alternateWorkspace } })
+      expect(response.status()).toBe(204)
+    }
+    const owner = await apiRequest.newContext({ baseURL: API, storageState: fixture.ownerState })
+    try {
+      await rememberAlternate(owner)
+      await call(owner, 'PATCH', '/api/account/settings', { language: profile.locale, interfaceTheme: profile.colorScheme }, fixture.workspace)
+      await setAcceptanceAppearance(page, profile)
+      const destination = `/${fixture.workspace}/team/${fixture.publicTeam.key}/documents?source=sign-in#documents`
+      const loginPath = `/login?returnTo=${encodeURIComponent(destination)}`
+      await page.goto(loginPath)
+      await page.locator('input[name="email"]').fill(fixture.ownerEmail)
+      await page.locator('input[name="password"]').fill(fixture.password)
+      await page.locator('form .auth-primary').click()
+      await expect(page).toHaveURL(destination)
+      const documents = page.getByRole('button', { name: profile.locale === 'zh-CN' ? '新建文档' : 'New document', exact: true }).first()
+      await expect(documents).toBeVisible({ timeout: LOAD })
+
+      await rememberAlternate(page.request)
+      await page.goto(loginPath)
+      await expect(page).toHaveURL(destination)
+      await expect(documents).toBeVisible({ timeout: LOAD })
+      await expectAcceptanceAppearance(page, profile)
+      await acceptanceShot(page, 'sign-in-target', profile.name)
+    } finally {
+      await call(owner, 'PATCH', '/api/account/settings', { language: 'en-US', interfaceTheme: 'system' }, fixture.workspace)
+      await owner.dispose()
+    }
+  })
 })
 
 /** Every API request of the page, its status and timing, kept for the failure report. */
