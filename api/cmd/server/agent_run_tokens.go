@@ -88,6 +88,9 @@ func (g *agentRunGrant) allows(s *server, tool flowMCPTool, readonly bool) bool 
 	if tool.Access == "write" && (readonly || !s.agent.WriteTools) {
 		return false
 	}
+	if tool.Name == attachSessionFileTool && (g.principal.Mode != agentRunModeUser || len(g.principal.Scopes) > 0 && !slices.Contains(g.principal.Scopes, "write")) {
+		return false
+	}
 	return len(g.principal.Tools) == 0 || slices.Contains(g.principal.Tools, tool.Name)
 }
 
@@ -288,7 +291,9 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	}
 	if _, session := agentRunSessionToolDefinitions()[name]; session {
 		// A session tool runs with what the session gives it (agent_runtime_session_tools.go).
-		request = request.WithContext(s.agentRunSessionToolContext(request.Context(), grant.run))
+		ctx, release := s.agentRunSessionToolContext(request.Context(), grant.run)
+		defer release()
+		request = request.WithContext(ctx)
 	}
 	arguments, err := json.Marshal(args)
 	if err != nil {

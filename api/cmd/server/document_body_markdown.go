@@ -148,7 +148,7 @@ func renderDocumentBlock(node map[string]any) string {
 		}
 		return "![" + documentAttribute(attrs, "alt") + "](" + encodeDirectiveURL(documentAttribute(attrs, "src")) + title + ")"
 	case "file":
-		return fmt.Sprintf("::file[%s](%s){size=%q type=%q}", firstNonEmpty(documentAttribute(attrs, "title"), "File"),
+		return fmt.Sprintf("::file[%s](%s){size=%q type=%q}", attachmentEmbedLabel(firstNonEmpty(documentAttribute(attrs, "title"), "File")),
 			encodeDirectiveURL(documentAttribute(attrs, "src")), documentAttribute(attrs, "size"), documentAttribute(attrs, "contentType"))
 	case "video":
 		return "::video[" + documentAttribute(attrs, "title") + "](" + encodeDirectiveURL(documentAttribute(attrs, "src")) + ")"

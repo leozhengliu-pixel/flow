@@ -1,0 +1,15 @@
+{
+  "source": "server/agent_document_attachment.go",
+  "unmigrated": 0,
+  "consumers": {
+    "editableAttachmentDocument": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads authorization fields for one document before copying the session file or appending a body delta. The attachment writer rechecks the edit role and the delta writer fences the access epoch.",
+      "accessors": ["BeginDocumentDetailRead"],
+      "temperature": "cold",
+      "temperatureReason": "An assistant tool call reads one target document. Ordinary editor uploads and socket deltas keep their own authorization paths.",
+      "callers": ["saveAgentDocumentAttachment (server/agent_document_attachment.go)", "insertDocumentFileCardOnce (server/document_body_file_card.go)"]
+    }
+  }
+}

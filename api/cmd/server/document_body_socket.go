@@ -159,11 +159,15 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 		client.enqueue(message, false)
 		return nil
 	}
-	s.realtime.broadcastDocument(client.workspace, id, 0, message)
-	s.publishCollaborationEvent(client.workspace, "document.update", collaborationEventPayload{
-		DocumentID: id, ClientID: client.clientID, UpdateID: updateID, Data: base64.StdEncoding.EncodeToString(payload),
-	})
+	s.broadcastDocumentBodyDelta(client.workspace, update, message)
 	return nil
+}
+
+func (s *server) broadcastDocumentBodyDelta(workspace string, update store.DocumentCollaborationUpdate, message realtimeSocketMessage) {
+	s.realtime.broadcastDocument(workspace, update.DocumentID, 0, message)
+	s.publishCollaborationEvent(workspace, "document.update", collaborationEventPayload{
+		DocumentID: update.DocumentID, ClientID: update.ClientID, UpdateID: update.ID, Data: base64.StdEncoding.EncodeToString(update.Data),
+	})
 }
 
 func (s *server) documentBodyAdmission(ctx context.Context) boundedcrdt.Admission {

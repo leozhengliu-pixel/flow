@@ -42,7 +42,7 @@ var agentChangeSaveTools = map[string]string{
 var agentChangeIgnoredTools = map[string]bool{
 	"save_comment": true, "delete_comment": true, "save_reaction": true, "save_subscription": true, "update_notification": true,
 	"create_reminder": true, "save_draft": true, "prepare_attachment_upload": true, "create_attachment": true,
-	"create_attachment_from_upload": true, "save_attachment": true, "delete_attachment": true, "merge_diff": true,
+	"create_attachment_from_upload": true, "save_attachment": true, "delete_attachment": true, attachSessionFileTool: true, "merge_diff": true,
 	"submit_diff_review": true, "resolve_diff_thread": true, "delete_diff_comment": true, "save_document_permissions": true,
 	"restore_document": true,
 }
@@ -55,9 +55,9 @@ var agentChangeToolAccess = sync.OnceValue(func() map[string]string {
 			access[strings.TrimPrefix(item.Name, "mcp__flow.")] = item.Access
 		}
 	}
-	// A session tool that writes: a request filed from a group conversation (chat_group_requests.go). It is a
-	// write in the ledger and marks a worker run as having written.
+	// Session writes also go in the ledger and mark a worker run as having written.
 	access[chatGroupRequestTool] = chatGroupRequestToolDefinition.Access
+	access[attachSessionFileTool] = agentDocumentAttachmentDefinition.Access
 	return access
 })
 

@@ -131,6 +131,9 @@ func (s *server) agentTurnTools(ctx context.Context) []agentProviderTool {
 	}
 	if len(tools) > 0 {
 		tools = append(tools, agentFileToolList(ctx)...)
+		if s.canOfferAgentDocumentAttachment(ctx) {
+			tools = append(tools, agentDocumentAttachmentDefinition)
+		}
 	}
 	if len(tools) > 0 && agentWebToolsEnabled(ctx) {
 		tools = append(tools, s.agentWebToolList()...)

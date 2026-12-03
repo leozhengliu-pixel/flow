@@ -1443,16 +1443,17 @@ func (s *server) runAgentToolCall(r *http.Request, data domain.Bootstrap, call d
 	if err != nil {
 		return nil, err
 	}
-	allowed := false
+	name := agentToolBaseName(call.Name)
+	allowed := name == attachSessionFileTool && s.canOfferAgentDocumentAttachment(r.Context())
 	for _, definition := range definitions {
-		if definition.Name == strings.TrimPrefix(call.Name, "mcp__flow.") {
+		if definition.Name == name {
 			allowed = true
 			break
 		}
 	}
-	if _, run := agentRunFrom(r.Context()); run && !allowed {
+	if _, run := agentRunFrom(r.Context()); run && !allowed && name != attachSessionFileTool {
 		// A worker run calls through /mcp, which offers the whole Flow MCP inventory (count_issues too).
-		access := agentChangeToolAccess()[strings.TrimPrefix(call.Name, "mcp__flow.")]
+		access := agentChangeToolAccess()[name]
 		allowed = access == "read" || access == "write" && s.agent.WriteTools
 	}
 	if !allowed && agentToolGranted(r.Context(), call.Name) {
@@ -1475,7 +1476,11 @@ func (s *server) runAgentToolCall(r *http.Request, data domain.Bootstrap, call d
 	normalizeAgentToolArgs(call.Name, args)
 	// The same argument check as /mcp (flow_tool_contract.go): a call the schema rejects is a tool error that names
 	// the field and the shape it needs, and nothing runs.
-	if tool, ok := flowToolByName(call.Name); ok {
+	tool, ok := flowToolByName(name)
+	if name == attachSessionFileTool {
+		tool, ok = agentRunSessionToolDefinitions()[name]
+	}
+	if ok {
 		if err := checkFlowToolArgs(tool, args); err != nil {
 			return nil, err
 		}

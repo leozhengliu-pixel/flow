@@ -60,6 +60,9 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		ctx, finish = beginMetadataOutputReads(ctx)
 		defer finish()
 	}
+	if agentToolBaseName(name) == attachSessionFileTool {
+		return s.attachAgentSessionFile(ctx, actor, args)
+	}
 	if internalRecordsEnabled(internalToolRecordFamily(name)) {
 		var err error
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {

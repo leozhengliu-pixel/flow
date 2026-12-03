@@ -5,9 +5,33 @@ import (
 	"unicode/utf8"
 
 	"flow/api/internal/boundedcrdt/internal/doc"
+	"flow/api/internal/boundedcrdt/internal/encoding"
 	"flow/api/internal/boundedcrdt/internal/meter"
 	"flow/api/internal/boundedcrdt/internal/types"
 )
+
+// InsertDocumentBlock inserts an atom into the document root and returns its V1 update.
+// The returned bytes are owned by the document until Close.
+func (d *Doc) InsertDocumentBlock(name string, attrs map[string]any, prepend bool) (_ []byte, err error) {
+	if d == nil || d.engine == nil {
+		return nil, ErrClosed
+	}
+	defer recoverError(&err)
+	m := d.meter
+	root := types.NewXmlFragment(m, d.engine.Branch(m, "prosemirror"))
+	index := root.Length(m)
+	if prepend {
+		index = 0
+	}
+	txn := d.engine.WriteTxn(m)
+	defer txn.Abort()
+	node := root.InsertXmlElement(m, txn, index, name)
+	for key, value := range attrs {
+		node.SetAttributeValue(m, txn, key, value)
+	}
+	txn.Commit(m)
+	return encoding.EncodeTransactionUpdate(m, txn), nil
+}
 
 type documentXML interface {
 	Get(*meter.Meter, uint64) any

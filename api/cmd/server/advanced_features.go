@@ -665,7 +665,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	var compactCollaborationID, replacedCollaborationID string
 	unchanged := false
 	workspace := workspaceKey(r)
-	bodyPatch := checkpoint == nil && !foldingBody && documentBodyFields(input)
+	fileCard, _ := r.Context().Value(unjoinedDocumentFileCardKey{}).(*documentBodyFileCard)
+	bodyPatch := checkpoint == nil && !foldingBody && (documentBodyFields(input) || fileCard != nil)
 	var bodyGeneration store.DocumentBodyGeneration
 	var releaseSeed func()
 	if bodyPatch {
@@ -676,6 +677,10 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
 		}
 		if err == nil && bodyGeneration.RecordID != "" {
+			if fileCard != nil {
+				// An editor joined while the card was prepared. Retry through the socket log.
+				return domain.Document{}, store.ErrDocumentBodyGeneration
+			}
 			var release func()
 			input, release, err = s.prepareDocumentBodyPatch(r, bodyGeneration, input)
 			if release != nil {
@@ -791,6 +796,10 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if bodyPatch && !mergedBody {
 			replace = store.DocumentBodyReplacement{RecordID: document.ID, CollaborationID: firstNonEmpty(document.CollaborationID, document.ID)}
 		}
+		input := input
+		if fileCard != nil {
+			input = fileCard.unjoinedInput(*document)
+		}
 		now := time.Now().UTC()
 		if checkpoint != nil {
 			now = time.UnixMilli(checkpoint.head.UpdatedAt).UTC()
@@ -852,6 +861,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 				}
 			}
 			document.ContentData = input.ContentData
+			if fileCard != nil {
+				replacedCollaborationID = startCollaborationGeneration(document)
+			}
 		} else if checkpoint == nil && input.Content != nil && input.ContentState == nil && *input.Content != before.Content {
 			// A Markdown-only replacement (API, MCP) cannot merge into the
 			// collaborative state: the editor re-reads the Markdown in a new

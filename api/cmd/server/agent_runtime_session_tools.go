@@ -23,6 +23,7 @@ import (
 //
 //   - read_file and transcribe_media, while the conversation holds a stored file (agent_file_tools.go): they open
 //     only the files sent with the conversation's messages.
+//   - attach_session_file_to_document, for a personal chat with write tools enabled.
 //   - ask_question, while a loop builder conversation holds a draft and the person follows the reply (loop_builder.go):
 //     the call shows the chip question on the reply and waits for the answer (or a Stop), outside the tool budget.
 //   - fetch_url, and web_search with a configured search provider, for a chat or a comment-thread run while the
@@ -36,7 +37,7 @@ import (
 // agentRunSessionToolDefinitions are the session tools as /mcp publishes them, schemas resolved for checking.
 var agentRunSessionToolDefinitions = sync.OnceValue(func() map[string]flowMCPTool {
 	tools := map[string]flowMCPTool{}
-	for _, definition := range append([]agentProviderTool{agentFileToolDefinitions[readFileTool], agentFileToolDefinitions[transcribeMediaTool], loopQuestionToolDefinition, chatGroupRequestToolDefinition}, webToolDefinitions...) {
+	for _, definition := range append([]agentProviderTool{agentFileToolDefinitions[readFileTool], agentFileToolDefinitions[transcribeMediaTool], agentDocumentAttachmentDefinition, loopQuestionToolDefinition, chatGroupRequestToolDefinition}, webToolDefinitions...) {
 		var schema jsonschema.Schema
 		if err := json.Unmarshal(definition.Parameters, &schema); err != nil {
 			panic(fmt.Sprintf("session tool %s: %v", definition.Name, err))
@@ -50,19 +51,26 @@ var agentRunSessionToolDefinitions = sync.OnceValue(func() map[string]flowMCPToo
 	return tools
 })
 
-// agentRunSessionToolContext is ctx with what the run's session gives its session tools (the conversation's files,
-// the web).
-func (s *server) agentRunSessionToolContext(ctx context.Context, run store.AgentRun) context.Context {
-	if session, ok := s.workerChatSession(run); ok {
-		ctx = withAgentSessionFiles(ctx, session)
+// agentRunSessionToolContext keeps the conversation read open until the tool finishes with its files.
+func (s *server) agentRunSessionToolContext(ctx context.Context, run store.AgentRun) (context.Context, func()) {
+	release := func() {}
+	if info, chat := workerChatInfo(run); chat {
+		principal, err := decodeAgentRunPrincipal(run)
+		if err == nil {
+			read, err := s.store.ReadAgentConversation(ctx, run.WorkspaceKey, principal.UserID, run.SessionID, false)
+			if err == nil {
+				ctx = withAgentSessionFiles(ctx, read.Session)
+				release = read.Close
+			}
+		}
+		if info.GroupRequests != nil {
+			ctx = withChatGroupRequests(ctx, *info.GroupRequests)
+		}
 	}
 	if s.agentRunWebAccess(run) {
 		ctx = withAgentWebTools(ctx)
 	}
-	if info, chat := workerChatInfo(run); chat && info.GroupRequests != nil {
-		ctx = withChatGroupRequests(ctx, *info.GroupRequests)
-	}
-	return ctx
+	return ctx, release
 }
 
 // agentRunSessionToolNeedsApproval reports whether every call of a session tool waits for the person: file_request.
@@ -91,13 +99,17 @@ func (s *server) agentRunHostedWebSearch(webAccess bool) bool {
 
 // agentRunSessionTools are the session tools the run has now, by name.
 func (s *server) agentRunSessionTools(ctx context.Context, run store.AgentRun) []flowMCPTool {
-	ctx = s.agentRunSessionToolContext(ctx, run)
+	ctx, release := s.agentRunSessionToolContext(ctx, run)
+	defer release()
 	definitions := agentRunSessionToolDefinitions()
 	var tools []flowMCPTool
 	for _, tool := range agentFileToolList(ctx) {
 		if definition, ok := definitions[tool.Name]; ok {
 			tools = append(tools, definition)
 		}
+	}
+	if s.canOfferAgentDocumentAttachment(ctx) {
+		tools = append(tools, definitions[attachSessionFileTool])
 	}
 	if s.workerChatAsksLoopQuestions(run) {
 		tools = append(tools, definitions[loopQuestionTool])

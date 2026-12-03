@@ -45,6 +45,11 @@ var agentFileToolDefinitions = map[string]agentProviderTool{
 
 type agentSessionFilesKey struct{}
 
+type agentSessionFileScope struct {
+	userID string
+	files  []domain.AgentMessageAttachment
+}
+
 // withAgentSessionFiles records the stored attachments of the session's messages, which is all the file tools open.
 func withAgentSessionFiles(ctx context.Context, session domain.AgentSession) context.Context {
 	var files []domain.AgentMessageAttachment
@@ -53,15 +58,12 @@ func withAgentSessionFiles(ctx context.Context, session domain.AgentSession) con
 			files = append(files, attachment)
 		}
 	}
-	if len(files) == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, agentSessionFilesKey{}, files)
+	return context.WithValue(ctx, agentSessionFilesKey{}, agentSessionFileScope{userID: session.UserID, files: files})
 }
 
 func agentSessionFiles(ctx context.Context) []domain.AgentMessageAttachment {
-	files, _ := ctx.Value(agentSessionFilesKey{}).([]domain.AgentMessageAttachment)
-	return files
+	scope, _ := ctx.Value(agentSessionFilesKey{}).(agentSessionFileScope)
+	return scope.files
 }
 
 func isAgentFileTool(name string) bool {
@@ -102,15 +104,11 @@ func resolveAgentFile(ctx context.Context, reference string) (domain.AgentMessag
 	if reference == "" {
 		return domain.AgentMessageAttachment{}, fmt.Errorf("file is required")
 	}
-	files := agentSessionFiles(ctx)
-	key := strings.TrimPrefix(strings.TrimPrefix(reference, "/"), "uploads/")
-	for _, file := range files {
-		if file.URL == reference || strings.TrimPrefix(file.URL, "/uploads/") == key {
-			return file, nil
-		}
+	if file, ok := agentFileByID(ctx, reference); ok {
+		return file, nil
 	}
 	var named []domain.AgentMessageAttachment
-	for _, file := range files {
+	for _, file := range agentSessionFiles(ctx) {
 		if strings.EqualFold(file.Name, reference) || strings.EqualFold(file.Name, filepath.Base(reference)) {
 			named = append(named, file)
 		}
@@ -126,6 +124,16 @@ func resolveAgentFile(ctx context.Context, reference string) (domain.AgentMessag
 		ids[index] = file.URL
 	}
 	return domain.AgentMessageAttachment{}, fmt.Errorf("several attachments are named %q; use one of these ids: %s", reference, strings.Join(ids, ", "))
+}
+
+func agentFileByID(ctx context.Context, reference string) (domain.AgentMessageAttachment, bool) {
+	key := strings.TrimPrefix(strings.TrimPrefix(reference, "/"), "uploads/")
+	for _, file := range agentSessionFiles(ctx) {
+		if file.URL == reference || strings.TrimPrefix(file.URL, "/uploads/") == key {
+			return file, true
+		}
+	}
+	return domain.AgentMessageAttachment{}, false
 }
 
 // agentFileToolTitle is the work-log label of a finished file tool call.

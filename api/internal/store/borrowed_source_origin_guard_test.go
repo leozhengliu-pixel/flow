@@ -28,6 +28,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// place on the read's own source or uses its project index. The index
 	// yields the same selected rows from the source the reader already owns.
 	// Editor saves retain their point inputs in the mutation's output owner.
+	// Unjoined file cards copy the body root before changing its children in
+	// the owned document mutation. The card carries only uploaded file metadata.
 	// The request supplies live policy checks and receives only the selected
 	// workspace settings. The document index shares its collection's owner.
 	// server/main.go binds the checkpoint route to the normal authorization
@@ -91,7 +93,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "2a2e4d69a2466551a7ceb7bcbd32faf23e66338a176818b85217de68775fe87b",
+		"../../cmd/server/advanced_features.go":  "1a07d4133aaf5c8723ea2e91337422916bf11efe7a9e3ac4566fdb641dfc182d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "cbbb94f30170c98d7bcbc3ca5a7ae047b1dbbbd01a897309fc4125c548d6e375",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",

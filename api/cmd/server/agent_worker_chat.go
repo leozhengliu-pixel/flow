@@ -1368,7 +1368,9 @@ func (c *workerChatReply) toolTitle(ctx context.Context, name string, parameter 
 	call := domain.AgentToolCall{Name: name, Arguments: workerChatArguments(parameter), Result: workerChatResultJSON(result)}
 	switch {
 	case isAgentFileTool(name):
-		return agentFileToolTitle(c.s.agentRunSessionToolContext(ctx, c.run), call)
+		ctx, release := c.s.agentRunSessionToolContext(ctx, c.run)
+		defer release()
+		return agentFileToolTitle(ctx, call)
 	case name == chatGroupRequestTool:
 		return chatGroupRequestTitle(call.Result)
 	case name == "save_loop":
