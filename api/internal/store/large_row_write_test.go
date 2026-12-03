@@ -275,6 +275,9 @@ func largeRowWriteRun(t *testing.T, f scaleFixture, view *SQLiteStore, test larg
 		t.Fatal("literal and bounded writers started from different SQL preimages")
 	}
 	ctx = context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, test.fields)
+	// This calls the persistence kernel directly. Production holds the write
+	// lock here, so the kernel can use the write reserve.
+	ctx = WithWriteReserveForTesting(ctx)
 	// A low GC target keeps the sampled heap close to the live heap, so the
 	// growth bound measures retained bytes rather than uncollected garbage.
 	defer debug.SetGCPercent(debug.SetGCPercent(5))

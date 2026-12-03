@@ -447,8 +447,11 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 		owned = store.WithIssueRenumbering(owned)
 		input.Teams = candidates.Teams(issueIDs)
 	}
+	// Candidate scoring in the callback uses the writer's admission while it holds the lock.
+	owned, report := store.StartMutationTrace(owned, time.Now())
 	write := store.ContextWithIssueSuggestionWrite(store.WithIssueRecordMutations(owned, issueIDs...), input)
 	err = s.store.MutateWorkspace(write, workspace, "issue.suggestions_generated", "issue_suggestions_batch", nil, generateBoundedTriageMutation(write, issueIDs, candidates, &updated, &results, &generated))
+	report(workspace, "issue.suggestions_generated", err)
 	if err == nil && !generated {
 		return nil, store.ErrNoMutation
 	}

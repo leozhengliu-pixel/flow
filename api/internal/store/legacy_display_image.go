@@ -25,6 +25,17 @@ func (s *SQLiteStore) refreshLegacyDisplayImage(ctx context.Context, source *met
 		refreshed := metadataAggregateRefreshField(source, name, base)
 		collection, changed := refreshed.(metadataAggregateRefreshCollection)
 		if changed && metadataDisplayRefreshKeep.Load() {
+			if name == "projects" {
+				usersIndex, _, _ := metadataLogicalField("users")
+				if users, keyed := coldFrameKeyOf(source.fields[usersIndex]); keyed {
+					if projects := original.documentProjectIndex(); projects != nil {
+						if display := projects.display.Load(); display != nil && display.users == users && display.current {
+							metadataDisplayRefreshesKept.Add(1)
+							return base, false, nil
+						}
+					}
+				}
+			}
 			// A collection whose users all equal the directory's is kept as
 			// stored, not rewritten record by record.
 			unchanged, err := collection.unchanged(ctx)

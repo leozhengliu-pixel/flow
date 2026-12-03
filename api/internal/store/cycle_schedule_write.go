@@ -728,6 +728,15 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if err != nil {
 			return err
 		}
+		if pointRequest != nil && slices.Contains(pointRequest.fields, "projects") {
+			field, _, _ := metadataLogicalField("projects")
+			if prior := stored.fields[field].documentProjectIndex(); prior != nil {
+				if _, err := buildDocumentProjectIndex(ctx, candidate, prior, nil); err != nil {
+					candidate.Release()
+					return err
+				}
+			}
+		}
 		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
 		if err != nil {
 			candidate.Release()

@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Let the delivery scheduler handle pending email when no mailer is configured, so confirmed writes do not start an extra delivery sweep.
+- Keep issue batch results and triage scoring within the active writer's metadata allowance.
+- Return cancellation before checking membership for bounded issue discussion writes that were already cancelled.
+- Account for retained issue outlines by their allocated size so large lean workspace bootstraps fit the read budget.
+- Reuse the installed project index when linking or deleting documents so unrelated project records stay off the write path.
+- Keep workspace member order consistent when multiple people have the same display name.
 - Return cancellation before checking membership for bounded issue writes that are cancelled before they start. Test session activity failures on the active authentication pool and compare agent-reply delivery rows after email dispatch completes.
 - Honor the requested workspace and route after sign-in.
 - Keep team resource reloads scoped to the workspace where they started.

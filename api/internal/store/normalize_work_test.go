@@ -29,7 +29,8 @@ func normalizerWork(t *testing.T) (*metadataLogicalNormalizer, context.Context, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, releaseOther, err := store.tryAdmitAdditionalMetadataWork(ctx, 62<<20)
+	// Fill the aggregate with a separate holder that can also use the write reserve.
+	_, releaseOther, err := store.tryAdmitAdditionalMetadataWork(WithWriteReserveForTesting(t.Context()), 62<<20)
 	if err != nil {
 		releaseParent()
 		t.Fatal(err)

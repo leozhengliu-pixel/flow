@@ -23,6 +23,10 @@ import (
 // API-key authentication and workspace authorization, then the handler.
 func scaleProjectUpdateServe(f policyDifferentialFixture, source *store.SQLiteStore, token string, user domain.User, key *domain.APIKey, ref string, body any) *httptest.ResponseRecorder {
 	service := &server{store: source, realtime: newRealtimeHub(), uploadPath: f.testingT.TempDir()}
+	return scaleProjectUpdateRequest(f, service, token, user, key, ref, body)
+}
+
+func scaleProjectUpdateRequest(f policyDifferentialFixture, service *server, token string, user domain.User, key *domain.APIKey, ref string, body any) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PATCH /api/projects/{id}", service.updatePortfolioProject)
 	w := httptest.NewRecorder()
@@ -520,10 +524,20 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 			coldBefore := store.ColdSlotAcquisitionsForTesting()
 			viewsBefore := store.ColdAccessorReadsForTesting()
 			began := time.Now().UTC()
-			response := scaleProjectUpdateServe(f, source, tokens[principal.ID], principal, credential, test.ref, test.body)
-			finished := time.Now().UTC()
+			service := &server{store: source, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
+			response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
 			coldTaken := store.ColdSlotAcquisitionsForTesting() - coldBefore
 			viewsTaken := store.ColdAccessorReadsForTesting() - viewsBefore
+			if test.name == "archive" {
+				// Compare persisted effects after the detached prune finishes.
+				background := service.backgroundWork()
+				waitForCondition(t, func() bool {
+					background.mu.Lock()
+					defer background.mu.Unlock()
+					return background.running == 0
+				})
+			}
+			finished := time.Now().UTC()
 			source.SetWebhookSink(nil)
 			source.SetRealtimeSink(nil)
 			repo.SetRealtimeSink(nil)

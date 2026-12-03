@@ -205,17 +205,17 @@ func (s *SQLiteStore) BeginGeneralBootstrapRead(ctx context.Context, workspace, 
 	}
 	read.Data.Issues = []domain.Issue{}
 	if err := s.walkBoundedBootstrapIssueOutlines(snapshot, workspace, func(issue domain.Issue) error {
-		cost, err := metadataAggregateNativeCost(snapshot, reflect.ValueOf(issue), 0)
+		cost, err := bootstrapNativeBytes(snapshot, reflect.ValueOf(issue), 0)
 		if err != nil {
 			return err
 		}
-		if cost > (uint64(metadataWorkBytes())-1024)/3 {
+		cost += bootstrapNativeAllocation(uint64(reflect.TypeFor[domain.Issue]().Size()))
+		if cost > (uint64(metadataWorkBytes())-1024)/6 {
 			return ErrMetadataWorkBudget
 		}
-		// Native cost already includes twice the struct and descendant sizes.
-		// Retain room for append growth and the viewer and credential
-		// projections. Body walks reserve their own rows separately.
-		if err := read.owner.reserve(snapshot, cost*3+1024); err != nil {
+		// Cover the retained outline, slice growth and projection copies.
+		// The row walker reserves its SQL and decode scratch separately.
+		if err := read.owner.reserve(snapshot, cost*6+1024); err != nil {
 			return err
 		}
 		read.Data.Issues = append(read.Data.Issues, issue)

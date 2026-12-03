@@ -122,7 +122,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	patches := map[int]domain.Project{}
 	if prior != nil {
 		if len(prior.rows) != count || prior.present != present {
-			return nil, ErrMetadataRecordQuery
+			prior = nil
 		}
 		for _, change := range changes {
 			if change.field == "projects" {
@@ -131,6 +131,9 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 		}
 	}
 	visit := func(ordinal int, node metadataLogicalNode) error {
+		if ordinal >= count {
+			return ErrMetadataRecordQuery
+		}
 		row := documentProjectRow{node: node}
 		row.node.window = nil
 		project, replaced := patches[ordinal]
@@ -146,7 +149,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 				}
 				row.resources = append(row.resources, resource.ID)
 			}
-		case prior != nil:
+		case prior != nil && sameDocumentProjectFrame(node, prior.rows[ordinal].node):
 			previous := prior.rows[ordinal]
 			if err := index.reserve(int64(len(previous.id))); err != nil {
 				return err
@@ -209,6 +212,10 @@ func (i *documentProjectIndex) checkedDisplay(users coldFrameKey) bool {
 	return display != nil && display.users == users
 }
 
+func sameDocumentProjectFrame(a, b metadataLogicalNode) bool {
+	return metadataLogicalFrameOrigin(a) == metadataLogicalFrameOrigin(b)
+}
+
 func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadataLogicalSource, users coldFrameKey, prior *documentProjectIndex, patches map[int]domain.Project) error {
 	known := false
 	if prior != nil {
@@ -220,7 +227,7 @@ func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadat
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, replaced := patches[ordinal]; known && !replaced {
+		if _, replaced := patches[ordinal]; known && !replaced && sameDocumentProjectFrame(row.node, prior.rows[ordinal].node) {
 			continue
 		}
 		refresh := metadataAggregateRefreshRecord{source: source, field: "projects", base: metadataAggregateStoredNode{row.node}}

@@ -1022,8 +1022,7 @@ type storeWrapperBoundaryBoundary struct {
 
 // storeWrapperBoundaryBoundaries are the edges at which the walk stops, besides
 // route registrations. Each is pinned by verifyBoundaries:
-//   - "async": every reference runs inside a go statement that hands an AI
-//     run to its worker after the HOT start boundary has committed;
+//   - "async": every reference hands committed work to its own worker;
 //   - "handler": an in-process dispatch to a route handler that is also
 //     bound by HandleFunc, so its temperature is that route's inventory
 //     classification, exactly like a route registration;
@@ -1041,6 +1040,8 @@ var storeWrapperBoundaryBoundaries = map[string]storeWrapperBoundaryBoundary{
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.startBoundedLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
+	"server/server.queueProjectSuggestionPrune->server/server.pruneProjectRecordSuggestions": {mode: "async",
+		reason: "archive and delete hand suggestion cleanup to a detached COLD worker after commit"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat is POST /api/agent/sessions/stream, a COLD agent-session route"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionMessageStream": {mode: "handler",

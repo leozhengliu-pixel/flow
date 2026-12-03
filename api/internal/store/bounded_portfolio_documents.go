@@ -522,6 +522,28 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 	if p.create != nil && len(projectIDs) == 0 {
 		return nil
 	}
+	read := func(ordinal int, node metadataLogicalNode) error {
+		selected, err := cycleScheduleProjectNode(ctx, owner, node, documentUpdateProjectFields...)
+		if err != nil {
+			return err
+		}
+		data.Projects = append(data.Projects, selected.Interface().(domain.Project))
+		p.ordinals["projects"] = append(p.ordinals["projects"], ordinal)
+		return nil
+	}
+	field, _, _ := metadataLogicalField("projects")
+	if index := source.fields[field].documentProjectIndex(); index != nil {
+		var documents []string
+		if p.create == nil {
+			documents = []string{p.documentID}
+		}
+		for _, ordinal := range index.selected(projectIDs, documents) {
+			if err := read(ordinal, index.rows[ordinal].node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return scopedImageVisit(ctx, source, "projects", func(ordinal int, node metadataLogicalNode) error {
 		var matched bool
 		if p.create != nil {
@@ -562,13 +584,7 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 		if !matched {
 			return nil
 		}
-		selected, err := cycleScheduleProjectNode(ctx, owner, node, documentUpdateProjectFields...)
-		if err != nil {
-			return err
-		}
-		data.Projects = append(data.Projects, selected.Interface().(domain.Project))
-		p.ordinals["projects"] = append(p.ordinals["projects"], ordinal)
-		return nil
+		return read(ordinal, node)
 	})
 }
 

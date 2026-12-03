@@ -432,7 +432,8 @@ func TestVisibilityKeysBoundsAndRecovery(t *testing.T) {
 	if _, err := view.ViewerVisibilityKeys(t.Context(), workspace); !errors.Is(err, ErrBoundedMetadataCoverage) {
 		t.Fatal("legacy map API accepted an uncharged bounded result", err)
 	}
-	parentCtx, releaseParent, err := view.admitMetadataWork(t.Context(), visibilityWork)
+	// The ownership case fills the aggregate, including the write reserve.
+	parentCtx, releaseParent, err := view.admitMetadataWork(WithWriteReserveForTesting(t.Context()), visibilityWork)
 	if err != nil {
 		t.Fatal(err)
 	}

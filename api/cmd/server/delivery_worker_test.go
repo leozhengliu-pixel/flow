@@ -191,7 +191,10 @@ func deliveryWorkerNative(t *testing.T, repo *store.SQLiteStore, workspace strin
 		}
 		return result, func() {}
 	}
-	read, found, err := repo.BeginInstalledMetadataRead(t.Context(), workspace)
+	// The oracle retains the complete native output across comparisons. Use
+	// the whole test budget for it, as before the writer reserve was added.
+	ctx := store.WithWriteReserveForTesting(t.Context())
+	read, found, err := repo.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil || !found {
 		t.Fatal("native installed worker fixture", found, err)
 	}
@@ -203,13 +206,13 @@ func deliveryWorkerNative(t *testing.T, repo *store.SQLiteStore, workspace strin
 	}
 	t.Cleanup(close)
 	for _, field := range []string{"integrationDeliveries", "integrationConnections"} {
-		work, err := repo.BeginMetadataJSONRead(t.Context())
+		work, err := repo.BeginMetadataJSONRead(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		closes = append(closes, work.Close)
-		buffer := &automationCycleScheduleStream{work: work, ctx: t.Context()}
-		if err := read.StreamFieldJSON(t.Context(), field, buffer); err != nil {
+		buffer := &automationCycleScheduleStream{work: work, ctx: ctx}
+		if err := read.StreamFieldJSON(ctx, field, buffer); err != nil {
 			t.Fatal("stream native worker occurrences", err)
 		}
 		result[field] = buffer.Bytes()

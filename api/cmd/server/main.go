@@ -5320,8 +5320,14 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	releaseBatch := func() {}
 	releaseResults := func() {}
+	var err error
 	defer func() { releaseResults() }()
 	if bounded {
+		// The callback's result owner admits work under the same lock as the batch.
+		var report func(string, string, error)
+		ctx, report = store.StartMutationTrace(ctx, requestArrival(r))
+		defer func() { report(workspaceKey(r), "issue.batch_updated", err) }()
+		r = r.WithContext(ctx)
 		// The dedicated bounded writer owns the batch's selected inputs
 		// until the write is published.
 		owned, closeOwned := beginIndependentMetadataOutputReads(ctx)
@@ -5339,7 +5345,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		releaseResults = closeKept
 		return nil
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), input, func(data *domain.Bootstrap) error {
 		changed := false
 		updated, affected = nil, nil
 		if bounded {

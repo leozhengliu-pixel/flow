@@ -299,6 +299,10 @@ func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Reques
 // one immediate dispatch in flight so a slow mailer cannot queue up work
 // or delay a mutation response.
 func (s *server) queueNotificationEmails(workspace string) {
+	if s.mailer == nil {
+		// The scheduler marks pending deliveries disabled when email is unconfigured.
+		return
+	}
 	if !s.notificationEmailPending.CompareAndSwap(false, true) {
 		return
 	}

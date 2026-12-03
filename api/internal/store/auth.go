@@ -1286,7 +1286,7 @@ func scanWorkspaceMember(row interface{ Scan(...any) error }) (domain.WorkspaceM
 }
 
 func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
-	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+` ORDER BY lower(u.display_name)`, workspaceID)
+	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+` ORDER BY lower(u.display_name),u.id`, workspaceID)
 	if err != nil {
 		return nil, err
 	}

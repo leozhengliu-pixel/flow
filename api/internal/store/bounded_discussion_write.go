@@ -124,26 +124,13 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	if !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	if eventType == "comment.thread_subscription" {
 		ctx = context.WithValue(ctx, discussionThreadTargetKey{}, ids[0])
-	}
-	if eventType == "comment.thread_subscription" && ctx.Err() != nil {
-		selected := workspace
-		if selected == "" {
-			s.mu.RLock()
-			selected = s.lastWorkspaceKey
-			s.mu.RUnlock()
-		}
-		if _, found := s.storedWorkspace(selected); !found {
-			return fmt.Errorf("workspace not found")
-		}
-		// The original scoped writer resolves the actor's live membership
-		// before its first context-returning database operation.
-		if _, actor := actorFromContext(ctx); actor {
-			return ErrAuthForbidden
-		}
 	}
 	var err error
 	ctx, finishTimestampInputs, err := s.startMetadataTimestampInputs(ctx)

@@ -378,22 +378,24 @@ func automationCycleScheduleNative(t *testing.T, f automationCycleScheduleFixtur
 	var data domain.Bootstrap
 	var closeRead func()
 	if source.BoundedMetadataEnabled() {
-		parent, found, err := source.BeginInstalledMetadataRead(t.Context(), f.data.Workspace.URLKey)
+		// The differential oracle materializes the full native arrays after the write.
+		ctx := store.WithWriteReserveForTesting(t.Context())
+		parent, found, err := source.BeginInstalledMetadataRead(ctx, f.data.Workspace.URLKey)
 		if err != nil || !found {
 			t.Fatal(found, err)
 		}
-		streamWork, err := source.BeginMetadataJSONRead(t.Context())
+		streamWork, err := source.BeginMetadataJSONRead(ctx)
 		if err != nil {
 			parent.Close()
 			t.Fatal(err)
 		}
 		defer streamWork.Close()
-		buffer := &automationCycleScheduleStream{work: streamWork, ctx: t.Context()}
-		if err := parent.StreamFieldJSON(t.Context(), "cycles", buffer); err != nil {
+		buffer := &automationCycleScheduleStream{work: streamWork, ctx: ctx}
+		if err := parent.StreamFieldJSON(ctx, "cycles", buffer); err != nil {
 			parent.Close()
 			t.Fatal("stream native occurrence array", err)
 		}
-		if err := streamWork.ReserveDecode(t.Context(), buffer.Bytes(), nil); err != nil {
+		if err := streamWork.ReserveDecode(ctx, buffer.Bytes(), nil); err != nil {
 			parent.Close()
 			t.Fatal(err)
 		}
@@ -403,11 +405,11 @@ func automationCycleScheduleNative(t *testing.T, f automationCycleScheduleFixtur
 			t.Fatal(err)
 		}
 		buffer.Reset()
-		if err := parent.StreamFieldJSON(t.Context(), "teams", buffer); err != nil {
+		if err := parent.StreamFieldJSON(ctx, "teams", buffer); err != nil {
 			parent.Close()
 			t.Fatal("stream complete native team occurrences", err)
 		}
-		if err := streamWork.ReserveDecode(t.Context(), buffer.Bytes(), nil); err != nil {
+		if err := streamWork.ReserveDecode(ctx, buffer.Bytes(), nil); err != nil {
 			parent.Close()
 			t.Fatal(err)
 		}
@@ -417,7 +419,7 @@ func automationCycleScheduleNative(t *testing.T, f automationCycleScheduleFixtur
 			t.Fatal(err)
 		}
 		fields := []string{"cycleSettings", "viewerRole"}
-		selection, err := parent.Select(t.Context(), store.MetadataRecordScope{Fields: fields})
+		selection, err := parent.Select(ctx, store.MetadataRecordScope{Fields: fields})
 		if err != nil {
 			parent.Close()
 			t.Fatal(err)
@@ -613,14 +615,16 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 	heldBefore := 0
 	var budget *store.MetadataJSONRead
 	if failure == "budget" {
+		// Stand in for concurrent work that includes a writer using its reserve.
+		ctx := store.WithWriteReserveForTesting(t.Context())
 		var err error
-		budget, err = source.BeginMetadataJSONRead(t.Context())
+		budget, err = source.BeginMetadataJSONRead(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer budget.Close()
 		// Admission only: no 64 MiB byte buffer is allocated by this call.
-		if err := budget.ReserveEncodedCopies(t.Context(), (64<<20)-(64<<10)); err != nil {
+		if err := budget.ReserveEncodedCopies(ctx, (64<<20)-(64<<10)); err != nil {
 			t.Fatal("could not hold the declared aggregate work budget", err)
 		}
 		heldBefore = source.MetadataWorkUsedForTesting()
