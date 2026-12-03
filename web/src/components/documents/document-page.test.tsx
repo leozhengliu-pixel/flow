@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
+import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
 
@@ -34,7 +35,10 @@ vi.mock('@/components/issue/issue-description-editor', () => ({
 }))
 vi.mock('@/components/views/view-icon-picker', () => ({ ViewGlyph: ({ icon, color }: { icon?: string; color?: string }) => <svg aria-hidden="true" data-color={color} data-icon={icon}/>, ViewIconPicker: () => <button aria-label="Document icon"/> }))
 vi.mock('./document-history-dialog', () => ({ DocumentHistoryDialog: ({ open }: { open: boolean }) => open ? <div aria-label="History dialog" role="dialog"/> : null }))
-vi.mock('./document-template-chip', async importOriginal => ({ ...(await importOriginal<typeof import('./document-template-chip')>()), DocumentTemplateChip: () => <span data-testid="template-chip"/> }))
+vi.mock('./document-template-button', () => ({ DocumentTemplateButton: () => <span data-testid="template-button"/> }))
+const shareApi = vi.hoisted(() => ({ getDocumentAccess: vi.fn((): Promise<unknown> => new Promise(() => undefined)) }))
+vi.mock('@/lib/document-access-api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/document-access-api')>(), ...shareApi }))
+vi.mock('./document-share', () => ({ DocumentShare: ({ open, shareState }: { open?: boolean; shareState: { state: { status: string } } }) => shareState.state.status === 'unsupported' ? null : open ? <div aria-label="Share" role="dialog"/> : <button aria-label="Share" className="document-share-button" type="button"/> }))
 vi.mock('./document-owner-picker', async importOriginal => ({
   ...(await importOriginal<typeof import('./document-owner-picker')>()),
   DocumentOwnerPicker: ({ trigger, open }: { trigger: React.ReactNode; open?: boolean }) => <button aria-label="Change owner" data-open={String(Boolean(open))}>{trigger}</button>,
@@ -46,7 +50,6 @@ vi.mock('@/lib/api', async importOriginal => ({
 
 import { requestDocumentUiAction } from './document-actions'
 import { DocumentPage, type DocumentPageProps } from './document-page'
-import { documentEditedDate } from './document-edited-date'
 
 const flowDocument = {
   id: 'document-1', slugId: 'document-one', title: 'Document one', content: '', color: '#8b8b90', creator: viewer,
@@ -68,6 +71,7 @@ const here = import.meta.url
 const readStyles = (name: string) => fs.readFileSync(decodeURIComponent(new URL(name, here).pathname), 'utf8')
 const documentPageCss = readStyles('document-page.css')
 const documentPrintCss = readStyles('document-print.css')
+const documentMetaLineCss = readStyles('document-meta-line.css')
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
 vi.stubGlobal('ResizeObserver', (globalThis as { ResizeObserver?: unknown }).ResizeObserver ?? ResizeObserverStub)
 const writeText = vi.fn().mockResolvedValue(undefined)
@@ -184,30 +188,42 @@ describe('DocumentPage header', () => {
     expect(props.onBack).toHaveBeenCalled()
   })
 
-  it('moves the Edited metadata into the header popover: author names, owner, last edit and history (no comments toggle)', async () => {
+  it('shows the owner and last editor under the title: Updated <time ago>, and opens the history from the last edit', async () => {
     const user = userEvent.setup()
-    renderPage()
-    expect(document.querySelector('.document-header .document-edited')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Edited|已编辑|编辑/ }))
-    expect(screen.queryByRole('checkbox', { name: /Show comments|显示评论/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: /Show author names|显示作者姓名/ })).not.toBeChecked()
+    renderPage({ document: { ...flowDocument, content: 'Some body text' } as FlowDocument })
+    expect(document.querySelector('.document-header .document-meta-trigger')).not.toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: /^Document metadata; Updated / })
+    expect(document.querySelector('.document-title-editor + .document-meta-line')).toContainElement(trigger)
+    expect(trigger.querySelector('.document-meta-trigger__text')).toHaveTextContent(/^Updated (just now|\d+(min|h|d|w|mo|y) ago)$/)
+    expect(trigger.querySelectorAll('[data-user-avatar]')).toHaveLength(1)
+    await user.click(trigger)
+    expect(screen.queryByRole('checkbox', { name: /Show author names|显示作者姓名/ })).not.toBeInTheDocument()
     expect(screen.getByText(/Owned by|所有者/)).toBeVisible()
     expect(within(screen.getByRole('button', { name: 'Change owner' })).getByText('Viewer')).toBeVisible()
     expect(screen.getByText(/Last edit by|最后编辑者/)).toBeVisible()
-    expect(screen.getAllByText('Viewer').length).toBeGreaterThanOrEqual(2)
-
-    await user.click(screen.getByRole('checkbox', { name: /Show author names|显示作者姓名/ }))
-    expect(localStorage.getItem('flow:document:document-1:authors')).toBe('true')
-
-    await user.click(screen.getByRole('button', { name: /Show document history|显示文档历史/ }))
+    await user.click(screen.getByRole('button', { name: /Open document history|打开文档历史/ }))
     expect(await screen.findByRole('dialog', { name: 'History dialog' })).toBeVisible()
+  })
+
+  it('names the last editor the server reports and counts up from its update time', () => {
+    const edited = { ...flowDocument, content: 'Some body text', updatedAt: new Date(Date.now() - 2 * 60_000).toISOString(), updatedBy: teammate } as FlowDocument
+    renderPage({ document: edited })
+    const trigger = screen.getByRole('button', { name: /^Document metadata/ })
+    expect(trigger.querySelector('.document-meta-trigger__text')).toHaveTextContent('Updated 2min ago')
+    expect(trigger.getAttribute('aria-label')).toBe('Document metadata; Updated 2 minutes ago; Owned by Viewer; Last edited by Teammate')
+    expect(trigger.querySelectorAll('[data-user-avatar]')).toHaveLength(2)
+  })
+
+  it('reads Created while the body is empty', () => {
+    renderPage()
+    expect(screen.getByRole('button', { name: /^Document metadata; Created / }).querySelector('.document-meta-trigger__text')).toHaveTextContent(/^Created /)
   })
 
   it('shows "No owner" when the document has no owner permission', async () => {
     const user = userEvent.setup()
     const noOwner = { ...flowDocument, permissions: [{ id: 'p', documentId: 'document-1', subjectType: 'user', subjectId: teammate.id, role: 'editor' }] } as FlowDocument
     renderPage({ document: noOwner })
-    await user.click(screen.getByRole('button', { name: /Edited|已编辑|编辑/ }))
+    await user.click(screen.getByRole('button', { name: /^Document metadata/ }))
     expect(within(screen.getByRole('button', { name: 'Change owner' })).getByText(/No owner|无所有者/)).toBeVisible()
   })
 
@@ -292,19 +308,19 @@ describe('DocumentPage header', () => {
     expect(screen.getByRole('checkbox', { name: 'Viewer' })).toBeChecked()
   })
 
-  it('lists the "…" menu in the reference app order and keeps People with access for owners', async () => {
+  it('lists the "…" menu in the reference app order and keeps Share… for owners', async () => {
     const user = userEvent.setup()
     renderPage()
     await user.click(screen.getByRole('button', { name: 'Document options' }))
-    expect(menuRows()).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show author names', 'Show document history', 'People with access', 'Delete'])
+    expect(menuRows()).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show author names', 'Show document history', 'Share…', 'Delete'])
   })
 
-  it('hides People with access and Delete from viewers who cannot manage the document', async () => {
+  it('hides Share… and Delete from viewers who cannot manage the document', async () => {
     const user = userEvent.setup()
     const foreign = { ...flowDocument, creator: teammate, permissions: [{ id: 'p', documentId: 'document-1', subjectType: 'user', subjectId: teammate.id, role: 'owner' }] } as FlowDocument
     renderPage({ document: foreign })
     await user.click(screen.getByRole('button', { name: 'Document options' }))
-    expect(menuRows()).not.toContain('People with access')
+    expect(menuRows()).not.toContain('Share…')
     expect(menuRows()).not.toContain('Delete')
   })
 
@@ -314,7 +330,7 @@ describe('DocumentPage header', () => {
     renderPage()
     const trigger = screen.getByRole('button', { name: 'Document options' })
     await user.click(trigger)
-    expect(menuRows()).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show document history', 'Delete', 'People with access'])
+    expect(menuRows()).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show document history', 'Delete', 'Share…'])
     const search = screen.getByRole('textbox', { name: 'Command menu' })
     await user.type(search, 'history')
     expect(menuRows()).toEqual(['Show document history'])
@@ -328,20 +344,33 @@ describe('DocumentPage header', () => {
     expect(menuRows()).toHaveLength(12)
   })
 
-  it.each([false, true])('opens the access dialog from the menu and saves staged roles (phone: %s)', async phone => {
+  it.each([false, true])('opens the staged-changes dialog from Share… when the server has no share state and saves staged roles (phone: %s)', async phone => {
     layout.phone = phone
     const user = userEvent.setup()
     api.listDocumentPermissions.mockResolvedValue([{ id: 'owner-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: viewer.id, role: 'owner' }])
     api.replaceDocumentPermissions.mockResolvedValue([{ id: 'owner-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { id: 'editor-grant', documentId: flowDocument.id, subjectType: 'user', subjectId: teammate.id, role: 'editor' }])
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
     renderPage({ dataOverrides: { members: [{ user: viewer, role: 'owner', status: 'active' }, { user: teammate, role: 'member', status: 'active' }] as never } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: 'Document options' }))
-    await user.click(screen.getByRole('menuitem', { name: 'People with access' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
     expect(await screen.findByRole('heading', { name: 'People with access' })).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Access for Teammate' }))
     await user.click(screen.getByRole('option', { name: 'Can edit' }))
     expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.replaceDocumentPermissions).toHaveBeenCalledWith(flowDocument.id, [{ subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { subjectType: 'user', subjectId: teammate.id, role: 'editor' }]))
+  })
+
+  it.each([false, true])('opens the Share popover from Share… when the server has share state (phone: %s)', async phone => {
+    layout.phone = phone
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockResolvedValue({ documentId: flowDocument.id, level: 'team', role: 'editor', viewerRole: 'owner', canManage: true, teamIds: [], path: '/x', permissions: [] })
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    expect(await screen.findByRole('dialog', { name: 'Share' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'People with access' })).not.toBeInTheDocument()
   })
 
   it('downloads Markdown and prints the PDF from the Download submenu', async () => {
@@ -368,9 +397,11 @@ describe('DocumentPage header', () => {
     click.mockRestore()
   })
 
-  it('shows the template chip beside the icon', () => {
+  it('puts the Template button in the title row, not beside the icon, and the Share button in the header', () => {
     renderPage()
-    expect(screen.getByTestId('template-chip')).toBeInTheDocument()
+    expect(document.querySelector('.document-title-editor')).toContainElement(screen.getByTestId('template-button'))
+    expect(document.querySelector('.document-icon-row')).not.toContainElement(screen.getByTestId('template-button'))
+    expect(document.querySelector('.document-header-actions')).toContainElement(screen.getByRole('button', { name: 'Share' }))
   })
 })
 
@@ -429,7 +460,7 @@ describe('DocumentPage shortcuts and UI requests', () => {
     expect(requestDocumentUiAction('history', 'another-document')).toBe(false)
   })
 
-  it('answers the owner request by opening the Edited popover with the owner picker', async () => {
+  it('answers the owner request by opening the metadata popover with the owner picker', async () => {
     renderPage()
     expect(requestDocumentUiAction('owner', flowDocument.id)).toBe(true)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Change owner' })).toHaveAttribute('data-open', 'true'))
@@ -446,8 +477,8 @@ describe('DocumentPage author names', () => {
     const authored = { ...flowDocument, id: 'document-2', slugId: 'document-two', content: 'First\n\nSecond', contentData: doc('First', 'Second'), revisions: [revision('r2', teammate, 2, ['First', 'Second']), revision('r1', viewer, 1, ['First'])] } as FlowDocument
     renderPage({ document: authored })
     expect(document.querySelector('.document-author-name')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Edited|已编辑|编辑/ }))
-    await user.click(screen.getByRole('checkbox', { name: /Show author names|显示作者姓名/ }))
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: /Show author names|显示作者姓名/ }))
     await waitFor(() => expect([...document.querySelectorAll('.document-author-name')].map(label => label.textContent)).toEqual(['Viewer', 'Teammate']), { timeout: 3000 })
   })
 
@@ -455,14 +486,14 @@ describe('DocumentPage author names', () => {
     const user = userEvent.setup()
     const written = { ...flowDocument, id: 'document-3', slugId: 'document-three', content: 'Written content' } as FlowDocument
     const { unmount } = renderPage({ document: written })
-    await user.click(screen.getByRole('button', { name: /Edited|已编辑|编辑/ }))
-    await user.click(screen.getByRole('checkbox', { name: /Show author names|显示作者姓名/ }))
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: /Show author names|显示作者姓名/ }))
     expect(await screen.findByText('Viewer', { selector: '.document-author-name' }, { timeout: 3000 })).toBeVisible()
     unmount()
 
     renderPage({ document: { ...written, id: 'document-4', content: '' } as FlowDocument })
-    await user.click(screen.getByRole('button', { name: /Edited|已编辑|编辑/ }))
-    await user.click(screen.getByRole('checkbox', { name: /Show author names|显示作者姓名/ }))
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: /Show author names|显示作者姓名/ }))
     await new Promise(resolve => setTimeout(resolve, 800))
     expect(document.querySelector('.document-author-name')).not.toBeInTheDocument()
   })
@@ -504,13 +535,14 @@ describe('DocumentPage deleted state', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
-  it('renders read-only with a Deleted badge, no star, bell, agent or template chip', async () => {
+  it('renders read-only with a Deleted badge, no star, bell, share, agent or template button', async () => {
     renderPage({ deletedEntry: entry })
     expect(screen.getByText(/Deleted|已删除/)).toBeVisible()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Change document subscribers' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /chat/i })).not.toBeInTheDocument()
-    expect(screen.queryByTestId('template-chip')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('template-button')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Document title' })).toHaveAttribute('readonly')
     expect(await screen.findByLabelText('Read-only content')).toHaveAttribute('data-readonly', 'true')
     expect(screen.queryByLabelText('Document content')).not.toBeInTheDocument()
@@ -536,13 +568,11 @@ describe('DocumentPage deleted state', () => {
 })
 
 describe('DocumentPage mobile header and print', () => {
-  it('keeps one editable title and separate translated desktop and compact date labels', () => {
+  it('keeps one editable title with the metadata line under it', () => {
     const { container } = renderPage()
     expect(screen.getAllByRole('textbox', { name: 'Document title' })).toHaveLength(1)
     expect(container.querySelector('.document-title-editor > input')).toHaveValue('Document one')
-    const compactDate = container.querySelector('.document-edited__label--phone')?.textContent
-    expect(compactDate).toBeTruthy()
-    expect(container.querySelector('.document-edited__label--desktop')).toHaveTextContent(`Edited ${compactDate}`)
+    expect(container.querySelector('.document-meta-line')).toBeInTheDocument()
   })
 
   it('has a sidebar trigger for the mobile header', async () => {
@@ -555,11 +585,10 @@ describe('DocumentPage mobile header and print', () => {
     expect(onOpenSidebar).toHaveBeenCalled()
   })
 
-  it('collapses the breadcrumb to the title and the Edited button to an icon at 800px and below', () => {
+  it('collapses the breadcrumb to the title at 800px and below', () => {
     const mobile = documentPageCss.slice(documentPageCss.indexOf('@media (max-width: 800px)'))
     expect(mobile).toMatch(/\.document-mobile-menu\s*\{\s*display:\s*grid/)
     expect(mobile).toMatch(/\.document-breadcrumb-parent[\s\S]*display:\s*none/)
-    expect(mobile).toMatch(/\.document-edited__label[\s\S]*display:\s*none/)
     expect(documentPageCss).toMatch(/\.document-mobile-menu\s*\{\s*display:\s*none/)
   })
 
@@ -574,7 +603,7 @@ describe('DocumentPage mobile header and print', () => {
 
   it('uses the 805px column, 24px title and the transparent 24px empty-document icon', () => {
     expect(documentPageCss).toContain('--document-column: 805px')
-    expect(documentPageCss).toMatch(/\.document-title\s*\{[^}]*font:\s*600 24px\/32px/)
+    expect(documentPageCss).toMatch(/\.document-title\s*\{[^}]*font:\s*600 24px\/38\.4px/)
     expect(documentPageCss).toMatch(/\.document-icon\.is-empty\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px/)
     expect(documentPageCss).toMatch(/padding:\s*10px\s+14px\s+384px/)
     expect(documentPageCss).not.toMatch(/rgba?\(/)
@@ -661,21 +690,15 @@ describe('DocumentPage header, measured against the reference', () => {
     expect([...screen.getByRole('button', { name: 'Change document subscribers' }).querySelectorAll('.document-bell__layer')].map(layer => layer.getAttribute('data-visible'))).toEqual(['true', 'false'])
   })
 
-  it('names the Edited trigger like the reference: display options and metadata; Edited <date>', () => {
-    renderPage()
-    const trigger = document.querySelector('.document-header .document-edited')!
-    expect(trigger.getAttribute('aria-label')).toMatch(/^Document display options and metadata; Edited [A-Z][a-z]{2} \d{1,2}/)
-    expect(trigger.querySelector('svg')).not.toBeNull()
-    expect(trigger.hasAttribute('title')).toBe(false)
+  it('hides the default empty-document icon until the title area is hovered, keeping its slot', () => {
+    expect(documentPageCss).toMatch(/\.document-icon\.is-empty\s*\{\s*opacity:\s*0;/)
+    expect(documentPageCss).toMatch(/\.document-canvas:has\([^)]*\.document-title-editor:hover[^)]*\)\s*\.document-icon\.is-empty[^{]*\{\s*opacity:\s*1;/)
   })
 
-  it('formats the edit date as an absolute "Mon D" (even today), with the year only for another year', () => {
-    const format = (value: Date | string | number, options?: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', options).format(new Date(value))
-    const now = new Date('2026-10-13T16:22:00.000Z')
-    expect(documentEditedDate('2026-10-13T16:21:00.000Z', format, now)).toBe('Oct 13')
-    expect(documentEditedDate('2026-10-12T12:00:00.000Z', format, now)).toBe('Oct 12')
-    expect(documentEditedDate('2026-09-29T12:00:00.000Z', format, now)).toBe('Sep 29')
-    expect(documentEditedDate('2025-09-29T12:00:00.000Z', format, now)).toBe('Sep 29, 2025')
+  it('keeps the metadata line geometry in CSS: 24px pill, 6px/8px padding, 14px avatars, 12px text', () => {
+    expect(documentMetaLineCss).toMatch(/\.document-meta-trigger\s*\{[^}]*height:\s*24px;[^}]*margin:\s*0 -8px 0 -6px;[^}]*padding:\s*0 8px 0 6px;[^}]*border-radius:\s*9999px;[^}]*font:\s*500 12px/)
+    expect(documentMetaLineCss).toMatch(/\.document-meta-line__avatar\[data-user-avatar\]\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px/)
+    expect(documentMetaLineCss).toMatch(/\.document-meta-line\s*\{[^}]*margin:\s*4px 0 24px/)
   })
 
   it('keeps the measured header geometry in CSS: 8px inset, 6px gaps, 28px circles with 14px glyphs, 10px crumb inset', () => {
@@ -687,6 +710,5 @@ describe('DocumentPage header, measured against the reference', () => {
     expect(documentPageCss).toMatch(/\.document-icon-button svg\s*\{\s*width:\s*14px;\s*height:\s*14px/)
     expect(documentPageCss).toMatch(/\.document-title-actions\s*\{[^}]*gap:\s*6px/)
     expect(documentPageCss).toMatch(/\.document-header-actions\s*\{[^}]*gap:\s*4px/)
-    expect(documentPageCss).toMatch(/\.document-edited\s*\{[^}]*padding:\s*0 10px 0 8px;[^}]*font:\s*500 12px/)
   })
 })

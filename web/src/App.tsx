@@ -410,6 +410,8 @@ import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, 
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
+import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
+import { DOCUMENT_TEMPLATES_CHANGED_EVENT } from '@/lib/document-templates-api'
 
 function authReturnPath(value?: string | null) {
   if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/';
@@ -1961,6 +1963,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
       if (event.type === 'issue.permissions_updated') window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
+      // An open Share popover re-reads who can open the document when its access, or a membership that feeds it, changes.
+      if (/^document\.permissions?_(updated|deleted)$/.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { documentId: event.aggregateId || undefined } }));
+      else if (/^(workspace_member|team_member|membership)\./.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: {} }));
+      // The Template button re-reads which templates the viewer can use.
+      if (/^document_template\./.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_TEMPLATES_CHANGED_EVENT));
       if (event.type.startsWith('comment.actions_') || event.payload?.commentActionsChanged) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;

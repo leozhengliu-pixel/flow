@@ -104,9 +104,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(avatars).toHaveCount(1, { timeout: 25_000 })
         if (viewport.width < 600) {
           await expect(avatars.first()).toBeHidden()
-          await expect(page.locator('.document-edited__label--desktop')).toBeHidden()
-          await expect(page.locator('.document-edited__label--phone')).toBeVisible()
-          await expect(page.locator('.document-edited__label--phone')).toHaveCSS('padding', '0px')
+          await expect(page.locator('.document-share-button__label')).toBeHidden()
+          await expect(page.locator('.document-share-button')).toHaveCSS('padding', '0px')
           await expect(page.locator('.document-save-state')).toBeHidden()
         } else await expect(avatars.first()).toBeVisible()
         await expect.poll(async () => (await presenceSnapshot(page)).roster.some(item => item.clientId === visitorClientId && item.route === new URL(documentURL).pathname)).toBe(true)

@@ -84,7 +84,7 @@ for (const width of [1440, 390]) {
         expect(streamParams.get('since')).toMatch(/^\d+$/)
         await pair('owner-focus', `document/${doc.slugId}`, async page => {
           await expect(page.locator('.document-page')).toContainText('The saved current body.')
-          await page.locator('.document-edited').click()
+          await page.locator('.document-meta-trigger').click()
           const owner = page.getByRole('button', { name: /^(Change owner|更改所有者)$/ })
           if (width < 500) await owner.tap()
           else {

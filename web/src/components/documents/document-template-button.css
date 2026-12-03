@@ -1,0 +1,21 @@
+/* The "Template" button in the title row: a muted 28px pill like the other title-row buttons. */
+.document-template-button {
+  box-sizing: border-box;
+  height: 28px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  padding: 0 10px 0 8px;
+  border: .5px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--issue-header-icon);
+  font: 500 12px/normal var(--font);
+  white-space: nowrap;
+  cursor: default;
+}
+.document-template-button > svg { width: 14px; height: 14px; flex: 0 0 14px; margin-right: 6px; }
+.document-template-button:hover,
+.document-template-button[data-state="open"] { background: var(--issue-header-hover-bg); color: var(--issue-header-fg); }
+.document-template-button:focus-visible { outline: var(--control-focus-width) solid var(--focus-ring); outline-offset: var(--control-focus-offset); }

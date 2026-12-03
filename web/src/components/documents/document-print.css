@@ -52,7 +52,9 @@
   .document-page .document-inline-gutter,
   .document-page .document-resolved-panel,
   .document-page .document-agent-rail,
-  .document-page .document-template-chip,
+  .document-page .document-template-button,
+  .document-page .document-meta-trigger,
+  .document-page .document-share-button,
   .document-page .document-author-name,
   .document-page .collaboration-carets__caret,
   .document-page [data-radix-popper-content-wrapper] { display: none !important; }

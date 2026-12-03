@@ -310,6 +310,8 @@ export interface FlowDocument {
   archivedAt?: string;
   createdAt: string;
   updatedAt: string;
+  /** Who last changed the document (any edit path); older documents omit it and the page falls back to the latest version's author. */
+  updatedBy?: Pick<User, "id" | "name" | "displayName"> & Partial<User>;
   revisions: DocumentRevision[];
   permissions?: DocumentPermission[];
   /** Increases with every write that changes the document (repeating current values keeps it); send as `expectedVersion` to detect concurrent changes (409). */

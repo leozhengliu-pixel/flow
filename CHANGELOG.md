@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Show who last edited a document and when, under its title: the owner's and last editor's avatars and "Updated 2min ago", counting up on its own. It opens the owner and last-edit popover. The header's "Edited" button is gone; "Show author names" and the history stay in the "…" menu.
+- Add a Share button to the document header. Its popover lists who can open the document, lets people be added with a role (Edit, Comment or View), changes general access, shows the document's location and copies the link, with loading, empty and error states. The button appears once the server reports the document's access.
+- Offer templates for an empty document as a plain "Template" button in the title row instead of a chip beside the icon. It lists workspace and team templates without a search field and is hidden when there are none.
+
 - Include the last editor's name and avatar on document saves, add a team-aware document template picker API, and add a Share API for document access and direct grants.
 - Save document titles and collaborative bodies without queueing for the workspace write lock in bounded workspaces (#284). Saves preserve revisions, check the collaboration and authorization inputs they used, and write only the changed document, linked project resources, and notifications. Slow mutation logs and telemetry identify any point-write retry or fallback.
 - Show issue estimate changes immediately and restore the previous estimate if the save is rejected. Other issue properties now reflect pending edits as well (#286).

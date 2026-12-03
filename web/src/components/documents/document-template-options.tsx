@@ -8,9 +8,9 @@ import { viewerTeams, type DocumentActionContext } from './document-actions'
 
 interface EmptyDocumentShape { title: string; content?: string; contentData?: Record<string, unknown> }
 
-/** A document nobody has typed into: no title and no body (an empty paragraph counts as empty). */
-export function isNewEmptyDocument(document: EmptyDocumentShape) {
-  if (document.title.trim() || (document.content ?? '').trim()) return false
+/** A body nobody has typed into (an empty paragraph counts as empty); the title may be set, e.g. by a template that has no body. */
+export function isEmptyDocumentBody(document: Omit<EmptyDocumentShape, 'title'>) {
+  if ((document.content ?? '').trim()) return false
   const nodes = (document.contentData?.content as Array<{ type?: string; content?: unknown[] }> | undefined) ?? []
   return nodes.every(node => node.type === 'paragraph' && !(node.content?.length))
 }

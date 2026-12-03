@@ -45,13 +45,15 @@ import { DocumentAccessDialog, type DocumentAccessChange } from './document-acce
 import { DocumentAuthorLabels } from './document-author-labels'
 import { DocumentBreadcrumb, type DocumentOrigin } from './document-breadcrumb'
 import { DeletedDocumentMenuItems } from './document-deleted-menu'
-import { DocumentEditedPopover } from './document-edited-popover'
+import { DocumentMetaLine } from './document-meta-line'
+import { DocumentShare } from './document-share'
+import { useDocumentAccess } from './use-document-access'
 import { DocumentHistoryDialog } from './document-history-dialog'
 import { documentPath } from '@/lib/app-routes'
 import { moveDocumentSelection } from './move-document-selection'
 import { DocumentMenuItems } from './document-menu'
 import { DocumentSubscribersPopover } from './document-subscribers-popover'
-import { DocumentTemplateChip } from './document-template-chip'
+import { DocumentTemplateButton } from './document-template-button'
 import { DOCUMENT_PAGE_SHORTCUTS, useDocumentPageShortcuts, useDocumentUiActions } from './use-document-page-shortcuts'
 import { canCommentOnDocument, canEditDocument, documentViewerRole } from './document-role'
 import { DocumentInlineComments, DocumentResolvedCommentsButton, ResolvedCommentsPanel, type CommentDraft } from './inline-comments/document-inline-comments'
@@ -95,7 +97,9 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const [menuOpen, setMenuOpen] = useState(false)
   const phone = usePhoneLayout()
   const [menuQuery, setMenuQuery] = useState('')
-  const [editedOpen, setEditedOpen] = useState(false)
+  const [metaOpen, setMetaOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const shareState = useDocumentAccess(document.id, !deleted)
   const [ownerOpen, setOwnerOpen] = useState(false)
   const [subscribersOpen, setSubscribersOpen] = useState(false)
   const [editorVersion, setEditorVersion] = useState(0)
@@ -216,13 +220,15 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   useRegisterCommandContext(deleted ? undefined : { kind: 'document', document, onMoveSelection: canEdit && hasTextSelection ? moveCurrentSelection : undefined })
   const defaultDocumentIcon = !document.icon
   const lastRevision = latestRevision(document)
-  const lastEditor = lastRevision?.author ?? document.creator
+  // The server names who changed the document last, on every edit path; older documents fall back to the latest version.
+  const updatedBy: User | undefined = document.updatedBy && { email: '', active: true, emailVerified: true, ...people.find(user => user.id === document.updatedBy?.id), ...document.updatedBy }
+  const lastEditor = updatedBy ?? lastRevision?.author ?? document.creator
   // The latest version's own attribution ("via Flow" when the agent wrote it); without versions, the creation's.
-  const lastEditorBot = lastRevision ? lastRevision.botActor ?? null : document.botActor
-  const lastEditedAt = lastRevision?.createdAt ?? document.updatedAt
+  const lastEditorBot = document.updatedBy ? (document.updatedBy.id === document.creator.id ? document.botActor : undefined) : lastRevision ? lastRevision.botActor ?? undefined : document.botActor
+  const lastEditedAt = document.updatedBy ? document.updatedAt : lastRevision?.createdAt ?? document.updatedAt
   const reminder = useDocumentReminder(document.id)
 
-  const openHistory = () => { setEditedOpen(false); setMenuOpen(false); setHistoryOpen(true) }
+  const openHistory = () => { setMetaOpen(false); setMenuOpen(false); setHistoryOpen(true) }
   const historyRequestHandled = useRef(false)
   useEffect(() => {
     if (!openHistoryRequest) { historyRequestHandled.current = false; return }
@@ -270,6 +276,11 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   }
   const viewerOwnsDocument = documentOwner(document, people)?.id === data.viewer.id
   const canManageAccess = data.viewer.id === document.creator.id || data.viewerRole === 'admin' || String(data.viewerRole) === 'owner'
+  // "Share…" opens the popover under the Share button; without share state from the server the staged-changes dialog stays the way in.
+  const openShare = () => {
+    if (shareState.state.status === 'unsupported') void openAccess()
+    else window.setTimeout(() => setShareOpen(true), 0)
+  }
   const openAccess = async () => {
     if (accessBusy) return
     setAccessBusy(true)
@@ -302,7 +313,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
     refreshAfterConfirmedWrite(onReload)
   }
 
-  const openOwnerPicker = () => { setEditedOpen(true); setOwnerOpen(true) }
+  const openOwnerPicker = () => { setMetaOpen(true); setOwnerOpen(true) }
   const runUiAction = (action: DocumentUiAction) => {
     if (action === 'history') openHistory()
     else if (action === 'authors') toggleAuthorNames()
@@ -362,7 +373,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
               <div className={phone && !deleted ? 'document-page-options-list' : undefined} style={phone && !deleted ? undefined : { display: 'contents' }}>
                 {deleted && deletedEntry
                   ? <DeletedDocumentMenuItems ctx={ctx} document={document} entry={deletedEntry}/>
-                  : <DocumentMenuItems ctx={ctx} document={document} variant="page" phone={phone} query={phone ? menuQuery : ''} showAuthorNames={authorNamesOpen} onToggleAuthorNames={toggleAuthorNames} onOpenAccess={canManageAccess ? () => void openAccess() : undefined} onUiAction={runUiAction} canDelete={canManageAccess || viewerOwnsDocument}/>}
+                  : <DocumentMenuItems ctx={ctx} document={document} variant="page" phone={phone} query={phone ? menuQuery : ''} showAuthorNames={authorNamesOpen} onToggleAuthorNames={toggleAuthorNames} onOpenAccess={canManageAccess ? openShare : undefined} onUiAction={runUiAction} canDelete={canManageAccess || viewerOwnsDocument}/>}
               </div>
             </FlowDropdownMenuContent>
           </DropdownMenu.Portal>
@@ -372,7 +383,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
       <div className="document-header-actions">
         {saveState === 'error' && <span className="document-save-state error">{t('Could not save')}</span>}
         {collaborators.slice(0, 4).map(user => { const name = user.displayName || user.name || '?'; return <UserAvatar className="document-presence__avatar" key={user.id} name={name} avatarUrl={user.avatarUrl} userId={user.id} title={t('{name} is editing').replace('{name}', () => name)}/> })}
-        <DocumentEditedPopover ctx={ctx} document={document} lastEditor={lastEditor} lastEditorBot={lastEditorBot} lastEditedAt={lastEditedAt} showAuthorNames={authorNamesOpen} onShowAuthorNames={setAuthorNames} onShowHistory={openHistory} open={editedOpen} onOpenChange={next => { setEditedOpen(next); if (!next) setOwnerOpen(false) }} ownerOpen={ownerOpen} onOwnerOpenChange={setOwnerOpen} readOnly={deleted}/>
+        {!deleted && <DocumentShare ctx={ctx} document={document} open={shareOpen} onOpenChange={setShareOpen} shareState={shareState}/>}
         {!deleted && <DocumentResolvedCommentsButton count={resolvedThreads.length} open={resolvedOpen} onToggle={() => setResolvedOpen(open => !open)}/>}
         <ScopedFlowTooltip label={documentUrlLabel} shortcut={DOCUMENT_PAGE_SHORTCUTS.copyUrl}>
           <button aria-label={documentUrlLabel} className="document-icon-button" onClick={() => void copyDocumentUrl(ctx, document)} type="button"><FlowUrlIcon/></button>
@@ -387,7 +398,6 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
           : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual)
             .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
-        {canEdit && <DocumentTemplateChip ctx={ctx} document={document} className="document-template-chip"/>}
       </div>
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
@@ -398,7 +408,10 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
         placeholder={t('New document')}
         readOnly={!canEdit}
         value={title}
-      /></div>
+      />
+        {canEdit && <DocumentTemplateButton ctx={ctx} document={document} hasTypedContent={Boolean(body.value.trim())}/>}
+      </div>
+      <DocumentMetaLine ctx={ctx} document={document} lastEditor={lastEditor} lastEditorBot={lastEditorBot ?? undefined} lastEditedAt={lastEditedAt} empty={!body.value.trim()} open={metaOpen} onOpenChange={next => { setMetaOpen(next); if (!next) setOwnerOpen(false) }} ownerOpen={ownerOpen} onOwnerOpenChange={setOwnerOpen} onShowHistory={openHistory} readOnly={deleted}/>
       <div className="document-editor-shell" ref={setShell}>
         <DocumentAuthorLabels document={document} editor={liveEditor} enabled={authorNamesOpen} lastEditor={lastEditor} shell={shell} state={body.state}/>
         {!bodyLoaded || !shouldMountEditor ? editorPlaceholder : <DocumentContentProvider documentId={document.id} content={body.value} contentState={body.state} presence={presence}>

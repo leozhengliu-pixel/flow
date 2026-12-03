@@ -6,7 +6,7 @@
  *   Move to ▸ · Pin to overview / Pin to team ▸ · Duplicate ·
  *   New template from document ▸ · Rename…
  *   ─ Favorite · Copy ▸ · Download ▸ (page) · Remind me ▸
- *   ─ Show author names (page) · Show document history · People with access (page)
+ *   ─ Show author names (page) · Show document history · Share… (page)
  *   ─ Delete
  */
 import { Building2 } from 'lucide-react'
@@ -37,7 +37,7 @@ export interface DocumentMenuItemsProps {
   ctx: DocumentActionContext
   document: FlowDocument
   /**
-   * `page` adds Download, Show author names and People with access; `row` pins to `team`'s overview;
+   * `page` adds Download, Show author names and Share…; `row` pins to `team`'s overview;
    * `overview` is a row pinned on `team`'s overview (Unpin first, no Move to).
    */
   variant: 'page' | 'row' | 'resource' | 'overview'
@@ -79,7 +79,7 @@ export function DocumentMenuItems({ ctx, document, variant, team, showAuthorName
   const pinSelected = new Set(teams.filter(item => documentPinnedResource(data, item.id, document.id)).map(item => item.id))
   const pinnedLabel = variant === 'overview' ? 'Unpin from overview' : 'Remove from overview'
   const rename = <FlowMenuItem icon={<IssueActionGlyph label="Rename…" fallback={null}/>} label="Rename…" shortcut="⇧ R" onSelect={() => void renameDocument(ctx, document)}/>
-  const access = variant === 'page' && onOpenAccess && <FlowMenuItem icon={<FlowGlyph name="members"/>} label="People with access" onSelect={onOpenAccess}/>
+  const access = variant === 'page' && onOpenAccess && <FlowMenuItem icon={<FlowGlyph name="members"/>} label="Share…" onSelect={onOpenAccess}/>
   const items = <>
     {variant !== 'overview' && <FlowSubmenu icon={<IssueActionGlyph label="Move to" fallback={null}/>} label="Move to" shortcut="⇧ P" search>
       {({ close }) => <FlowMenuOptions options={moveOptions} selected={moveSelected} keepOpen={false} placeholder="Move to…" emptyLabel="No results" onChoose={id => {

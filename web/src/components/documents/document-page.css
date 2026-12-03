@@ -1,4 +1,4 @@
-/* Document page: header (breadcrumb, Edited popover, link, bell), 805px body column, comments, access dialog. */
+/* Document page: header (breadcrumb, Share, link, bell), 805px body column, comments, access dialog. */
 .document-page {
   --document-column: 805px;
   --document-gutter: 14px;
@@ -103,7 +103,7 @@
   color: var(--theme-text-secondary);
   font: 500 12px/normal var(--font);
 }
-/* Favorite and options sit 6px apart; the right cluster is Edited, link and bell 4px apart. */
+/* Favorite and options sit 6px apart; the right cluster is Share, link and bell 4px apart. */
 .document-title-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
 .document-header-actions {
   margin-left: auto;
@@ -148,88 +148,6 @@
 .document-save-state { display: flex; align-items: center; gap: 4px; margin-right: 5px; font-size: 11px; }
 .document-save-state.error { color: var(--semantic-danger); }
 .document-presence__avatar { display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 22px; margin-left: -6px; border: 2px solid var(--bg-panel); border-radius: 50%; background: var(--avatar, var(--accent-primary)); color: var(--avatar-initials-fg); font-size: 9px; font-weight: 600; }
-
-/* ---------- Edited popover ---------- */
-.document-edited {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  padding: 0 10px 0 8px;
-  border: .5px solid transparent;
-  border-radius: 9999px;
-  background: transparent;
-  color: var(--issue-header-icon);
-  font: 500 12px/normal var(--font);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.document-edited > svg { width: 14px; height: 14px; flex: 0 0 14px; margin-right: 6px; }
-.document-edited__label--phone { display: none; }
-.document-edited:hover,
-.document-edited[data-state="open"] { background: var(--issue-header-hover-bg); color: var(--issue-header-fg); }
-.document-edited-popover {
-  z-index: 900;
-  box-sizing: border-box;
-  width: max-content;
-  min-width: 0;
-  max-width: calc(100vw - 20px);
-  overflow: hidden;
-  padding: 0;
-  border: .5px solid var(--pk-border);
-  border-radius: 12px;
-  outline: 0;
-  background: var(--pk-surface);
-  box-shadow: var(--shadow-control);
-  color: var(--theme-text-primary);
-  font: 450 13px/normal var(--font);
-}
-.document-view-options {
-  box-sizing: border-box;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 16px 8px;
-  color: var(--theme-text-secondary);
-}
-.document-owner-row,
-.document-last-edit-row {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 16px;
-  border-top: .5px solid var(--theme-border);
-}
-.document-metadata-people { display: contents; }
-.document-metadata-divider { display: none; }
-.document-owner-row { height: 44px; }
-.document-last-edit-row { height: 40px; }
-.document-owner-row > span:first-child,
-.document-last-edit-row > span:first-child,
-.document-last-edit-row time { color: var(--theme-text-secondary); }
-.document-last-edit-row time { margin-left: auto; white-space: nowrap; }
-.document-person {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--theme-text-primary);
-}
-.document-person--button {
-  height: 28px;
-  margin-left: -6px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 9999px;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-.document-person--button:hover,
-.document-person--button[data-state="open"] { background: var(--theme-surface-hover); }
-.document-person strong { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .document-meta-avatar {
   box-sizing: border-box;
   width: 18px;
@@ -246,28 +164,6 @@
   text-align: center;
 }
 .document-meta-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.document-history-action {
-  box-sizing: border-box;
-  padding: 8px;
-  border-top: .5px solid var(--theme-border);
-}
-.document-history-action button {
-  width: 100%;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 10px;
-  border: .5px solid transparent;
-  border-radius: 9999px;
-  background: var(--theme-surface-1);
-  color: var(--theme-text-primary);
-  font: 500 12px/normal var(--font);
-  cursor: pointer;
-}
-.document-history-action button:hover:not(:disabled) { background: var(--control-button-hover-bg); }
-.document-history-action svg { width: 14px; height: 14px; color: currentColor; }
 
 /* ---------- subscribers popover ---------- */
 .document-subscribers {
@@ -406,7 +302,8 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 0 6px;
+  /* The reference keeps a 32px icon slot above the title, even while the icon is hidden: the title starts 44px below the canvas padding. */
+  margin: 0 0 8px;
 }
 .document-icon {
   width: 32px;
@@ -437,6 +334,10 @@ button.document-icon:hover,
   color: var(--theme-text-tertiary);
 }
 .document-icon.is-empty svg { width: 18px; height: 18px; }
+/* The reference shows no icon on a document without one until the title area is hovered or the icon is focused or open; its slot stays. */
+.document-icon.is-empty { opacity: 0; transition: opacity .1s; }
+.document-canvas:has(.document-icon-row:hover, .document-title-editor:hover, .document-meta-line:hover) .document-icon.is-empty,
+.document-icon.is-empty:is(:focus-visible, [data-state="open"]) { opacity: 1; }
 button.document-icon.is-empty:hover,
 .document-icon.is-empty[data-state="open"] { background: var(--theme-control-hover); color: var(--theme-text-secondary); }
 .document-title {
@@ -446,13 +347,16 @@ button.document-icon.is-empty:hover,
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--theme-text-primary);
-  font: 600 24px/32px var(--font);
+  color: var(--document-title-color);
+  height: 32px;
+  font: 600 24px/38.4px var(--font);
   padding: 0;
-  margin: 0 0 16px;
+  margin: 0;
   letter-spacing: -0.1px;
   text-overflow: ellipsis;
 }
+.document-title-editor { display: flex; align-items: flex-start; gap: 16px; }
+.document-title-editor .document-title { flex: 1 1 auto; min-width: 0; width: auto; }
 .document-title::placeholder { color: var(--theme-text-tertiary); opacity: 1; }
 /* The body sits flush with the title column (issue descriptions keep a 14px inset for their focus panel). */
 .document-page .issue-description-root.document-editor { width: 100%; margin-left: 0; }
@@ -494,26 +398,7 @@ button.document-icon.is-empty:hover,
   .document-breadcrumbs { padding-left: 18px; }
   .document-header-actions { padding-right: 8px; }
   .document-icon { padding: 0 8px; }
-  .document-title { height: 32px; line-height: 32px; letter-spacing: -.16px; }
-  .document-metadata-people { display: grid; grid-template-columns: max-content max-content max-content; column-gap: 12px; }
-  .document-metadata-people > .document-owner-row,
-  .document-metadata-people > .document-last-edit-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
-  .document-owner-row .document-person--button { justify-self: start; margin-right: -6px; }
-  .document-metadata-people { border-top: .5px solid var(--pk-divider); }
-  .document-metadata-people > .document-owner-row,
-  .document-metadata-people > .document-last-edit-row { border-top: 0; }
-  /* The rows are split by a 0.5px rule element, not by row borders. */
-  .document-metadata-divider { display: block; grid-column: 1 / -1; height: .5px; border-bottom: .5px solid var(--pk-divider); }
-  .document-history-action { border-top-color: var(--pk-divider); }
-  .document-history-action button { background: var(--document-desktop-send-bg); }
-  .document-view-options,
-  .document-owner-row > span:first-child,
-  .document-last-edit-row > span:first-child,
-  .document-last-edit-row time { color: var(--pk-muted); }
-  .document-history-action button { padding: 0 10px 0 8px; color: var(--pk-text); }
-  .document-edited-popover .document-meta-avatar { font-weight: 400; }
-  .document-person,
-  .document-person strong { color: var(--pk-text); }
+  .document-title { height: 32px; line-height: 38.4px; letter-spacing: -.1px; }
   .document-icon-button[data-state="open"] { background: var(--document-open-action-bg); color: var(--bright); }
   .document-icon-button[data-subscribed][data-state="open"] { background: var(--issue-header-hover-bg); }
   .document-page .issue-description-root.document-editor {
@@ -563,19 +448,6 @@ button.document-icon.is-empty:hover,
 
 /* ---------- mobile ---------- */
 @media (max-width: 767px) {
-  .document-metadata-people {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr) max-content;
-    border-top: .5px solid var(--pk-divider);
-  }
-  .document-metadata-people > .document-owner-row,
-  .document-metadata-people > .document-last-edit-row {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-    border-top: 0;
-  }
-  .document-metadata-divider { display: block; grid-column: 1 / -1; height: .5px; border-bottom: .5px solid var(--pk-divider); }
   [data-radix-popper-content-wrapper]:has(> .document-subscribers) {
     position: fixed !important;
     inset: 13vh 16px auto !important;
@@ -803,13 +675,10 @@ button.document-icon.is-empty:hover,
   .document-breadcrumb-ancestors .document-breadcrumb-separator { display: none; }
   .document-breadcrumb-current { flex: 1 1 auto; padding: 0 4px; }
   .document-title-actions { gap: 0; }
-  .document-edited { width: 28px; padding: 0; justify-content: center; }
-  .document-edited > svg { margin-right: 0; }
-  .document-edited__label,
   .document-save-state,
   .document-presence__avatar { display: none; }
   .document-canvas { width: 100%; padding: 32px 20px 96px; }
-  .document-icon-row { margin-bottom: 6px; }
+  .document-icon-row { margin-bottom: 8px; }
   .document-author-name { display: none; }
 }
 
@@ -877,16 +746,6 @@ button.document-icon.is-empty:hover,
     margin-left: 0;
     gap: 4px;
   }
-  .document-edited {
-    width: auto;
-    height: 32px;
-    flex: 0 0 auto;
-    padding: 0 10px 0 8px;
-    justify-content: flex-start;
-  }
-  .document-edited > svg { margin-right: 6px; }
-  .document-edited__label--phone { display: inline; }
-  .document-edited__label--desktop { display: none; }
   .document-canvas {
     position: relative;
     width: calc(100% - 52px);
@@ -894,55 +753,7 @@ button.document-icon.is-empty:hover,
     min-height: 708px;
     padding: 0;
   }
-
-  .document-edited-popover {
-    width: max-content;
-    min-width: 0;
-    max-width: 100vw;
-    border: .5px solid var(--icon-picker-page-border);
-    background: var(--document-popover-bg);
-    box-shadow: var(--shadow-control);
-    color: var(--action-menu-text);
-  }
-  .document-view-options {
-    height: 48px;
-    color: var(--action-menu-muted);
-  }
-  .document-view-options > span,
-  .document-owner-row > span:first-child,
-  .document-last-edit-row > span:first-child,
-  .document-last-edit-row time {
-    color: var(--action-menu-muted);
-  }
-  .document-view-options input[data-control="toggle"] {
-    background: var(--toggle-compact-on);
-  }
-  .document-owner-row .document-person--button {
-    flex: 0 1 auto;
-    /* The padded hover target must not widen the shared editor-name column. */
-    margin-right: -6px;
-  }
-  .document-owner-row .document-person strong,
-  .document-last-edit-row .document-person strong {
-    color: var(--action-menu-text);
-  }
-  .document-last-edit-row time {
-    flex: 0 0 auto;
-  }
-  .document-history-action {
-    padding: 8px;
-  }
-  .document-history-action button {
-    width: 100%;
-    height: 32px;
-    padding-left: 8px;
-    border-color: transparent;
-    background: var(--project-display-select-bg);
-    color: var(--action-menu-text);
-    box-shadow: none;
-  }
-  .document-history-action svg { color: var(--action-menu-text); }
-  .document-icon-row { margin: 64px 0 6px; }
+  .document-icon-row { margin: 64px 0 8px; }
   .document-icon.is-empty {
     width: 24px;
     height: 24px;
@@ -958,7 +769,7 @@ button.document-icon.is-empty:hover,
   .document-icon.is-empty svg { position: relative; width: 18px; height: 18px; color: var(--phone-document-icon) !important; fill: var(--color-swatch-grey); }
   .document-title-editor {
     height: 32px;
-    margin-bottom: 16px;
+    margin-bottom: 0;
     color: var(--theme-text-primary);
     font: 600 24px/38.4px var(--font);
     letter-spacing: -0.1px;
@@ -966,9 +777,9 @@ button.document-icon.is-empty:hover,
   .document-title {
     height: 32px;
     margin: 0;
-    line-height: 32px;
-    letter-spacing: -0.16px;
-    color: var(--theme-text-primary);
+    line-height: 38.4px;
+    letter-spacing: -0.1px;
+    color: var(--document-title-color);
     caret-color: var(--theme-text-primary);
   }
   .document-editor :is(.flow-prosemirror, .document-editor-placeholder) {

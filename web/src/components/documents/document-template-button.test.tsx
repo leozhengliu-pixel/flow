@@ -6,10 +6,12 @@ import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentTemplate, FlowDocument } from '@/types/flow'
 import type { DocumentActionContext } from './document-actions'
-import { DocumentTemplateChip } from './document-template-chip'
-import { documentTemplateOptions, isNewEmptyDocument } from './document-template-options'
+import { DocumentTemplateButton } from './document-template-button'
+import { documentTemplateOptions, isEmptyDocumentBody } from './document-template-options'
 
 const api = vi.hoisted(() => ({ updateDocument: vi.fn() }))
+const picker = vi.hoisted(() => ({ listDocumentTemplateChoices: vi.fn() }))
+vi.mock('@/lib/document-templates-api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/document-templates-api')>(), ...picker }))
 vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), ...api }))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -31,50 +33,62 @@ function ctx(): DocumentActionContext {
   return { data, reload: vi.fn().mockResolvedValue(undefined), navigate: vi.fn(), t: value => value }
 }
 const mount = (document: FlowDocument, context = ctx()) => {
-  render(<I18nProvider><DocumentTemplateChip ctx={context} document={document} className="document-template-chip"/></I18nProvider>)
+  render(<I18nProvider><DocumentTemplateButton ctx={context} document={document}/></I18nProvider>)
   return context
 }
 
-describe('isNewEmptyDocument', () => {
-  it('is true only without a title and without any body', () => {
-    expect(isNewEmptyDocument(empty())).toBe(true)
-    expect(isNewEmptyDocument(empty({ contentData: undefined }))).toBe(true)
-    expect(isNewEmptyDocument(empty({ title: 'Plan' }))).toBe(false)
-    expect(isNewEmptyDocument(empty({ content: 'Hello' }))).toBe(false)
-    expect(isNewEmptyDocument(empty({ contentData: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }] } }))).toBe(false)
-    expect(isNewEmptyDocument(empty({ contentData: { type: 'doc', content: [{ type: 'heading' }] } }))).toBe(false)
+describe('isEmptyDocumentBody', () => {
+  it('is true while nobody has typed into the body, whatever the title says', () => {
+    expect(isEmptyDocumentBody(empty())).toBe(true)
+    expect(isEmptyDocumentBody(empty({ contentData: undefined }))).toBe(true)
+    expect(isEmptyDocumentBody(empty({ title: 'Plan' }))).toBe(true)
+    expect(isEmptyDocumentBody(empty({ content: 'Hello' }))).toBe(false)
+    expect(isEmptyDocumentBody(empty({ contentData: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }] } }))).toBe(false)
+    expect(isEmptyDocumentBody(empty({ contentData: { type: 'doc', content: [{ type: 'heading' }] } }))).toBe(false)
   })
 })
 
-describe('DocumentTemplateChip', () => {
+describe('DocumentTemplateButton', () => {
   beforeEach(() => {
     localStorage.setItem('flow:locale', 'en-US')
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     api.updateDocument.mockResolvedValue({})
+    picker.listDocumentTemplateChoices.mockRejectedValue(new Error('not served'))
   })
   afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 
-  it('renders nothing for a document that has a title or a body', () => {
-    mount(empty({ title: 'Plan' }))
-    expect(screen.queryByRole('button', { name: 'Choose a template' })).not.toBeInTheDocument()
-  })
-
   it('renders nothing once the body has content', () => {
     mount(empty({ content: 'Text' }))
-    expect(screen.queryByRole('button', { name: 'Choose a template' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Template' })).not.toBeInTheDocument()
   })
 
-  it('shows a Template chip on a new empty document', () => {
-    mount(empty())
-    const chip = screen.getByRole('button', { name: 'Choose a template' })
-    expect(chip).toHaveTextContent('Template')
-    expect(chip).toHaveClass('document-template-chip')
+  it('renders nothing while the editor holds typed text that is not saved yet', () => {
+    const context = ctx()
+    render(<I18nProvider><DocumentTemplateButton ctx={context} document={empty()} hasTypedContent/></I18nProvider>)
+    expect(screen.queryByRole('button', { name: 'Template' })).not.toBeInTheDocument()
+  })
+
+  it('renders nothing when there are no templates to start from', () => {
+    const context = ctx()
+    context.data = { ...context.data, documentTemplates: [] }
+    mount(empty(), context)
+    expect(screen.queryByRole('button', { name: 'Template' })).not.toBeInTheDocument()
+  })
+
+  it('shows a plain Template button with an icon, even on a titled document with an empty body', () => {
+    mount(empty({ title: 'Plan' }))
+    const button = screen.getByRole('button', { name: 'Template' })
+    expect(button).toHaveTextContent('Template')
+    expect(button).toHaveClass('document-template-button')
+    expect(button.querySelector('svg')).not.toBeNull()
+    expect(button.querySelector('svg[class*="chevron"]')).toBeNull()
   })
 
   it('lists workspace templates and the document team templates, but not other teams', async () => {
     const user = userEvent.setup()
     mount(empty())
-    await user.click(screen.getByRole('button', { name: 'Choose a template' }))
+    await user.click(screen.getByRole('button', { name: 'Template' }))
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
     expect(await screen.findByText('Workspace')).toBeInTheDocument()
     expect(screen.getByText('Test team')).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Workspace kickoff/ })).toBeInTheDocument()
@@ -87,7 +101,7 @@ describe('DocumentTemplateChip', () => {
     const applied = vi.fn()
     window.addEventListener('flow:document-template-applied', applied)
     const context = mount(empty())
-    await user.click(screen.getByRole('button', { name: 'Choose a template' }))
+    await user.click(screen.getByRole('button', { name: 'Template' }))
     await user.click(await screen.findByRole('option', { name: /Workspace kickoff/ }))
     await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', expect.objectContaining({ title: 'Kickoff', icon: 'Page', content: '# Goals' })))
     await waitFor(() => expect(context.reload).toHaveBeenCalled())
@@ -102,12 +116,19 @@ describe('DocumentTemplateChip', () => {
     expect(options.map(option => option.groupLabel)).toEqual(['Workspace', 'Test team'])
   })
 
-  it('shows an empty state when there are no templates', async () => {
+  it('offers only the templates the server lists for the document team', async () => {
+    picker.listDocumentTemplateChoices.mockResolvedValue([{ id: 'mine', teamId: team.id, name: 'Team retro' }])
     const user = userEvent.setup()
-    const context = ctx()
-    context.data = { ...context.data, documentTemplates: [] }
-    mount(empty(), context)
-    await user.click(screen.getByRole('button', { name: 'Choose a template' }))
-    expect(await screen.findByText('No templates')).toBeInTheDocument()
+    mount(empty())
+    await waitFor(() => expect(picker.listDocumentTemplateChoices).toHaveBeenCalledWith(team.id, expect.anything()))
+    await user.click(screen.getByRole('button', { name: 'Template' }))
+    expect(await screen.findByRole('option', { name: /Team retro/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Workspace kickoff/ })).not.toBeInTheDocument()
+  })
+
+  it('hides the button when the server lists no usable template', async () => {
+    picker.listDocumentTemplateChoices.mockResolvedValue([])
+    mount(empty())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Template' })).not.toBeInTheDocument())
   })
 })

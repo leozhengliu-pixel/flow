@@ -11,12 +11,14 @@ import type { FlowDocument } from '@/types/flow'
 import { changeDocumentOwner, documentOwner, type DocumentActionContext } from './document-actions'
 import { documentOwnerOptions } from './document-owner-options'
 
-export function DocumentOwnerPicker({ ctx, document, trigger, triggerClassName, ariaLabel, align = 'start', open: controlledOpen, onOpenChange }: {
+export function DocumentOwnerPicker({ ctx, document, trigger, triggerClassName, ariaLabel, tooltip, align = 'start', open: controlledOpen, onOpenChange }: {
   ctx: DocumentActionContext
   document: FlowDocument
   trigger: ReactNode
   triggerClassName?: string
   ariaLabel?: string
+  /** A plain hover tooltip on the trigger instead of the owner's profile card. */
+  tooltip?: string
   align?: 'start' | 'center' | 'end'
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -31,6 +33,7 @@ export function DocumentOwnerPicker({ ctx, document, trigger, triggerClassName, 
   return <PropertyMenu
     label="Owner"
     ariaLabel={ariaLabel ?? t('Change owner')}
+    tooltip={tooltip}
     searchPlaceholder={t('Change owner…')}
     options={options}
     selectedId={owner?.id ?? ''}

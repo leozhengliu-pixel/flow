@@ -23,7 +23,7 @@ test.describe('mobile document options', () => {
       await expect(search).toBeVisible()
       await menu.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)))
       const rows = menu.locator(':scope > .document-page-options-list > [data-menu-item]')
-      expect(await rows.evaluateAll(items => items.map(item => item.getAttribute('data-menu-item')))).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show document history', 'Delete', 'People with access'])
+      expect(await rows.evaluateAll(items => items.map(item => item.getAttribute('data-menu-item')))).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show document history', 'Delete', 'Share…'])
       const rect = await menu.boundingBox()
       expect(rect?.x).toBe(16)
       expect(rect?.width).toBe(viewport.width - 32)
@@ -44,12 +44,14 @@ test.describe('mobile document options', () => {
       await expect(rows).toHaveCount(12)
       await rows.last().scrollIntoViewIfNeeded()
       await expect(rows.last()).toBeInViewport()
-      await search.fill('People with access')
-      await menu.getByRole('menuitem', { name: 'People with access', exact: true }).click()
+      await search.fill('Share')
+      await menu.getByRole('menuitem', { name: 'Share…', exact: true }).click()
+      // With the share endpoint served, "Share…" opens the Share popover; without it, the older access dialog.
       const access = page.getByRole('dialog')
-      await expect(access.getByRole('heading', { name: 'People with access', exact: true })).toBeVisible()
+      await expect(access.getByText('People with access', { exact: true }).first()).toBeVisible()
       await expect(access).toBeInViewport()
-      await access.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await page.keyboard.press('Escape')
+      await expect(access).toHaveCount(0)
       await trigger.click()
       await search.fill('Download')
       await search.press('ArrowDown')
@@ -79,7 +81,7 @@ test.describe('mobile document view', () => {
       await expect(page.getByRole('textbox', { name: 'Document title', exact: true })).toHaveValue('123')
       await expect(page.getByRole('textbox', { name: 'Document content', exact: true })).toContainText('123123123')
       await expect(page.getByRole('link', { name: '[mobile] Compare Test' })).toBeVisible()
-      await expect(page.locator('.document-edited__label--phone')).toBeVisible()
+      await expect(page.locator('.document-meta-trigger')).toBeVisible()
       await expect(page.locator('.document-header')).toHaveCSS('padding', '0px')
       await expect(page.locator('.document-header')).toHaveCSS('gap', '12px')
       await expect(page.locator('.document-header-row')).toHaveCSS('padding', '0px 8px')
@@ -105,16 +107,17 @@ test.describe('mobile document view', () => {
       })
       expect(crumbs.sameGroup).toBe(true)
       expect(crumbs.actual).toBeCloseTo(crumbs.expected, 1)
-      expect((await page.locator('.document-title').boundingBox())?.y).toBe(150)
+      expect((await page.locator('.document-title').boundingBox())?.y).toBe(152)
       expect((await page.locator('.document-editor .flow-prosemirror').boundingBox())?.x).toBe(-2)
-      for (const selector of ['.document-mobile-menu', '.document-title-actions button[role="switch"]', '.document-title-actions button[aria-label="Document options"]', '.document-edited', '.document-header-actions button[aria-label="Copy document URL"]', '.document-header-actions button[aria-label="Change document subscribers"]']) {
+      for (const selector of ['.document-mobile-menu', '.document-title-actions button[role="switch"]', '.document-title-actions button[aria-label="Document options"]', '.document-header-actions button[aria-label="Copy document URL"]', '.document-header-actions button[aria-label="Change document subscribers"]']) {
         const bounds = await page.locator(selector).boundingBox()
         expect(bounds?.height).toBe(32)
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
-      await page.locator('.document-edited').click()
-      await expect(page.locator('.document-owner-row')).toBeVisible()
+      expect((await page.locator('.document-meta-trigger').boundingBox())?.height).toBe(24)
+      await page.locator('.document-meta-trigger').click()
+      await expect(page.locator('.document-meta-popover__row').first()).toBeVisible()
       await page.keyboard.press('Escape')
       await page.getByRole('textbox', { name: 'Document title', exact: true }).fill('[mobile] Updated title')
       await page.getByRole('textbox', { name: 'Document title', exact: true }).blur()
@@ -151,32 +154,28 @@ test.describe('mobile document view', () => {
       await page.setViewportSize(viewport)
       await page.goto(`/${workspaceKey}/document/${document.slugId}`)
 
-      await page.locator('.document-edited').click()
-      const popover = page.locator('.document-edited-popover')
+      await page.locator('.document-meta-trigger').click()
+      const popover = page.locator('.document-meta-popover')
       await expect(popover).toBeVisible()
-      await page.locator('.document-view-options input').check()
-      await expect(page.locator('.document-view-options input')).toBeChecked()
-      await expect(page.locator('.document-history-action button')).toContainText('Show document history')
+      await popover.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
+      await expect(popover.getByRole('button', { name: /Open document history/ })).toBeVisible()
       const box = (await popover.boundingBox())!
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.width).toBeGreaterThan(0)
       expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
-      const owner = (await page.locator('.document-owner-row .document-person--button').boundingBox())!
+      const owner = (await popover.locator('.document-meta-popover__row').first().locator('.document-meta-popover__person--button').boundingBox())!
       expect(owner.x + owner.width).toBeLessThanOrEqual(box.x + box.width)
-      const ownerLabel = (await page.locator('.document-owner-row > span:first-child').boundingBox())!
-      const editorLabel = (await page.locator('.document-last-edit-row > span:first-child').boundingBox())!
+      const ownerLabel = (await popover.locator('.document-meta-popover__label').first().boundingBox())!
+      const editorLabel = (await popover.locator('.document-meta-popover__label').last().boundingBox())!
       expect(ownerLabel.width).toBeCloseTo(editorLabel.width, 1)
-      const ownerAvatar = (await page.locator('.document-owner-row .document-meta-avatar').boundingBox())!
-      const editorAvatar = (await page.locator('.document-last-edit-row .document-meta-avatar').boundingBox())!
+      const ownerAvatar = (await popover.locator('.document-meta-popover__row').first().locator('[data-user-avatar]').boundingBox())!
+      const editorAvatar = (await popover.locator('.document-meta-popover__row').last().locator('[data-user-avatar]').boundingBox())!
       expect(ownerAvatar.x).toBeCloseTo(editorAvatar.x, 1)
       expect(ownerAvatar.x - ownerLabel.x - ownerLabel.width).toBeCloseTo(12, 1)
-      const editor = (await page.locator('.document-last-edit-row .document-person').boundingBox())!
-      const time = page.locator('.document-last-edit-row time')
+      const editor = (await popover.locator('.document-meta-popover__row').last().locator('strong').boundingBox())!
+      const time = popover.locator('time')
       await expect(time).toHaveText('Oct 28, 11:26 PM')
       expect((await time.boundingBox())!.x - editor.x - editor.width).toBeCloseTo(12, 1)
-      const history = (await page.locator('.document-history-action button').boundingBox())!
-      expect(history.x - box.x).toBeCloseTo(box.x + box.width - history.x - history.width, 0)
-      expect(history.width).toBeGreaterThan(box.width - 20)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     })
 
@@ -206,19 +205,19 @@ test.describe('mobile document view', () => {
         await page.setViewportSize(viewport)
         await page.addInitScript(locale => localStorage.setItem('flow:locale', locale), locale)
         await page.goto(`/${workspaceKey}/document/${document.slugId}`)
-        await page.locator('.document-edited').click()
-        const panel = page.locator('.document-edited-popover')
+        await page.locator('.document-meta-trigger').click()
+        const panel = page.locator('.document-meta-popover')
         await expect(panel).toContainText('A very long document owner')
         const box = (await panel.boundingBox())!
         expect(box.x).toBeGreaterThanOrEqual(0)
         expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
-        const owner = (await panel.locator('.document-person--button').boundingBox())!
+        const owner = (await panel.locator('.document-meta-popover__person--button').first().boundingBox())!
         expect(owner.x + owner.width).toBeLessThanOrEqual(box.x + box.width)
-        const labels = await panel.locator('.document-owner-row > span:first-child, .document-last-edit-row > span:first-child').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
+        const labels = await panel.locator('.document-meta-popover__label').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
         expect(labels[0]).toBeCloseTo(labels[1], 1)
-        const avatars = await panel.locator('.document-metadata-people .document-meta-avatar').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().x))
+        const avatars = await panel.locator('[data-user-avatar]').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().x))
         expect(avatars[0]).toBeCloseTo(avatars[1], 1)
-        await panel.locator('.document-history-action button').click()
+        await panel.getByRole('button', { name: /Open document history|打开文档历史/ }).click()
         await expect(page.locator('.document-history-dialog')).toBeVisible()
         await page.unrouteAll({ behavior: 'wait' })
       })
@@ -287,8 +286,8 @@ test.describe('mobile document history', () => {
 
       await page.setViewportSize(viewport)
       await page.goto(`/${workspaceKey}/document/${document.slugId}`)
-      await page.locator('.document-edited').click()
-      await page.getByRole('button', { name: 'Show document history', exact: true }).click()
+      await page.locator('.document-meta-trigger').click()
+      await page.getByRole('button', { name: /Open document history/ }).click()
       await expect(page.locator('.document-history-dialog')).toBeVisible()
       await page.locator('.document-history-dialog').evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
       await expect(page.locator('.document-history-date-select')).toContainText('Current')

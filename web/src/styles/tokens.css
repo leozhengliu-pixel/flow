@@ -1205,3 +1205,6 @@ input[type=checkbox]:not([data-control=toggle]){position:relative;box-sizing:bor
 :root[data-theme="light"] [data-label-color]{--group-label-bg:linear-gradient(90deg,var(--group-label-tint) 0%,lch(94.44% .5 282) 100%);--group-label-prefix:lch(from var(--group-label-tint) 37.776 12 h);--group-label-chevron:lch(from var(--group-label-tint) 62.33 12 h);--group-label-count:lch(from var(--group-label-tint) 37.776 12 h);--group-label-collapse:lch(from var(--group-label-tint) 80.94 12 h);--group-label-lane:lch(from var(--group-label-lane-tint,var(--group-label-tint)) 39.176 12 h);--group-label-lane-chevron:lch(from var(--group-label-lane-tint,var(--group-label-tint)) 64.64 12 h)}
 /* Phones never auto-size text (the design reference sets the same on body): headers keep their 13px. */
 body{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+/* Share and metadata popovers: the reference's popover text pair (light 20 / 40) and its darker document title. */
+:root{--popover-text:var(--theme-text-primary);--popover-text-muted:var(--theme-text-secondary);--document-title-color:var(--theme-text-primary)}
+:root[data-theme="light"]{--popover-text:lch(20 1 282);--popover-text-muted:lch(40 1 282);--document-title-color:lch(9.794 0 282)}

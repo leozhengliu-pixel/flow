@@ -98,7 +98,7 @@ for (const flags of [false, true]) {
         await expect(title).toHaveValue('P20 renamed document')
         await capture(page, `document-${suffix}`)
 
-        await page.locator('.document-edited').click()
+        await page.locator('.document-meta-trigger').click()
         const owner = page.getByRole('button', { name: /^(Change owner|更改所有者)$/ })
         if (width < 500) await owner.tap()
         else {

@@ -47,6 +47,7 @@ import { mentionsLoopsZhCN } from './translations-mentions-loops';
 import { documentsListsZhCN } from './translations-documents-lists';
 import { documentsCreateZhCN } from './translations-documents-create';
 import { documentsPageZhCN } from './translations-documents-page';
+import { documentsShareZhCN } from './translations-documents-share';
 import { documentsHistoryZhCN } from './translations-documents-history';
 import { documentsCommentsZhCN } from './translations-documents-comments';
 import { editorZhCN } from './translations-editor';
@@ -6202,6 +6203,8 @@ for (const [source, translation] of Object.entries(agentStepsZhCN)) zhCN[source]
 for (const group of [mentionsZhCN, mentionsSurfacesZhCN, mentionsLoopsZhCN]) for (const [source, translation] of Object.entries(group)) zhCN[source] ??= translation;
 // Documents area copy overrides earlier generic strings.
 for (const group of [documentsListsZhCN, documentsCreateZhCN, documentsPageZhCN, documentsHistoryZhCN]) Object.assign(zhCN, group);
+// The share, metadata and template copy fills gaps only: another area's wording for the same key stays.
+for (const [key, value] of Object.entries(documentsShareZhCN)) if (!(key in zhCN)) zhCN[key] = value;
 // Rich-text editor chrome overrides earlier generic strings.
 Object.assign(zhCN, editorZhCN);
 // Document inline comments and document notifications fill gaps only.

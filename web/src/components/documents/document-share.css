@@ -1,0 +1,221 @@
+/* The Share button in a document's header and its access popover. */
+.document-share-button {
+  box-sizing: border-box;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 8px;
+  border: .5px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--issue-header-icon);
+  font: 500 12px/normal var(--font);
+  white-space: nowrap;
+  cursor: default;
+}
+.document-share-button > svg { width: 14px; height: 14px; flex: 0 0 14px; margin-right: 6px; }
+.document-share-button:hover,
+.document-share-button[data-state="open"],
+.document-share-button[data-open] { background: var(--issue-header-hover-bg); color: var(--issue-header-fg); }
+.document-share-button:focus-visible { outline: var(--control-focus-width) solid var(--focus-ring); outline-offset: var(--control-focus-offset); }
+
+.document-share-popover {
+  z-index: 900;
+  /* The reference's panel is 400px wide inside its hairline border; a phone leaves 16px on each side. */
+  box-sizing: content-box;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  border: .5px solid var(--pk-border);
+  border-radius: 12px;
+  outline: 0;
+  background: var(--pk-surface);
+  box-shadow: var(--shadow-control);
+  color: var(--popover-text);
+  font: 450 13px/normal var(--font);
+  display: flex;
+  flex-direction: column;
+}
+.document-share-add { display: flex; align-items: flex-start; gap: 8px; padding: 12px 12px 0; }
+.document-share-field {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 32px;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: flex-start;
+  padding: 3px;
+  border: .5px solid var(--pk-border);
+  border-radius: 8px;
+  background: var(--pk-surface);
+}
+.document-share-field:focus-within { border-color: var(--accent-primary); }
+.document-share-entries { min-width: 0; flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: -4px; }
+.document-share-entries input {
+  min-width: 80px;
+  height: 24px;
+  flex: 1 1 80px;
+  margin-bottom: 4px;
+  padding: 0 6px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--popover-text);
+  font: 400 13px/normal var(--font);
+}
+.document-share-entries input::placeholder { color: var(--theme-text-tertiary); opacity: 1; }
+.document-share-chip {
+  box-sizing: border-box;
+  height: 24px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--pk-border);
+  border-radius: 6px;
+  color: var(--popover-text);
+}
+.document-share-chip > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-share-chip button { display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--theme-text-tertiary); cursor: pointer; }
+.document-share-chip button:hover { background: var(--theme-surface-hover); color: var(--popover-text-muted); }
+.document-share-submit {
+  height: 32px;
+  flex: 0 0 auto;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent-primary);
+  color: var(--on-accent);
+  font: 500 13px/normal var(--font);
+  cursor: pointer;
+}
+.document-share-submit:disabled { opacity: .5; cursor: default; }
+
+.document-share-body { box-sizing: border-box; padding: 6px; }
+.document-share-heading { box-sizing: border-box; height: 27px; padding: 8px 8px 0; color: var(--popover-text-muted); font: 500 12px/normal var(--font); }
+.document-share-heading--general { margin-top: 4px; }
+.document-share-list { margin: 0; padding: 0; list-style: none; }
+.document-share-list > li { box-sizing: border-box; height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 8px; }
+.document-share-person { min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--popover-text); font: 450 13px/normal var(--font); }
+.document-share-person > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-share-person em { color: var(--popover-text-muted); font-style: normal; }
+.document-share-person--general > svg { flex: 0 0 16px; }
+.document-share-avatar[data-user-avatar] { width: 16px; height: 16px; flex: 0 0 16px; font-weight: 400; }
+.document-share-static { flex: 0 0 auto; padding-right: 8px; color: var(--popover-text-muted); font: 450 12px/normal var(--font); white-space: nowrap; }
+.document-share-empty { box-sizing: border-box; min-height: 42px; margin: 0; padding: 12px 8px 0; color: var(--popover-text-muted); font: 450 13px/18px var(--font); }
+.document-share-error { display: flex; align-items: center; gap: 8px; }
+.document-share-error button { padding: 0; border: 0; background: transparent; color: var(--accent-primary); font: inherit; cursor: pointer; }
+
+.document-share-results { display: flex; flex-direction: column; max-height: 232px; overflow-y: auto; }
+.document-share-option { box-sizing: border-box; min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 8px; border-radius: 8px; cursor: pointer; }
+.document-share-option.is-active { background: var(--theme-surface-hover); }
+.document-share-option.is-disabled { cursor: default; opacity: .5; }
+.document-share-option__names { min-width: 0; flex: 1 1 auto; display: flex; gap: 4px; overflow: hidden; font: 450 13px/normal var(--font); white-space: nowrap; }
+.document-share-option__email { overflow: hidden; color: var(--theme-text-tertiary); text-overflow: ellipsis; }
+.document-share-option.is-disabled .document-share-option__names > span:first-child { color: var(--popover-text-muted); }
+
+.document-share-footer { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border-top: .5px solid var(--pk-border); }
+.document-share-location,
+.document-share-copy {
+  box-sizing: border-box;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  border: .5px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--popover-text-muted);
+  font: 450 12px/normal var(--font);
+  white-space: nowrap;
+  cursor: default;
+}
+.document-share-location { min-width: 0; padding: 0 10px 0 5px; }
+.document-share-location > svg:first-child,
+.document-share-location > [data-user-avatar]:first-child { flex: 0 0 16px; margin-right: 6px; }
+.document-share-location > span { margin-left: 2px; overflow: hidden; text-overflow: ellipsis; }
+.document-share-location-chevron { flex: 0 0 8px; width: 8px; height: 9px; margin-left: 5px; }
+.document-share-location.is-static { cursor: default; }
+.document-share-copy { padding: 0 10px 0 8px; font-weight: 500; }
+.document-share-copy > svg { width: 14px; height: 14px; flex: 0 0 14px; margin-right: 6px; }
+.document-share-location:not(.is-static):hover,
+.document-share-location[data-state="open"],
+.document-share-copy:hover { background: var(--issue-header-hover-bg); color: var(--issue-header-fg); }
+.document-share-location:focus-visible,
+.document-share-copy:focus-visible,
+.document-share-select:focus-visible { outline: var(--control-focus-width) solid var(--focus-ring); outline-offset: var(--control-focus-offset); }
+
+.document-share-select {
+  position: relative;
+  box-sizing: border-box;
+  height: 24px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding: 1px 24px 1px 10px;
+  border: .5px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--popover-text-muted);
+  font: 450 12px/normal var(--font);
+  cursor: default;
+}
+.document-share-chevron { position: absolute; top: calc(50% - 2.78px); right: 6px; width: 10px; height: 5.56px; }
+.document-share-select:hover,
+.document-share-select[data-state="open"] { background: var(--theme-surface-hover); }
+.document-share-select-menu {
+  z-index: 1000;
+  box-sizing: border-box;
+  min-width: 102px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--pk-surface);
+  box-shadow: 0 0 0 1px var(--pk-border), var(--shadow-control);
+  color: var(--popover-text);
+}
+.document-share-select-item {
+  position: relative;
+  box-sizing: border-box;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  margin: 0 4px;
+  padding: 0 31px 0 8px;
+  border-radius: 8px;
+  outline: 0;
+  font: 450 12px/normal var(--font);
+  cursor: default;
+  user-select: none;
+}
+.document-share-select-item[data-highlighted] { background: var(--theme-surface-hover); }
+.document-share-select-item > span:last-child:not(:first-child) { position: absolute; right: 8px; display: flex; }
+.document-share-select-separator { height: 1px; margin: 4px 0; background: var(--pk-border); }
+.document-share-location-menu {
+  z-index: 1000;
+  box-sizing: border-box;
+  width: 268px;
+  padding: 6px;
+  border: .5px solid var(--pk-border);
+  border-radius: 12px;
+  background: var(--pk-surface);
+  box-shadow: var(--shadow-control);
+  color: var(--popover-text);
+  font: 450 13px/normal var(--font);
+}
+.document-share-location-item { position: relative; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; outline: 0; cursor: default; }
+.document-share-location-item[data-highlighted] { background: var(--theme-surface-hover); }
+.document-share-location-item[data-disabled] { opacity: .5; }
+.document-share-location-item small { color: var(--theme-text-tertiary); font: 450 12px/normal var(--font); }
+.document-share-location-check { position: absolute; right: 8px; }
+.document-share-location-heading { padding: 8px 8px 4px; color: var(--popover-text-muted); font: 500 12px/normal var(--font); }
+
+/* The phone header keeps its 32px circles (the document header collapses at 800px). */
+@media (max-width: 800px) {
+  .document-share-button { width: 32px; height: 32px; padding: 0; justify-content: center; }
+  .document-share-button > svg { margin-right: 0; }
+  .document-share-button__label { display: none; }
+}
+
+/* The field's 4px inset is its padding plus the hairline: 3.5px beside a .5px border. */
+@media (min-resolution: 2dppx) { .document-share-field { padding: 3.5px; } }
