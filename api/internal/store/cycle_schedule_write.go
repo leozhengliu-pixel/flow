@@ -731,7 +731,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if pointRequest != nil && slices.Contains(pointRequest.fields, "projects") {
 			field, _, _ := metadataLogicalField("projects")
 			if prior := stored.fields[field].documentProjectIndex(); prior != nil {
-				if _, err := buildDocumentProjectIndex(ctx, candidate, prior, nil); err != nil {
+				if _, err := buildDocumentProjectIndex(ctx, candidate, prior, nil, true); err != nil {
 					candidate.Release()
 					return err
 				}
@@ -791,18 +791,27 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	// An attempt the work budget refused for want of room (concurrent work
 	// held it) committed nothing: it runs again once the budget has room
 	// for it (work_retry.go).
-	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
+	wait := time.Duration(metadataWorkRetryWait.Load())
+	document, updatingDocument := profile.(*documentUpdateImageProfile)
+	if updatingDocument && document.request.EditorSave {
+		wait = min(wait, documentSaveRetryWindow)
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		attemptCtx, demand := withMetadataWorkDemand(ctx)
 		// A document edit is made from the resident image when it can be
 		// (resident_document_write.go); otherwise, and when it
 		// falls back, by the scoped writer below.
 		resident := false
-		if document, ok := profile.(*documentUpdateImageProfile); ok && checkpointDocumentWrite(attemptCtx) == nil {
-			outcome := residentWriteOutcome{}
-			resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
-			if outcome.written {
-				written, committed, realtime = true, outcome.event, outcome.realtime
+		if updatingDocument {
+			if checkpointDocumentWrite(attemptCtx) != nil {
+				traceDocumentFallback(attemptCtx, "checkpoint fold", "scoped")
+			} else {
+				outcome := residentWriteOutcome{}
+				resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
+				if outcome.written {
+					written, committed, realtime = true, outcome.event, outcome.realtime
+				}
 			}
 		}
 		if !resident {
@@ -822,7 +831,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		s.dropMetadataCache(ctx, workspace)
 	}
 	if errors.Is(err, errScopeTooLarge) {
-		if deleting {
+		if deleting || updatingDocument && document.request.EditorSave {
 			return ErrMetadataWorkBudget
 		}
 		return s.mutateBoundedScopedImageFull(ctx, workspace, eventType, payload, profile, mutate)

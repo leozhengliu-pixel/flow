@@ -113,7 +113,7 @@ func (p *legacyResidentPublication) Install() error {
 	if base.exact {
 		sourceStamp = final
 	}
-	if err := base.candidate.setStamp(sourceStamp); err != nil {
+	if err := base.candidate.setPublicationStamp(sourceStamp, final); err != nil {
 		return err
 	}
 	if err := base.store.installResidentPolicySource(base.workspace, p.policy, final, 0, p.cost, base.last, base.candidate); err != nil {

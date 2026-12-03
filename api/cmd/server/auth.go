@@ -725,11 +725,20 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
+	editorSave := false
+	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
+		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
+			if !s.decodeRequestDocumentBody(w, r) {
+				return false
+			}
+			editorSave = documentEditorSave(requestDocumentBody(r).input)
+		}
+	}
 	if s.issueReadUsesSQL(r, key) {
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else {
+	} else if !editorSave {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {
@@ -913,6 +922,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if settingsRead || settingsPatch {
 		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
 		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
+	}
+	if editorSave {
+		// The write checks the document grant, live credential and checkpoint
+		// fence. A preflight would load an unrelated snapshot on stale replicas.
+		return true
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false

@@ -201,7 +201,7 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.installMetadataLogicalSource(workspace, source)
-	if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil); err != nil || index == nil {
+	if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil, true); err != nil || index == nil {
 		t.Fatal("native duplicate fixture requires the project index", err)
 	}
 	for _, item := range []struct{ kind, ref string }{{"projects", "alias"}, {"projects", "duplicate"}, {"initiatives", "parent"}} {

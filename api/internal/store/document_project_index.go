@@ -83,7 +83,7 @@ func (i *documentProjectIndex) reserve(bytes int64) error {
 // A document publication already knows which rows changed, so it reuses all
 // other IDs and their display checks and takes the new offsets from the child
 // headers the builder just wrote.
-func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSource, prior *documentProjectIndex, changes []residentRecordChange) (_ *documentProjectIndex, err error) {
+func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSource, prior *documentProjectIndex, changes []residentRecordChange, checkDisplay bool) (_ *documentProjectIndex, err error) {
 	field, _, _ := metadataLogicalField("projects")
 	frame := source.fields[field]
 	if frame.source == nil || frame.generic || frame.blocked || frame.unavailable {
@@ -95,7 +95,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	if index := frame.documentProjectIndex(); index != nil {
 		// A publication can replace the directory while sharing the
 		// projects frame. Refresh the proof for that pairing once.
-		if keyed && !index.checkedDisplay(users) {
+		if checkDisplay && keyed && !index.checkedDisplay(users) {
 			if err := index.checkDisplay(ctx, source, users, nil, nil); err != nil {
 				return nil, err
 			}
@@ -201,7 +201,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	if len(index.rows) != count {
 		return nil, ErrMetadataRecordQuery
 	}
-	if keyed {
+	if checkDisplay && keyed {
 		if err := index.checkDisplay(ctx, source, users, prior, patches); err != nil {
 			return nil, err
 		}

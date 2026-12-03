@@ -25,6 +25,7 @@ const teamBase = `${root}/team/${seed.teams[0].key}`
 const issues = `${teamBase}/all`
 const documents = `${teamBase}/documents`
 const small = process.env.ACCEPTANCE_PROFILE === 'ci'
+const documentSaveOnly = process.env.ACCEPTANCE_JOURNEY === 'document-save'
 const runId = randomBytes(4).toString('hex')
 const browser = await chromium.launch({ headless: true })
 const status = { seed: seed.counts, chromium: browser.version(), scenarios: [], memory: [], infrastructure: [] }
@@ -58,6 +59,109 @@ const profiles = [
   { name: 'phone-zh', width: 390, height: 844, locale: 'zh-CN', mobile: true, fast3g: false },
   { name: 'phone-zh-fast3g', width: 390, height: 844, locale: 'zh-CN', mobile: true, fast3g: true },
 ]
+
+async function documentSaveRun(profile) {
+  const record = { ...profile, journeys: [], workload: null }
+  status.scenarios.push(record)
+  const context = await newContext(profile)
+  const monitor = watch(context, origin.origin)
+  const page = await context.newPage()
+  const path = `${root}/document/${seed.saveDocumentSlug}`
+  const savePath = `/api/documents/${seed.saveDocument}`
+  const write = { method: 'PATCH', path: savePath, status: 200 }
+  const saveFields = new Set()
+  const titleFields = new Set()
+  const socketPaths = new Set()
+  let binaryFramesSent = 0
+  page.on('websocket', socket => {
+    socketPaths.add(new URL(socket.url()).pathname)
+    socket.on('framesent', ({ payload }) => { if (Buffer.isBuffer(payload)) binaryFramesSent++ })
+  })
+  page.on('request', request => {
+    if (request.method() !== write.method || new URL(request.url()).pathname !== savePath) return
+    const fields = Object.keys(request.postDataJSON() ?? {})
+    const target = fields.includes('title') ? titleFields : saveFields
+    for (const field of fields) target.add(field)
+  })
+  const editorBody = editor(page)
+  const meter = steps(context, page, monitor, output, profile.name, journey => { record.journeys.push(journey) }, false)
+  let load
+  try {
+    await context.addCookies([{ name: 'flow_clone_session', value: token, url: origin.href, httpOnly: true }])
+    await page.goto(path, { waitUntil: 'commit', timeout })
+    await visible(editorBody)()
+    load = startLoad(seed, tokens, token, small, 'document-save')
+    record.workload = load.results
+    await poll(() => load.results.connected === load.results.streams, 20_000).catch(error => {
+      record.workload.admissionError = error.message
+    })
+    const placeCaret = async () => {
+      const paragraph = editorBody.locator(':scope > p').last()
+      await paragraph.click({ timeout })
+      await paragraph.evaluate(node => node.ownerDocument.getSelection().collapse(node, node.childNodes.length))
+    }
+    const append = async line => {
+      await page.keyboard.press('Enter')
+      await page.keyboard.insertText(line)
+    }
+    const documentBreadcrumb = page.getByRole('navigation', { name: 'Document breadcrumb' })
+    const project = documentBreadcrumb.getByRole('link', { name: seed.saveDocumentProject, exact: true })
+    const checkSave = (saved, line) => {
+      assert.equal(saved.id, seed.saveDocument)
+      assert.ok(saved.content?.includes(line), 'save response lacks latest edit')
+    }
+    await meter.run('legacy-document-autosave', async () => {
+      for (let edit = 0; edit < 6; edit++) {
+        const line = `Acceptance ${runId} autosave ${edit + 1}`
+        await placeCaret()
+        const saved = await meter.step('Autosave text in the existing document', {
+          act: () => append(line), done: visible(editorBody.getByText(line, { exact: true })), write,
+        })
+        checkSave(saved, line)
+      }
+    }, { trace: false })
+    await meter.run('legacy-document-leave', async () => {
+      const line = `Acceptance ${runId} save on leaving`
+      const leavePath = await project.getAttribute('href', { timeout })
+      await placeCaret()
+      await append(line)
+      const saved = await meter.step('Leave through the project breadcrumb', {
+        click: project, done: () => page.waitForURL(url => url.pathname === leavePath, { timeout }), write,
+      })
+      checkSave(saved, line)
+      const reopened = await context.newPage()
+      try {
+        await reopened.goto(path, { waitUntil: 'commit', timeout })
+        const savedLine = editor(reopened).getByText(line, { exact: true })
+        await visible(savedLine)()
+        await savedLine.scrollIntoViewIfNeeded({ timeout })
+        await reopened.screenshot({ path: join(output, 'document-save-reopened.png') })
+      } finally {
+        await reopened.close()
+      }
+    }, { trace: false })
+    await meter.run('legacy-document-title', async () => {
+      await page.goto(path, { waitUntil: 'commit', timeout })
+      const title = page.getByRole('textbox', { name: 'Document title' })
+      await visible(title)()
+      const value = `Harbor Runbook ${runId}`
+      const saved = await meter.step('Save the title of the existing document', {
+        act: async () => { await title.fill(value); await title.press('Tab') },
+        done: visible(documentBreadcrumb.getByText(value, { exact: true })), write,
+      })
+      assert.equal(saved.id, seed.saveDocument)
+      assert.equal(saved.title, value)
+    }, { trace: false })
+  } catch (error) {
+    record.error = String(error.message).split('\n')[0]
+  } finally {
+    await Promise.allSettled([load?.stop(), context.close()])
+    const writes = record.journeys.flatMap(journey => journey.actions.filter(action => action.write))
+    record.writeP95Ms = p95(writes.map(action => action.completionMs).filter(Number.isFinite))
+    record.saveRequest = { method: write.method, path: '/api/documents/{id}', bodyFields: [...saveFields].sort(), titleFields: [...titleFields].sort() }
+    record.collaboration = { socketPaths: [...socketPaths].sort(), binaryFramesSent }
+  }
+}
 
 async function newContext({ width, height, locale, mobile }) {
   const context = await browser.newContext({ baseURL: origin.href, viewport: { width, height }, locale, timezoneId: 'UTC', isMobile: mobile, hasTouch: mobile })
@@ -324,11 +428,13 @@ async function profileRun(profile) {
   }
 }
 
+const selectedProfiles = authorizationOnly ? [] : documentSaveOnly ? profiles.slice(0, 1) : profiles
 try {
   if (authorizationOnly) await measureAuthorization()
-  for (const profile of authorizationOnly ? [] : profiles) {
+  for (const profile of selectedProfiles) {
     if (stopping) break
-    await profileRun(profile)
+    if (documentSaveOnly) await documentSaveRun(profile)
+    else await profileRun(profile)
     await writeJSON(join(output, 'browser.json'), status)
   }
 } finally {
@@ -339,7 +445,7 @@ try {
   await writeJSON(join(output, 'browser.json'), status)
 }
 
-if (status.infrastructure.length || status.scenarios.length !== (authorizationOnly ? 0 : profiles.length) || status.scenarios.some(scenario =>
+if (status.infrastructure.length || status.scenarios.length !== selectedProfiles.length || status.scenarios.some(scenario =>
   scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
   !scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length ||
   scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {

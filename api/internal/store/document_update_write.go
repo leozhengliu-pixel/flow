@@ -15,6 +15,13 @@ type DocumentUpdateWriteRequest struct {
 	Ref               string
 	ProjectIDs        []string
 	ReadExistingIssue bool
+	// EditorSave changes only the title or body. The installed generation
+	// and the SQL commit fence replace workspace writer serialization.
+	EditorSave bool
+	// PrepareEditorSave refreshes request-side authorization inputs at each
+	// attempt. The commit checks the same authorization epoch.
+	PrepareEditorSave  func(context.Context, domain.Bootstrap) error
+	EditorSessionToken string
 }
 
 type documentUpdateWriteKey struct{}
@@ -375,15 +382,18 @@ func (r *documentUpdateAttempt) validate() error {
 // documentUpdateCollection replaces the selected source ordinals of one
 // collection and keeps every other stored record framed.
 type documentUpdateCollection struct {
-	base     metadataLogicalNode
-	ordinals []int
-	nodes    []metadataAggregateNode
-	projects *documentProjectIndex
+	base      metadataLogicalNode
+	ordinals  []int
+	nodes     []metadataAggregateNode
+	projects  *documentProjectIndex
+	documents *documentPointIndex
 }
 
 func (n documentUpdateCollection) nodeType() reflect.Type           { return n.base.typ }
 func (n documentUpdateCollection) logicalBase() metadataLogicalNode { return n.base }
-func (n documentUpdateCollection) borrowSmallRuns() bool            { return n.projects != nil }
+func (n documentUpdateCollection) borrowSmallRuns() bool {
+	return n.projects != nil || n.documents != nil
+}
 func (n documentUpdateCollection) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
 	return metadataAggregateMaterializeChildren(ctx, n, limit)
 }
@@ -399,6 +409,17 @@ func (n documentUpdateCollection) nodeChildren(ctx context.Context, visit func(r
 	}
 	if n.projects != nil {
 		for ordinal, row := range n.projects.rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := child(reflect.ValueOf(ordinal), row.node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if n.documents != nil {
+		for ordinal, row := range n.documents.rows {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

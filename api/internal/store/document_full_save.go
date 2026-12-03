@@ -32,13 +32,30 @@ func (p *legacyMetadataWritePlan) writePackedFullDocumentRow(ctx context.Context
 	if err != nil {
 		return err
 	}
-	doc := value.Interface().(domain.Document)
-	ref, err := p.packFullDocumentBody(ctx, doc.Content, doc.ContentState, doc.ContentData, 0)
+	compacted, err := p.writePackedFullDocument(ctx, owner, value.Interface().(domain.Document), row.id, order)
 	if err != nil {
 		return err
 	}
+	if compacted != nil {
+		// Publish history references so later saves load only the editable body.
+		row.next, err = p.frames.writeAggregateNode(legacyDiscussionNativeDelta{
+			base: row.next, changed: map[string]reflect.Value{"Revisions": reflect.ValueOf(compacted)},
+		}, 0)
+		if err != nil {
+			return err
+		}
+		p.documentHistoryChanged = true
+	}
+	return nil
+}
+
+func (p *legacyMetadataWritePlan) writePackedFullDocument(ctx context.Context, owner *ResourceRead, doc domain.Document, id string, order int) ([]domain.DocumentRevision, error) {
+	ref, err := p.packFullDocumentBody(ctx, doc.Content, doc.ContentState, doc.ContentData, 0)
+	if err != nil {
+		return nil, err
+	}
 	if err := owner.reserve(ctx, uint64(len(doc.Revisions))*2048+128<<10); err != nil {
-		return err
+		return nil, err
 	}
 	var revisions []json.RawMessage
 	if doc.Revisions != nil {
@@ -66,7 +83,7 @@ func (p *legacyMetadataWritePlan) writePackedFullDocumentRow(ctx context.Context
 			if i > 0 && hasBody {
 				body, err := p.packFullDocumentBody(ctx, revision.Content, revision.ContentState, revision.ContentData, revisionOffloadMinBytes)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if body.Key != "" {
 					revision.Content, revision.ContentState, revision.ContentData = "", "", nil
@@ -82,7 +99,7 @@ func (p *legacyMetadataWritePlan) writePackedFullDocumentRow(ctx context.Context
 			encoded, err = encodeRetainedMetadataRecord(ctx, owner, reflect.ValueOf(revision))
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		revisionBytes += uint64(len(encoded))
 		revisions = append(revisions, encoded)
@@ -94,26 +111,16 @@ func (p *legacyMetadataWritePlan) writePackedFullDocumentRow(ctx context.Context
 	header.ContentState, header.ContentData, header.Revisions = "", nil, nil
 	headerWork, err := metadataRecordEncodingWork(ctx, reflect.ValueOf(header))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := owner.reserve(ctx, uint64(headerWork)+revisionBytes*6+128<<10); err != nil {
-		return err
+		return nil, err
 	}
 	stored, err := packedDocumentRow(header, ref, revisions, p.tx.database.searchMaxChars)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if compacted != nil {
-		// Publish history references so later saves load only the editable body.
-		row.next, err = p.frames.writeAggregateNode(legacyDiscussionNativeDelta{
-			base: row.next, changed: map[string]reflect.Value{"Revisions": reflect.ValueOf(compacted)},
-		}, 0)
-		if err != nil {
-			return err
-		}
-		p.documentHistoryChanged = true
-	}
-	return writeMetadataRecordRow(ctx, p.tx, p.workspace, metadataRecordKey{"documents", row.id}, metadataRecord{data: stored, order: order}, nil)
+	return compacted, writeMetadataRecordRow(ctx, p.tx, p.workspace, metadataRecordKey{"documents", id}, metadataRecord{data: stored, order: order}, nil)
 }
 
 func (p *legacyMetadataWritePlan) packFullDocumentBody(ctx context.Context, content, state string, rich map[string]any, minBytes int) (domain.ContentRef, error) {

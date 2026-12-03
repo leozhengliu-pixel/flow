@@ -27,6 +27,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// document_read.go's project closure compares project and resource IDs in
 	// place on the read's own source or uses its project index. The index
 	// yields the same selected rows from the source the reader already owns.
+	// Editor saves retain their point inputs in the mutation's output owner.
+	// The request supplies live policy checks and receives only the selected
+	// workspace settings. The document index shares its collection's owner.
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
@@ -82,7 +85,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "424f81f8ab350a80cafa99deeac2f98868f9825eee33f13c431e1842f934a73e",
+		"../../cmd/server/advanced_features.go":  "e23b5a755ca57a4cf717d844063b99defc8760c1bf0f295b6a1e084f5292c868",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "4389482e7322c04694f7bf8831046febfa88e8825a3ee183d5c236808087cd4b",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
@@ -125,12 +128,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":                        "d919fc9f1cbe29048f5da38862dc70f0e9cc95f19387ee0c31b3ae9dc056a46d",
 		"collaboration_document_read.go":                      "d719f2b50baab0fc2c5437844cc36cc2cc9d1efb91e0a18936f6d1c489df9474",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
-		"cycle_schedule_write.go":                             "a3943dcebf6aa3b68f9bcc4982bde0ae367a0d20eb9eb81d079293e7aa3d5e88",
+		"cycle_schedule_write.go":                             "e6879505b98c2293cb946d04a6633858ce75b80cc83a9d57cce8064daaef450b",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
 		"document_directory_read.go":                          "23706674f70406fa2dc4350b8ae9c1de1ee9441db38e5d90fd20e47f83eae3ec",
-		"document_read.go":                                    "a0eeeb7a3a7f931071a5b99a739daeac0acebabc36e42728e5d0f2140fbfc854",
+		"document_read.go":                                    "22d29cf1c7dee54182ba249978e7a09ac77e93dca5875fc34aaa60be73fa365c",
 		"general_bootstrap_read.go":                           "2eacc0ba2df641639d0b6b8f5eea365a488ca9efa79e03a0d47a313a2a51e364",
 		"installed_resource_point_read.go":                    "43ed3307c07d071da0a690578fe72c4c03c42fb47ab81809dd7776ebc3395fb6",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",

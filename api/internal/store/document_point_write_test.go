@@ -438,7 +438,7 @@ func TestDocumentProjectIndexTracksUserDirectory(t *testing.T) {
 	residency := &metadataResidency{}
 	check := func(source *metadataLogicalSource, current bool) *documentProjectIndex {
 		t.Helper()
-		index, err := buildDocumentProjectIndex(ctx, source, nil, nil)
+		index, err := buildDocumentProjectIndex(ctx, source, nil, nil, true)
 		if err != nil || index == nil {
 			t.Fatalf("project index unavailable: %v", err)
 		}

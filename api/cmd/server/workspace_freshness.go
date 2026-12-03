@@ -162,10 +162,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 
 // A request's deadline stops its wait, not the shared install. Otherwise a
 // large fallback snapshot can be decoded and discarded on every retry.
-// waitForPeerRefresh returns current when an authoritative probe completed
-// after the request deadline. The caller must not reuse the expired context
-// after that result.
-func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (current bool, err error) {
+func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
 	versions := &s.workspaceVersions
 	versions.mu.Lock()
 	if versions.loading == nil {
@@ -194,6 +191,14 @@ func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (curr
 		}
 	}
 	versions.mu.Unlock()
+	return load
+}
+
+// waitForPeerRefresh returns current when an authoritative probe completed
+// after the request deadline. The caller must not reuse the expired context
+// after that result.
+func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (current bool, err error) {
+	load := s.startWorkspacePeerRefresh(workspace)
 	select {
 	case <-load.done:
 		if load.err != nil {

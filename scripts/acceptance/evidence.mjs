@@ -76,15 +76,33 @@ if (mode === 'seed') {
 
   const access = jsonLines(accessText)
   const requests = access.filter(row => row.path !== '/api/health')
+  const saveRequests = requests.filter(row => row.method === 'PATCH' && /^\/api\/documents\/[^/]+$/.test(row.path))
+  const saveTraces = traces.filter(row => row.fields['flow.method'] === 'PATCH' && row.fields['http.route'] === '/api/documents/{id}')
+  const saveTimes = saveTraces.filter(row => row.fields['flow.status'] === '2xx').map(row => row.durationMs).sort((a, b) => a - b)
   const expectedAnonymous = row => row.method === 'GET' && ['/api/auth/session', '/api/account/bootstrap'].includes(row.path) && row.status === 401 && !row.hasSession
   const badHTTP = requests.filter(row => row.status >= 400 && row.status !== 499 && !expectedAnonymous(row))
   const requestLogs = new Map()
+  const slowDocumentSaves = []
   for (const line of serverText.trim().split('\n')) {
     if (!line.startsWith('{')) continue
     const row = JSON.parse(line)
     if (row.request_id && typeof row.duration_ms === 'number' && row.msg === 'http request') {
       requestLogs.set(row.request_id, { msg: row.msg, route: row.route, duration_ms: row.duration_ms })
     }
+    if (row.msg === 'slow workspace mutation' && row.route === 'PATCH /api/documents/{id}') {
+      slowDocumentSaves.push({ requestId: row.request_id, totalMs: row.total_ms, lockHeldMs: row.lock_held_ms, path: row.path,
+        reasons: [...(row.stages ?? '').matchAll(/\bfallback:([a-z-]+)=/g)].map(match => match[1]) })
+    }
+  }
+  const loggedFallbackAttempts = {}
+  for (const save of slowDocumentSaves) {
+    for (const reason of save.reasons) loggedFallbackAttempts[reason] = (loggedFallbackAttempts[reason] ?? 0) + 1
+  }
+  const latestDocumentMetrics = new Map()
+  for (const row of records) {
+    if (row.kind !== 'document-fallback' && row.kind !== 'document-lock') continue
+    const key = `${row.kind}:${row.fields['flow.kind']}:${row.fields['flow.status'] ?? ''}`
+    if ((latestDocumentMetrics.get(key)?.at ?? -1) <= row.at) latestDocumentMetrics.set(key, row)
   }
   const slow = requests.filter(row => !row.stream ? row.ms > 10_000 : row.firstByteMs > 10_000)
   const routePatterns = [...routes].map(([route, rows]) => ({ rows, pattern: new RegExp(`^${route.replace(/\{[^}]+\}/g, '[^/]+')}$`) }))
@@ -132,6 +150,16 @@ if (mode === 'seed') {
     badHTTP: badHTTP.sort(byDuration).slice(0, 40).map(correlate),
     slow: slow.sort(byDuration).slice(0, 30).map(correlate),
     server,
+    documentSaves: {
+      serverSamples: saveTimes.length, serverP50Ms: saveTimes[Math.ceil(saveTimes.length / 2) - 1] ?? null, serverP95Ms: p95(saveTimes),
+      responses: Object.fromEntries([...new Set(saveRequests.map(row => row.status))].map(status => [status, saveRequests.filter(row => row.status === status).length])),
+      loggedFallbackRequests: slowDocumentSaves.filter(save => save.reasons.length).length,
+      loggedFallbackAttempts,
+      loggedScopedRequests: slowDocumentSaves.filter(save => save.path === 'scoped').length,
+      observedWorkspaceDecodes: saveTraces.filter(row => row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0).length,
+      maxLoggedWorkspaceLockMs: slowDocumentSaves.length ? Math.max(...slowDocumentSaves.map(save => save.lockHeldMs)) : null,
+      lockSamples: slowDocumentSaves, metrics: [...latestDocumentMetrics.values()],
+    },
     routeTimings: Object.fromEntries([...routes].sort().map(([route, rows]) => [route, {
       requests: rows.length, p95Ms: p95(rows.map(row => row.end - row.at)),
     }])),

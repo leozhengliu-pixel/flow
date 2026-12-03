@@ -47,7 +47,9 @@ func (s *SQLiteStore) metadataLogicalPolicyAdmitted(ctx context.Context, source 
 	domain.RebuildTeamDirectory(&data)
 	// Prepare project lookups with the generation so a first document edit
 	// can use them. Sources that cannot be indexed keep the original walk.
-	_, _ = buildDocumentProjectIndex(ctx, source, nil, nil)
+	_, _ = buildDocumentProjectIndex(ctx, source, nil, nil, true)
+	documents, _, _ := metadataLogicalField("documents")
+	_, _ = buildDocumentPointIndex(ctx, source.fields[documents], nil, nil)
 	return data, int(cost), nil
 }
 

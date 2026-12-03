@@ -34,8 +34,9 @@ absolute path to a compatible Linux API binary built from the selected revision.
 The runner mounts it over the image's API executable and records its SHA-256.
 The diagnostic results use their own directory and image identity metadata.
 `--diagnostic-spool-bytes` sets the existing `FLOW_METADATA_SOURCE_DISK_BYTES`
-setting for that diagnostic run. The API and database container limits stay at
-1,800 MiB and 2 GiB respectively.
+setting for either API binary. Full comparisons can set it to `4294967296` on
+both runs to accommodate the legacy fixture's spool. The API and database
+container limits stay at 1,800 MiB and 2 GiB respectively.
 
 ```sh
 scripts/acceptance/run.sh --profile ci --db mysql --paged default --revision HEAD
@@ -65,6 +66,13 @@ realtime streams. Readers cycle through team, user, workflow-state, and label
 directories, issue bootstrap, and paged issue records. Writers create and edit
 issues and documents. The realtime clients use the same SSE endpoint as Chromium.
 The CI profile uses six readers, one writer, and two streams.
+
+Use `--journey document-save` to measure saves on an upgraded, project-linked
+document. This runs only the desktop editor journey and keeps the selected
+profile's dataset and background traffic. It records autosaves, navigation
+after an edit, reopening the saved document in a second tab, and a title edit.
+The server evidence includes successful save latency percentiles, HTTP response
+counts, fallback reasons in mutation logs, and point-write metrics when available.
 
 One Chromium runner exercises a 1440×900 English desktop and a 390×844
 Simplified Chinese phone. A second phone pass covers cold sign-in and warm

@@ -39,15 +39,16 @@ type mutationTrace struct {
 	mu sync.Mutex
 	// outer: a write started inside a request's trace (StartMutationTrace)
 	// marks its stages in that trace, which reports them.
-	outer    *mutationTrace
-	attrs    []any
-	path     string
-	ctx      context.Context
-	start    time.Time
-	last     time.Time
-	locked   time.Time
-	lockHeld time.Duration
-	stages   []mutationStage
+	outer          *mutationTrace
+	attrs          []any
+	path           string
+	fallbackReason string
+	ctx            context.Context
+	start          time.Time
+	last           time.Time
+	locked         time.Time
+	lockHeld       time.Duration
+	stages         []mutationStage
 }
 
 func startMutationTrace(ctx context.Context) (context.Context, *mutationTrace) {
@@ -100,6 +101,19 @@ func traceStart(ctx context.Context, path string) {
 	}
 }
 
+func traceDocumentFallback(ctx context.Context, reason, disposition string) {
+	label := strings.ReplaceAll(reason, " ", "-")
+	if trace := mutationTraceFrom(ctx); trace != nil {
+		trace.mark("fallback:" + label)
+		trace.mu.Lock()
+		trace.fallbackReason = label
+		trace.mu.Unlock()
+	}
+	if recorder := telemetry.FromContext(ctx); recorder != nil {
+		recorder.DocumentPointFallback(label, disposition)
+	}
+}
+
 // traceLocked records that the workspace lock was acquired (the time since
 // the previous mark is lock wait); traceUnlocked accumulates the hold time.
 func traceLocked(ctx context.Context) {
@@ -149,6 +163,11 @@ func (t *mutationTrace) report(workspace, eventType string, err error) {
 			telemetry.MutationStage(t.ctx, stage.name, eventType, at, stage.duration)
 			at = at.Add(stage.duration)
 		}
+		if eventType == "document.updated" {
+			if recorder := telemetry.FromContext(t.ctx); recorder != nil {
+				recorder.DocumentWorkspaceLockHeld(t.path, t.lockHeld)
+			}
+		}
 		t.mu.Unlock()
 	}
 	threshold := slowMutationThreshold()
@@ -169,6 +188,9 @@ func (t *mutationTrace) report(workspace, eventType string, err error) {
 		stages = append(stages, "rest="+strconv.FormatInt(rest.Milliseconds(), 10)+"ms")
 	}
 	attrs := []any{"event", eventType, "workspace", workspace, "path", t.path, "total_ms", total.Milliseconds(), "lock_held_ms", t.lockHeld.Milliseconds(), "stages", strings.Join(stages, " ")}
+	if t.fallbackReason != "" {
+		attrs = append(attrs, "point_fallback_reason", t.fallbackReason)
+	}
 	attrs = append(attrs, t.attrs...)
 	if err != nil {
 		attrs = append(attrs, "error", err.Error())

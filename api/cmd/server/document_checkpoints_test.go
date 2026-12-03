@@ -452,6 +452,25 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 			t.Fatalf("joined content = %q, want the acknowledged checkpoint", got)
 		}
 	})
+	run("PendingCheckpointRefusesEditorSaveWithoutFolding", func(t *testing.T, f *checkpointHTTPFixture) {
+		base := f.grant(t, f.create(t, "Pending checkpoint title"), "viewer")
+		receipt := f.patch(t, f.owner, base, f.first, http.StatusAccepted)
+		path := f.path(base.ID)
+		title := "New title"
+		authRequest[any](t, f.viewer, http.MethodPatch, path, documentInput{Title: &title}, f.db.key, http.StatusForbidden)
+		authRequest[any](t, f.owner, http.MethodPatch, path, documentInput{Title: &title}, f.db.key, http.StatusConflict)
+		if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, base.ID); err != nil || head.Receipt != receipt.Receipt {
+			t.Fatalf("editor save consumed the acknowledged checkpoint: %+v, %v", head, err)
+		}
+		folded := authRequest[domain.Document](t, f.owner, http.MethodGet, path, nil, f.db.key, http.StatusOK)
+		if folded.Title != base.Title || folded.Content != original+" first" {
+			t.Fatalf("folded title=%q content=%q", folded.Title, folded.Content)
+		}
+		saved := authRequest[domain.Document](t, f.owner, http.MethodPatch, path, documentInput{Title: &title}, f.db.key, http.StatusOK)
+		if saved.Title != title || saved.Content != folded.Content || saved.Version != folded.Version+1 {
+			t.Fatalf("title-only save: title=%q content=%q version=%d", saved.Title, saved.Content, saved.Version)
+		}
+	})
 	run("RejectsNoOpYjs", func(t *testing.T, f *checkpointHTTPFixture) {
 		base := f.create(t, "Divergence fixture")
 		delta := f.first

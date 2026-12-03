@@ -1,0 +1,185 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+
+	"github.com/Deln0r/ygo"
+)
+
+func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Cleanup(store.SetResidentWriteVerifyForTesting(false))
+	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+	legacy, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	user := (&scaleDatabase{repo: legacy}).register(t, "Legacy document owner")
+	key := idgen.New("legacy-save-")
+	data, err := legacy.CreateWorkspace(store.ContextWithActor(t.Context(), user), "Legacy documents", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Driver != "sqlite" {
+		defer func() {
+			if err := legacy.EraseAccount(t.Context(), user.ID); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	team := data.Teams[0].ID
+	project := "seed-project-0"
+	const writers, saves, documents = 3, 8, 3000
+	ids := make([]string, writers)
+	if err := legacy.MutateWorkspace(t.Context(), key, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+		for i := range documents {
+			id := fmt.Sprintf("seed-doc-%d", i)
+			if i >= documents-writers {
+				ids[i-(documents-writers)] = id
+			}
+			item := domain.Document{ID: id, SlugID: id, Title: "Legacy", Content: "Before upgrade", Creator: user, Version: 1, TeamIDs: []string{team}}
+			if i == documents-writers {
+				item.ProjectIDs = []string{project}
+				item.InheritedTeamIDs = []string{team}
+			}
+			data.Documents = append(data.Documents, item)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if !repo.BoundedMetadataEnabled() {
+		t.Fatal("expected a bounded store")
+	}
+	datapoints := make([]domain.ProjectProgressHistoryPoint, 300)
+	for i := range datapoints {
+		datapoints[i] = domain.ProjectProgressHistoryPoint{Date: time.Date(2025, 1, i+1, 0, 0, 0, 0, time.UTC), Value: float64(i)}
+	}
+	projects := make([]domain.Project, 2000)
+	for i := range projects {
+		id := fmt.Sprintf("seed-project-%d", i)
+		projects[i] = domain.Project{ID: id, Name: id, Status: data.ProjectStatuses[0], TeamIDs: []string{team}, ProgressHistory: datapoints, ScopeHistory: datapoints}
+	}
+	projects[0].Resources = []domain.ProjectResource{{ID: ids[0], ProjectID: project, Type: "document", Title: "Legacy", URL: "/" + key + "/document/" + ids[0]}}
+	if err := repo.SeedDocumentBudgetProjectsForTesting(t.Context(), key, projects); err != nil {
+		t.Fatal(err)
+	}
+	var locks atomic.Int64
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		locks.Add(1)
+		return apply()
+	}))
+	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handler(t, true)
+	made, _, reasonsBefore := scaleResidentStats()
+	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
+	type sample struct {
+		elapsed time.Duration
+		failure string
+	}
+	results := make(chan sample, writers*saves)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for writer, id := range ids {
+		wg.Go(func() {
+			doc := ygo.NewDoc()
+			text := checkpointTestParagraph(doc)
+			var version int64
+			<-start
+			for n := range saves {
+				line := fmt.Sprintf("writer %d edit %d\n", writer, n)
+				tx := doc.WriteTxn()
+				insertErr := text.Insert(tx, 0, line)
+				tx.Commit()
+				if insertErr != nil {
+					results <- sample{failure: insertErr.Error()}
+					return
+				}
+				content := checkpointTestText(doc)
+				rich := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": content}}}}}
+				state := ygo.EncodeStateAsUpdate(doc)
+				update := store.DocumentCollaborationUpdate{ID: idgen.New("upd_"), DocumentID: id, Data: state, CreatedAt: time.Now().UTC()}
+				if inserted, err := repo.AppendDocumentCollaborationUpdate(t.Context(), key, update); err != nil || !inserted {
+					results <- sample{failure: fmt.Sprintf("append collaboration update: %v", err)}
+					return
+				}
+				input := map[string]any{"content": content, "contentData": rich, "contentState": base64.StdEncoding.EncodeToString(state), "expectedContentVersion": version, "documentUpdateIds": []string{update.ID}}
+				if n == saves-1 {
+					input["title"] = fmt.Sprintf("Saved by writer %d", writer)
+				}
+				raw, _ := json.Marshal(input)
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/documents/"+id, bytes.NewReader(raw))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				began := time.Now()
+				handler.ServeHTTP(w, r)
+				elapsed := time.Since(began)
+				var updated domain.Document
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &updated) != nil || updated.ContentVersion != version+1 || updated.Content != content {
+					results <- sample{elapsed, fmt.Sprintf("%s save %d: %d %.300s", id, n, w.Code, w.Body.String())}
+					return
+				}
+				version = updated.ContentVersion
+				results <- sample{elapsed: elapsed}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	var timings []time.Duration
+	for result := range results {
+		if result.failure != "" {
+			t.Error(result.failure)
+		}
+		timings = append(timings, result.elapsed)
+	}
+	slices.Sort(timings)
+	after, _, reasons := scaleResidentStats()
+	for reason, count := range reasonsBefore {
+		reasons[reason] -= count
+	}
+	if len(timings) != writers*saves {
+		t.Fatalf("got %d saves, point writes=%d, locks=%d, reasons=%v", len(timings), after-made, locks.Load(), reasons)
+	}
+	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
+	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
+	if after-made != writers*saves || locks.Load() != 0 || p95 >= time.Second ||
+		repo.WorkspaceMetadataDecodes() != decodes || store.ResidentImageStatsForTesting()["builds"] != images || repo.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,
+			store.ResidentImageStatsForTesting()["builds"]-images, repo.MetadataWorkUsedForTesting())
+	}
+	for _, id := range ids {
+		updates, err := repo.DocumentCollaborationUpdates(t.Context(), key, id)
+		if err != nil || len(updates) != 0 {
+			t.Errorf("document %s retained %d compacted updates: %v", id, len(updates), err)
+		}
+		entries, err := repo.ListAuditEntries(t.Context(), data.Workspace.ID, store.AuditQuery{ResourceID: id, ResourceTypes: []string{"document"}})
+		if err != nil || len(entries) != saves {
+			t.Errorf("document %s has %d audit entries, want %d: %v", id, len(entries), saves, err)
+		}
+	}
+}

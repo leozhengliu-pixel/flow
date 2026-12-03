@@ -216,6 +216,6 @@ func keepScopedProjectIndex(ctx context.Context, before, after *metadataLogicalS
 		}
 		replacements = append(replacements, residentRecordChange{field: "projects", ordinal: ordinals[0], after: projects[index]})
 	}
-	_, err := buildDocumentProjectIndex(ctx, after, prior, replacements)
+	_, err := buildDocumentProjectIndex(ctx, after, prior, replacements, true)
 	return err
 }

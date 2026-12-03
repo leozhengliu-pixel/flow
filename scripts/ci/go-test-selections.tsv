@@ -595,6 +595,7 @@ dialect	./cmd/server	TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounde
 dialect	./cmd/server	TestScaleLargeAIContextKeepsCompatibility
 dialect	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
 dialect	./cmd/server	TestScaleLargestLegalCollaborationUpdateReconnect
+dialect	./cmd/server	TestScaleLegacyCollaborativeDocumentSaveBudget
 dialect	./cmd/server	TestScaleLegacyConnectionsAndTokens
 dialect	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 dialect	./cmd/server	TestScaleLegacyIssueWritesReachRecordRoutes

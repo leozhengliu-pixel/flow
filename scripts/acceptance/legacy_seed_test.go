@@ -268,6 +268,7 @@ func TestAcceptanceSeed(t *testing.T) {
 		"teams": fixture.Teams, "teamNames": []string{"Harbor Team 01", "Harbor Team 02"},
 		"project": projects[0].ID, "projectSlug": projects[0].SlugID, "projectName": projects[0].Name,
 		"document": documents[sampleDocument].ID, "documentSlug": documents[sampleDocument].SlugID, "documentTitle": documents[sampleDocument].Title,
+		"saveDocument": documents[3].ID, "saveDocumentSlug": documents[3].SlugID, "saveDocumentProject": projects[3].Name,
 		"pinDocumentTitle": documents[len(teamIDs)].Title,
 		"issue":            world.ref(len(teamIDs)), "label": "Harbor Label 01", "labelId": fixture.LabelIDs[0],
 		"counts":     map[string]int{"teams": teamCount, "users": userCount, "projects": projectCount, "pointsPerSeries": points, "issues": issueCount, "documents": documentCount, "views": viewCount, "initiatives": initiativeCount, "labels": labelCount, "cycles": len(cycles), "pins": len(pins)},

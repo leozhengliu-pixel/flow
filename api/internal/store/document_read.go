@@ -888,6 +888,17 @@ type documentNativeChoice struct {
 
 func (r *DocumentRead) documentChoice(ctx context.Context, request DocumentReadRequest) (documentNativeChoice, error) {
 	best, rank := documentNativeChoice{}, 0
+	if request.Ref != "" && !request.Suffix {
+		field, _, _ := metadataLogicalField("documents")
+		if lookup := r.owner.source.fields[field].documentPointIndex(); lookup != nil {
+			ordinal, _ := lookup.resolve(request.Ref)
+			if ordinal >= 0 {
+				row := lookup.rows[ordinal]
+				best = documentNativeChoice{node: row.node, id: row.id, ordinal: ordinal}
+			}
+			return best, ctx.Err()
+		}
+	}
 	if decoded := r.owner.residentField("documents"); decoded.IsValid() {
 		documents := decoded.Interface().([]domain.Document)
 		for ordinal, item := range documents {

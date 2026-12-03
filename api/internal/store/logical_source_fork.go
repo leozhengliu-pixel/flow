@@ -516,12 +516,16 @@ func (n metadataLogicalNode) isNil(ctx context.Context) (bool, error) {
 
 // setStamp is only legal on an unpublished candidate owned by its writer.
 func (s *metadataLogicalSource) setStamp(stamp copyStamp) error {
+	return s.setPublicationStamp(stamp, stamp)
+}
+
+func (s *metadataLogicalSource) setPublicationStamp(stamp, committed copyStamp) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refs != 1 {
 		return ErrMetadataRecordQuery
 	}
-	s.stamp = stamp
+	s.stamp, s.committed = stamp, committed
 	return nil
 }
 

@@ -245,6 +245,22 @@ func acceptOTLP(path string, r *http.Request, records *json.Encoder) error {
 		for _, resource := range batch.ResourceMetrics {
 			for _, scope := range resource.ScopeMetrics {
 				for _, metric := range scope.Metrics {
+					if metric.Name == "flow.document.point_write.fallbacks" && metric.GetSum() != nil {
+						for _, point := range metric.GetSum().DataPoints {
+							if err := records.Encode(map[string]any{"kind": "document-fallback", "at": point.TimeUnixNano / 1e6,
+								"fields": acceptanceAttrs(point.Attributes), "count": point.GetAsInt()}); err != nil {
+								return err
+							}
+						}
+					}
+					if metric.Name == "flow.document.save.workspace_lock_held" && metric.GetHistogram() != nil {
+						for _, point := range metric.GetHistogram().DataPoints {
+							if err := records.Encode(map[string]any{"kind": "document-lock", "at": point.TimeUnixNano / 1e6,
+								"fields": acceptanceAttrs(point.Attributes), "count": point.Count, "heldMs": point.GetSum() * 1e3}); err != nil {
+								return err
+							}
+						}
+					}
 					if metric.Name != "flow.process.rss_bytes" || metric.GetGauge() == nil {
 						continue
 					}

@@ -5,6 +5,7 @@ umask 077
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$repo"
 profile=full
+journey=all
 dialects=(mysql postgres)
 arms=(default true)
 revision=origin/main
@@ -14,6 +15,7 @@ diagnostic_spool_bytes=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) profile=${2:?profile}; shift ;;
+    --journey) journey=${2:?journey}; shift ;;
     --db) dialects=("${2:?database}"); shift ;;
     --paged) arms=("${2:?build arm}"); shift ;;
     --revision) revision=${2:?revision}; shift ;;
@@ -22,6 +24,7 @@ while [[ $# -gt 0 ]]; do
     --diagnostic-spool-bytes) diagnostic_spool_bytes=${2:?bytes}; shift ;;
     --help)
       printf '%s\n' 'run.sh [--profile full|ci|authorization] [--db mysql|postgres] [--paged default|true]' \
+        '       [--journey all|document-save]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
         '       [--diagnostic-spool-bytes bytes]'
       exit 0 ;;
@@ -30,17 +33,19 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ $profile == full || $profile == ci || $profile == authorization ]] || exit 2
+[[ $journey == all || $journey == document-save ]] || exit 2
+[[ $profile != authorization || $journey == all ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
 if [[ -n $diagnostic_api ]]; then
   [[ $diagnostic_api = /* && -f $diagnostic_api && -x $diagnostic_api ]] || exit 2
 fi
 if [[ -n $diagnostic_spool_bytes ]]; then
-  [[ -n $diagnostic_api && $diagnostic_spool_bytes =~ ^[1-9][0-9]{0,11}$ ]] || exit 2
+  [[ $diagnostic_spool_bytes =~ ^[1-9][0-9]{0,11}$ ]] || exit 2
 fi
 
 if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
-  args=(--profile "$profile" --revision "$revision")
+  args=(--profile "$profile" --journey "$journey" --revision "$revision")
   if [[ ${#dialects[@]} == 1 ]]; then args+=(--db "${dialects[0]}"); fi
   if [[ ${#arms[@]} == 1 ]]; then args+=(--paged "${arms[0]}"); fi
   if $reuse_images; then args+=(--reuse-images); fi
@@ -69,6 +74,7 @@ result=0
 db_lock=
 printf '%s\n' "$evidence"
 printf 'revision\t%s\nlegacy\t%s\nprofile\t%s\n' "$revision" "$legacy" "$profile" > "$evidence/run.tsv"
+printf 'journey\t%s\n' "$journey" >> "$evidence/run.tsv"
 if [[ -n $diagnostic_api ]]; then
   printf 'diagnostic API SHA-256\t%s\n' "$(shasum -a 256 "$diagnostic_api" | awk '{print $1}')" >> "$evidence/run.tsv"
 fi
@@ -213,6 +219,7 @@ run_arm() {
     db_args=(--add-host host.docker.internal:host-gateway)
   fi
   if [[ -n $diagnostic_spool_bytes ]]; then db_args+=(-e "FLOW_METADATA_SOURCE_DISK_BYTES=$diagnostic_spool_bytes"); fi
+  if [[ $journey == document-save ]]; then db_args+=(-e FLOW_SLOW_MUTATION_MS=1); fi
   env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" \
     "$scratch/acceptance" -test.run '^TestAcceptanceGateway$' -test.timeout 0 > "$gateway_dir/gateway.log" 2>&1 &
   gateway_pid=$!
@@ -265,7 +272,7 @@ EOF
     return 1
   fi
   env ACCEPTANCE_URL="$base" ACCEPTANCE_DB="$db" ACCEPTANCE_API="$api" ACCEPTANCE_GATEWAY_PID="$gateway_pid" \
-    ACCEPTANCE_PROFILE="$profile" ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_ARTIFACTS="$run" \
+    ACCEPTANCE_PROFILE="$profile" ACCEPTANCE_JOURNEY="$journey" ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_ARTIFACTS="$run" \
     node "$repo/scripts/acceptance/browser.mjs" &
   browser_pid=$!
   wait "$browser_pid" || code=$?

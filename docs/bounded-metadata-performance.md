@@ -221,6 +221,22 @@ and next generation must be identical. `TestDocumentPointWriteDifferential`
 compares the installed images, stored rows, journal, domain events and
 realtime events of the same edits made by both writers.
 
+The HTTP editor uses a separate commit mode for title and body saves in
+bounded workspaces. A changed collaborative state reads former-member
+status even when it contains no mentions. The save retains the results of
+that lookup and any queued-update lookup, then checks them again in the
+document's transaction. Notices are written as row changes. Linked project
+resources still follow the document title, and only the affected project
+frames are read. The editor leaves shared display records alone.
+
+The transaction locks the document row and verifies the authorization epoch
+and metadata revision before publishing. It retries when another commit
+moves either fence. If the selected inputs cannot be verified, the editor
+returns a retryable response without entering the workspace writer. Mixed
+edits and checkpoint folds can still use that writer. The slow mutation
+log records `point_fallback_reason`; `flow.document.point_write.fallbacks`
+distinguishes retries, scoped writes and refusals.
+
 ### Collection copies
 
 A generation that changes one record of a collection still writes the

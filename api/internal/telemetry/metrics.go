@@ -44,6 +44,8 @@ const (
 	droppedSeries
 	workRefusals
 	documentCheckpointDeferred
+	documentPointFallbacks
+	documentWorkspaceLockHeld
 )
 
 type aggregation uint8
@@ -93,6 +95,8 @@ var measurements = [...]metricSpec{
 	droppedSeries:              {"flow.telemetry.dropped_series", "{measurement}", counter},
 	workRefusals:               {"flow.metadata.work.refusals", "{refusal}", counter},
 	documentCheckpointDeferred: {"flow.document.checkpoint.stuck_documents", "{document}", gauge},
+	documentPointFallbacks:     {"flow.document.point_write.fallbacks", "{attempt}", counter},
+	documentWorkspaceLockHeld:  {"flow.document.save.workspace_lock_held", "s", timeHistogram},
 }
 
 const bucketCount = 15
@@ -210,6 +214,16 @@ func (r *Recorder) WorkRefused(kind WorkKind, contended bool) {
 
 func (r *Recorder) MetadataRuntimeFallback(driver string) {
 	r.add(boundedRuntimeFallbacks, labels{kind: driver}, 1)
+}
+
+// DocumentPointFallback records one attempt that could not use the point
+// writer. Reason and disposition are fixed names from the store.
+func (r *Recorder) DocumentPointFallback(reason, disposition string) {
+	r.add(documentPointFallbacks, labels{kind: reason, status: disposition}, 1)
+}
+
+func (r *Recorder) DocumentWorkspaceLockHeld(path string, held time.Duration) {
+	r.observe(documentWorkspaceLockHeld, labels{kind: path}, held.Seconds())
 }
 
 func (r *Recorder) SetDocumentCheckpointDeferred(count int64) {

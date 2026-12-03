@@ -100,6 +100,10 @@ func (s *metadataLogicalStorage) dropFrameMemo(offset, end int64) {
 		documentProjectIndexBytes.Add(-index.bytes)
 		s.documentProjects = nil
 	}
+	if index := s.documentPoints; index != nil && index.frame.offset < end && offset < index.frame.offset+index.frame.size {
+		documentPointIndexBytes.Add(-index.bytes)
+		s.documentPoints = nil
+	}
 	if len(s.copies) == 0 && len(s.indexes) == 0 && len(s.clones) == 0 && len(s.userIndexes) == 0 {
 		return
 	}

@@ -604,6 +604,60 @@ type documentCheckpointInstall struct {
 	installedAliases []string
 }
 
+func documentEditorSave(input documentInput) bool {
+	return (input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&
+		input.ProjectIDs == nil && input.IssueID == nil && input.TeamIDs == nil && input.SubscriberIDs == nil &&
+		input.Favorite == nil && input.Archived == nil && input.Icon == nil && input.Color == nil && input.TemplateID == nil && input.SnapshotDelta == nil
+}
+
+func (s *server) canUseDocumentPointSave(r *http.Request) bool {
+	body := requestDocumentBody(r)
+	// In-process tool calls carry a delegated actor instead of a session or
+	// bearer token. They retain their existing authorization and writer.
+	return body != nil && body.w != nil && s.store.DocumentPointSaveEnabled()
+}
+
+func (s *server) checkDocumentSavePolicy(r *http.Request, policy domain.Bootstrap, key *domain.APIKey) error {
+	if !workspaceFeatureEnabled(policy.WorkspaceSettings, "documents") {
+		return store.ErrAuthForbidden
+	}
+	if s.authDisabled {
+		return nil
+	}
+	if key != nil {
+		user, current, workspace, err := s.apiKeyForRequest(r)
+		if err != nil {
+			return err
+		}
+		if workspace != policy.Workspace.URLKey || user.ID != authUser(r).ID || current.ID != key.ID ||
+			current.Actor != key.Actor || current.TeamRestriction != key.TeamRestriction ||
+			!slices.Equal(current.Scopes, key.Scopes) || !slices.Equal(current.TeamIDs, key.TeamIDs) {
+			return store.ErrAuthForbidden
+		}
+		return nil
+	}
+	if identity, chat := chatIdentityFromRequest(r); chat {
+		if !chatIdentityWithinSession(identity, workspaceSessionDuration(policy.WorkspaceSettings), time.Now()) {
+			return store.ErrAuthForbidden
+		}
+	} else {
+		cookie, err := r.Cookie(sessionCookieName)
+		if err != nil {
+			return store.ErrAuthForbidden
+		}
+		if err := s.store.EnforceSessionDuration(r.Context(), cookie.Value, int(workspaceSessionDuration(policy.WorkspaceSettings)/(24*time.Hour))); err != nil {
+			return err
+		}
+	}
+	if failure := s.workspaceAuthenticationFailure(r.Context(), policy.Workspace.URLKey, policy, policy.ViewerRole, s.policyPrincipalFor(r.Context(), r), false); failure != nil {
+		if failure.cause != nil {
+			return failure.cause
+		}
+		return store.ErrAuthForbidden
+	}
+	return nil
+}
+
 // applyDocumentUpdate also installs a checkpoint whose actor, base and
 // content were validated before its receipt was committed.
 func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, input documentInput, checkpoint *documentCheckpointInstall) (domain.Document, error) {
@@ -612,7 +666,6 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	var compactCollaborationID, replacedCollaborationID string
 	unchanged := false
 	workspace := workspaceKey(r)
-	directory := s.documentMemberDirectory(r)
 	scope := documentMutationScope(r.Context(), id, input.IssueID)
 	if input.ProjectIDs != nil && input.IssueID == nil {
 		// Re-deriving the inherited scope reads the attached issue's team.
@@ -624,6 +677,26 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		defer closeOutputs()
 	}
 	request := store.DocumentUpdateWriteRequest{Ref: id, ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
+	request.EditorSave = checkpoint == nil && documentEditorSave(input) && s.canUseDocumentPointSave(r)
+	var directory memberDirectory
+	key := documentRecordCredential(r)
+	if request.EditorSave {
+		if !s.authDisabled && key == nil {
+			if cookie, err := r.Cookie(sessionCookieName); err == nil {
+				request.EditorSessionToken = cookie.Value
+			}
+		}
+		request.PrepareEditorSave = func(ctx context.Context, policy domain.Bootstrap) error {
+			attempt := r.WithContext(ctx)
+			if err := s.checkDocumentSavePolicy(attempt, policy, key); err != nil {
+				return err
+			}
+			directory = s.documentMemberDirectory(attempt)
+			return nil
+		}
+	} else {
+		directory = s.documentMemberDirectory(r)
+	}
 	if input.ProjectIDs != nil {
 		request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
@@ -645,11 +718,15 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		payload = publicapi.DocumentSnapshotReceipt{Receipt: checkpoint.head.Receipt}
 	}
 	err := s.store.MutateWorkspace(scope, workspaceKey(r), eventType, id, payload, func(data *domain.Bootstrap) error {
+		compactCollaborationID, replacedCollaborationID = "", ""
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
 		}
 		if checkpoint == nil && !canEditDocument(documentRole(s, *data, *document)) {
+			return store.ErrAuthForbidden
+		}
+		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
 			return store.ErrAuthForbidden
 		}
 		workspace = data.Workspace.URLKey
@@ -826,6 +903,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
+	if errors.Is(err, store.ErrDocumentSaveSourceBehind) && workspace != "" {
+		s.startWorkspacePeerRefresh(workspace)
+	}
 	if err == nil && checkpoint != nil && unchanged {
 		return updated, s.store.ClearDocumentCheckpoint(r.Context(), checkpoint.head)
 	}
@@ -857,6 +937,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
 		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) {
 			writeVersionConflict(w, nil)
+		} else if request.EditorSave && (errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid)) {
+			clearSessionCookie(w, r)
+			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 		} else if err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 		} else {

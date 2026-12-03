@@ -23,6 +23,13 @@ func TestMutationAttemptsRetryDatabaseDeadlocks(t *testing.T) {
 		if !databaseDeadlock(wrapped) {
 			t.Fatalf("%v is not a deadlock", wrapped)
 		}
+		pointErr := residentDeadlockFallback(wrapped, &residentWriteOutcome{})
+		if reason, ok := residentFallbackReason(pointErr); !ok || reason != "concurrent commit" {
+			t.Fatalf("document point write classified %v as %v", wrapped, pointErr)
+		}
+		if err := residentDeadlockFallback(wrapped, &residentWriteOutcome{written: true}); !errors.Is(err, wrapped) {
+			t.Fatalf("document point write lost a committed outcome: %v", err)
+		}
 		calls := 0
 		err := mutationAttempts(context.Background(), 3, func(context.Context) error {
 			calls++
@@ -41,6 +48,9 @@ func TestMutationAttemptsRetryDatabaseDeadlocks(t *testing.T) {
 		}
 	}
 	for _, lock := range []error{&mysql.MySQLError{Number: 1205}, &pgconn.PgError{Code: "55P03"}} {
+		if err := residentDeadlockFallback(lock, &residentWriteOutcome{}); !errors.Is(err, ErrDatabaseWriteBusy) {
+			t.Fatalf("document point write classified %v as %v", lock, err)
+		}
 		calls := 0
 		err := mutationAttempts(t.Context(), 3, func(context.Context) error { calls++; return lock }, nil)
 		if !errors.Is(err, lock) || !errors.Is(err, ErrDatabaseWriteBusy) || calls != 1 {

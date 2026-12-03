@@ -46,6 +46,7 @@ type documentPointBase struct {
 	subscriptions []domain.Subscription
 	projects      []documentPointRecord[domain.Project]
 	projectIndex  *documentProjectIndex
+	documentIndex *documentPointIndex
 }
 
 // selectedDocument is the stored record at the selected ordinal.
@@ -74,7 +75,7 @@ func documentPointStringEqual(ctx context.Context, record metadataLogicalNode, n
 // readDocumentPointBase reads the edit's base from source, as
 // documentUpdateAttempt.callbackInputs selects it from the scoped writer's
 // source.
-func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, request DocumentUpdateWriteRequest) (*documentPointBase, error) {
+func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, request DocumentUpdateWriteRequest, checkDisplay bool) (*documentPointBase, error) {
 	base := &documentPointBase{best: -1}
 	target := reflect.ValueOf(&base.data).Elem()
 	for _, name := range documentUpdateCallbackFields {
@@ -123,7 +124,7 @@ func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *met
 			return nil, err
 		}
 	}
-	return base, base.readProjects(ctx, owner, source, wanted)
+	return base, base.readProjects(ctx, owner, source, wanted, checkDisplay)
 }
 
 // readDocuments selects the document as documentUpdateImageProfile.resolve
@@ -131,6 +132,24 @@ func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *met
 // slugs hold it) and reads every stored record with its ID.
 func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, ref string) error {
 	index, _, _ := metadataLogicalField("documents")
+	lookup, err := buildDocumentPointIndex(ctx, source.fields[index], nil, nil)
+	if err != nil {
+		return err
+	}
+	if lookup != nil {
+		b.documentIndex, b.documentsPresent = lookup, lookup.present
+		best, ordinals := lookup.resolve(ref)
+		b.best = best
+		if best >= 0 {
+			b.selectedID = lookup.rows[best].id
+		}
+		for _, ordinal := range ordinals {
+			if err := b.readDocument(ctx, owner, ordinal, lookup.rows[ordinal].node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	absent, err := source.fields[index].isNil(ctx)
 	if err != nil {
 		return err
@@ -196,16 +215,20 @@ func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRe
 		if err != nil || !match {
 			return err
 		}
-		value, err := cycleScheduleNativeValue(ctx, owner, node)
-		if err != nil {
-			return err
-		}
-		if err := owner.reserve(ctx, 128); err != nil {
-			return err
-		}
-		b.documents = append(b.documents, documentPointRecord[domain.Document]{ordinal, value.Interface().(domain.Document)})
-		return nil
+		return b.readDocument(ctx, owner, ordinal, node)
 	})
+}
+
+func (b *documentPointBase) readDocument(ctx context.Context, owner *ResourceRead, ordinal int, node metadataLogicalNode) error {
+	value, err := cycleScheduleNativeValue(ctx, owner, node)
+	if err != nil {
+		return err
+	}
+	if err := owner.reserve(ctx, 128); err != nil {
+		return err
+	}
+	b.documents = append(b.documents, documentPointRecord[domain.Document]{ordinal, value.Interface().(domain.Document)})
+	return nil
 }
 
 // readSubscriptions reads the selected document's subscriptions as the
@@ -237,7 +260,7 @@ func (b *documentPointBase) readSubscriptions(ctx context.Context, owner *Resour
 // readProjects reads the stored records of the projects the edit may change:
 // those wanted (the request's and the document's) and those that list the
 // document as a resource.
-func (b *documentPointBase) readProjects(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, wanted []string) error {
+func (b *documentPointBase) readProjects(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, wanted []string, checkDisplay bool) error {
 	read := func(ordinal int, node metadataLogicalNode) error {
 		value, err := cycleScheduleNativeValue(ctx, owner, node)
 		if err != nil {
@@ -249,7 +272,7 @@ func (b *documentPointBase) readProjects(ctx context.Context, owner *ResourceRea
 		b.projects = append(b.projects, documentPointRecord[domain.Project]{ordinal, value.Interface().(domain.Project)})
 		return nil
 	}
-	lookup, err := buildDocumentProjectIndex(ctx, source, nil, nil)
+	lookup, err := buildDocumentProjectIndex(ctx, source, nil, nil, checkDisplay)
 	if err != nil {
 		return err
 	}

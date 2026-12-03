@@ -72,6 +72,12 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 		r.logical = map[string]*metadataLogicalSource{}
 	}
 	previous := r.logical[workspace]
+	committed := candidate.committedStamp()
+	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
+		r.mu.Unlock()
+		candidate.Release()
+		return
+	}
 	if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
@@ -84,6 +90,12 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 	if previous != nil {
 		previous.Release()
 	}
+}
+
+// A lock-free document commit and a workspace reload can finish installing
+// in a different order than their SQL snapshots.
+func metadataStampPrecedes(candidate, installed copyStamp) bool {
+	return candidate.workspaceID == installed.workspaceID && candidate.revision >= 0 && candidate.revision < installed.revision
 }
 
 // Test views transfer the actual owner-installed logical generation. This is

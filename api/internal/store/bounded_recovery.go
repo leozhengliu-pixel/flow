@@ -1091,6 +1091,15 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	s.mu.Lock()
 	residency := s.metadataResidency
 	residency.mu.Lock()
+	current := residency.logical[workspace]
+	if metadataStampPrecedes(stamp, residency.stamps[workspace]) {
+		residency.mu.Unlock()
+		s.mu.Unlock()
+		if len(sources) == 1 {
+			sources[0].Release()
+		}
+		return nil
+	}
 	total, err := boundedMetadataSize(residency.policyLimit, residency.policyBytes-residency.policy[workspace], cost)
 	if err != nil {
 		residency.mu.Unlock()
@@ -1108,12 +1117,14 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	s.forgetCopyRevisionLocked(workspace)
 	residency.stamps[workspace], residency.applied[workspace] = stamp, head
 	var previous *metadataLogicalSource
-	if len(sources) == 1 {
+	if len(sources) == 1 && (current == nil || !metadataStampPrecedes(stamp, current.committedStamp())) {
 		if residency.logical == nil {
 			residency.logical = map[string]*metadataLogicalSource{}
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
+	} else if len(sources) == 1 {
+		previous = sources[0]
 	}
 	residency.mu.Unlock()
 	s.mu.Unlock()

@@ -23,8 +23,8 @@ type metadataLogicalPublication struct {
 	reload bool
 }
 
-// Ownership of candidate transfers only on success. The caller holds writeMu
-// from preparation through installation and must Close on every return path.
+// Ownership of candidate transfers only on success. The caller must Close on
+// every path. A non-exact publication requires writeMu for the reload path.
 func (s *SQLiteStore) prepareMetadataLogicalPublication(ctx context.Context, tx *sqlTx, workspace string, candidate *metadataLogicalSource, baseStamp copyStamp, exactSource, last bool) (*metadataLogicalPublication, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -42,7 +42,7 @@ func (s *SQLiteStore) prepareMetadataLogicalPublication(ctx context.Context, tx 
 		capture: tx.captureMetadataCommitStampFrom(workspace, baseStamp),
 		exact:   exactSource, last: last,
 	}
-	publication.reload = !exactSource && s.installedGenerationBehind(workspace, baseStamp)
+	publication.reload = !exactSource && (metadataStampPrecedes(candidate.Stamp(), baseStamp) || s.installedGenerationBehind(workspace, baseStamp))
 	return publication, nil
 }
 
@@ -145,7 +145,7 @@ func (p *metadataLogicalPublication) Install() error {
 	if p.exact {
 		stamp = final
 	}
-	if err := p.candidate.setStamp(stamp); err != nil {
+	if err := p.candidate.setPublicationStamp(stamp, final); err != nil {
 		return err
 	}
 	p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)

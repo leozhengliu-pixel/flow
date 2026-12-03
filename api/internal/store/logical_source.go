@@ -79,6 +79,8 @@ type metadataLogicalSource struct {
 	stamp  copyStamp
 	fields []metadataLogicalNode
 	stores []*metadataLogicalStorage
+	// committed orders installs even when the source cannot claim exactness.
+	committed copyStamp
 	// behind: this generation is known to lack another server's commit. A
 	// conflict refresh replaced only the records the lost race named, so the
 	// rest of that commit (records it added, removed or changed beside them)
@@ -136,6 +138,7 @@ type metadataLogicalStorage struct {
 	userRanges  metadataLogicalMemoRanges
 	// documentProjects indexes an immutable projects field for point writes.
 	documentProjects *documentProjectIndex
+	documentPoints   *documentPointIndex
 
 	// borrows are the ranges whose bytes other storages hold
 	// (logical_borrowed_range.go), replaced whole under pendingMu;
@@ -492,6 +495,13 @@ func (s *metadataLogicalStorage) Release() {
 }
 
 func (s *metadataLogicalSource) Stamp() copyStamp { return s.stamp }
+
+func (s *metadataLogicalSource) committedStamp() copyStamp {
+	if s.committed.workspaceID != "" {
+		return s.committed
+	}
+	return s.stamp
+}
 
 func (s *metadataLogicalSource) VisitFields(ctx context.Context, visit func(string, metadataLogicalNode) error) error {
 	if err := s.Retain(); err != nil {

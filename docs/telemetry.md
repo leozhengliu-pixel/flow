@@ -84,6 +84,8 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
 | `flow.mcp.tool.duration`, `flow.background.job.duration`, `flow.external.call.duration` | Tool, job, and external call duration and count. Job kinds cover webhook, import, triage, recurring, and agent runs. |
 | `flow.realtime.frame.size`, `flow.document.save.size`, `flow.document.request.limit_bytes` | Frame count and size by transport and safe message kind, save size by route, and document body limit. |
+| `flow.document.point_write.fallbacks` | Point-write attempts by fixed reason (`flow.kind`) and disposition (`flow.status`), such as `retry`, `scoped`, or `refused`. The last reason also appears as `point_fallback_reason` in slow mutation logs. |
+| `flow.document.save.workspace_lock_held` | Workspace write lock hold time for document mutations, by write path (`flow.kind`). Point saves report zero. |
 | `flow.process.heap.{live,inuse,released}_bytes`, `flow.process.go.{total,managed,limit,headroom}_bytes`, `flow.process.{stack_bytes,rss_bytes,goroutines}` | Process memory and goroutines. Heap live is live after the last GC, heap in-use includes unused space in allocated spans, and managed Go bytes subtract released memory. |
 | `flow.process.gc.{cycles,pause}` | Cumulative GC count and pause histogram. |
 | `flow.metadata.work.{used_bytes,limit_bytes,peak_bytes,waiting}`, `.kind.{used_bytes,peak_bytes,waiting}`, `.refusals` | Process work budget, operation-kind totals, and contended vs over-limit refusals. |
