@@ -17,6 +17,20 @@ func projectListBootstrapRequested(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Flow-Projection")), "project-list") || r.URL.Query().Get("projection") == "project-list"
 }
 
+func (s *server) projectListIssueBootstrap(ctx context.Context, data *domain.Bootstrap) error {
+	if s.authDisabled && len(data.TeamMembers) == 0 {
+		// Workspace creation stores the starter team's membership separately
+		// from the development metadata. The sidebar only needs the viewer's rows.
+		members, err := s.store.ListTeamMembersForUser(ctx, data.Workspace.ID, data.Viewer.ID)
+		if err != nil {
+			return err
+		}
+		data.TeamMembers = members
+	}
+	store.ProjectListBootstrapProjection(data)
+	return nil
+}
+
 func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	metadata, access, err := s.requestIssueQueryAccess(r)
 	if err != nil {

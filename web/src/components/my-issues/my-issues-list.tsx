@@ -10,7 +10,6 @@ import { Check, ChevronDown, Clock3, Link2 } from 'lucide-react'
 import { PlusIcon } from '@/components/ui/view-action-icons'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
 import { MenuSubmenu } from '@/components/ui/menu-submenu'
-import { useFlowRowShortcuts } from '@/components/ui/menu-shortcuts'
 import { IssueReleaseChip, type IssueReleaseEntry } from '@/components/issue/issue-release-chip'
 import type { MyIssuesProperty } from './my-issues-surface'
 import { CalendarIcon, CycleIcon, LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, StatusIcon, WorkflowStatusGlyph } from '@/components/issue/issue-icons'
@@ -22,7 +21,7 @@ import { DueDatePicker } from '@/components/issue/due-date-picker'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { IssueRowActionGroups, IssueRowEstimateItem, IssueRowMoreProperties } from './issue-row-actions'
-import { useIssueRowActions, useTeamEstimateSettings } from './use-issue-row-actions'
+import { useIssueRowActions, useIssueRowShortcuts, useTeamEstimateSettings } from './use-issue-row-actions'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
@@ -252,8 +251,7 @@ function MyIssuesVirtualFooter({ context }: { context: MyIssuesListContext }) {
 }
 
 export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
-  const rowActions = useIssueRowActions()
-  useFlowRowShortcuts(['⌘ ⇧ M'], Boolean(rowActions && rowActions.data.viewerRole !== 'guest'))
+  useIssueRowShortcuts()
   const entries = useMemo<MyIssuesListEntry[]>(() => groups.flatMap((group, index) => {
     const collapsed = collapsedGroupIds.has(group.id)
     const header: MyIssuesListEntry = { key: `group:${group.id}`, kind: 'group', group, collapsed }

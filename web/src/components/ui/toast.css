@@ -7,6 +7,8 @@
 [data-sonner-toast]:has(.flow-toast) { width: var(--toast-width); outline: none; }
 [data-sonner-toast]:has(.flow-toast):focus-visible { box-shadow: none; }
 [data-sonner-toast]:has(.flow-toast):focus-visible .flow-toast::after { box-shadow: 0 0 0 var(--control-focus-width) var(--focus-ring); }
+/* Inline status takes precedence over background progress toasts while the modal is open. */
+body:has([data-flow-write-wait-surface][aria-modal="true"]) [data-sonner-toast]:has(.flow-toast[data-kind="loading"]) { visibility: hidden; }
 
 .flow-toast {
   position: relative;
@@ -26,6 +28,7 @@
   pointer-events: auto;
 }
 /* A toast on its way out no longer takes clicks meant for what is underneath. */
+.flow-toaster [data-sonner-toast][data-removed="true"],
 [data-sonner-toast][data-removed="true"] .flow-toast { pointer-events: none; }
 .flow-toast::after {
   content: "";

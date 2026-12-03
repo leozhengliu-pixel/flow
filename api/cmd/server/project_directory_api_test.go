@@ -42,6 +42,37 @@ func TestProjectDirectoryAPIAndBootstrapProjection(t *testing.T) {
 	}
 }
 
+func TestPagedProjectBootstrapIncludesStarterTeamMembership(t *testing.T) {
+	for _, mode := range []string{"on", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_BOUNDED_METADATA", mode)
+			repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = repo.Close() })
+			handler := newTestHandler(t, &server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
+			workspace := requestJSON[domain.Bootstrap](t, handler, http.MethodPost, "/api/workspaces", map[string]any{
+				"name": "Planning", "urlKey": "planning", "tutorial": false,
+			}, http.StatusCreated)
+			request := httptest.NewRequest(http.MethodGet, "/api/issue-records/bootstrap?projection=project-list", nil)
+			request.Header.Set("X-Workspace-Key", workspace.Workspace.URLKey)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			var data domain.Bootstrap
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+				t.Fatalf("paged project bootstrap status=%d", response.Code)
+			}
+			if len(data.TeamMembers) != 1 || data.TeamMembers[0].TeamID != workspace.Teams[0].ID || data.TeamMembers[0].UserID != workspace.Viewer.ID || data.TeamMembers[0].Role != "owner" {
+				t.Fatalf("starter team membership missing from projection: %+v", data.TeamMembers)
+			}
+			if !data.IssueCollectionPaged || len(data.Members) != 0 || len(data.Issues) != 0 {
+				t.Fatal("paged project bootstrap returned the full workspace")
+			}
+		})
+	}
+}
+
 func TestPlanningBootstrapScopesIssueDetails(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))

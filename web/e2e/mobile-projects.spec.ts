@@ -455,7 +455,7 @@ test.describe('mobile project update composer', () => {
     expect((await request.post(`/api/projects/${project.id}/comments`, { headers, data: { body: 'Comparison comment for layout checks.' } })).status()).toBe(201)
 
     await page.goto(`/${workspaceKey}/project/${project.slugId}/activity`)
-    await page.locator('.project-detail-page__toolbar-actions button[aria-label="Close project details"]').click()
+    await expect(page.getByRole('button', { name: 'Open project details', exact: true })).toBeVisible()
     await page.locator('.project-activity__composer div[role=tablist] button:nth-child(2)').click()
 
     const near = (actual: number | undefined, expected: number) => actual !== undefined && Math.abs(actual - expected) <= 1

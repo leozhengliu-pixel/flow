@@ -11,14 +11,11 @@ async function appSource() {
 }
 
 describe('App reload wiring', () => {
-  it('uses the workspace bootstrap only for boot, retry, realtime resync and the issue history fallback', async () => {
+  it('uses the workspace bootstrap only for boot, retry and realtime resync', async () => {
     const lines = (await appSource()).split('\n')
     const allowed = [/const load = async/, /const fetchRouteBootstrap = useCallback/, /createBootstrapRequest\(requestKey/, /settleBootstrapRequest\(request/, /fetchVisibleIssueIds\(workspace/]
-    const activityStart = lines.findIndex(line => line.startsWith('  const refreshActivity = async'))
-    const activityEnd = lines.findIndex((line, index) => index > activityStart && line === '  };')
     const offenders = lines.flatMap((line, index) => {
       if (!line.includes('fetchBootstrap(')) return []
-      if (activityStart >= 0 && index > activityStart && index < activityEnd) return []
       const context = lines.slice(Math.max(0, index - 20), index + 1).join('\n')
       return allowed.some(pattern => pattern.test(context)) ? [] : [`${index + 1}: ${line.trim()}`]
     })

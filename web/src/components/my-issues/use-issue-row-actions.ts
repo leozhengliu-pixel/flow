@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext } from 'react'
+import { useFlowRowShortcuts } from '@/components/ui/menu-shortcuts'
 import type { BootstrapData, Issue, IssueUpdateInput, TeamSettings } from '@/types/flow'
 import type { IssueConversionKind } from '@/components/issue/issue-options-menu'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
@@ -22,6 +23,11 @@ export interface IssueRowActionContextValue {
 export const IssueRowActionContext = createContext<IssueRowActionContextValue | undefined>(undefined)
 
 export function useIssueRowActions() { return useContext(IssueRowActionContext) }
+
+export function useIssueRowShortcuts(enabled = true) {
+  const actions = useIssueRowActions()
+  useFlowRowShortcuts(['⌘ ⇧ M'], Boolean(enabled && actions && actions.data.viewerRole !== 'guest'))
+}
 
 /**
  * Estimate settings (inheritance resolved) for a row's team. Returns undefined

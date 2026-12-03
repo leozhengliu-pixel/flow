@@ -63,6 +63,26 @@ test('every listed shortcut has a visible row and the shell handlers respond', a
   await expect(page.locator('.sidebar-help-menu')).toBeHidden()
 })
 
+test('Escape goes back within Flow and leaves a direct entry open', async ({ page, workspaceKey }) => {
+  await page.goto('data:text/html,Previous page')
+  const entry = `/${workspaceKey}/my-issues/assigned`
+  const projects = `/${workspaceKey}/projects/all`
+  await page.goto(entry)
+  const projectsLink = page.locator(`.sidebar a[href="${projects}"]`).first()
+  await expect(projectsLink).toBeVisible()
+  await page.evaluate(() => window.addEventListener('keydown', event => {
+    document.body.dataset.escapeHandled = String(event.defaultPrevented)
+  }, { once: true }))
+  await page.keyboard.press('Escape')
+  await expect(page.locator('body')).toHaveAttribute('data-escape-handled', 'false')
+  await expect(page).toHaveURL(entry)
+
+  await projectsLink.click()
+  await expect(page).toHaveURL(projects)
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(entry)
+})
+
 const navigation: Array<[string, string]> = [
   ['i', '/inbox'], ['j', '/agent'], ['m', '/my-issues/assigned'], ['r', '/reviews'],
   ['s', '/settings/'], ['d', '/drafts'], ['a', '/issues/active'], ['b', '/issues/backlog'],

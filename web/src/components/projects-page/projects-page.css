@@ -1802,6 +1802,9 @@
   .lp-new-project--agent-open .project-creation-agent { flex-basis: 42%; border-radius: 0; }
   .lp-new-project__scroll { padding-inline: 16px; }
   .lp-new-project__identity { height: 105px; }
+  .lp-new-project__footer:has(.lp-new-project__wait) { flex-basis: auto; flex-wrap: wrap; padding-block: 12px; }
+  .lp-new-project__wait { flex: 0 0 100%; }
+  .lp-new-project__footer button { flex: none; white-space: nowrap; }
   .lp-new-project__toast { bottom: 16px; max-width: calc(100vw - 24px); right: 12px; }
 }
 

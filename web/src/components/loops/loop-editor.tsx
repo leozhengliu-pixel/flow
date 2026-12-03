@@ -178,7 +178,7 @@ export function LoopEditor({
     })
       .then(async (created) => {
         await deleteDraft(legacyDraft.id).catch(() => undefined);
-        window.history.replaceState({}, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
+        window.history.replaceState(window.history.state, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
         setId(created.id);
         setLoop(created);
       })

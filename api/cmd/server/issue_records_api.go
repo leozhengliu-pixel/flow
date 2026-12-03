@@ -268,7 +268,10 @@ func (s *server) issueRecordsBootstrapData(w http.ResponseWriter, r *http.Reques
 		return data, false
 	}
 	if projectListBootstrapRequested(r) {
-		store.ProjectListBootstrapProjection(&data)
+		if err := s.projectListIssueBootstrap(r.Context(), &data); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return data, false
+		}
 	} else if r.Header.Get("X-Flow-Projection") == "issue-detail" {
 		store.IssueDetailBootstrapProjection(&data)
 	} else if err := s.store.PopulateReleaseProgress(r.Context(), &data); err != nil {

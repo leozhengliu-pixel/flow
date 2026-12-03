@@ -133,7 +133,9 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 		return nil, err
 	}
 	if projectListBootstrapRequested(r) {
-		store.ProjectListBootstrapProjection(&data)
+		if err := s.projectListIssueBootstrap(r.Context(), &data); err != nil {
+			return nil, err
+		}
 	} else if r.Header.Get("X-Flow-Projection") == "issue-detail" {
 		store.IssueDetailBootstrapProjection(&data)
 	} else if err := s.store.PopulateReleaseProgress(r.Context(), &data); err != nil {

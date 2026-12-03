@@ -1343,10 +1343,27 @@ func (s *SQLiteStore) actorTeamIDs(ctx context.Context, workspaceID, userID stri
 }
 
 func (s *SQLiteStore) ListTeamMembers(ctx context.Context, workspaceID string) ([]domain.TeamMember, error) {
+	return s.listTeamMembers(ctx, workspaceID, "")
+}
+
+// ListTeamMembersForUser reads only the given user's stored team memberships.
+func (s *SQLiteStore) ListTeamMembersForUser(ctx context.Context, workspaceID, userID string) ([]domain.TeamMember, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	return s.listTeamMembers(ctx, workspaceID, userID)
+}
+
+func (s *SQLiteStore) listTeamMembers(ctx context.Context, workspaceID, userID string) ([]domain.TeamMember, error) {
+	where, args := `m.workspace_id=?`, []any{workspaceID}
+	if userID != "" {
+		where += ` AND m.user_id=?`
+		args = append(args, userID)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,m.joined_at,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END,
 		m.origin
-		FROM team_memberships m WHERE m.workspace_id=? ORDER BY `+teamMemberOrder(s.dialect, "m"), workspaceID)
+		FROM team_memberships m WHERE `+where+` ORDER BY `+teamMemberOrder(s.dialect, "m"), args...)
 	if err != nil {
 		return nil, err
 	}

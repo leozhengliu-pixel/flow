@@ -5,6 +5,7 @@ import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
 import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
@@ -58,6 +59,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   onMoveIssueRecord?: (issue: Issue, input: IssueUpdateInput) => Promise<unknown>
 }) {
   const translate = useOptionalTranslate()
+  useIssueRowShortcuts(layout === 'list')
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
   // Nested sub-issues (list layout): the server leaves sub-issues whose parent is in the list out of the groups and
   // returns them with the parent's page, wherever their own group is (like the full list). The board stays flat.

@@ -69,6 +69,7 @@ import {
   fetchAccountBootstrap,
   fetchAuthSession,
   fetchBootstrap,
+  fetchIssueHistory,
   fetchIssueRecord,
   fetchIssueRelated,
   fetchVisibleIssueIds,
@@ -1348,7 +1349,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (route.kind !== "agent") setFloatingAgentOpen((open) => !open);
         return;
       }
-      if (e.key === "Escape" && !targetEditable && !hasOpenShortcutScope() && window.history.length > 1) {
+      // The router index excludes visits before the user opened Flow in this tab.
+      if (e.key === "Escape" && !targetEditable && !hasOpenShortcutScope() && window.history.state?.idx > 0) {
         e.preventDefault();
         window.history.back();
         return;
@@ -1691,6 +1693,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const historyLocalWorkspaceId = historyScope?.workspaceId;
   const historyNavigationKey = historyLocalWorkspaceId && historyIssueId ? `${historyViewerId}:${historyLocalWorkspaceId}:${historyIssueId}` : '';
   const historyLocation = historyNavigationKey ? location : undefined;
+  const activeIssueHistory = useRef({ issueId: historyIssueId, location, navigationKey: historyNavigationKey });
+  activeIssueHistory.current = { issueId: historyIssueId, location, navigationKey: historyNavigationKey };
   const historyUnverified = Boolean(historyLocation && (verifiedHistory?.location !== historyLocation || verifiedHistory.key !== historyNavigationKey));
   const useNetworkHistory = Boolean(!historyLocalWorkspaceId && !historyIssueSummary && !historyLoaded &&
     (data?.issueCollectionPaged || localCheckpointRef.current));
@@ -2449,34 +2453,55 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       throw error;
     }
   };
-  const refreshActivity = async (includeIssue = true) => {
+  const refreshActivity = async (
+    issueId: string,
+    { includeIssue = true, relatedIssueId }: { includeIssue?: boolean; relatedIssueId?: string } = {},
+  ) => {
     if (!data) return;
-    // Use point reads for the open issue and its history. Workspaces restored
-    // from a complete local issue list can also refresh their directory below.
-    if (selectedIssue && (data.issueCollectionPaged || historyScope || !includeIssue)) {
-      const sequence=++historyRefreshSequence.current;
-      const [issue,context] = await Promise.all([includeIssue ? fetchIssueRecord(selectedIssue.id) : Promise.resolve(undefined), loadLocalIssueHistory(selectedIssue.id,historyScope,undefined,undefined,true)]);
-      if(sequence!==historyRefreshSequence.current)return;
-      setData(current => current?.workspace.id === data.workspace.id && current.viewer.id===data.viewer.id ? {
-        ...current,
-        issues: issue ? (current.issueCollectionPaged ? mergeIssueRecords(current.issues,[issue]) : mergeRefreshedIssues(current,[issue]).issues) : current.issues,
-        comments: { ...current.comments, [selectedIssue.id]: context.comments ?? [] },
-        issueHistoryCursors: { ...current.issueHistoryCursors, [selectedIssue.id]: { commentsCursor: context.commentsCursor, activitiesCursor: context.activitiesCursor } },
-        activities: { ...current.activities, [selectedIssue.id]: context.activities ?? [] },
-      } : current);
-      if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
-      setIssueHistoryState({key:`${data.workspace.urlKey}:${selectedIssue.id}`,loading:false,error:false});
-      return;
+    const workspaceKey = data.workspace.urlKey;
+    const inWorkspace = (current: BootstrapData | null): current is BootstrapData =>
+      current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id &&
+      current.viewer.id === sessionViewerRef.current && syncScopeMatches(current, syncClient);
+    if (!inWorkspace(dataRef.current)) return;
+    const view = activeIssueHistory.current;
+    const selected = issueId === view.issueId;
+    const sequence = selected ? ++historyRefreshSequence.current : historyRefreshSequence.current;
+    const scope = localSliceScope(data);
+    const signal = syncClient?.requestSignal();
+    const recordIds = includeIssue ? [issueId] : [];
+    if (relatedIssueId && relatedIssueId !== issueId) recordIds.push(relatedIssueId);
+    const historyRead = scope
+      ? loadLocalIssueHistory(issueId, scope, signal, undefined, true)
+      : fetchIssueHistory(issueId, signal, undefined, workspaceKey);
+    const [records, history] = await Promise.all([
+      Promise.allSettled(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey))),
+      historyRead.catch(() => undefined),
+    ]);
+    if (signal?.aborted || !inWorkspace(dataRef.current)) return;
+    const issues = records.flatMap(record => record.status === 'fulfilled' ? [record.value] : []);
+    const historySuperseded = () => activeIssueHistory.current.issueId === issueId && sequence !== historyRefreshSequence.current;
+    setData(current => {
+      if (!inWorkspace(current)) return current;
+      const next = current.issueCollectionPaged && issues.length
+        ? { ...current, issues: mergeIssueRecords(current.issues, issues) }
+        : mergeRefreshedIssues(current, issues);
+      if (!history || historySuperseded()) return next;
+      return {
+        ...next,
+        comments: { ...next.comments, [issueId]: history.comments ?? [] },
+        issueHistoryCursors: { ...next.issueHistoryCursors, [issueId]: { commentsCursor: history.commentsCursor, activitiesCursor: history.activitiesCursor } },
+        activities: { ...next.activities, [issueId]: history.activities ?? [] },
+      };
+    });
+    if (selected && activeIssueHistory.current.location === view.location && activeIssueHistory.current.issueId === issueId && !historySuperseded()) {
+      if (history && view.navigationKey) setVerifiedHistory({ location: view.location, key: view.navigationKey });
+      setIssueHistoryState({ key: `${workspaceKey}:${issueId}`, loading: false, error: !history });
     }
-    const before = projectUpdatesSnapshot(data);
-    const next = await fetchBootstrap(data.workspace.urlKey);
-    setData(current=>current?.workspace.id === next.workspace.id && current.viewer.id === next.viewer.id
-      ? mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(before,current,next)) : current);
   };
   const updateSelected = async (input: IssueUpdateInput) => {
     if (!selectedIssue) return;
     await updateIssueById(selectedIssue, input, false);
-    if (input.description !== undefined) void refreshActivity(false).catch(()=>setIssueHistoryState({key:`${data?.workspace.urlKey}:${selectedIssue.id}`,loading:false,error:true}));
+    if (input.description !== undefined) refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id, { includeIssue: false }));
   };
   const removeSelected = async () => {
     if (!data || !selectedIssue) return;
@@ -2619,7 +2644,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           })
         : current,
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const addRelation = async (
     type: IssueRelationType,
@@ -2630,15 +2655,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => createRelation(selectedIssue.id, type, relatedIssueId),
       "Could not add relation",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id, { relatedIssueId }));
   };
   const removeRelation = async (relationId: string) => {
     if (!selectedIssue) return;
+    const relatedIssueId = selectedIssue.relations?.find(relation => relation.id === relationId)?.relatedIssueId;
     await run(
       () => deleteRelation(selectedIssue.id, relationId),
       "Could not remove relation",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id, { relatedIssueId }));
   };
   const addAttachment = async (file: File, options?: AttachmentUploadOptions) => {
     if (!selectedIssue) return;
@@ -2647,7 +2673,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not upload attachment",
     );
     updateIssueAttachments(selectedIssue.id, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
     return attachment;
   };
   const removeAttachment = async (id: string) => {
@@ -2657,7 +2683,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not remove attachment",
     );
     updateIssueAttachments(selectedIssue.id, attachments => attachments.filter(item => item.id !== id));
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const updateIssueById = async (issue: Issue, input: IssueUpdateInput, waitForAcknowledgment = true) => {
     // Edits of one issue are sent one after another (see
@@ -2902,7 +2928,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         "Could not relate issue",
       );
     }
-    refreshAfterConfirmedWrite(refreshActivity);
+    setData(current => {
+      if (current?.workspace.id !== data?.workspace.id || current?.viewer.id !== data?.viewer.id || !current) return current;
+      const issues = current.issueCollectionPaged
+        ? mergeIssueRecords(current.issues, [related])
+        : current.issues.some(issue => issue.id === related.id) ? current.issues : [related, ...current.issues];
+      return deriveResourceCounts({ ...current, issues });
+    });
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id, { relatedIssueId: related.id }));
   };
   const convertIssue = async (issue: Issue, kind: IssueConversionKind) => {
     if (!data) return;
@@ -2975,7 +3008,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => createIssueReminder(selectedIssue.id, remindAt),
       "Could not set reminder",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const runSelectedIssueLoop = async (prompt: string) => {
     if (!selectedIssue) return;
@@ -2983,7 +3016,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => createIssueLoopRun(selectedIssue.id, prompt),
       "Could not run loop",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const restoreSelectedDescription = async (
     description: string,
@@ -2991,7 +3024,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   ) => {
     if (!selectedIssue) return;
     await updateIssueById(selectedIssue, { description, descriptionState });
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id, { includeIssue: false }));
   };
   const linkSelectedReview = async (reviewId: string) => {
     if (!selectedIssue) return;
@@ -3009,7 +3042,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
         : current,
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const unlinkSelectedReview = async (reviewId: string) => {
     if (!selectedIssue) return;
@@ -3027,7 +3060,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
         : current,
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
   const selectedIssueOptionsActions: IssueOptionsActions | undefined =
     selectedIssue
@@ -3053,7 +3086,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       : undefined;
   const updateInboxIssue = async (issue: Issue, input: IssueUpdateInput) => {
     await updateIssueById(issue, input);
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id, { includeIssue: false }));
   };
   const deleteInboxIssue = async (issue: Issue) => {
     await run(() => deleteIssue(issue.id), "Could not delete issue");
@@ -3111,7 +3144,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
         : current,
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
   };
   const reactToInboxIssue = async (issue: Issue, emoji: string) => {
     const updated = await run(
@@ -3155,14 +3188,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => createRelation(issue.id, type, relatedIssueId),
       "Could not add relation",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id, { relatedIssueId }));
   };
   const deleteInboxRelation = async (issue: Issue, relationId: string) => {
+    const relatedIssueId = issue.relations?.find(relation => relation.id === relationId)?.relatedIssueId;
     await run(
       () => deleteRelation(issue.id, relationId),
       "Could not remove relation",
     );
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id, { relatedIssueId }));
   };
   const uploadInboxAttachment = async (issue: Issue, file: File, options?: AttachmentUploadOptions) => {
     const attachment = await run(
@@ -3170,7 +3204,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not upload attachment",
     );
     updateIssueAttachments(issue.id, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
     return attachment;
   };
   const deleteInboxAttachment = async (issue: Issue, id: string) => {
@@ -3179,7 +3213,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not remove attachment",
     );
     updateIssueAttachments(issue.id, attachments => attachments.filter(item => item.id !== id));
-    refreshAfterConfirmedWrite(refreshActivity);
+    refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
   };
   const refreshProjectRelations = (id: string) => refreshAfterConfirmedWrite(async () => {
     const { nodes } = await listProjectRelations(id);
@@ -5820,7 +5854,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               triageView={inTriage}
               historyLoading={issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}` && issueHistoryState.error ? false : historyUnverified || issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}` && issueHistoryState.loading}
               historyError={issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}`&&issueHistoryState.error ? 'Could not load issue history' : undefined}
-              onRetryHistory={()=>{void refreshActivity(false).catch(()=>undefined)}}
+              onRetryHistory={()=>{void refreshActivity(selectedIssue.id, { includeIssue: false }).catch(()=>undefined)}}
               returnPath={issueListContextPath(location.state, data.workspace.urlKey)}
               navigationTrail={navigationTrail(location.state, data.workspace.urlKey)}
               navigationIssueIds={issueSequenceIDs(location.state)}
@@ -7983,7 +8017,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onDeleteIssues={deleteIssuesFromPage}
             onCreateRelation={async (issueId, type, relatedIssueId) => {
               await run(() => createRelation(issueId, type, relatedIssueId), "Could not add relation");
-              refreshAfterConfirmedWrite(refreshActivity);
+              refreshAfterConfirmedWrite(() => refreshActivity(issueId, { relatedIssueId }));
             }}
             onCreateIssueWith={openCreateIssue}
           />

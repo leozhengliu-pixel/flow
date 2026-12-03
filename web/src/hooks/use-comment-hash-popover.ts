@@ -37,7 +37,7 @@ export function useCommentHashPopover(enabled = true) {
     clear: () => {
       if (typeof window === 'undefined') return
       const { pathname, search } = window.location
-      window.history.replaceState(null, '', `${pathname}${search}`)
+      window.history.replaceState(window.history.state, '', `${pathname}${search}`)
       setTarget(undefined)
     },
   }

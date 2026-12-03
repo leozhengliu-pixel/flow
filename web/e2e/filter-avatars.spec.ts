@@ -31,18 +31,16 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       const team = bootstrap.teams[0]
       expect((await request.patch(`/api/workspaces/${workspaceKey}/teams/${team.id}`, { headers, data: { name: 'A', icon: 'Favorite', color: '#14b8a6' } })).ok()).toBeTruthy()
       expect((await request.post(`/api/workspaces/${workspaceKey}/teams`, { headers, data: { name: '平台工程与开发体验 Platform Engineering and Developer Experience', key: 'LONG', icon: 'Cube', color: '#f59e0b' } })).ok()).toBeTruthy()
-      expect((await request.post('/api/issues', { headers, data: { title: 'Avatar identity review', teamId: team.id, stateId: 'state_todo', assigneeId: bootstrap.viewer.id } })).ok()).toBeTruthy()
+      expect((await request.post('/api/projects', { headers, data: { name: 'Identity project', teamIds: [team.id], leadId: bootstrap.viewer.id, memberIds: [bootstrap.viewer.id] } })).ok()).toBeTruthy()
+      // Seed the profile after project creation and before creating the paged issue row.
+      expect((await request.patch('/api/account/profile', { headers, data: { displayName: '林舟', username: 'avatar-reviewer' } })).ok()).toBeTruthy()
+      const created = await request.post('/api/issues', { headers, data: { title: 'Avatar identity review', teamId: team.id, stateId: 'state_todo', assigneeId: bootstrap.viewer.id } })
+      expect(created.status()).toBe(201)
+      const issue = await created.json()
       await page.route('**/test-avatars/uploaded.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#167d93"/><circle cx="16" cy="12" r="6" fill="#fff"/><path d="M5 32v-4a11 11 0 0 1 22 0v4" fill="#fff"/></svg>' }))
       await page.route(/\/api\/(?:bootstrap|issue-records\/bootstrap|sync\/records)(?:\?|$)/, async route => {
         if (route.request().headers()['x-workspace-key'] !== workspaceKey) return route.continue()
         const response = await route.fetch(), data = await response.json()
-        const visit = (value: unknown) => {
-          if (!value || typeof value !== 'object') return
-          const record = value as Record<string, unknown>
-          if (record.id === bootstrap.viewer.id && 'displayName' in record) { record.displayName = '林舟'; record.avatarUrl = '' }
-          for (const child of Object.values(record)) visit(child)
-        }
-        visit(data)
         if (data.users) data.users.push({ ...data.viewer, id: 'avatar-person-a', name: longName, displayName: longName, avatarUrl: '' }, { ...data.viewer, id: 'avatar-person-b', name: 'Photo Person', displayName: 'Photo Person', avatarUrl: photo }, { ...data.viewer, id: 'avatar-person-c', name: 'Q', displayName: 'Q', avatarUrl: '' })
         await route.fulfill({ response, json: data })
       })
@@ -54,7 +52,7 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
       await expect(page.locator('html')).toHaveAttribute('data-locale', locale)
       await page.evaluate(() => document.fonts.ready)
-      const rowAvatar = page.locator('[data-user-avatar][aria-label="林舟"]').first()
+      const rowAvatar = page.locator(`[data-issue-row-id="${issue.id}"] [data-user-avatar][aria-label="林舟"]`)
       await expect(rowAvatar).toBeVisible()
       const rowBackground = (await avatarMetrics(rowAvatar)).background
       const add = page.getByRole('button', { name: /^(Add filter|添加筛选|添加筛选条件|添加过滤器)$/ })
@@ -149,7 +147,6 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       await expect(inboxIcon).toHaveCSS('color', 'rgb(20, 184, 166)')
       await expect(inboxIcon).toHaveCSS('width', '14px')
       if (takeShots) await capture(page, inboxIcon.locator('..').locator('..'), `${prefix}-inbox-team`)
-      expect((await request.post('/api/projects', { headers, data: { name: 'Identity project', teamIds: [team.id], leadId: bootstrap.viewer.id, memberIds: [bootstrap.viewer.id] } })).ok()).toBeTruthy()
       await page.goto(`/${workspaceKey}/projects/all`)
       await page.getByRole('button', { name: /^(Add filter|添加筛选|添加筛选条件|添加过滤器)$/ }).click()
       await page.locator('[id="project-filter-Lead"]').click()

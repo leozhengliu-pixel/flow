@@ -81,7 +81,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail checks for a borrowed snapshot before refreshing the installed generation.
 		"document_detail_read.go":                "8383d1d2a7813de54e9278602d99e068999beb418e35516bd626443e59f9db2f",
-		"auth.go":                                "6dc0e50c820a87675e6bc0e9c56f31f729ba744243f419f69f793bb3b6da2316",
+		"auth.go":                                "8d6099dc249720802ed7c837221cdb60fc5997f40a1148ac5f05b4d605f5b012",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
@@ -95,7 +95,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go":           "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
 		"../../cmd/server/general_bootstrap.go":               "75cb5ebf286aa912edbe228702148c0204ab67380cb929c18a9e9512fbca0ddc",
-		"../../cmd/server/issue_bootstrap_stream.go":          "640c36f112a9d90517e20f2f26c2eb5ce4f414afde5dfd232506d34c6ef39a55",
+		"../../cmd/server/issue_bootstrap_stream.go":          "7a7042bc61fc441573046a621561a24f71883e710444bc8b11598ddab61a9959",
 		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		"../../cmd/server/issue_record_authorization_read.go": "034797d4261a3882e911b980453fd7bbfcb7d11f3612567a7b552d84741b916d",
 		"../../cmd/server/issue_update_targets.go":            "c5f1f6305d4a873b61445165fc054ca3144d6aeb6728a50ce6c708fd448796e5",
