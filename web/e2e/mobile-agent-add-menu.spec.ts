@@ -17,7 +17,7 @@ const NAMES = ['Flow parity skill', 'Flow parity zetam', 'Flow parity alpha', 'F
 const box = async (locator: Locator) => (await locator.boundingBox())!
 
 test('phone "+" sheet and skill drill-in match the reference geometry, and a chosen skill becomes a chip', async ({ page, workspaceKey }) => {
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch(), data = await response.json()
     data.agentSkills = NAMES.map((name, index) => ({ id: `skill-${index}`, name, instructions: 'Reply with the single word parity.', userId: data.viewer.id, createdAt: `2026-11-0${index + 1}T00:00:00Z`, updatedAt: `2026-11-0${index + 1}T00:00:00Z` }))
     await route.fulfill({ response, json: data })
@@ -73,7 +73,7 @@ test('phone "+" sheet and skill drill-in match the reference geometry, and a cho
 })
 
 test('phone "/" menu opens 4px left of the line and 4px under it, 227px wide', async ({ page, workspaceKey }) => {
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch(), data = await response.json()
     data.agentSkills = NAMES.slice(0, 2).map((name, index) => ({ id: `skill-${index}`, name, instructions: 'Reply with the single word parity.', userId: data.viewer.id, createdAt: `2026-11-0${index + 1}T00:00:00Z`, updatedAt: `2026-11-0${index + 1}T00:00:00Z` }))
     await route.fulfill({ response, json: data })

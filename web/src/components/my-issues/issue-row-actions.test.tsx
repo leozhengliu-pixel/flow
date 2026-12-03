@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
+import * as api from '@/lib/api'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { IssueRowActionsProvider } from './issue-row-actions'
@@ -29,6 +30,22 @@ describe('row context menu', () => {
     fireEvent.keyDown(search, { key: 'Enter' })
     await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { teamId: target.id }))
   })
+
+  it('fetches issue detail for a local store summary even when the list is complete', async () => {
+    layout.desktop = true
+    const issue = makeIssue({ isSummary: true, description: '' })
+    const data = makeBootstrap({ issues: [issue], issueCollectionPaged: false })
+    const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
+    const fetchRecord = vi.spyOn(api, 'fetchIssueRecord').mockResolvedValue({ ...issue, isSummary: false, description: 'Full description' })
+    try {
+      render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
+        <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/>
+      </IssueRowActionsProvider></I18nProvider>)
+      fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
+      await waitFor(() => expect(fetchRecord).toHaveBeenCalledExactlyOnceWith(issue.id, expect.any(AbortSignal), data.workspace.urlKey))
+    } finally { fetchRecord.mockRestore() }
+  })
+
   it.each([false,true])('keeps subscription and relation removal after the standard actions: %s', async desktop => {
     layout.desktop=desktop
     const issue = makeIssue({ assignee: undefined, parentId: 'parent', subscriberIds: [] })

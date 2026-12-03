@@ -8,6 +8,8 @@ import { usePropertyCommand } from "@/components/property/use-property-command";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { CheckboxMark } from "@/components/ui/checkbox-mark";
 import { useI18n } from "@/i18n/i18n";
+import { useIssuesById } from '@/components/issue/use-issues-by-id';
+import { useIssueSearch } from '@/components/issue/use-issue-search';
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import { toggleFavoriteFor } from "@/lib/favorites";
 import { isWorkspaceAdmin } from "@/lib/settings-access";
@@ -466,7 +468,7 @@ function ReviewDetail({
   const [mergeMethod, setMergeMethod] = useState<MergeMethod>(() => resolvePreferredMergeMethod(data.userSettings[data.viewer.id]?.mergeStrategy));
   const [editableDiff, setEditableDiff] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
-  const issues = data.issues.filter((item) => review.issueIds.includes(item.id));
+  const issues = [...useIssuesById(review.issueIds, data).values()];
   const reviewers = data.users.filter((user) => review.reviewerIds.includes(user.id));
   const primary = reviewPrimaryAction(review, data.viewer.id);
   const canReview = primary.kind === "submitReview" || primary.kind === "reviewAgain";
@@ -702,6 +704,9 @@ function PeopleIssuePicker({
   const initial = type === "reviewers" ? review.reviewerIds : review.issueIds,
     [selected, setSelected] = useState(initial),
     [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const linked = useIssuesById(type === 'issues' ? selected : [], data);
+  const issueOptions = useIssueSearch(query, data.issues, type === 'issues' && Boolean(data.issueCollectionPaged), data.workspace.urlKey);
   const options =
     type === "reviewers"
       ? data.users.map((user) => ({
@@ -709,7 +714,7 @@ function PeopleIssuePicker({
           label: user.displayName,
           keywords: `${user.name} ${user.email}`,
         }))
-      : data.issues.map((issue) => ({
+      : [...new Map([...linked.values(), ...issueOptions].map(issue => [issue.id, issue])).values()].map((issue) => ({
           id: issue.id,
           label: `${issue.identifier} ${issue.title}`,
         }));
@@ -734,7 +739,7 @@ function PeopleIssuePicker({
             aria-label={t("Filter…")}
             placeholder={t("Filter…")}
             value={command.query}
-            onChange={(event) => command.onQueryChange(event.target.value)}
+            onChange={(event) => { command.onQueryChange(event.target.value); setQuery(event.target.value); }}
             onKeyDown={command.onKeyDown}
           />
         </label>

@@ -14,7 +14,7 @@ async function mockChat(page: Page, locale: string, theme: string) {
     localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: theme }))
     localStorage.setItem('flow:locale', locale)
   }, { locale, theme })
-  await page.route('**/api/bootstrap', async route => {
+  await page.route('**/api/issue-records/bootstrap', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.chatPlatform = 'feishu'

@@ -11,9 +11,10 @@ import type { BootstrapData, Issue } from '@/types/flow'
 /** "Link existing issue as sub-issue…": pick any issue and make it a child of `parent`. */
 export function LinkExistingSubIssue({ parent, data, onIssueUpdated, label = false, open: controlledOpen, onOpenChange, anchorOnly = false }: { parent: Issue; data: BootstrapData; onIssueUpdated?: (issue: Issue) => void; label?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; /** Render an invisible anchor instead of a visible button (opened from a menu). */ anchorOnly?: boolean }) {
   const [internalOpen, setInternalOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const open = controlledOpen ?? internalOpen
-  const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next) }
-  const candidates = useIssueCandidates(data, open)
+  const setOpen = (next: boolean) => { if (!next) setQuery(''); setInternalOpen(next); onOpenChange?.(next) }
+  const candidates = useIssueCandidates(data, open, query)
   const ancestors = useMemo(() => { const ids = new Set<string>([parent.id]); let cursor = parent.parentId; while (cursor && !ids.has(cursor)) { ids.add(cursor); cursor = data.issues.find(item => item.id === cursor)?.parentId } return ids }, [data.issues, parent.id, parent.parentId])
   const options = useMemo(() => candidates.filter(item => !ancestors.has(item.id) && item.parentId !== parent.id).map(item => ({
     id: item.id,
@@ -45,6 +46,7 @@ export function LinkExistingSubIssue({ parent, data, onIssueUpdated, label = fal
     options={options}
     open={open}
     onOpenChange={setOpen}
+    onSearchChange={setQuery}
     onChange={id => { void link(id) }}
   />
 }

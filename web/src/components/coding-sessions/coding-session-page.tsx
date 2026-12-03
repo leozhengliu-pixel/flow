@@ -13,6 +13,7 @@ import type { BootstrapData } from '@/types/flow'
 import { CodingDiffGlyph } from './coding-diff-glyph'
 import { pullRequestNumberLabel, reviewForPullRequest } from './coding-session-model'
 import { codingSessionTitle, codingSessionURL } from './coding-session-page-model'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { CodingSessionPanel } from './coding-session-panel'
 import { useCodingSession, useDismissedCodingSessions } from './use-coding-sessions'
 import './coding-sessions.css'
@@ -31,7 +32,7 @@ export function CodingSessionPage({ data, sessionId, onNavigate, onOpenSidebar }
   const { dismiss } = useDismissedCodingSessions(data.workspace.urlKey, data.viewer.id)
   const workspace = data.workspace.urlKey
   const showAgent = new URLSearchParams(location.search).get('showAgent') !== 'false'
-  const issue = session?.issueId ? data.issues.find(item => item.id === session.issueId) : undefined
+  const issue = useLinkedIssue(session?.issueId, data)
   const leave = () => onNavigate(issue ? issuePath(workspace, issue) : agentPath(workspace))
   // The header's change count, the PR reference (Flow's review when synced, else the code host) and "Copy URL" (with a PR).
   const additions = (session?.diffs ?? []).reduce((sum, diff) => sum + diff.additions, 0)
@@ -74,7 +75,7 @@ export function CodingSessionPage({ data, sessionId, onNavigate, onOpenSidebar }
       </>}
       <span className="coding-session-page-title">
         {pr ? <GitPullRequest size={14} aria-hidden="true" className="coding-diff-glyph"/> : <CodingDiffGlyph/>}
-        <h2 data-i18n-ignore={Boolean(session) || undefined}>{session ? codingSessionTitle(session, data) : t('Coding session')}</h2>
+        <h2 data-i18n-ignore={Boolean(session) || undefined}>{session ? codingSessionTitle(session, { issues: issue ? [issue] : [] }) : t('Coding session')}</h2>
         {additions > 0 && <span className="coding-session-page-additions" aria-label={t('{count} lines added').replace('{count}', () => String(additions))}>+{additions}</span>}
       </span>
       {pr && <ScopedFlowTooltip label={`${pr.repository}${pullRequestNumberLabel(pr)}`}><a className="coding-session-page-pr" href={prHref} target={review ? undefined : '_blank'} rel={review ? undefined : 'noreferrer'} aria-label={`${pr.repository}${pullRequestNumberLabel(pr)}`} onClick={event => {

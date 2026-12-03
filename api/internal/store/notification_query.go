@@ -17,6 +17,8 @@ type NotificationQuery struct {
 	Read                                            *bool
 	Limit                                           int
 	SkipUnreadCount                                 bool
+	ID                                              string
+	PendingDesktop                                  bool
 }
 type NotificationPage struct {
 	Notifications []domain.Notification `json:"notifications"`
@@ -73,6 +75,16 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 		} else {
 			where += " IS NULL"
 		}
+	}
+	if q.ID != "" {
+		where += " AND id=?"
+		args = append(args, q.ID)
+	}
+	if q.PendingDesktop {
+		where += ` AND EXISTS (SELECT 1 FROM workspace_content_records AS delivery
+			WHERE delivery.workspace_key=workspace_content_records.workspace_key AND delivery.kind='delivery'
+			AND delivery.owner_id=workspace_content_records.owner_id AND delivery.parent_id=workspace_content_records.id
+			AND delivery.status='pending' AND ` + s.jsonText("delivery.data", "channel") + `='desktop')`
 	}
 	if q.Cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)

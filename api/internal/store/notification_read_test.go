@@ -29,6 +29,42 @@ func (c *dueSwitchContext) Err() error {
 
 var pendingDeliverySelection = NotificationDeliverySelection{Statuses: []string{"pending"}}
 
+func TestBrowserNotificationSelections(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	f := journalScaleDatabase(t)
+	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer
+	now := time.Now().UTC()
+	err := f.MutateWorkspace(t.Context(), workspace, "fixture.notifications", "", nil, func(data *domain.Bootstrap) error {
+		data.Notifications = []domain.Notification{
+			{ID: "desktop-one", RecipientID: viewer.ID, Actor: viewer, Type: "comment", CreatedAt: now},
+			{ID: "desktop-two", RecipientID: viewer.ID, Actor: viewer, Type: "comment", CreatedAt: now.Add(time.Second)},
+			{ID: "desktop-other", RecipientID: "other", Actor: viewer, Type: "comment", CreatedAt: now},
+		}
+		data.NotificationDeliveries = []domain.NotificationDelivery{
+			{ID: "delivery-one", NotificationID: "desktop-one", RecipientID: viewer.ID, Channel: "desktop", Status: "pending", CreatedAt: now},
+			{ID: "delivery-two", NotificationID: "desktop-two", RecipientID: viewer.ID, Channel: "email", Status: "pending", CreatedAt: now},
+			{ID: "delivery-other", NotificationID: "desktop-other", RecipientID: "other", Channel: "desktop", Status: "pending", CreatedAt: now},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id      string
+		pending bool
+		want    string
+	}{{"", true, "desktop-one"}, {"desktop-two", false, "desktop-two"}, {"desktop-other", false, ""}} {
+		page, err := f.QueryNotifications(t.Context(), NotificationQuery{Workspace: workspace, UserID: viewer.ID, ID: tc.id, PendingDesktop: tc.pending, Limit: 1, SkipUnreadCount: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.HasMore || tc.want == "" && len(page.Notifications) != 0 || tc.want != "" && (len(page.Notifications) != 1 || page.Notifications[0].ID != tc.want) {
+			t.Fatalf("selection id=%q pending=%v: got %+v, want %q", tc.id, tc.pending, page, tc.want)
+		}
+	}
+}
+
 func dueFixture(t *testing.T) (scaleFixture, *SQLiteStore, time.Time) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")

@@ -32,6 +32,7 @@ interface IssueHeaderProps {
   onDeleteRelation?: (relationId: string) => Promise<void>
   /** 1-based position in the list the issue was opened from; `total` 0 when it was opened without a list (no counter). */
   position: number; total: number; onClose: () => void; onNavigate: (direction: 'next' | 'previous') => void
+  adjacent?: { previous: boolean; next: boolean }
   /** Shows a close button: only previews need one, the full issue page closes with Esc and its breadcrumbs. */
   closable?: boolean
   onNavigateIssue?: (issue: Issue) => void; onNavigateRoot?: () => void
@@ -45,10 +46,10 @@ interface IssueHeaderProps {
   variant?: 'page' | 'triage'
 }
 
-export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
+export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, adjacent, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
   const t = useOptionalTranslate()
   const favorite=data.favorites.some(item=>item.resourceType==='issue'&&item.resourceId===issue.id)
-  const canGoNext=position<total, canGoPrevious=position>1
+  const canGoNext=adjacent?.next??position<total, canGoPrevious=adjacent?.previous??position>1
   const breadcrumbs = issueBreadcrumbs(data, issue, navigationTrail?.length ? navigationTrail : returnPath)
   // The last crumb returns to the page the issue was opened from; opened directly, the crumb (the issue's
   // project) is a plain link.

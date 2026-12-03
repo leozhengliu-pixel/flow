@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Plus, Trash2, X } from "lucide-react";
 import { MilestoneProgressIcon } from "@/components/issue/milestone-progress-icon";
-import { isMilestoneDateOverdue, milestoneIssueProgress } from "@/components/issue/milestone-progress";
+import { isMilestoneDateOverdue, milestoneIssueProgress, milestoneTotalProgress } from "@/components/issue/milestone-progress";
 import { toast } from "@/lib/toast";
 import { DisplayMenuActionRow, MyIssuesDisplayMenu } from "@/components/my-issues/my-issues-display-menu";
 import { issueDisplayEqual } from "@/components/my-issues/my-issues-display-defaults";
@@ -33,7 +33,8 @@ import {
   issueHierarchyFields,
   issueToExplorerRow,
 } from "@/components/issue-explorer/issue-explorer-model";
-import { buildIssueGroups, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, pagedDisplayQuery } from "@/components/issue-explorer/issue-grouping";
+import { buildIssueGroups, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
+import { useScopedIssueRecords } from "@/hooks/use-scoped-issue-records";
 import { boundedIssueSequence } from "@/lib/navigation-context";
 import { MyIssuesBulkActionBar } from "@/components/my-issues/my-issues-bulk-action-bar";
 import { IssueRowActionsProvider } from "@/components/my-issues/issue-row-actions";
@@ -69,11 +70,13 @@ export type ProjectIssueProperty = MyIssuesProperty;
 
 export function ProjectIssueFilterMenu({
   issueData,
+  projectId,
   filters,
   issues,
   onChange,
 }: {
   issueData?: BootstrapData;
+  projectId?: string;
   filters: ProjectIssueFilters;
   issues: Issue[];
   onChange: (filters: ProjectIssueFilters) => void;
@@ -96,6 +99,7 @@ export function ProjectIssueFilterMenu({
       onAdvanced={() => onChange([...filters, createAdvancedFilter()])}
       open={open}
       options={(field) => (options ? explorerFilterOptions(field, options) : undefined)}
+      issueCountScope={issueData && projectId ? { data: issueData, query: { projectId } } : undefined}
       trigger={
         <button
           aria-label="Add filter"
@@ -117,6 +121,8 @@ export function ProjectIssueDisplayMenu({
   issueData,
   issues = [],
   filters = [],
+  issueGroups,
+  teamIds,
   insightsOpen = false,
   onInsightsOpenChange,
 }: {
@@ -125,18 +131,22 @@ export function ProjectIssueDisplayMenu({
   issueData?: ProjectDetailProps["issueData"];
   issues?: Issue[];
   filters?: MyIssuesAppliedFilter[];
+  issueGroups?: IssueGroupSummary[];
+  teamIds?: string[];
   insightsOpen?: boolean;
   onInsightsOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   // The triage toggle appears when a team in the project uses triage.
-  const projectDisplayToggles: "triage"[] = issues.some((issue) => issueData?.teamSettings?.[issue.team.id]?.triageEnabled) ? ["triage"] : [];
+  const projectTeams = issueData?.issueCollectionPaged ? teamIds ?? [] : issues.map(issue => issue.team.id);
+  const projectDisplayToggles: "triage"[] = projectTeams.some(id => issueData?.teamSettings?.[id]?.triageEnabled) ? ["triage"] : [];
   // Group ordering panel (the reference app ViewOptionsGroupsPanel): the groups this view currently shows.
   const groups = useMemo(() => {
     if (!open || !issueData) return [];
+    if (issueData.issueCollectionPaged) return issueGroups ?? [];
     const rows = applyExplorerFilters(issues, filters, issueData).map((issue) => issueToExplorerRow(issue, issueData.workspace.urlKey, issueData.issues, issueData));
     return groupSummaries(buildIssueGroups(rows, { ...display, hiddenGroupIds: [] }, { data: issueData }));
-  }, [display, filters, issueData, issues, open]);
+  }, [display, filters, issueData, issueGroups, issues, open]);
   return (
     <MyIssuesDisplayMenu
       hiddenProperties={["project"]}
@@ -225,6 +235,7 @@ export function ProjectNewView({
 }) {
   const [name, setName] = useState(savedView?.name ?? "");
   const [saving, setSaving] = useState(false);
+  const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
   const [visual, setVisual] = useState({
     icon: savedView?.icon || "CustomView",
     color: savedView?.color || "#8a8f98",
@@ -300,11 +311,12 @@ export function ProjectNewView({
       <div className="project-new-view__tools">
         <ProjectIssueFilterMenu
           issueData={props.issueData}
+          projectId={project.id}
           filters={filters}
           issues={projectIssues}
           onChange={onFiltersChange}
         />
-        <ProjectIssueDisplayMenu display={display} onChange={onDisplayChange} issueData={props.issueData} issues={projectIssues} filters={filters} />
+        <ProjectIssueDisplayMenu display={display} onChange={onDisplayChange} issueData={props.issueData} issues={projectIssues} filters={filters} issueGroups={issueGroups} teamIds={project.teamIds} />
       </div>
       <ProjectIssues
         {...props}
@@ -316,6 +328,7 @@ export function ProjectNewView({
         display={display}
         onCreateSavedView={onCreateSavedView}
         onDisplayChange={onDisplayChange}
+        onGroupSummariesChange={setIssueGroups}
         onFiltersChange={onFiltersChange}
         onTabChange={onTabChange}
       />
@@ -339,6 +352,7 @@ export function ProjectIssues({
   onDeleteIssues,
   onDisplayChange,
   onFiltersChange,
+  onGroupSummariesChange,
   onOpenIssue,
   onUpdateIssue,
   project,
@@ -353,6 +367,7 @@ export function ProjectIssues({
   onClearMilestoneScope?: () => void;
   onDisplayChange?: (display: MyIssuesDisplayOptions) => void;
   onFiltersChange: (filters: ProjectIssueFilters) => void;
+  onGroupSummariesChange?: (groups: IssueGroupSummary[]) => void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -364,14 +379,18 @@ export function ProjectIssues({
   const showProjectIntro = !milestoneScope && projectHasNoIssues;
   const focusKey = issueData ? focusCasesKey(display, issueData) : '';
   const defaultLabelGroupId = issueData ? labelGroupOptions(issueData)[0]?.id : undefined;
+  const triageTeamIds = (issueData?.teams ?? []).filter(team => issueData?.teamSettings?.[team.id]?.triageEnabled).map(team => team.id);
   const pagedQuery = useDepsSnapshot<IssueQueryInput>([project.id, milestoneScope, filters, display, focusKey, defaultLabelGroupId], () => {
-    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, Date.now(), [], focusKey ? issueData : undefined, defaultLabelGroupId);
+    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, Date.now(), triageTeamIds, focusKey ? issueData : undefined, defaultLabelGroupId);
     if (milestoneScope) conditions.push({ field: 'projectMilestoneId', values: [milestoneScope.id] });
     return { projectId: project.id, archived, groupBy, groupCases, labelGroupId, sort, direction, filter: { and: [issueFiltersToQueryAst(filters, issueData ? { data: issueData } : undefined), ...conditions] } };
   });
+  const scopedDisplay = Boolean(issueData?.issueCollectionPaged) && needsScopedIssueDisplay(display);
+  const scoped = useScopedIssueRecords(issueData, { ...pagedQuery, groupBy: undefined, groupCases: undefined, labelGroupId: undefined }, undefined, scopedDisplay, true);
+  const usesPagedList = issueData?.issueCollectionPaged && !scopedDisplay;
   const visible = useMemo(
-    () => applyExplorerFilters(projectIssues, filters, issueData),
-    [filters, issueData, projectIssues],
+    () => scopedDisplay ? scoped.issues : applyExplorerFilters(projectIssues, filters, issueData),
+    [scopedDisplay, scoped.issues, filters, issueData, projectIssues],
   );
   const allStates = useMemo(
     () =>
@@ -382,9 +401,15 @@ export function ProjectIssues({
   );
   const allGroups = useMemo(() => {
     const cycleNames = new Map((cycles ?? []).map(cycle => [cycle.id, cycle.name]));
-    const rows = visible.map(issue => issueData ? issueToExplorerRow(issue, issueData.workspace.urlKey, issueData.issues, issueData) : { ...toRowData(issue, visible), cycleName: cycleNames.get(issue.cycleId ?? '') });
+    const hierarchy = scopedDisplay ? scoped.hierarchy : issueData?.issues;
+    const rows = visible.map(issue => issueData ? issueToExplorerRow(issue, issueData.workspace.urlKey, hierarchy, issueData) : { ...toRowData(issue, visible), cycleName: cycleNames.get(issue.cycleId ?? '') });
     return buildIssueGroups(rows, display, { data: issueData, states: allStates });
-  }, [allStates, cycles, display, issueData, visible]);
+  }, [allStates, cycles, display, issueData, scoped.hierarchy, scopedDisplay, visible]);
+  const scopedSummary = !usesPagedList && issueData?.issueCollectionPaged && onGroupSummariesChange
+    ? JSON.stringify(groupSummaries(allGroups)) : undefined;
+  useEffect(() => {
+    if (scopedSummary) onGroupSummariesChange?.(JSON.parse(scopedSummary));
+  }, [onGroupSummariesChange, scopedSummary]);
   // The board keeps hidden columns so its Hidden columns panel can list them; the list drops them.
   const groups = useMemo(() => {
     const hidden = new Set(display.hiddenGroupIds);
@@ -393,8 +418,8 @@ export function ProjectIssues({
   const hideBoardGroup = (id: string) => onDisplayChange?.({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, id])] });
   const showBoardGroup = (id: string) => onDisplayChange?.({ ...display, hiddenGroupIds: display.hiddenGroupIds.filter(value => value !== id) });
   const rowIssues = useMemo(
-    () => new Map([...projectIssues, ...loadedIssues].map((issue) => [issue.id, issue])),
-    [projectIssues, loadedIssues],
+    () => new Map([...visible, ...loadedIssues].map((issue) => [issue.id, issue])),
+    [visible, loadedIssues],
   );
   const labelGroupNames = useMemo(
     () =>
@@ -512,7 +537,7 @@ export function ProjectIssues({
     <div className="project-issues" data-layout={display.layout} data-paged={issueData?.issueCollectionPaged || undefined}>
       {milestoneScope && (
         <div className="project-issues__milestone-scope">
-          <MilestoneProgressIcon overdue={isMilestoneDateOverdue(milestoneScope.targetDate)} progress={milestoneIssueProgress(projectIssues, project.id, milestoneScope.id)} size={13} />
+          <MilestoneProgressIcon overdue={isMilestoneDateOverdue(milestoneScope.targetDate)} progress={issueData?.issueCollectionPaged ? milestoneTotalProgress(issueSummary?.milestones[milestoneScope.id]) : milestoneIssueProgress(projectIssues, project.id, milestoneScope.id)} size={13} />
           <span data-i18n-ignore>{milestoneScope.name}</span>
           <button
             aria-label="Clear milestone filter"
@@ -529,10 +554,11 @@ export function ProjectIssues({
         issues={projectIssues}
         onChange={onFiltersChange}
       />
-      {showProjectIntro ? null : issueData?.issueCollectionPaged ? <PagedIssueList
+      {showProjectIntro ? null : issueData && usesPagedList ? <PagedIssueList
         data={issueData} query={pagedQuery} layout={display.layout === 'board' ? 'board' : 'list'}
         onLoadedIssuesChange={setLoadedIssues} onOpenIssueRecord={onOpenIssue}
-        emptyGroups={allGroups.filter(group => !group.issues.length)} showEmptyGroups={display.showEmptyGroups}
+        onGroupSummariesChange={onGroupSummariesChange}
+        emptyGroups={allGroups.filter(group => !group.issues.length)} showEmptyGroups={display.showEmptyGroups} groupOrder={display.groupOrder}
         hiddenGroupIds={display.hiddenGroupIds} onHideGroup={hideBoardGroup} onShowGroup={showBoardGroup}
         onMoveIssueRecord={(issue, input) => onUpdateIssue(issue.id, input)}
         collapsedGroupIds={collapsed} displayProperties={display.properties} nestedSubIssues={display.nestedSubIssues}
@@ -540,12 +566,13 @@ export function ProjectIssues({
         onContextAction={contextAction} onPropertyChange={changeProperty} onSelectIssue={select}
         onCreateIssue={group => onCreateIssue(project.id, milestoneScope?.id, group.createContext)}
         onGroupCollapsedChange={(id, value) => setCollapsed(current => { const next = new Set(current); if (value) next.add(id); else next.delete(id); return next })}
-      /> : (display.layout === "board" ? allGroups : groups).length > 0 &&
+      /> : scoped.loading || scoped.error ? <MyIssuesList groups={[]} loading={scoped.loading} error={scoped.error} /> : (display.layout === "board" ? allGroups : groups).length > 0 &&
         (display.layout === "list" ? (
           <MyIssuesList
             collapsedGroupIds={collapsed}
             displayProperties={display.properties}
             groups={groups}
+            hideGroupHeaders={display.grouping === 'none'}
             nestedSubIssues={display.nestedSubIssues}
             propertyOptions={propertyOptions}
             selectedIds={selected}
@@ -591,7 +618,7 @@ export function ProjectIssues({
       {showProjectIntro && (
         <ProjectIssuesEmptyState onCreateIssue={() => onCreateIssue(project.id)} />
       )}
-      {!issueData?.issueCollectionPaged && !groups.length && (milestoneScope || projectIssues.length > 0) && (
+      {!usesPagedList && !scoped.loading && !scoped.error && !groups.length && (milestoneScope || (issueSummary?.total ?? projectIssues.length) > 0) && (
         <div className="project-issues__empty">
           <strong>No matching issues</strong>
           <span>Change the filters or create a new issue.</span>

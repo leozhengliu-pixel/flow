@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { PAGED_GROUPINGS, PAGED_ORDERINGS, focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery } from '@/components/issue-explorer/issue-grouping'
+import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
@@ -16,7 +16,7 @@ import { MyIssuesAssignedEmpty } from './my-issues-assigned-empty'
 import { MyIssuesList, type MyIssuesContextAction, type MyIssuesCreateContext, type MyIssuesEditableProperty, type MyIssuesGroupData, type MyIssuesRowData } from './my-issues-list'
 import { defaultMyIssuesDisplayOptions, desktopDisplayDefaults, issueDisplayEqual } from './my-issues-display-defaults'
 import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, type MyIssuesFilterOption, type MyIssuesView } from './my-issues-surface'
-import { useMyIssuesController } from './use-my-issues-controller'
+import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
 import { applyExplorerFilters, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
@@ -29,6 +29,7 @@ import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
 import { MyIssuesSummaryCard } from './my-issues-summary-card'
+import { useIssueViewSummary } from './use-issue-view-summary'
 import { AdvancedFilterChip } from '@/components/issue-explorer/advanced-filter-editor'
 import { createAdvancedFilter } from '@/components/issue-explorer/advanced-filter'
 
@@ -61,6 +62,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
   const [projectedView, setProjectedView] = useState(initialView)
   const [pagedIssues, setPagedIssues] = useState<Issue[]>([])
+  const [pagedPreview, setPagedPreview] = useState<Issue>()
+  const [pagedTotal, setPagedTotal] = useState<number>()
+  const [pagedGroups, setPagedGroups] = useState<IssueGroupSummary[]>([])
   const [filterOpenSignal, setFilterOpenSignal] = useState(0)
   const [openAdvancedId, setOpenAdvancedId] = useState<string>()
   const [insightsOpen,setInsightsOpen]=useState(false)
@@ -76,9 +80,11 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const sourceIssueIds = useMemo(() => new Set(sourceIssues.map(issue => issue.id)), [sourceIssues])
   const hierarchyIssues = useMemo(() => data.issueCollectionPaged ? sourceIssues : issuesWithHierarchyContext(sourceIssues, data.issues), [data.issueCollectionPaged, data.issues, sourceIssues])
   const initialGroups = useMemo(() => groupIssues(hierarchyIssues, workspaceSlug, data, sourceIssueIds), [data, hierarchyIssues, sourceIssueIds, workspaceSlug])
-  const issuesById = useMemo(() => new Map([...data.issues, ...pagedIssues].map(issue => [issue.id, issue])), [data.issues, pagedIssues])
-  const rowOptions = useMemo(() => explorerPropertyOptions(data, sourceIssues), [data, sourceIssues])
-
+  const groupsForIssues = useCallback((issues: Issue[], hierarchy: Issue[], showTree: boolean) => {
+    const rows = showTree ? issuesWithHierarchyContext(issues, hierarchy) : issues
+    return groupIssues(rows, workspaceSlug, { ...data, issues: hierarchy }, new Set(issues.map(issue => issue.id)))
+  }, [workspaceSlug, data])
+  const pagedDisplay = useMemo(() => data.issueCollectionPaged ? { data, groupsForIssues } : undefined, [data, groupsForIssues])
   const groupingContext = useMemo(() => ({ data }), [data])
   const desktop = useDesktopLayout()
   const displayDefaults = useMemo(() => desktop ? { ...defaultMyIssuesDisplayOptions, ...desktopDisplayDefaults() } : defaultMyIssuesDisplayOptions, [desktop])
@@ -89,6 +95,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     initialGroups,
     initialDisplay: displayDefaults,
     groupingContext,
+    pagedDisplay,
     adapter: {
       navigate: href => onNavigateView?.(viewFromHref(href), href),
       persistDisplay: (view, options) => onPersistDisplay?.(view, options) ?? Promise.resolve(),
@@ -96,13 +103,23 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       executeBulk: async (action, ids, value) => (await executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }))?.map(issue => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView))),
     },
   })
+  const usesPagedList = data.issueCollectionPaged && !controller.useScopedDisplay && !drillRows
+  const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
+  const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
+  const rowOptions = useMemo(() => explorerPropertyOptions(data, issueRecords), [data, issueRecords])
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
-  const myIssuesPagedQuery = useDepsSnapshot([controller.display, controller.filters, data.viewer.id, projectedView, focusKey, defaultLabelGroupId], () => {
+  const membership = myIssuesMembership(projectedView, data)
+  const membershipKey = JSON.stringify(membership)
+  const myIssuesPagedQuery = useDepsSnapshot([controller.display, controller.filters, membershipKey, projectedView, focusKey, defaultLabelGroupId], () => {
     const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(controller.display, Date.now(), [], focusKey ? data : undefined, defaultLabelGroupId)
-    return { archived, groupBy, groupCases, labelGroupId, sort, direction, filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), { field: projectedView === 'created' ? 'creator' : projectedView === 'subscribed' ? 'subscribers' : projectedView === 'activity' ? 'myActivity' : projectedView === 'shared' ? 'sharedWith' : 'assignee', values: [data.viewer.id] }, ...conditions] } }
+    return { archived, groupBy, groupCases, labelGroupId, sort, direction, includeViewerActivity: projectedView === 'activity' || controller.display.properties.has('myActivity') || undefined, filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership, ...conditions] } }
   })
+  const summaryQuery = usesPagedList && controller.detailsOpen && !previewIssueId ? myIssuesPagedQuery : undefined
+  const remoteSummary = useIssueViewSummary(data, summaryQuery)
+  const summaryLoading = Boolean(summaryQuery && !remoteSummary)
+  const summary = remoteSummary ?? controller.summary
 
   const addFilter = (field: MyIssuesFilterKey, option?: MyIssuesFilterOption) => {
     const fieldLabel = field === 'team' ? 'Team' : FILTER_LABELS[field]
@@ -182,13 +199,13 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const boardGroups = displayedGroups
   const allInsightRows=useMemo(()=>insightsOpen?applyExplorerFilters(issuesForView(data,projectedView,true),controller.filters,data).map(issue=>issueToExplorerRow(issue,workspaceSlug,data.issues,data)):[],[controller.filters,data,insightsOpen,projectedView,workspaceSlug])
   const insightRows = useMemo(() => allInsightRows.filter(row => !row.archivedAt), [allInsightRows])
-  const insightQuery = useDepsSnapshot([controller.filters, projectedView, data.viewer.id], () => ({ filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), { field: projectedView === 'created' ? 'creator' : projectedView === 'subscribed' ? 'subscribers' : projectedView === 'activity' ? 'myActivity' : projectedView === 'shared' ? 'sharedWith' : 'assignee', values: [data.viewer.id] }] } }))
+  const insightQuery = useDepsSnapshot([controller.filters, membershipKey], () => ({ filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] } }))
   const insightsView:SavedView={id:`my-issues-${controller.view}`,name:({assigned:'Assigned to me',created:'Created by me',subscribed:'Subscribed',activity:'Activity',shared:'Shared with me'} as const)[controller.view],description:'',resource:'issues',scope:'personal',ownerId:data.viewer.id,view:'all',filters:controller.filters,display:{},insights:insightsConfig,createdAt:'',updatedAt:''}
   const split = controller.display.layout === 'split'
-  const splitRowIds = useMemo(() => data.issueCollectionPaged ? pagedIssues.map(issue => issue.id) : displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), [data.issueCollectionPaged, displayedGroups, pagedIssues])
-  if (split && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
+  const splitRowIds = useMemo(() => displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), [displayedGroups])
+  if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
   useEffect(() => {
-    if (!split) return
+    if (!split || usesPagedList) return
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable=true],[role=textbox],[role=dialog]'))) return
       const key = event.key.toLowerCase()
@@ -200,9 +217,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [previewIssueId, split, splitRowIds])
+  }, [previewIssueId, split, splitRowIds, usesPagedList])
   const splitProperties = useMemo(() => new Set([...controller.display.properties].filter(property => property === 'id' || property === 'status' || property === 'priority' || property === 'assignee')), [controller.display.properties])
-  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) : undefined
+  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
   const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : undefined
   const openRow = (row: MyIssuesRowData) => {
     // The issue's list position spans every visible group.
@@ -216,9 +233,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     else void fetchIssueRecord(row.id, undefined, workspaceSlug).then(issue => onOpenIssue(issue, sequence)).catch(() => toast.error('Could not load issue'))
   }
 
-  // The reference list; the Activity tab adds its activity-date buckets. Server-paged lists group by fewer fields.
-  const myIssuesGroupings = [...availableIssueGroupings(data, 'myIssues'), ...(controller.view === 'activity' ? ['activityDate' as const] : [])].filter(grouping => !data.issueCollectionPaged || PAGED_GROUPINGS.includes(grouping))
-  return <IssueRowActionsProvider value={{ data, onUpdateIssue, onDeleteIssues, onOpenIssue: issue => onOpenIssue?.(issue), onCreateIssue, onConvertIssue }}>
+  const myIssuesGroupings = [...availableIssueGroupings(data, 'myIssues'), ...(controller.view === 'activity' ? ['activityDate' as const] : [])]
+  return <IssueRowActionsProvider value={{ data, issuesById, onUpdateIssue, onDeleteIssues, onOpenIssue: issue => onOpenIssue?.(issue), onCreateIssue, onConvertIssue }}>
     <MyIssuesSurface
       activeView={controller.view}
       detailsOpen={controller.detailsOpen}
@@ -226,12 +242,11 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       displayOptions={controller.display}
       displayMenuProps={{
         availableGroupings: myIssuesGroupings,
-        availableOrderings: data.issueCollectionPaged ? PAGED_ORDERINGS : undefined,
         toggles: ['triage'],
         hiddenProperties: desktop ? unavailableDisplayProperties(data, undefined, { activity: controller.view === 'activity' }) : undefined,
         phoneIssueMenu: true,
         myIssuesPhoneMenu: true,
-        groups: groupSummaries(displayedGroups),
+        groups: usesPagedList ? pagedGroups : groupSummaries(displayedGroups),
         labelGroupOptions: labelGroupOptions(data),
         modified: !issueDisplayEqual(controller.display, displayDefaults),
         onReset: () => controller.changeDisplay(displayDefaults),
@@ -240,7 +255,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       filterOpenSignal={filterOpenSignal}
       filters={controller.filters}
       filterOptions={field => explorerFilterOptions(field, rowOptions)}
-      viewCounts={data.issueCollectionPaged ? undefined : controller.counts}
+      issueCountScope={controller.showTree ? undefined : { data, query: { archived: myIssuesPagedQuery.archived, filter: membership } }}
+      viewCounts={usesPagedList ? { [controller.view]: pagedTotal } : controller.counts}
       viewHref={controller.viewHref}
       onDetailsOpenChange={open=>{controller.setDetailsOpen(open);if(open)setInsightsOpen(false);else setPreviewIssueId(undefined)}}
       onInsightsOpenChange={open=>{setInsightsOpen(open);if(open){controller.setDetailsOpen(false);setInsightsConfig(readInsights(`${workspaceSlug}:my-issues:${controller.view}:insights`))}}}
@@ -266,12 +282,17 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     >
       <IssuesSplitLayout
         detailsOpen={(controller.detailsOpen && Boolean(previewRow)) || split}
-        aside={controller.detailsOpen && !previewRow && !split && !insightsOpen ? <MyIssuesSummaryCard summary={controller.summary} onItemSelect={summaryFilter}/> : undefined}
+        aside={controller.detailsOpen && !previewRow && !split && !insightsOpen && !summaryLoading ? <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/> : undefined}
         list={<>
-      {data.issueCollectionPaged && !drillRows ? <PagedIssueList
+      {usesPagedList ? <PagedIssueList
         data={data}
         onLoadedIssuesChange={setPagedIssues}
+        onTotalChange={setPagedTotal}
+        onGroupSummariesChange={setPagedGroups}
         layout={controller.display.layout === 'board' ? 'board' : 'list'}
+        showEmptyGroups={controller.display.showEmptyGroups}
+        groupOrder={controller.display.groupOrder}
+        emptyGroups={displayedGroups.filter(group => !group.issues.length)}
         hiddenGroupIds={controller.display.hiddenGroupIds}
         onHideGroup={id => controller.changeDisplay({ ...controller.display, hiddenGroupIds: [...controller.display.hiddenGroupIds, id] })}
         onShowGroup={id => controller.changeDisplay({ ...controller.display, hiddenGroupIds: controller.display.hiddenGroupIds.filter(value => value !== id) })}
@@ -284,14 +305,16 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         propertyOptions={rowOptions}
         selectedIds={controller.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
+        keyboardPreview={split}
         mutationErrors={mutationErrors}
-        onOpenIssueRecord={split ? issue => setPreviewIssueId(issue.id) : onOpenIssue}
+        onOpenIssueRecord={split || controller.detailsOpen ? issue => { setPagedPreview(issue); setPreviewIssueId(issue.id) } : onOpenIssue}
         onCreateIssue={group => onCreateIssue?.(group.createContext)}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
         onSelectIssue={controller.selectIssue}
         onContextAction={(row, action) => { void contextAction(row, action) }}
-      /> : controller.display.layout === 'board' ? <IssueBoard
+        onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
+      /> : controller.display.layout === 'board' && !controller.scopedDisplay.loading && !controller.scopedDisplay.error ? <IssueBoard
         groups={boardGroups}
         showEmptyGroups={controller.display.showEmptyGroups}
         hiddenGroupIds={controller.display.hiddenGroupIds}
@@ -309,8 +332,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         windowed={windowedList}
         emptyState={desktop && controller.view === 'assigned' && !controller.filters.length ? <MyIssuesAssignedEmpty onCreateIssue={onCreateIssue ? () => onCreateIssue() : undefined}/> : undefined}
         groups={displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? ''))}
-        loading={loading}
-        error={error}
+        loading={loading || controller.scopedDisplay.loading}
+        error={error ?? controller.scopedDisplay.error}
         selectedIds={controller.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
         collapsedGroupIds={collapsedGroups}
@@ -335,7 +358,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
             origin={{ type: 'myIssues', view: controller.view }}
             selectedIssue={previewRow}
             preview={previewIssue && renderIssuePreview ? renderIssuePreview(previewIssue, () => setPreviewIssueId(undefined)) : undefined}
-            summary={previewRow ? undefined : controller.summary}
+            summary={previewRow || summaryLoading ? undefined : summary}
             onClose={() => { if (previewIssueId) setPreviewIssueId(undefined); else controller.setDetailsOpen(false) }}
             onSummaryItemSelect={summaryFilter}
           />
@@ -347,7 +370,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
             onWidthChange={controller.setDetailsWidth}
             onClose={() => { if (previewIssueId) setPreviewIssueId(undefined); else controller.setDetailsOpen(false) }}
             selectedIssue={previewRow}
-            summary={controller.summary}
+            summary={summary}
+            loading={summaryLoading}
             onSummaryItemSelect={summaryFilter}
           />
         }

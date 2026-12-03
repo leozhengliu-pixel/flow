@@ -192,8 +192,10 @@ import { rememberUploadLimit } from '@/lib/upload-limit';
 import { fetchWorkspacePreferences, listLoops } from '@/lib/api';
 import { getAgentSession, listAgentSessions, listAgentSkills } from '@/lib/api';
 import type { AgentSession, ReleasePipeline } from "@/types/flow";
+import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id';
 import { creatablePipelines, releasesAvailable, routePipeline } from "@/components/command/release-command-model";
 import { navigationReturnPath, navigationLabel, navigationTrail, projectsListOriginPath, sidebarOriginPath, reviewsOriginView, issueSequenceIDs } from '@/lib/navigation-context';
+import { issueNavigationCursor, type IssueNavigationCursor } from '@/lib/paged-issue-navigation';
 import type {
   IssueOptionsActions,
   IssueConversionKind,
@@ -366,7 +368,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread } from "@/lib/inbox-unread";
+import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -556,10 +558,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const inboxViewerId = data?.viewer.id;
   const inboxCapabilities = data?.sync?.capabilities;
   const inboxEpoch = data?.sync?.authzEpoch;
+  const inboxPaged = Boolean(data?.issueCollectionPaged);
+  const inboxCapabilityKey = JSON.stringify(inboxCapabilities ?? []);
   useEffect(() => {
-    recipientInbox.configure?.(inboxWorkspaceKey && inboxViewerId ? { workspaceKey: inboxWorkspaceKey, viewerId: inboxViewerId, capabilities: inboxCapabilities ?? [], authzEpoch: inboxEpoch } : undefined);
-    return () => recipientInbox.configure?.();
-  }, [inboxWorkspaceKey, inboxViewerId, inboxCapabilities, inboxEpoch]);
+    recipientInbox.configure?.(inboxWorkspaceKey && inboxViewerId ? { workspaceKey: inboxWorkspaceKey, viewerId: inboxViewerId, capabilities: JSON.parse(inboxCapabilityKey), authzEpoch: inboxEpoch } : undefined);
+    if (inboxWorkspaceKey && inboxPaged) inboxUnread.schedule(inboxWorkspaceKey, 0);
+  }, [inboxWorkspaceKey, inboxViewerId, inboxCapabilityKey, inboxEpoch, inboxPaged]);
+  useEffect(() => () => recipientInbox.configure?.(), []);
   useEffect(() => {
     if (!syncClient) return;
     const unsubscribe = syncClient.subscribe(() => {
@@ -835,6 +840,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return fetchResourceSurfaceBootstrap(workspaceKey, syncFallback === workspaceKey ? undefined : syncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet);
   }, [account, localIssueRoute, syncSurface, syncFallback]);
   const { t: translateTitle, locale } = useI18n();
+  const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
   useEffect(() => {
     // Search sets its own title (it includes the query); the OAuth consent page is titled "Flow" (the reference app: "the reference app").
     if (route.kind === "search") return;
@@ -842,9 +848,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       document.title = "Flow";
       return;
     }
-    const info = routeInfo(route, data, translateTitle);
+    const info = routeInfo(route, data, translateTitle, pagedInboxUnread);
     applyDocumentTitle(info, data?.workspace.name);
-  }, [route, data, translateTitle, location.pathname]);
+  }, [route, data, translateTitle, location.pathname, pagedInboxUnread]);
   useEffect(() => {
     if (!loadedWorkspaceKey) return;
     const retainedIssues = Boolean(localCheckpointRef.current);
@@ -1579,6 +1585,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   // "Ask Flow" with a typed question (⌘K Tab): the floating chat opens on a fresh conversation that sends it at once.
   const [floatingAgentRequest, setFloatingAgentRequest] = useState<{ id: number } & FloatingAgentRequest>();
+  const floatingAgentIssue = useLinkedIssue(floatingAgentOpen ? floatingAgentRequest?.issueId : undefined, data ?? undefined);
   // A page (e.g. a document's selection toolbar) asks for the floating chat, the reference app's "Ask agent" on a selection;
   // an "Issue created" toast's "Ask Flow" opens it with the issue mentioned.
   useEffect(() => {
@@ -4344,7 +4351,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const batchToggleLabel = async (labelId: string) => {
     if (!data) return;
-    const issues = data.issues.filter((issue) => selected.has(issue.id));
+    const loaded = new Map(data.issues.map(issue => [issue.id, issue]));
+    const issues = await run(async () => {
+      if (!data.issueCollectionPaged) return data.issues.filter(issue => selected.has(issue.id));
+      const records: Issue[] = [];
+      for (const id of selected) records.push(loaded.get(id) ?? await fetchIssueRecord(id, undefined, data.workspace.urlKey));
+      return records;
+    }, "Could not load selected issues");
     const shouldSelect = !issues.every((issue) =>
       issue.labels.some((label) => label.id === labelId),
     );
@@ -5371,6 +5384,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {node}
     </WorkspaceStoreProvider>
   );
+  const toolbarAgentSession = floatingAgentOpen ? undefined : data?.agentSessions?.find(
+    item => item.location === "toolbar" && !closedAgentSessionIds.has(item.id) && !item.loopIds?.length,
+  );
+  const linkedAgentIssues = useIssuesById(toolbarAgentSession?.issueIds ?? [], data ?? undefined);
   if (authenticationPolicy && !authPath) return withStore(<AuthenticationPolicyPage code={authenticationPolicy}/>);
   if (!authReady) return withStore(startupUnreachable ? <AppConnectionError retry={() => startupRetryRef.current?.()} /> : <AppStartup />);
   if (authErrorPath) return withStore(<AuthErrorPage />);
@@ -5733,14 +5750,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     "customer-requests",
   );
   const asksEnabled = workspaceFeatureEnabled(featureFlags, "asks");
-  const toolbarAgentSession = floatingAgentOpen ? undefined : data.agentSessions?.find(
-    (item) =>
-      // Loop builder conversations are shown by the Loops pages themselves.
-      item.location === "toolbar" && !closedAgentSessionIds.has(item.id) && !item.loopIds?.length,
-  );
   const toolbarAgentIssues = toolbarAgentSession
     ? toolbarAgentSession.issueIds
-        .map((id) => data.issues.find((issue) => issue.id === id))
+        .map((id) => linkedAgentIssues.get(id))
         .filter((issue): issue is Issue => Boolean(issue))
         .map((issue) =>
           issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data),
@@ -5787,6 +5799,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               returnPath={issueListContextPath(location.state, data.workspace.urlKey)}
               navigationTrail={navigationTrail(location.state, data.workspace.urlKey)}
               navigationIssueIds={issueSequenceIDs(location.state)}
+              navigationCursor={issueNavigationCursor(location.state)}
               workspacePresence={realtime.presence}
               issueOptionsActions={selectedIssueOptionsActions}
               presence={realtime.presence.filter(
@@ -5802,7 +5815,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onNavigateRoot={() =>
                 navigateTo(issueReturnPath(location.state, data.workspace.urlKey, selectedIssue))
               }
-              onNavigateIssue={(issue, options) => openIssue(issue, undefined, options?.sibling)}
+              onNavigateIssue={(issue, options) => openIssue(issue, options?.ids, options?.cursor, options?.sibling)}
               onUpdate={updateSelected}
               onIssueUpdated={replaceIssue}
               onIssueAccessLost={dropInaccessibleIssue}
@@ -5834,14 +5847,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
     </>;
   };
-  const openIssue = (issue: Issue, sequence?: string[], sibling = false) => {
+  const openIssue = (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor, sibling = false) => {
     if (data.issueCollectionPaged) setData(current => current ? { ...current, issues: [issue, ...current.issues.filter(item => item.id !== issue.id)].slice(0, 2000) } : current);
     const scope = localCheckpointRef.current && localSliceScope(data);
     localIssueVisit.current?.abort();
     localIssueVisit.current = scope ? preloadLocalIssueVisit(issue, scope) : undefined;
     if (!scope) rememberResult("issue", issue.id);
     navigateTo(issuePath(data.workspace.urlKey, issue), {
-      state: sequence ? { issueSequence: sequence.slice(0, 1000) } : sibling ? { issueSibling: true } : undefined,
+      state: sequence || sibling ? { issueSequence: sequence?.slice(0, 1000), issueNavigation: cursor, issueSibling: sibling } : undefined,
     });
   };
   const openProject = (project: Project) => {
@@ -6396,12 +6409,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 return comments && live ? { ...next, comments: { ...next.comments, [documentId]: comments } } : next;
               });
             }}
-            onBack={() => {
+            onBack={async () => {
               const source = navigationReturnPath(location.state, data.workspace.urlKey, '');
               if (source) { navigateTo(source); return; }
-              const issue = data.issues.find(
-                (item) => item.id === pageDocument.issueId,
-              );
+              const origin = window.location.pathname;
+              const issue = data.issues.find(item => item.id === pageDocument.issueId) ??
+                (data.issueCollectionPaged && pageDocument.issueId ? await fetchIssueRecord(pageDocument.issueId, undefined, data.workspace.urlKey).catch(() => undefined) : undefined);
+              if (window.location.pathname !== origin) return;
               const project = data.projects.find((item) =>
                 pageDocument.projectIds.includes(item.id),
               );
@@ -6612,6 +6626,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "cycles" && route.kind === "team-cycles" && cycleTeam && (
           <CyclesPage
+            data={data}
             cycles={data.cycles.filter(
               (cycle) => cycle.teamId === cycleTeam.id,
             )}
@@ -8058,7 +8073,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         onCreateSkill={() => { setFloatingAgentOpen(false); navigateTo(newAgentSkillPath(data.workspace.urlKey)) }}
         // The page's issue rides along; a request from an issue shown elsewhere (a peek, the inbox) brings its own.
         issues={(() => {
-          const issue = (floatingAgentRequest?.issueId ? data.issues.find((item) => item.id === floatingAgentRequest.issueId) : undefined) ?? selectedIssue;
+          const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
           return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
         })()}
         key={floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}

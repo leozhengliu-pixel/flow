@@ -71,6 +71,7 @@ export interface MyIssuesSurfaceProps {
   onInsightsOpenChange?: (open: boolean) => void
   onDisplayOptionsChange?: (options: MyIssuesDisplayOptions) => void
   filterOptions?: (filter: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  issueCountScope?: React.ComponentProps<typeof MyIssuesFilterMenu>['issueCountScope']
   onFilterSelect?: (filter: MyIssuesFilterKey, option?: MyIssuesFilterOption) => void
   onFilterToggle?: (filter: MyIssuesFilterKey, option: MyIssuesFilterOption) => void
   /** "Advanced filter" adds an advanced-filter chip. */
@@ -121,7 +122,7 @@ const filterGroups = [
 
 export function MyIssuesSurface({
   activeView = 'assigned', children, filterBar, detailsOpen = false, insightsOpen = false, displayOptions = defaultMyIssuesDisplayOptions, filterOpenSignal = 0, filters = [], viewCounts, viewHref,
-  filterOptions, onAdvancedFilter, onDetailsOpenChange, onInsightsOpenChange, onDisplayOptionsChange, onFilterSelect, onFilterToggle, onViewChange, onOpenSidebar, onCreateIssue, displayMenuProps,
+  filterOptions, issueCountScope, onAdvancedFilter, onDetailsOpenChange, onInsightsOpenChange, onDisplayOptionsChange, onFilterSelect, onFilterToggle, onViewChange, onOpenSidebar, onCreateIssue, displayMenuProps,
 }: MyIssuesSurfaceProps) {
   const {changeDisplayOpen,changeFilterOpen,displayOpen,filterOpen}=useIssueSurfaceControls(filterOpenSignal,detailsOpen,onDetailsOpenChange)
   const phone = usePhoneLayout()
@@ -224,7 +225,7 @@ export function MyIssuesSurface({
       }
       end={
         <ToolbarButtonsNavigation className={styles.actions}>
-          <MyIssuesFilterMenu surface="my-issues" open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} onAdvanced={onAdvancedFilter} onToggle={(field, option) => { if (onFilterToggle) onFilterToggle(field, option); else onFilterSelect?.(field, option) }} trigger={<ToolbarButton label="Add filter"><FilterIcon/></ToolbarButton>}/>
+          <MyIssuesFilterMenu surface="my-issues" open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} issueCountScope={issueCountScope} onAdvanced={onAdvancedFilter} onToggle={(field, option) => { if (onFilterToggle) onFilterToggle(field, option); else onFilterSelect?.(field, option) }} trigger={<ToolbarButton label="Add filter"><FilterIcon/></ToolbarButton>}/>
           <MyIssuesDisplayMenu {...displayMenuProps} phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={insightsOpen} onChange={value => onInsightsOpenChange?.(value)}/>} open={displayOpen} onOpenChange={changeDisplayOpen} options={displayOptions} onChange={options => onDisplayOptionsChange?.(options)}/>
           {!phone && <ToolbarButton className={styles.insightsButton} label={insightsOpen ? 'Close insights' : 'Open insights'} pressed={insightsOpen} aria-expanded={insightsOpen} onClick={() => onInsightsOpenChange?.(!insightsOpen)}><InsightsIcon/></ToolbarButton>}
           <FlowTooltip label={detailsOpen ? 'Close details' : 'Open details'} shortcut="⌘ I"><ToolbarButton label={detailsOpen ? 'Close details' : 'Open details'} pressed={detailsOpen} aria-expanded={detailsOpen} onClick={() => onDetailsOpenChange?.(!detailsOpen)}><DetailsIcon open={detailsOpen}/></ToolbarButton></FlowTooltip>

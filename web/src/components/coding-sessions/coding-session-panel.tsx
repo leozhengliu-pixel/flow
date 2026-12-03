@@ -6,6 +6,7 @@ import { restartCodingSession, setCodingSessionSubscription, startReviewCodingSe
 import { AgentAvatarMark, AgentCodingGlyph } from '@/components/ui/agent-glyph'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n/i18n'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { toast } from '@/lib/toast'
 import type { BootstrapData } from '@/types/flow'
 import type { CodingSession } from '@/types/coding-sessions'
@@ -146,7 +147,8 @@ export function CodingAgentPanel({ session, data, onChange, onDismiss, onOpenCha
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
     finally { busyRef.current = false; setBusy(false) }
   }
-  const title = session.displayTitle || data.issues.find(issue => issue.id === session.issueId)?.title || session.repository || t('Coding session')
+  const issue = useLinkedIssue(session.displayTitle ? undefined : session.issueId, data)
+  const title = session.displayTitle || issue?.title || session.repository || t('Coding session')
   const shownError = error || hostError
   return <aside className={`coding-agent-panel${className ? ` ${className}` : ''}`} aria-label={t('Agent')} hidden={hidden}>
     <div className="coding-agent-panel-surface">

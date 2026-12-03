@@ -3,6 +3,7 @@ import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector,
 import { ApiError, realtimeClientId, request } from '@/lib/api-client'
 import type { FlowDocument, User } from '@/types/flow'
 import { activeBrowserTelemetry } from './browser-telemetry'
+import { pagedIssuesEnabled } from './paged-issues'
 
 /** How long a tab may stay hidden before its collaboration socket is released. */
 const hiddenSuspendMs = 20_000
@@ -213,7 +214,7 @@ export class IssueCollaborationProvider {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('workspace', this.workspaceKey)
     url.searchParams.set('clientId', realtimeClientId())
-    if (import.meta.env.VITE_PAGED_ISSUES === 'true') url.searchParams.set('issues', 'paged')
+    if (pagedIssuesEnabled()) url.searchParams.set('issues', 'paged')
     const socket = new WebSocket(url)
     socket.binaryType = 'arraybuffer'
     this.socket = socket

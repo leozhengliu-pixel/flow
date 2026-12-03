@@ -14,7 +14,7 @@ RUN mkdir -p /app/web
 FROM ${PREVIOUS_RELEASE_IMAGE} AS previous-release
 
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web-build
-ARG VITE_PAGED_ISSUES=false
+ARG VITE_PAGED_ISSUES=true
 ENV VITE_PAGED_ISSUES=${VITE_PAGED_ISSUES}
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./

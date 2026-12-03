@@ -12,7 +12,7 @@ import { FlowDropdownMenuContent, FlowMenuItem, FlowMenuOptions, FlowMenuSearch,
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
-import { createIssue, deleteCustomerRequest, updateCustomerRequest } from '@/lib/api'
+import { createIssue, deleteCustomerRequest, fetchIssueRecord, updateCustomerRequest } from '@/lib/api'
 import { customerPath, issuePath, projectPath } from '@/lib/app-routes'
 import type { BootstrapData, Customer, CustomerRequest, Issue } from '@/types/flow'
 import { CustomerLogo } from './customer-logo'
@@ -223,16 +223,17 @@ function SourceIconLink({ url }: { url: string }) {
   </FlowTooltip>
 }
 
-function requestLink(data: BootstrapData, request: CustomerRequest) {
-  const issue = request.issueId ? data.issues.find(item => item.id === request.issueId) : undefined
+async function requestLink(data: BootstrapData, request: CustomerRequest) {
+  const issue = request.issueId ? data.issues.find(item => item.id === request.issueId) ??
+    (data.issueCollectionPaged ? await fetchIssueRecord(request.issueId, undefined, data.workspace.urlKey).catch(() => undefined) : undefined) : undefined
   const project = request.projectId ? data.projects.find(item => item.id === request.projectId) : undefined
   const path = issue ? issuePath(data.workspace.urlKey, issue) : project ? projectPath(data.workspace.urlKey, project, 'requests') : window.location.pathname
   return `${window.location.origin}${path}#${CUSTOMER_REQUEST_HASH}${request.id}`
 }
 
-async function copy(text: string, message: string) {
+async function copy(text: string | Promise<string>, message: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await navigator.clipboard.writeText(await text)
     toast.success(message)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : 'Could not write to clipboard')
@@ -359,7 +360,7 @@ function ChangeCustomerOptions({ data, request, onChanged }: { data: BootstrapDa
 function MoveToIssueOptions({ data, request, onMove }: { data: BootstrapData; request: CustomerRequest; onMove: (issue: Issue) => void }) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
-  const issues = useIssueSearch(query, data.issues)
+  const issues = useIssueSearch(query, data.issues, true, data.workspace.urlKey)
   const text = query.trim().toLocaleLowerCase()
   const visible = issues.filter(issue => issue.id !== request.issueId && (!text || `${issue.identifier} ${issue.title}`.toLocaleLowerCase().includes(text))).slice(0, 50)
   return <>

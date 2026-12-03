@@ -94,7 +94,7 @@ describe('Focus grouping on server-backed lists', () => {
     await screen.findByText('Urgent issues')
     expect([...document.querySelectorAll('header')].map(header => header.textContent)).toEqual([expect.stringMatching(/^Urgent issues.*3/), expect.stringMatching(/^Cycle 12.*2/), expect.stringMatching(/^Other active.*7/), expect.stringMatching(/^Completed.*4/)])
     // The first page of the first bucket is requested by its case value, with the cases.
-    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'cases', groupValue: 'focus-urgent', groupCases: query.groupCases }), expect.any(AbortSignal))
-    expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'cases', groupCases: query.groupCases }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'cases', groupValue: 'focus-urgent', groupCases: query.groupCases }), expect.any(AbortSignal), bootstrap.workspace.urlKey)
+    expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'cases', groupCases: query.groupCases }), expect.any(AbortSignal), bootstrap.workspace.urlKey)
   })
 })

@@ -8,6 +8,7 @@ import type { BootstrapData, Issue, IssueSuggestion } from '@/types/flow'
 import styles from './suggested-issue-properties.module.css'
 import { AiBurstGlyph } from '@/components/ui/agent-glyph'
 import { propertySuggestionsForEditor, suggestionKind } from './suggested-issue-property-model'
+import { useIssuesById } from './use-issues-by-id'
 
 export interface SuggestedIssuePropertiesProps {
   issue: Issue
@@ -19,7 +20,7 @@ export interface SuggestedIssuePropertiesProps {
   onAcceptAll?: (suggestions: IssueSuggestion[]) => void | Promise<void>
 }
 
-function suggestionLabel(suggestion: IssueSuggestion, data: BootstrapData): string {
+function suggestionLabel(suggestion: IssueSuggestion, data: BootstrapData, issues: ReadonlyMap<string, Issue>): string {
   if (suggestion.suggestedLabelId) {
     return data.labels.find(label => label.id === suggestion.suggestedLabelId)?.name ?? 'Label'
   }
@@ -34,7 +35,7 @@ function suggestionLabel(suggestion: IssueSuggestion, data: BootstrapData): stri
     return data.teams.find(team => team.id === suggestion.suggestedTeamId)?.name ?? 'Team'
   }
   if (suggestion.suggestedIssueId) {
-    return data.issues.find(item => item.id === suggestion.suggestedIssueId)?.title ?? 'Related issue'
+    return issues.get(suggestion.suggestedIssueId)?.title ?? 'Related issue'
   }
   const reason = suggestion.metadata.reasons?.[0]
   return reason ?? suggestion.type
@@ -54,6 +55,7 @@ export function SuggestedIssueProperties({
     () => propertySuggestionsForEditor(suggestions, issue.id),
     [suggestions, issue.id],
   )
+  const issues = useIssuesById(visible.map(suggestion => suggestion.suggestedIssueId), data)
 
   if (!loading && visible.length === 0) return null
 
@@ -92,7 +94,7 @@ export function SuggestedIssueProperties({
             <div className={styles.meta}>
               <span className={styles.kind}>{suggestionKind(suggestion)}</span>
               <span className={styles.label} data-i18n-ignore>
-                {suggestionLabel(suggestion, data)}
+                {suggestionLabel(suggestion, data, issues)}
               </span>
               {typeof suggestion.metadata.score === 'number' ? (
                 <span className={styles.confidence}>

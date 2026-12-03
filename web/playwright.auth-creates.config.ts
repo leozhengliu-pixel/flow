@@ -55,7 +55,7 @@ export default defineConfig({
     {
       command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
       // The production web build for large workspaces: paged issues and the bounded browser cache.
-      env: { VITE_API_PROXY_TARGET: api, VITE_PAGED_ISSUES: 'true', VITE_BOUNDED_BROWSER_CACHE: 'true' },
+      env: { VITE_API_PROXY_TARGET: api, VITE_BOUNDED_BROWSER_CACHE: 'true' },
       url: `http://127.0.0.1:${webPort}`,
       timeout: 120_000,
       reuseExistingServer: false,

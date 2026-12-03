@@ -10,7 +10,7 @@ test('expanded work retains the target of each phone tool call', async ({ page, 
     { id: 'answer', role: 'assistant', content: 'Done.', createdAt: now, durationMs: 1000, parts: ['TST-1', 'TST-2'].map((identifier, index) => ({ id: `tool-${index}`, type: 'toolCall', status: 'completed', toolCall: { id: `call-${index}`, name: 'get_issue', title: 'Read issue', arguments: { id: identifier }, result: { identifier }, status: 'completed' } })) },
   ] }
   await page.route('**/api/agent/sessions/tool-details', route => route.fulfill({ json: session }))
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch(), data = await response.json()
     await route.fulfill({ response, json: { ...data, agentSessions: [session] } })
   })

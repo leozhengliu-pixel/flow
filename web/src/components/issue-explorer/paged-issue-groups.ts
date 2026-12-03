@@ -2,7 +2,8 @@ import type { BootstrapData } from '@/types/flow'
 import type { IssueQueryInput } from '@/lib/api'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { statusGroupIndex } from '@/lib/status-groups'
-import { groupDescriptors, type IssueGroupingContext } from './issue-grouping'
+import { focusGroupDescriptor, groupDescriptors, sortGroups, type IssueGroupingContext } from './issue-grouping'
+import type { MyIssuesGrouping } from '@/components/my-issues/my-issues-surface'
 
 type StatusGroupContext = Pick<BootstrapData, 'states' | 'teams'> & Partial<Pick<BootstrapData, 'teamSettings' | 'labels'>>
 
@@ -47,4 +48,52 @@ export function pagedStatusGroups<T extends { value: string; count: number }>(gr
     else merged.set(descriptor.id, { group: { ...group, value: descriptor.id }, rank: Number(descriptor.rank) })
   }
   return [...merged.values()].sort((a, b) => a.rank - b.rank).map(item => item.group)
+}
+
+const GROUP_PREFIXES: Record<string, string> = {
+  statusType: 'statustype', priority: 'priority', assignee: 'assignee', project: 'project', milestone: 'milestone',
+  cycle: 'cycle', team: 'team', customer: 'customer', label: 'label', labels: 'label', labelGroup: 'labelgroup',
+}
+
+export function pagedGroupId(field: string | undefined, value: string) {
+  const prefix = GROUP_PREFIXES[field ?? '']
+  if (prefix) return `${prefix}-${value || 'none'}`
+  return field === 'none' ? 'all-issues' : value
+}
+
+export function pagedGroupValue(field: string | undefined, id: string) {
+  if (field === 'none' && id === 'all-issues') return 'all'
+  const prefix = GROUP_PREFIXES[field ?? '']
+  if (!prefix || !id.startsWith(`${prefix}-`)) return id
+  const value = id.slice(prefix.length + 1)
+  return value === 'none' ? '' : value
+}
+
+/** SQL aggregates carry IDs, so use the client grouping ranks once metadata is available. */
+export function sortPagedGroups<T extends { value: string; count: number }>(groups: readonly T[], field: string | undefined, data: BootstrapData, order?: 'asc' | 'desc', board = false) {
+  if (field === 'creator') return order === 'desc' ? [...groups].reverse() : [...groups]
+  const grouping = field === 'labels' ? 'label' : (field ?? 'status') as MyIssuesGrouping
+  const context = { data, noneFirst: board, labelGroupId: undefined }
+  const descriptors = groups.map(group => {
+    const id = group.value
+    const state = data.states.find(item => item.id === id)
+    const project = grouping === 'milestone' ? data.projects.find(item => item.milestones?.some(milestone => milestone.id === id)) : data.projects.find(item => item.id === id)
+    const person = data.users.find(item => item.id === id)
+    const label = data.labels.find(item => item.id === id)
+    const row = {
+      state: state ?? { id, name: id, type: grouping === 'statusType' ? id : '' },
+      priority: Number(id), assignee: id ? { id, name: person?.displayName || id } : undefined,
+      project, projectMilestoneId: id, cycleId: id, teamId: id,
+      teamName: data.teams.find(item => item.id === id)?.name,
+      labels: id ? [label ?? { id, name: id, color: '' }] : [],
+      customerIds: id ? [id] : [], customerNames: [data.customers?.find(item => item.id === id)?.name ?? ''],
+    } as MyIssuesRowData
+    const descriptor = field === 'cases' ? focusGroupDescriptor(id, data)
+      : grouping === 'label' && id && !label ? { id, label: id, rank: `zz${id}` }
+      : grouping === 'labelGroup' && id ? { id, label: label?.name ?? id, rank: `0${(label?.name || id).toLocaleLowerCase()}` }
+      : grouping === 'customer' && id === '__unknown__' ? { id, label: '', rank: '0\uffff' }
+      : groupDescriptors(row, grouping, context)[0] ?? { id, label: id, rank: id }
+    return { group, descriptor }
+  })
+  return sortGroups(descriptors, order ?? (board ? 'asc' : undefined)).map(item => item.group)
 }

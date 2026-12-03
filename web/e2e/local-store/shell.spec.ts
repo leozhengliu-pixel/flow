@@ -46,7 +46,7 @@ test('activates the production app-shell worker alongside the local store', asyn
   const { teams } = await bootstrap.json()
   const title = 'Production shell fixture'
   expect((await request.post('/api/issues', { headers, data: { teamId: teams[0].id, title } })).status()).toBe(201)
-  const loaded = page.waitForResponse(response => ['/api/bootstrap', '/api/issue-records/bootstrap'].includes(new URL(response.url()).pathname))
+  const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
   const caughtUp = page.waitForResponse(response => new URL(response.url()).searchParams.get('surface') === 'local-store' && new URL(response.url()).pathname === '/api/sync/changes')
   await page.goto(`${shellOrigin.url}/${workspaceKey}/team/${teams[0].key.toLowerCase()}/all`)
   await expect(page.getByText(title, { exact: true })).toBeVisible()
@@ -61,6 +61,21 @@ test('activates the production app-shell worker alongside the local store', asyn
   await expect.poll(() => page.evaluate(async () => !!await (await caches.open('flow-shell-v2')).match('/__flow-app-shell'))).toBe(true)
   await page.evaluate(async () => { await (await navigator.serviceWorker.getRegistration())!.update() })
   await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
+
+  // The team route seeds the local store from the paged directory in either build.
+  // Activity uses the build's default bootstrap without local-store seeding.
+  const activity = await context.newPage()
+  try {
+    const paged = process.env.FLOW_LOCAL_STORE_EXPECT_PAGED === '1'
+    const path = paged ? '/api/issue-records/bootstrap' : '/api/bootstrap'
+    const loaded = activity.waitForResponse(response => new URL(response.url()).pathname === path)
+    await activity.goto(`${shellOrigin.url}/${workspaceKey}/my-issues/activity`)
+    const response = await loaded
+    expect(response.ok()).toBe(true)
+    expect(Boolean((await response.json()).issueCollectionPaged)).toBe(paged)
+  } finally {
+    await activity.close()
+  }
 
   const apiPath = '/api/sync/manifest?surface=local-store'
   expect((await page.evaluate(async ({ apiPath, workspaceKey }) => {

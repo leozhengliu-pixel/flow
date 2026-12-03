@@ -42,7 +42,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
   const issuePullRequests=index?.reviewsByIssueId.get(issue.id)??[]
   const issueSla=index?.slaByIssueId.get(issue.id)
   const slaRule=issueSla ? index?.slaRulesById.get(issueSla.ruleId) : undefined
-  const myActivityAt=data?.viewer?.id ? data.activities?.[issue.id]?.filter(event=>event.actor.id===data.viewer.id).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0]?.createdAt : undefined
+  const myActivityAt=issue.myActivityAt ?? (data?.viewer?.id ? data.activities?.[issue.id]?.filter(event=>event.actor.id===data.viewer.id).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0]?.createdAt : undefined)
   const statusIntervals = issueStatusIntervals(issue, data)
   return {
     id: issue.id,
@@ -87,7 +87,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     projectMilestoneId: issue.projectMilestoneId,
     projectMilestoneNames:fullProject?.milestones?.map(milestone=>milestone.name)??[],
     milestoneName: fullProject?.milestones?.find(milestone => milestone.id === issue.projectMilestoneId)?.name,
-    milestoneProgress: issue.projectMilestoneId && fullProject ? milestoneIssueProgress(data?.issues ?? issues, fullProject.id, issue.projectMilestoneId) : undefined,
+    milestoneProgress: !data?.issueCollectionPaged && issue.projectMilestoneId && fullProject ? milestoneIssueProgress(data?.issues ?? issues, fullProject.id, issue.projectMilestoneId) : undefined,
     rawMilestoneDate: fullProject?.milestones?.find(milestone => milestone.id === issue.projectMilestoneId)?.targetDate,
     ...issueCustomerFields(issue.id, index),
     customerRevenueSettings: data?.workspaceSettings?.featureSettings,

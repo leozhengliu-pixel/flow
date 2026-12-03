@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
+import { pagedIssuesEnabled } from '@/lib/paged-issues'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
@@ -199,7 +200,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       }),
       url: cursor => {
         const params = new URLSearchParams({ workspace: workspaceKey })
-        if (import.meta.env.VITE_PAGED_ISSUES === 'true') params.set('issues', 'paged')
+        if (pagedIssuesEnabled()) params.set('issues', 'paged')
         if (syncV2) params.set('sync', '2')
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
@@ -231,7 +232,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       active = false
       window.clearInterval(timer)
       const body = new Blob([JSON.stringify({ clientId, issueId, route, active: false })], { type: 'application/json' })
-      navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}${import.meta.env.VITE_PAGED_ISSUES === 'true' ? '&issues=paged' : ''}`, body)
+      navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}${pagedIssuesEnabled() ? '&issues=paged' : ''}`, body)
     }
   }, [issueId, route, workspaceKey, appliedCursor, presenceViewerId])
 

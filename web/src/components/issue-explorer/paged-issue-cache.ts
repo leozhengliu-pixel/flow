@@ -2,7 +2,22 @@ import type { Issue } from '@/types/flow'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { nestIssueRows, nestedLinesByIssue } from './issue-grouping'
 
-export type IssuePageBlock = { items: Issue[]; nextCursor?: string; hasMore: boolean }
+export type IssuePageBlock = { items: Issue[]; related?: Issue[]; nextCursor?: string; hasMore: boolean }
+
+export function issuePageHierarchy(page: IssuePageBlock) {
+  if (!page.related?.length) return page.items
+  const cached = pageHierarchy.get(page)
+  if (cached?.items === page.items && cached.related === page.related) return cached.issues
+  const issues = [...page.items, ...page.related]
+  pageHierarchy.set(page, { items: page.items, related: page.related, issues })
+  return issues
+}
+
+const pageHierarchy = new WeakMap<IssuePageBlock, { items: Issue[]; related: Issue[]; issues: Issue[] }>()
+
+function blockBytes(page: IssuePageBlock) {
+  return JSON.stringify(page).length * 2 + (page.items.length + (page.related?.length ?? 0)) * 512
+}
 
 // Keep entity payloads bounded; page cursors are small navigation bookmarks.
 export class PagedIssueCache {
@@ -21,7 +36,7 @@ export class PagedIssueCache {
   }
   key(group: string, page: number) { return JSON.stringify([group, page]) }
   clear() { this.pages.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
-  contains(id: string) { return [...this.pages.values()].some(page => page.items.some(issue => issue.id === id)) }
+  contains(id: string) { return [...this.pages.values()].some(page => issuePageHierarchy(page).some(issue => issue.id === id)) }
   start(group: string, page: number) { return this.starts.get(group)?.[page] ?? 0 }
   pageAt(group: string, index: number) {
     const starts = this.starts.get(group) ?? [0]
@@ -41,9 +56,9 @@ export class PagedIssueCache {
     const starts = this.starts.get(group) ?? [0]
     starts[page + 1] = starts[page] + value.items.length
     this.starts.set(group, starts)
-    value = { ...value, items: value.items.map(listIssue) }
+    value = { ...value, items: value.items.map(listIssue), related: value.related?.map(listIssue) }
     this.bytes -= this.sizes.get(key) ?? 0
-    const size = JSON.stringify(value).length * 2 + value.items.length * 512
+    const size = blockBytes(value)
     this.sizes.set(key, size); this.bytes += size
     this.pages.delete(key); this.pages.set(key, value)
     this.cursors.set(key, cursor)
@@ -86,12 +101,19 @@ export class PagedIssueCache {
     let previous: Issue | undefined
     for (const [key, page] of this.pages) {
       const index = page.items.findIndex(item => item.id === issue.id)
+      const relativeIndex = page.related?.findIndex(item => item.id === issue.id) ?? -1
+      if (index < 0 && relativeIndex < 0) continue
       if (index >= 0) {
-        previous = page.items[index]; page.items = page.items.map((item, i) => i === index ? issue : item)
-        this.bytes -= this.sizes.get(key) ?? 0
-        const size = JSON.stringify(page).length * 2 + page.items.length * 512
-        this.sizes.set(key, size); this.bytes += size
+        previous = page.items[index]
+        page.items = page.items.map((item, i) => i === index ? { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt } : item)
       }
+      if (relativeIndex >= 0 && page.related) {
+        previous ??= page.related[relativeIndex]
+        page.related = page.related.map((item, i) => i === relativeIndex ? issue : item)
+      }
+      this.bytes -= this.sizes.get(key) ?? 0
+      const size = blockBytes(page)
+      this.sizes.set(key, size); this.bytes += size
     }
     while (this.bytes > this.maxBytes && this.pages.size > 1) { const key = this.pages.keys().next().value!; this.bytes -= this.sizes.get(key) ?? 0; this.sizes.delete(key); this.pages.delete(key) }
     return previous

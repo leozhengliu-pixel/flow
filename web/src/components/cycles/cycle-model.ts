@@ -39,6 +39,10 @@ export function cycleStats(cycle: Cycle, issues: Issue[], settings?: CycleEstima
   const completed = total(scoped.filter(issue => issue.state.type === 'completed'))
   const started = total(scoped.filter(issue => issue.state.type === 'started'))
   const scope = total(scoped)
+  return cycleStatsFromTotals(cycle, estimates, scope, started, completed)
+}
+
+export function cycleStatsFromTotals(cycle: Cycle, estimates: boolean, scope: number, started: number, completed: number): CycleStats {
   const capacity = Math.max(cycle.capacity, 1)
   return {
     estimates,

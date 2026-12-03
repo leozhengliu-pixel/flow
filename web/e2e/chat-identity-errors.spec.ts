@@ -16,7 +16,7 @@ for (const width of [1440, 375, 390]) {
           localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: theme }))
           localStorage.setItem('flow:locale', locale)
         }, { theme, locale })
-        await page.route('**/api/bootstrap', async route => {
+        await page.route('**/api/issue-records/bootstrap', async route => {
           const response = await route.fetch()
           const data = await response.json()
           data.viewerRole = 'member'

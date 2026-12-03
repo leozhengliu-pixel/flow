@@ -39,7 +39,7 @@ export type ViewEditorControls = { filterButton: ReactNode; displayButton: React
 
 export function IssueExplorerSurface({
   children, scopeName, scopeHref, scopeTeam, activeView, viewHref, filters, filterBar, footer, viewEditor, viewEditorMode, draftName, draftPlaceholder, draftVisual, viewActions, displayOptions, detailsOpen, itemCount = 0,
-  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, insightsOpen = false, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
+  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
 }: {
   children: ReactNode
   scopeName: string
@@ -74,6 +74,7 @@ export function IssueExplorerSurface({
   savedViewHref?: (view: SavedView) => string
   filterOpenSignal?: number
   filterOptions: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  issueCountScope?: React.ComponentProps<typeof MyIssuesFilterMenu>['issueCountScope']
   onFilterToggle: (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => void
   onDisplayOptionsChange: (options: MyIssuesDisplayOptions) => void
   onDetailsOpenChange: (open: boolean) => void
@@ -113,7 +114,7 @@ export function IssueExplorerSurface({
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   })
-  const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
+  const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} issueCountScope={issueCountScope} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
   const displayMenu = <MyIssuesDisplayMenu {...displayMenuProps} phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={Boolean(insightsOpen)} onChange={value => onInsightsOpenChange?.(value)}/>} open={displayOpen} onOpenChange={changeDisplayOpen} options={displayOptions} onChange={onDisplayOptionsChange} />
   const editorControls: ViewEditorControls = {
     filterButton: <ScopedFlowTooltip label={t('Add Filter')} shortcut="F" disabled={filterOpen}><span className={styles.cardDisplay}>{filterMenu(<ToolbarButton label={t('Add filter')} className={styles.cardButton}><FilterIcon /></ToolbarButton>, 'end')}</span></ScopedFlowTooltip>,

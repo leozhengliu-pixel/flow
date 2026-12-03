@@ -589,7 +589,7 @@ func TestReleaseIssueProgressUsesBoundedRecordQueries(t *testing.T) {
 	if err := repository.PopulateReleaseProgress(ctx, &projection); err != nil {
 		t.Fatal(err)
 	}
-	if projection.Releases[0].IssueCount != 3 || projection.Releases[0].CompletedCount != 1 {
+	if projection.Releases[0].IssueCount != 3 || projection.Releases[0].CompletedCount != 1 || projection.Releases[0].StartedCount != 1 {
 		t.Fatalf("release progress=%#v", projection.Releases[0])
 	}
 }

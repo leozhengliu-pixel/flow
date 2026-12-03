@@ -1,4 +1,4 @@
-import type { Cycle, Issue, IssueLabel, LabelGroup, Project, ProjectSummary, TeamSettings } from '@/types/flow'
+import type { BootstrapData, Cycle, Issue, IssueLabel, LabelGroup, Project, ProjectSummary, TeamSettings } from '@/types/flow'
 import { estimateLabel } from '@/lib/estimates'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
 import { estimateMenuProps } from '@/components/issue/estimate-menu'
@@ -10,6 +10,7 @@ import { PropertyShortcutTooltip } from '@/components/property/issue-property-ho
 import { useI18n } from '@/i18n/i18n'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { formatCycleDay } from '@/components/cycles/cycle-model'
+import { useCycleIssueProgress } from '@/components/cycles/use-cycle-issue-progress'
 
 export function LabelPicker({ value, labels, labelGroups = [], emptyLabel, onToggle, onCreate, inline = false, searchShortcut, showGroupHeadings, surfaceClassName, summary = false, side = 'bottom', align = 'start', alignOffset = 0 }: { value: IssueLabel[]; labels: IssueLabel[]; labelGroups?: LabelGroup[]; emptyLabel?: string; onToggle: (id: string) => void | Promise<void>; onCreate?: (name: string, groupId?: string) => void | Promise<void>; inline?: boolean; searchShortcut?: string; showGroupHeadings?: boolean; surfaceClassName?: string; summary?: boolean; side?: 'top' | 'right' | 'bottom' | 'left'; align?: 'start' | 'center' | 'end'; alignOffset?: number }) {
   const { t } = useI18n()
@@ -69,16 +70,17 @@ export function ProjectPicker({ value, projects, teamName, onChange }: { value?:
   </div>
 }
 
-export function CyclePicker({ valueId, cycles, issues = [], teamId, onChange }: { valueId?: string; cycles: Cycle[]; issues?: Issue[]; teamId: string; onChange: (id: string) => void | Promise<void> }) {
+export function CyclePicker({ valueId, cycles, issues = [], data, teamId, onChange }: { valueId?: string; cycles: Cycle[]; issues?: Issue[]; data?: BootstrapData; teamId: string; onChange: (id: string) => void | Promise<void> }) {
   const available = cycles.filter(cycle => cycle.teamId === teamId && cycle.status !== 'completed')
   const value = cycles.find(cycle => cycle.id === valueId)
+  const cycleProgress = useCycleIssueProgress(data, teamId, issues, Boolean(value || available.length))
   const nextUpcomingId = [...available].filter(cycle => cycle.status === 'upcoming').sort((left, right) => left.startsAt.localeCompare(right.startsAt))[0]?.id
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   // The phone sheet names each cycle's dates and state after its name ("Oct 28 - Nov 15 ・ Current").
   const subtitle = (cycle: Cycle) => `${formatCycleDay(cycle.startsAt, formatDate).label} - ${formatCycleDay(cycle.endsAt, formatDate).label} ・ ${t(cycle.status === 'current' ? 'Current' : 'Upcoming')}`
-  const options = [{ id: '', label: 'No cycle', shortcut: '0', icon: <CycleIcon noCycle/> }, ...available.map(cycle => ({ id: cycle.id, label: cycle.name, icon: <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingId} progress={cycleProgress(issues,cycle.id)}/>, i18nIgnore: true, ...(phone ? { labelContent: <span className="property-command-label-with-subtitle"><span>{cycle.name}</span><span className="property-command-subtitle">{subtitle(cycle)}</span></span> } : {}) }))]
-  return <div className="label-project-picker cycle-picker"><PropertyMenu label="Cycle" value={value?.name ?? 'Add to cycle'} valueIsEntityName={Boolean(value)} selectedId={valueId ?? ''} options={options} searchPlaceholder={value ? 'Move to cycle…' : 'Add to cycle…'} searchShortcut="⇧ C" ariaLabel={value ? `Change cycle. Current cycle is ${value.name}` : 'Add to cycle'} triggerClassName="label-project-trigger" trigger={<><CycleIcon cycle={value} nextUpcomingId={nextUpcomingId} progress={value?cycleProgress(issues,value.id):0}/><span data-i18n-ignore={value ? true : undefined}>{value?.name ?? 'Add to cycle'}</span></>} onChange={onChange}/></div>
+  const options = [{ id: '', label: 'No cycle', shortcut: '0', icon: <CycleIcon noCycle/> }, ...available.map(cycle => ({ id: cycle.id, label: cycle.name, icon: <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingId} progress={cycleProgress(cycle.id)}/>, i18nIgnore: true, ...(phone ? { labelContent: <span className="property-command-label-with-subtitle"><span>{cycle.name}</span><span className="property-command-subtitle">{subtitle(cycle)}</span></span> } : {}) }))]
+  return <div className="label-project-picker cycle-picker"><PropertyMenu label="Cycle" value={value?.name ?? 'Add to cycle'} valueIsEntityName={Boolean(value)} selectedId={valueId ?? ''} options={options} searchPlaceholder={value ? 'Move to cycle…' : 'Add to cycle…'} searchShortcut="⇧ C" ariaLabel={value ? `Change cycle. Current cycle is ${value.name}` : 'Add to cycle'} triggerClassName="label-project-trigger" trigger={<><CycleIcon cycle={value} nextUpcomingId={nextUpcomingId} progress={value?cycleProgress(value.id):0}/><span data-i18n-ignore={value ? true : undefined}>{value?.name ?? 'Add to cycle'}</span></>} onChange={onChange}/></div>
 }
 
 export function EstimatePicker({ value, settings, onChange }: { value?: number; settings: TeamSettings | undefined; onChange: (estimate: number) => void | Promise<void> }) {
@@ -87,5 +89,3 @@ export function EstimatePicker({ value, settings, onChange }: { value?: number; 
   const label = hasValue ? estimateLabel(value, type) : 'Set estimate'
   return <div className="label-project-picker estimate-picker" data-empty={!hasValue}><PropertyMenu {...estimateMenuProps(value, settings)} value={label} ariaLabel={hasValue ? `Change estimate. Current estimate is ${label}` : 'Set estimate'} triggerClassName="label-project-trigger" trigger={<><EstimateIcon/><span>{label}</span></>} onChange={id => onChange(Number(id))}/></div>
 }
-
-function cycleProgress(issues: Issue[], cycleId: string) { const scoped=issues.filter(issue=>issue.cycleId===cycleId&&!issue.archivedAt);return scoped.length?Math.round(scoped.filter(issue=>issue.state.type==='completed'||issue.state.type==='canceled').length/scoped.length*100):0 }

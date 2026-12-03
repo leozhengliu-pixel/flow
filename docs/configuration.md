@@ -3023,9 +3023,11 @@ estimate, due date, completion dates, template, and external source. Existing
 records are backfilled in checkpointed batches of 250 on upgrade. Allow this
 migration to finish before sending traffic to the upgraded instance.
 
-Set `VITE_PAGED_ISSUES=true` when building the web client to opt into the new
-issue list and board path. Docker builds accept
-`--build-arg VITE_PAGED_ISSUES=true`. The default remains `false` during rollout.
+Vite, Docker and Docker Compose builds enable paged issue loading by default.
+For this release, set `VITE_PAGED_ISSUES=false` before rebuilding with Vite or
+Compose, or pass `--build-arg VITE_PAGED_ISSUES=false` to Docker, to restore
+the previous issue-loading behavior. Helm deploys the compiled web image.
+To roll back with Helm, deploy an image built with that argument.
 The browser retains at most 40 pages and an estimated 16 MiB of issue records,
 and reloads evicted pages using their cursors. Request `projection=list` to omit
 description and document state; these results have `isSummary: true` and must
@@ -3034,10 +3036,11 @@ that one oversized record can be returned to ensure forward progress. Follow
 `nextCursor` rather than assuming every page contains the requested row count.
 Cursor checkpoints do not serialize workspace snapshots into localStorage.
 
-The web client uses the local issue store by default when the server has
-`FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` and
-`FLOW_RECORD_JOURNAL` on. Every workspace is eligible, subject to the signed-in
-viewer's access. The previous workspace allowlists are ignored.
+The local issue store is available when the server has `FLOW_SYNC_V2`,
+`FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` and `FLOW_RECORD_JOURNAL` on.
+With paged loading enabled, a local issue workspace can seed and resume up to
+512 visible issues. Larger collections use the bounded browser cache and
+server paging. The rollback build uses the local store's existing size budget.
 
 Set `FLOW_LOCAL_STORE=off` on every API replica to opt out of the local store.
 Open tabs learn about the change when they next check session or local-store

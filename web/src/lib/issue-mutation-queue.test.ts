@@ -52,7 +52,7 @@ function fakeServer() {
       const updated = (body.issueIds as string[]).map(id => { const issue = issues.get(id)!; apply(issue, body.update); return view(issue) })
       return reply(updated)
     }
-    const reaction = path.match(/^\/api\/issues\/([^/]+)\/reactions$/)
+    const reaction = path.match(/^\/api\/(?:issues|issue-records)\/([^/]+)\/reactions$/)
     if (method === 'POST' && reaction) {
       const issue = issues.get(reaction[1])!
       const reactions = (issue.fields.reactions as string[] | undefined) ?? []
@@ -80,6 +80,7 @@ describe('issue writes from one tab', () => {
 
   beforeEach(() => {
     resetIssueMutationQueue()
+    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
     server = fakeServer()
     vi.stubGlobal('fetch', server.fetch)
     window.history.replaceState({}, '', '/workspace/issues/all')
@@ -92,7 +93,7 @@ describe('issue writes from one tab', () => {
   for (const paged of [false, true]) {
     const route = paged ? '/api/issue-records' : '/api/issues'
     it(`rapid edits of one issue on ${route} chain their versions and never conflict`, async () => {
-      if (paged) vi.stubEnv('VITE_PAGED_ISSUES', 'true')
+      vi.stubEnv('VITE_PAGED_ISSUES', paged ? undefined : 'false')
       server.seed('issue-1', { stateId: 'todo', priority: 0 })
       // Status, then priority, then labels, each from the screen's version 1,
       // all before the first answer.
@@ -121,6 +122,7 @@ describe('issue writes from one tab', () => {
     const first = updateIssue('issue-1', { priority: 1, expectedVersion: 1 })
     const second = updateIssue('issue-1', { priority: 2, expectedVersion: 1 })
     await first
+    await vi.waitFor(() => expect(server.patches('issue-1')).toHaveLength(2), { interval: 1 })
     // A shortcut pressed after the first answer, from a screen that still shows version 1.
     const third = updateIssueRecord('issue-1', { priority: 3, expectedVersion: 1 })
     await expect(Promise.all([second, third])).resolves.toHaveLength(2)
@@ -182,10 +184,10 @@ describe('issue writes from one tab', () => {
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'])
     // The bulk edit waited for the single one, and the later edits for it.
     expect(server.log.map(entry => `${entry.method} ${entry.path} ${entry.body.expectedVersion ?? ''}`.trim())).toEqual([
-      'PATCH /api/issues/issue-1 1',
-      'POST /api/issues/batch',
-      'PATCH /api/issues/issue-1 3',
-      'PATCH /api/issues/issue-2 2',
+      'PATCH /api/issue-records/issue-1 1',
+      'POST /api/issue-records/batch',
+      'PATCH /api/issue-records/issue-1 3',
+      'PATCH /api/issue-records/issue-2 2',
     ])
     expect(server.issues.get('issue-1')).toMatchObject({ version: 4, fields: { stateId: 'started', priority: 3 } })
     expect(server.issues.get('issue-2')).toMatchObject({ version: 3, fields: { stateId: 'done', priority: 1 } })
@@ -211,6 +213,7 @@ describe('issue writes from one tab', () => {
   it('keeps the version after a repeat of stored values', async () => {
     server.seed('issue-1', { priority: 2 })
     const repeat = updateIssue('issue-1', { priority: 2, expectedVersion: 1 })
+    expect(await repeat).toMatchObject({ version: 1, priority: 2 })
     const edit = updateIssue('issue-1', { stateId: 'started', expectedVersion: 1 })
     await expect(Promise.all([repeat, edit])).resolves.toHaveLength(2)
     expect(server.patches('issue-1').map(entry => entry.body.expectedVersion)).toEqual([1, 1])
@@ -255,7 +258,7 @@ describe('issue writes from one tab', () => {
     server.seed('parent', { stateId: 'todo' })
     server.seed('child', { stateId: 'todo' })
     const batch = vi.fn((url: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && new URL(url, 'http://flow.local').pathname === '/api/issues/batch') {
+      if (init?.method === 'POST' && new URL(url, 'http://flow.local').pathname === '/api/issue-records/batch') {
         return Promise.resolve({ ok: true, status: 200, clone() { return this }, json: async () => [{ id: 'child', version: 2, stateId: 'done', affectedIssues: [{ id: 'parent', version: 2 }] }] } as unknown as Response)
       }
       return server.fetch(url, init)

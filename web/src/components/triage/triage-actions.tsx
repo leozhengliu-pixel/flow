@@ -194,7 +194,7 @@ function DuplicateDialog({ issue, data, work, onOpenChange }: { issue: Issue; da
   const [more, setMore] = useState<Issue>()
   const [moreQuery, setMoreQuery] = useState('')
   // Paged workspaces only hold the issues on screen: the hook adds a server search for the query.
-  const candidates = useIssueSearch(query, data.issues)
+  const candidates = useIssueSearch(query, data.issues, Boolean(data.issueCollectionPaged), data.workspace.urlKey)
   const results = useMemo(() => {
     const text = query.trim().toLowerCase()
     return candidates.filter(item => item.id !== issue.id && !item.archivedAt && (!text || `${item.identifier} ${item.title}`.toLowerCase().includes(text))).slice(0, 50)

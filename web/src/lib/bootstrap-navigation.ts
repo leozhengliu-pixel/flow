@@ -2,9 +2,10 @@ import type { BootstrapProjection } from '@/lib/api'
 import type { AppRoute } from '@/lib/app-routes'
 import type { BootstrapData } from '@/types/flow'
 import { workspaceBootstrapPhase } from '@/lib/navigation-cache'
+import { pagedIssuesEnabled } from './paged-issues'
 
 export function planningBootstrapProjection(route: AppRoute): BootstrapProjection | undefined {
-  if (import.meta.env.VITE_PAGED_ISSUES === 'true') return undefined
+  if (pagedIssuesEnabled()) return undefined
   if (route.kind === 'initiative') return 'initiative-detail'
   if (route.kind === 'project' || route.kind === 'project-saved-view') {
     return `project-detail:${encodeURIComponent(route.projectSlugId)}`

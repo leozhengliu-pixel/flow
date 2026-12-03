@@ -6,6 +6,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -24,6 +25,7 @@ import {
   deleteIssueTemplate,
   deleteProjectTemplate,
   deleteWorkspaceIssueTemplate,
+  listIssueRecords,
   updateIssueTemplate,
   updateProjectTemplate,
   updateWorkspaceIssueTemplate,
@@ -34,9 +36,11 @@ import { useI18n } from "@/i18n/i18n";
 import { ColorSwatchPicker } from "@/components/ui/color-swatch-picker";
 import { normalizeHexColor, projectStatusStrokeColor } from "@/lib/project-status-color";
 import { useResolvedTheme } from "@/hooks/use-resolved-theme";
+import { useIssuesById } from "@/components/issue/use-issues-by-id";
 import { MentionTextField } from "@/components/editor/mention-text-field";
 import type {
   BootstrapData,
+  Issue,
   IssueTemplate,
   ProjectStatus,
   ProjectTemplate,
@@ -154,6 +158,21 @@ export function TemplateEditor({
     project?.dependencyIds ?? [],
   );
   const [issueIds, setIssueIds] = useState(project?.issueIds ?? []);
+  const pagedProject = type === "project" && Boolean(data.issueCollectionPaged);
+  const workspaceKey = data.workspace.urlKey;
+  const [issuePage, setIssuePage] = useState<{ workspaceKey: string; items: Issue[] }>();
+  const selectedIssues = useIssuesById(pagedProject ? issueIds : [], data);
+  useEffect(() => {
+    if (!pagedProject) return;
+    const abort = new AbortController();
+    void listIssueRecords({ limit: 30, archived: "all" }, abort.signal, workspaceKey).then(page => {
+      if (!abort.signal.aborted) setIssuePage({ workspaceKey, items: page.items });
+    }).catch(() => undefined);
+    return () => abort.abort();
+  }, [pagedProject, workspaceKey]);
+  const issueOptions = pagedProject
+    ? new Map([...(issuePage?.workspaceKey === workspaceKey ? issuePage.items : []), ...selectedIssues.values()].map(item => [item.id, item])).values()
+    : data.issues.slice(0, 30);
   const [milestones, setMilestones] = useState<TemplateMilestone[]>(
     project?.milestones ?? [],
   );
@@ -436,9 +455,7 @@ export function TemplateEditor({
             <CheckGroup
               label={t("Issues")}
               values={issueIds}
-              options={data.issues
-                .slice(0, 30)
-                .map((item) => [item.id, `${item.identifier} ${item.title}`])}
+              options={Array.from(issueOptions, item => [item.id, `${item.identifier} ${item.title}`])}
               onToggle={(id) => toggle(setIssueIds, id)}
             />
             <EditorField label={t("Project description")}>

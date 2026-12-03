@@ -26,6 +26,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DocumentGlyph } from '@/components/documents/document-icon'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { useIssueSearch } from '@/components/issue/use-issue-search'
+import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { PulseIcon } from '@/components/pulse/pulse-icon'
 import { ReleasesIcon } from '@/components/releases/release-icons'
 import { searchWorkspace } from '@/lib/api'
@@ -176,7 +177,9 @@ export function CommandMenu({
   const [query, setQuery] = useState('')
   const [pages, setPages] = useState<CommandPage[]>(() => initialPage ? [initialPage] : initialIssuePicker ? [{ id: 'issueOpen', label: 'Open issue…' }] : initialDocumentPicker ? [{ id: 'documentOpen', label: 'Open document…' }] : initialReleasePicker ? [{ id: 'releaseCreate', label: 'Create new release…' }] : [])
   const page = pages.at(-1)
-  const issuePickerOptions = useIssueSearch(query, data?.issues ?? [], open && page?.id === 'issueOpen')
+  const issuePickerOptions = useIssueSearch(query, data?.issues ?? [], open && page?.id === 'issueOpen', data?.workspace.urlKey)
+  const favoriteIssues = useIssuesById(open && page?.id === 'favoriteOpen' && data
+    ? data.favorites.filter(favorite => favorite.userId === data.viewer.id && favorite.resourceType === 'issue').map(favorite => favorite.resourceId) : [], data)
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
   // "Open customer…" lists the workspace's customers in place of the root commands.
@@ -211,7 +214,7 @@ export function CommandMenu({
   const contextCommands = {
     heading: context?.kind === 'document' ? 'Document' : context?.kind === 'release' ? '' : issueCommands.heading,
     actions: context?.kind === 'document' ? documents.actions : context?.kind === 'release' ? context.actions : issueCommands.actions,
-    options: page && NAVIGATION_PAGES.has(page.id) ? navigationOptions(data, page, results, host.navigate, () => onOpenChange(false)) : page?.id === 'issueOpen' ? issueOpenOptions : documents.options.length ? documents.options : releasePage ? releases.options : context?.kind === 'release' ? (page && context.pageOptions?.(page, query)) || [] : issueCommands.options,
+    options: page && NAVIGATION_PAGES.has(page.id) ? navigationOptions(data, page, results, host.navigate, () => onOpenChange(false), favoriteIssues) : page?.id === 'issueOpen' ? issueOpenOptions : documents.options.length ? documents.options : releasePage ? releases.options : context?.kind === 'release' ? (page && context.pageOptions?.(page, query)) || [] : issueCommands.options,
   }
   const phoneSelectionContext = phone && context?.kind === 'issues' && context.source === 'selection'
   const visibleContextActions = phoneSelectionContext

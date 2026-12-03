@@ -2824,6 +2824,15 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	pendingDesktop, ok := queryBool(w, r, "pendingDesktop")
+	if !ok {
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); key && (id != "" || pendingDesktop) {
+		writeError(w, http.StatusBadRequest, "notification selection requires a browser session")
+		return
+	}
 
 	// Only the canonical workspace key is needed: notifications are records,
 	// not part of the metadata snapshot, so the snapshot is not copied.
@@ -2834,6 +2843,8 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: limit}
+	query.ID, query.PendingDesktop = id, pendingDesktop
+	query.SkipUnreadCount = id != "" || pendingDesktop
 	var result store.NotificationPage
 	var err error
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {

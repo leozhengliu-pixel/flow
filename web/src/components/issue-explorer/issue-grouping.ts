@@ -511,7 +511,7 @@ function collect(rows: MyIssuesRowData[], descriptorsFor: (row: MyIssuesRowData)
   return groups
 }
 
-function sortGroups<T extends { descriptor: GroupDescriptor }>(groups: T[], order: 'asc' | 'desc' | undefined) {
+export function sortGroups<T extends { descriptor: GroupDescriptor }>(groups: T[], order: 'asc' | 'desc' | undefined) {
   // No stored order: status groups follow the reference default (state type, then workflow position within it).
   const rankOf = (descriptor: GroupDescriptor) => order === undefined && descriptor.stateType && typeof descriptor.rank === 'number' ? (DEFAULT_STATE_TYPE_RANK[descriptor.stateType] ?? 9) * 1000 + descriptor.rank % 1000 : descriptor.rank
   const sorted = [...groups].sort((left, right) => {
@@ -615,6 +615,13 @@ export const PAGED_GROUPINGS: MyIssuesGrouping[] = ['none', 'focus', 'status', '
 /** Orderings the server-backed issue list can sort by. */
 export const PAGED_ORDERINGS: MyIssuesOrdering[] = ['importance', 'title', 'priority', 'created', 'updated', 'customerCount', 'customerRevenue', 'customerImportantCount']
 
+/** These displays need the shared client grouping/sorting engine over the selected query. */
+export function needsScopedIssueDisplay(display: MyIssuesDisplayOptions) {
+  return !PAGED_GROUPINGS.includes(display.grouping) || !PAGED_ORDERINGS.includes(display.ordering)
+    || (display.subGrouping !== 'none' && display.grouping !== 'none')
+    || display.completedWindow === 'currentCycle' || display.orderCompletedByRecency
+}
+
 /**
  * Sort, direction, groupBy and display-derived conditions for `PagedIssueList` queries. Focus groups by the
  * ordered Focus cases (`focusGroupCases`) when the workspace data is given, else by status. "Label" groups by every
@@ -650,13 +657,15 @@ export function focusCasesKey(display: Pick<MyIssuesDisplayOptions, 'grouping'>,
   return display.grouping === 'focus' && data.issueCollectionPaged ? JSON.stringify(focusGroupCases(data, now)) : ''
 }
 
+export type IssueGroupSummary = { id: string; label: string; count: number }
+
 /** Top-level groups (sub-groups roll up to their parent) for the display menu's group list. */
 export function groupSummaries(groups: MyIssuesGroupData[]) {
-  const summary = new Map<string, { id: string; label: string; count: number }>()
+  const summary = new Map<string, IssueGroupSummary>()
   for (const group of groups) {
     const id = group.parentGroupId ?? group.id
     const current = summary.get(id) ?? { id, label: group.parentLabel ?? group.label, count: 0 }
-    current.count += group.issues.length
+    current.count += group.totalCount ?? group.issues.length
     summary.set(id, current)
   }
   return [...summary.values()]

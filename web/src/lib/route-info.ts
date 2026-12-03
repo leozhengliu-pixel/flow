@@ -31,6 +31,7 @@ export function routeInfo(
   data?: Partial<RouteInfoData> | null,
   /** Translates UI labels (the app's i18n `t`); record names are never translated. */
   t: (source: string) => string = (source) => source,
+  inboxUnreadCount?: number,
 ): RouteInfo {
   const workspaceName = data?.workspace?.name || data?.workspace?.urlKey || "Flow";
 
@@ -41,7 +42,7 @@ export function routeInfo(
   }
 
   if (route.kind === "inbox") {
-    const unread = data?.notifications?.filter((item) => !item.readAt && !item.deletedAt && !item.archivedAt).length ?? 0;
+    const unread = inboxUnreadCount ?? data?.notifications?.filter((item) => !item.readAt && !item.deletedAt && !item.archivedAt).length ?? 0;
     const suffix = unread > 0 ? ` (${unread > 99 ? "99+" : unread})` : "";
     return {
       title: `${t("Inbox")}${suffix}`,

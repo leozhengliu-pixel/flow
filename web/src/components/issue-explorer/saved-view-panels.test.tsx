@@ -34,7 +34,7 @@ it('uses complete server counts instead of only the loaded rows and retries a fa
   render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{ teamId: 'team-1', filter: { and: [] }, groupBy: 'status' }}/></I18nProvider>)
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   expect(await screen.findByRole('button', { name: 'No assignee 250' })).toBeVisible()
-  await waitFor(() => expect(listIssueRecordGroups).toHaveBeenLastCalledWith(expect.objectContaining({ teamId: 'team-1', groupBy: 'assignee', filter: { and: [] } }), expect.any(AbortSignal)))
+  await waitFor(() => expect(listIssueRecordGroups).toHaveBeenLastCalledWith(expect.objectContaining({ teamId: 'team-1', groupBy: 'assignee', filter: { and: [] } }), expect.any(AbortSignal), data.workspace.urlKey))
 })
 
 it.each([false, true])('shows Teams even for a single team and drills into it (phone: %s)', phone => {
@@ -56,7 +56,7 @@ it('uses complete server estimate buckets, including unestimated issues, for bre
   const item = await screen.findByRole('button', { name: 'No assignee 23' })
   await waitFor(() => expect(item.querySelector('b')).toHaveTextContent('103'))
   expect(item.querySelector('b .estimate-icon')).not.toBeNull()
-  expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'estimate', filter: { and: [{ and: [] }, { field: 'assignee', operator: 'isEmpty', values: [''] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }), expect.any(AbortSignal))
+  expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'estimate', filter: { and: [{ and: [] }, { field: 'assignee', operator: 'isEmpty', values: [''] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }), expect.any(AbortSignal), data.workspace.urlKey)
 })
 
 it('keeps a plain count when the summary bucket contains no estimate-enabled team issues', async () => {
@@ -65,7 +65,7 @@ it('keeps a plain count when the summary bucket contains no estimate-enabled tea
   vi.mocked(listIssueRecordGroups).mockImplementation(async query => ({ groups: query.groupBy === 'estimate' ? [] : [{ value: '', count: 7 }] }))
   render(<I18nProvider><IssueRowActionContext.Provider value={{ data: withEstimates, onUpdateIssue: vi.fn() }}><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} teams={data.teams} users={data.users} view={view} workspace={data.workspace} summaryQuery={{ filter: { and: [] } }}/></IssueRowActionContext.Provider></I18nProvider>)
   const item = await screen.findByRole('button', { name: 'No assignee 7' })
-  await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'estimate' }), expect.any(AbortSignal)))
+  await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'estimate' }), expect.any(AbortSignal), data.workspace.urlKey))
   expect(item.querySelector('b')).toHaveTextContent('7')
   expect(item.querySelector('b .estimate-icon')).toBeNull()
 })

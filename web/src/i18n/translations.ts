@@ -2324,6 +2324,8 @@ export const zhCN: Record<string, string> = {
   "Write a short status report to keep everyone up-to-date on the progress and health of this project":
     "撰写简短状态报告，让所有人了解该项目的进度和健康度",
   "All of its": "其所有",
+  "All of its issues will be archived and unassociated from the project.": "此项目的所有事项都将被归档并取消与项目的关联。",
+  "All of its {count} issues will be archived and unassociated from the project.": "此项目的 {count} 个事项都将被归档并取消与项目的关联。",
   "Change the filters or create a new issue.": "更改筛选条件或创建新事项。",
   "This issue will be permanently deleted.": "此事项将被永久删除。",
   "Back to all cycles": "返回所有周期",

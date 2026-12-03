@@ -184,7 +184,7 @@ export const inboxUnread = {
 
 /** The server's unread count while `enabled` (paged workspaces); undefined otherwise. */
 export function useInboxUnread(workspaceKey: string | undefined, enabled: boolean) {
-  const snapshot = useSyncExternalStore(inboxUnread.subscribe, () => state, () => state)
+  const count = useInboxUnreadCount(enabled ? workspaceKey : undefined)
   useEffect(() => {
     if (!enabled || !workspaceKey) return
     void inboxUnread.refresh(workspaceKey)
@@ -192,6 +192,14 @@ export function useInboxUnread(workspaceKey: string | undefined, enabled: boolea
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [enabled, workspaceKey])
-  if (!enabled) return undefined
+  return count
+}
+
+const getUnreadState = () => state
+const skipUnreadSubscription = () => () => undefined
+
+export function useInboxUnreadCount(workspaceKey?: string) {
+  const snapshot = useSyncExternalStore(workspaceKey ? inboxUnread.subscribe : skipUnreadSubscription, getUnreadState, getUnreadState)
+  if (!workspaceKey) return undefined
   return snapshot.workspaceKey === workspaceKey ? snapshot.count : 0
 }

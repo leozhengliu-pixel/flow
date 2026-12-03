@@ -1,48 +1,88 @@
 import { useEffect, useMemo, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
+import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const PAGE_SIZE = 250
-const MAX_ISSUES = 2500
+const allIssues = () => true
+const EMPTY_ISSUES: Issue[] = []
+
+export async function readScopedIssueRecords(query: IssueQueryInput, workspaceKey: string, signal?: AbortSignal) {
+  const items = new Map<string, Issue>()
+  let cursor: string | undefined
+  do {
+    const page = await listIssueRecords({ ...query, limit: PAGE_SIZE, cursor, includeTotal: false }, signal, workspaceKey)
+    for (const issue of [...page.items, ...(page.descendants ?? [])]) items.set(issue.id, issue)
+    if (page.nextCursor && page.nextCursor === cursor) throw new Error('Issue cursor did not advance')
+    if (page.hasMore && !page.nextCursor) throw new Error('Issue page is missing its next cursor')
+    cursor = page.hasMore ? page.nextCursor : undefined
+  } while (cursor && !signal?.aborted)
+  return [...items.values()]
+}
+
+/** Load relatives by ID so a filtered page still has parent trails and child progress. */
+export async function readIssueHierarchy(issues: readonly Issue[], workspaceKey: string, signal: AbortSignal, includeDescendants = false) {
+  const requested = new Set(issues.map(issue => issue.id))
+  const related: Issue[] = []
+  const descendantIds = new Set(issues.flatMap(issue => issue.subIssueIds ?? []))
+  let pending = [...descendantIds, ...issues.flatMap(issue => issue.parentId ? [issue.parentId] : [])]
+  while (pending.length) {
+    signal.throwIfAborted()
+    const missing = [...new Set(pending)].filter(id => !requested.has(id))
+    pending = []
+    for (let start = 0; start < missing.length; start += 100) {
+      const values = missing.slice(start, start + 100)
+      values.forEach(id => requested.add(id))
+      const records = await readScopedIssueRecords({ archived: 'all', filter: { field: 'id', values } }, workspaceKey, signal)
+      for (const issue of records) {
+        related.push(issue)
+        if (issue.parentId) pending.push(issue.parentId)
+        if (includeDescendants && descendantIds.has(issue.id) && !issue.archivedAt) {
+          for (const id of issue.subIssueIds ?? []) {
+            descendantIds.add(id)
+            pending.push(id)
+          }
+        }
+      }
+    }
+  }
+  return related
+}
 
 /**
  * Issues for a scoped surface (cycle, triage…). With a complete bootstrap collection the local
  * predicate is used; in server-paged workspaces the scope is loaded from `/api/issue-records`
- * (all pages up to MAX_ISSUES) and fresher local copies win, so edits show immediately.
+ * in cursor order. This is for a specific scope that needs all its matches at once.
  */
-export function useScopedIssueRecords(data: BootstrapData, query: IssueQueryInput, predicate: (issue: Issue) => boolean, enabled = true) {
-  const paged = Boolean(data.issueCollectionPaged) && enabled
-  const [remote, setRemote] = useState<Issue[]>([])
-  const [loading, setLoading] = useState(paged)
-  const [loadedKey, setLoadedKey] = useState<string>()
-  const key = JSON.stringify(query)
+export function useScopedIssueRecords(data: BootstrapData | undefined, query: IssueQueryInput, predicate: (issue: Issue) => boolean = allIssues, enabled = true, includeHierarchy: boolean | 'tree' = false) {
+  const paged = Boolean(data?.issueCollectionPaged) && enabled
+  const workspaceKey = data?.workspace.urlKey ?? ''
+  const localIssues = data?.issues ?? EMPTY_ISSUES
+  const queryKey = paged ? JSON.stringify(query) : ''
+  const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey, includeHierarchy])
+  const refresh = useIssueQueryRefresh(workspaceKey, paged)
+  const [remote, setRemote] = useState<{ scope: string; refresh: number; issues: Issue[]; related?: Issue[]; error?: string }>()
   useEffect(() => {
     if (!paged) return
     const controller = new AbortController()
-    setLoading(true)
-    void (async () => {
-      const items: Issue[] = []
-      let cursor: string | undefined
-      do {
-        const page = await listIssueRecords({ ...query, limit: PAGE_SIZE, cursor }, controller.signal, data.workspace.urlKey)
-        items.push(...page.items)
-        cursor = page.nextCursor
-      } while (cursor && items.length < MAX_ISSUES && !controller.signal.aborted)
-      if (!controller.signal.aborted) { setRemote(items); setLoading(false); setLoadedKey(key) }
-    })().catch(() => { if (!controller.signal.aborted) { setLoading(false); setLoadedKey(key) } })
+    void readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal).then(async issues => {
+      const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree') : undefined
+      if (!controller.signal.aborted) setRemote({ scope, refresh, issues, related })
+    }).catch(error => {
+      if (!controller.signal.aborted) setRemote({ scope, refresh, issues: [], error: String(error.message ?? error) })
+    })
     return () => controller.abort()
-    // The serialized query is the dependency; the object identity changes every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.workspace.urlKey, key, paged])
+  }, [workspaceKey, scope, queryKey, paged, refresh, includeHierarchy, data?.issueCollectionRevision])
+  const result = remote?.scope === scope && remote.refresh === refresh ? remote : undefined
   const issues = useMemo(() => {
-    if (!enabled) return []
-    const local = data.issues.filter(predicate)
-    if (!paged) return local
-    const byId = new Map(remote.map(issue => [issue.id, issue]))
-    for (const issue of data.issues) if (byId.has(issue.id)) byId.set(issue.id, issue)
-    for (const issue of local) byId.set(issue.id, issue)
-    return [...byId.values()].filter(predicate)
-  }, [data.issues, enabled, paged, predicate, remote])
-  // A new scope shows its loading state until its own first page arrives.
-  return { issues, loading: paged && (loading || loadedKey !== key) }
+    if (!enabled || (paged && !result)) return EMPTY_ISSUES
+    if (!paged) return localIssues.filter(predicate)
+    const cached = new Map(localIssues.map(issue => [issue.id, issue]))
+    return (result?.issues ?? []).map(issue => {
+      const local = cached.get(issue.id)
+      return local && local.version > issue.version ? local : issue
+    }).filter(predicate)
+  }, [localIssues, enabled, paged, predicate, result])
+  const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
+  return { issues, hierarchy, loading: paged && !result, error: result?.error }
 }

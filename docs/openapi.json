@@ -14861,6 +14861,27 @@
               "type": "boolean"
             },
             "x-flow-form": "legacy"
+          },
+          {
+            "description": "Return issue summaries without issue bodies.",
+            "in": "query",
+            "name": "projection",
+            "schema": {
+              "enum": [
+                "list"
+              ],
+              "type": "string"
+            },
+            "x-flow-form": "legacy"
+          },
+          {
+            "description": "With projection=list, include the requesting viewer's latest activity timestamps for the returned issues.",
+            "in": "query",
+            "name": "includeViewerActivity",
+            "schema": {
+              "type": "boolean"
+            },
+            "x-flow-form": "legacy"
           }
         ],
         "responses": {
@@ -45126,6 +45147,13 @@
           "total": {
             "format": "int64",
             "type": "integer"
+          },
+          "viewerActivity": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "ViewerActivity contains the requesting viewer's last activity on the returned records.",
+            "type": "object"
           }
         },
         "required": [
@@ -49580,6 +49608,9 @@
               "null"
             ]
           },
+          "startedCount": {
+            "type": "integer"
+          },
           "status": {
             "type": "string"
           },
@@ -49856,6 +49887,9 @@
               "string",
               "null"
             ]
+          },
+          "startedCount": {
+            "type": "integer"
           },
           "status": {
             "type": "string"

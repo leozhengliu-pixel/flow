@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapProjection } from './api'
 import { parseAppRoute } from './app-routes'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection, planningBootstrapProjection } from './bootstrap-navigation'
@@ -12,7 +12,15 @@ const fullKey = bootstrapRequestKey('viewer-1', 'acme')
 const projectScope = 'project-detail:first-name-0123456789ab' as const
 
 describe('planningBootstrapProjection', () => {
-  it('keeps the exact project reference across tabs', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('uses the paged directory on a default build', () => {
+    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
+    expect(planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/issues'))).toBeUndefined()
+  })
+
+  it('keeps the exact project reference across tabs in the rollback build', () => {
+    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
     const overview = planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/overview'))
     expect(overview).toBe(projectScope)
     expect(planningBootstrapProjection(parseAppRoute('/acme/project/first-name-0123456789ab/issues'))).toBe(overview)

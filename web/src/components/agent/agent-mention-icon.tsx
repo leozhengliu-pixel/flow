@@ -4,14 +4,14 @@ import { ProjectIcon, StatusIcon } from '@/components/issue/issue-icons'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
-import type { BootstrapData } from '@/types/flow'
+import type { BootstrapData, Issue } from '@/types/flow'
 import type { AgentMention } from './agent-mention-input'
 import styles from './agent-mention-input.module.css'
 
 /** Icon for a mention chip or option: status, project, initiative, document or avatar. */
-export function mentionIcon(mention: Pick<AgentMention, 'type' | 'id'>, data: BootstrapData): ReactNode {
+export function mentionIcon(mention: Pick<AgentMention, 'type' | 'id'>, data: BootstrapData, linkedIssue?: Issue): ReactNode {
   if (mention.type === 'issue') {
-    const issue = data.issues.find(item => item.id === mention.id)
+    const issue = linkedIssue ?? data.issues.find(item => item.id === mention.id)
     return issue ? <StatusIcon state={issue.state} size={14}/> : null
   }
   if (mention.type === 'project') {

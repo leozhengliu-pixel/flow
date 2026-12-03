@@ -116,11 +116,11 @@ test.describe('inbox stale navigation cache', () => {
 
     // Cut the stream where the legacy bootstrap starts notifications: the
     // browser receives a partial body, just as a cancelled stream would.
-    const bootstrap = await (await request.get(`/api/bootstrap?workspace=${workspaceKey}`, { headers })).text()
+    const bootstrap = await (await request.get(`/api/issue-records/bootstrap?workspace=${workspaceKey}`, { headers })).text()
     const cut = bootstrap.indexOf('"notifications"')
     expect(cut).toBeGreaterThan(0)
     let served = 0
-    await page.route('**/api/bootstrap*', async route => {
+    await page.route('**/api/issue-records/bootstrap*', async route => {
       if (served >= 2) return route.continue()
       served += 1
       await route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: bootstrap.slice(0, cut) })

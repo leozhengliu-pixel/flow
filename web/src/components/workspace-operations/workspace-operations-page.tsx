@@ -15,6 +15,7 @@ import { useI18n } from '@/i18n/i18n'
 import { clearComposerDraft, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { forgetDraft, serverDraftId } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
+import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 
 import { MentionTextField } from '@/components/editor/mention-text-field'
@@ -66,14 +67,16 @@ function RowMenu({ children }: { children: ReactNode }) { return <DropdownMenu.R
 function OperationsMenuItem({ icon, children, onSelect, danger }: { icon: ReactNode; children: ReactNode; onSelect: () => void; danger?: boolean }) { return <DropdownMenu.Item className={danger ? 'danger' : ''} onSelect={onSelect}>{icon}<span>{children}</span></DropdownMenu.Item> }
 function relative(value: string) { const delta = Date.now() - new Date(value).getTime(); const minutes = Math.max(0, Math.floor(delta/60000)); if (minutes < 60) return `${minutes || 1}m`; const hours = Math.floor(minutes/60); if (hours < 24) return `${hours}h`; return `${Math.floor(hours/24)}d` }
 
-function DraftsPage({ data, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
+function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
   const { t } = useI18n()
-  const localDrafts = readLocalIssueDrafts(data)
-  const localComposerDrafts = readLocalComposerDrafts(data.viewer.id)
+  const localDrafts = readLocalIssueDrafts(workspace)
+  const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id)
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
   const localComposerKeys = new Set(localComposerDrafts.map(item => `${item.type}:${item.resourceId}`))
-  const loopDrafts = (data.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === data.viewer.id).map(loopDraft)
-  const drafts = [...loopDrafts, ...data.drafts.filter(item => item.userId === data.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !localComposerKeys.has(`${item.type}:${item.resourceId ?? ''}`)), ...localDrafts, ...localComposerDrafts]
+  const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
+  const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !localComposerKeys.has(`${item.type}:${item.resourceId ?? ''}`)), ...localDrafts, ...localComposerDrafts]
+  const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && draft.metadata?.resourceType === 'issue').map(draft => draft.resourceId), workspace)
+  const data = { ...workspace, issues: [...issues.values()] }
   const [confirm, setConfirm] = useState<{ kind: 'one'; draft: Draft } | { kind: 'all' }>()
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {

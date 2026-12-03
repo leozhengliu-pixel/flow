@@ -32,7 +32,7 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
   const shortWidth = (await metadata.boundingBox())!.width
   await page.keyboard.press('Escape')
   // Reproduce the reference owner name, rather than fitting the panel to its sampled width.
-  await page.route('**/api/bootstrap**', async route => {
+  await page.route('**/api/issue-records/bootstrap**', async route => {
     const response = await route.fetch()
     const data = await response.json() as BootstrapData
     data.viewer = { ...data.viewer, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }
@@ -138,7 +138,7 @@ test('the same non-owner role and one-version history omit inapplicable controls
   const doc = await response.json() as FlowDocument
   const creator = { ...doc.creator, id: 'audit-author', name: 'Skyler Anderson', displayName: 'Skyler Anderson' }
   const revisions = [{ id: 'audit-current', documentId: doc.id, title: doc.title, content: doc.content, createdAt: doc.updatedAt, author: creator }]
-  await page.route('**/api/bootstrap**', async route => {
+  await page.route('**/api/issue-records/bootstrap**', async route => {
     const response = await route.fetch()
     const data = await response.json() as BootstrapData
     data.viewerRole = 'member'

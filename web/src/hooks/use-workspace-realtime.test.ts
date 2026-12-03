@@ -26,6 +26,7 @@ class FakeEventSource {
 describe('useWorkspaceRealtime', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
     localStorage.clear()
     FakeEventSource.all = []
     vi.stubGlobal('EventSource', FakeEventSource)
@@ -35,6 +36,7 @@ describe('useWorkspaceRealtime', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -44,7 +46,7 @@ describe('useWorkspaceRealtime', () => {
     const onJournalActivity = vi.fn()
     const { result, unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onJournalActivity, onRemoteSync }))
     expect(FakeEventSource.all).toHaveLength(1)
-    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme')
+    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged')
     const stream = FakeEventSource.all[0]
     act(() => { stream.onopen?.() })
     expect(result.current.connected).toBe(true)
@@ -63,19 +65,28 @@ describe('useWorkspaceRealtime', () => {
     expect(JSON.parse(localStorage.getItem('flow:realtime:acme') ?? '{}').cursor).toBe('evt_2')
     unmount()
     expect(stream.closed).toBe(true)
+    expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme&issues=paged', expect.any(Blob))
   })
 
   it('resumes from the stored cursor and reopens for another workspace on switch', async () => {
     localStorage.setItem('flow:realtime:acme', JSON.stringify({ workspaceKey: 'acme', cursor: 'evt_9', updatedAt: 'x' }))
     const onRemoteSync = vi.fn(async () => undefined)
     const { rerender, unmount } = renderHook(({ workspaceKey }) => useWorkspaceRealtime({ workspaceKey, viewerId: 'u1', route: '/', onRemoteSync }), { initialProps: { workspaceKey: 'acme' } })
-    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&since=evt_9')
+    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme&issues=paged&since=evt_9')
     rerender({ workspaceKey: 'globex' })
     expect(FakeEventSource.all[0].closed).toBe(true)
     expect(FakeEventSource.all).toHaveLength(2)
-    expect(FakeEventSource.all[1].url).toBe('/api/realtime/events?workspace=globex')
+    expect(FakeEventSource.all[1].url).toBe('/api/realtime/events?workspace=globex&issues=paged')
     unmount()
     expect(FakeEventSource.all[1].closed).toBe(true)
+  })
+
+  it('uses the original stream and presence paths on the rollback build', () => {
+    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', onRemoteSync: vi.fn() }))
+    expect(FakeEventSource.all[0].url).toBe('/api/realtime/events?workspace=acme')
+    unmount()
+    expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme', expect.any(Blob))
   })
 
   it('refreshes agent task panels and coding session views on a resync, not only the workspace', async () => {

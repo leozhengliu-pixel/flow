@@ -36,7 +36,7 @@ test('keeps two Chinese initials inside a searched person avatar', async ({ page
   const issue = await response.json() as { id: string }
   expect((await request.post(`/api/issues/${issue.id}/reminders`, { headers, data: { remindAt: new Date(Date.now() + 300).toISOString() } })).ok()).toBe(true)
   await expect.poll(async () => (await (await request.get('/api/notifications?limit=50', { headers })).json()).notifications.length).toBeGreaterThan(0)
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.users = data.users.map((user: { id: string }) => user.id === data.viewer.id ? { ...user, displayName: '陈 王', avatarUrl: '' } : user)

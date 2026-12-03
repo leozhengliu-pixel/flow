@@ -1220,6 +1220,7 @@ type Release struct {
 	IssueIDs       []string          `json:"issueIds"`
 	IssueCount     int               `json:"issueCount,omitempty"`
 	CompletedCount int               `json:"completedCount,omitempty"`
+	StartedCount   int               `json:"startedCount,omitempty"`
 	SubscriberIDs  []string          `json:"subscriberIds"`
 	Resources      []ReleaseResource `json:"resources"`
 	Creator        User              `json:"creator"`

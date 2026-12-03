@@ -1,6 +1,6 @@
 import { Box, Circle, Layers3, Lightbulb, Users, UserRound } from 'lucide-react'
 import { createElement, type ReactNode } from 'react'
-import type { BootstrapData, SearchResult } from '@/types/flow'
+import type { BootstrapData, Issue, SearchResult } from '@/types/flow'
 import { cyclePath, initiativePath, memberProfileHandle, memberProfilePath, projectPath, teamHomePath } from '@/lib/app-routes'
 import { searchResultLink } from '@/lib/search-result-link'
 import { favoriteDescriptor } from '@/components/layout/sidebar'
@@ -18,7 +18,7 @@ export const navigationPageLabels = {
 export type NavigationPageId = keyof typeof navigationPageLabels
 export const NAVIGATION_PAGES = new Set<string>(Object.keys(navigationPageLabels))
 
-export function navigationOptions(data: BootstrapData | undefined, page: CommandPage | undefined, results: SearchResult[], navigate: (path: string) => void, close: () => void): PageOption[] {
+export function navigationOptions(data: BootstrapData | undefined, page: CommandPage | undefined, results: SearchResult[], navigate: (path: string) => void, close: () => void, favoriteIssues?: ReadonlyMap<string, Issue>): PageOption[] {
   if (!data || !page) return []
   const workspace = data.workspace.urlKey
   const option = (id: string, label: string, href: string, icon?: ReactNode, keywords?: string): PageOption => ({ id, label, entity: true, icon, keywords, select: () => { close(); navigate(href) } })
@@ -36,7 +36,7 @@ export function navigationOptions(data: BootstrapData | undefined, page: Command
     case 'viewOpen': return data.savedViews.map(view => option(view.id, view.name, searchResultLink(data, { type: 'view', id: view.id, title: view.name, score: 0 }), createElement(Layers3)))
     case 'initiativeOpen': return data.initiatives.map(initiative => option(initiative.id, initiative.name, initiativePath(workspace, initiative), createElement(Lightbulb)))
     case 'favoriteOpen': return data.favorites.filter(favorite => favorite.userId === data.viewer.id).flatMap(favorite => {
-      const target = favoriteDescriptor(data, favorite, workspace)
+      const target = favoriteDescriptor(data, favorite, workspace, favoriteIssues?.get(favorite.resourceId))
       return target ? [option(favorite.id, target.title, target.href, target.icon, target.parent)] : []
     })
     default: return []

@@ -6,6 +6,7 @@ import { Archive, ChevronDown, ChevronRight, Merge, RotateCcw, Star, Trash2, X }
 import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { toast } from '@/lib/toast'
 
 import {
@@ -103,7 +104,14 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const ordering = columns.includes(display.ordering) ? display.ordering : 'title'
   const setDisplay = (next: LabelDisplayState) => setStoredDisplay(next)
 
-  const usageById = useMemo(() => new Map(data.labels.map(label => [label.id, labelUsage(label, data, resourceType)])), [data, resourceType])
+  const issueUsage = useIssueRecordGroups(data, resourceType === 'issue' ? { groupBy: 'labels' } : undefined)
+  const teamIssueUsage = useIssueRecordGroups(data, resourceType === 'issue' && filters.teams.length ? { groupBy: 'labels', teamId: filters.teams } : undefined)
+  const teamUsedLabels = useMemo(() => new Set(teamIssueUsage?.filter(group => group.count > 0).map(group => group.value)), [teamIssueUsage])
+  const usageById = useMemo(() => {
+    if (!issueUsage) return new Map(data.labels.map(label => [label.id, labelUsage(label, data, resourceType)]))
+    const counts = new Map(issueUsage.map(group => [group.value, group.count]))
+    return new Map(data.labels.map(label => [label.id, counts.get(label.id) ?? 0]))
+  }, [data, resourceType, issueUsage])
   const usage = (label: IssueLabel) => usageById.get(label.id) ?? labelUsage(label, data, resourceType)
   const rulesById = useMemo(() => new Map(data.labels.map(label => [label.id, labelRuleUsage(label, data)])), [data])
   const rules = (label: IssueLabel) => rulesById.get(label.id) ?? labelRuleUsage(label, data)
@@ -124,7 +132,11 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   })
   const queryValue = query.trim().toLowerCase()
   const matches = (label: IssueLabel) => (!queryValue || label.name.toLowerCase().includes(queryValue) || (label.description ?? '').toLowerCase().includes(queryValue))
-    && matchesLabelFilters(label, filters, { usage: usage(label), teamUsage: () => labelTeamUsage(label, data) })
+    && matchesLabelFilters(label, filters, {
+      usage: usage(label),
+      usedBySelectedTeam: teamIssueUsage ? teamUsedLabels.has(label.id) : undefined,
+      teamUsage: () => labelTeamUsage(label, data),
+    })
   const sortContext = { usage, rules: (label: IssueLabel) => rules(label).total, teamName }
   const compare = (left: IssueLabel, right: IssueLabel) => compareLabels(left, right, ordering, display.descending, sortContext)
   const groupAsLabel = (group: LabelGroup, children: IssueLabel[]): IssueLabel => ({

@@ -16,6 +16,34 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestIssueRecordPageViewerActivity(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	handler := newHandler(&server{store: repository, authDisabled: true, uploadPath: t.TempDir()})
+	issue := requestJSON[domain.Issue](t, handler, "POST", "/api/issue-records", map[string]any{"title": "Viewer activity test"}, http.StatusCreated)
+	comment := requestJSON[domain.Comment](t, handler, "POST", "/api/issue-records/"+issue.ID+"/comments", map[string]any{"body": "Viewer activity"}, http.StatusCreated)
+	path := "/api/issue-records?projection=list&q=Viewer%20activity%20test"
+	page := requestJSON[store.IssueRecordPage](t, handler, "GET", path, nil, http.StatusOK)
+	if len(page.Items) != 1 || len(page.ViewerActivity) != 0 {
+		t.Fatalf("unexpected default response: %d items, activity %v", len(page.Items), page.ViewerActivity)
+	}
+	page = requestJSON[store.IssueRecordPage](t, handler, "GET", path+"&includeViewerActivity=true", nil, http.StatusOK)
+	history := requestJSON[store.IssueHistory](t, handler, "GET", "/api/issue-records/"+issue.ID+"/history", nil, http.StatusOK)
+	var latest time.Time
+	for _, event := range history.Activities {
+		if event.Actor.ID == comment.User.ID && event.CreatedAt.After(latest) {
+			latest = event.CreatedAt
+		}
+	}
+	activityAt, parseErr := time.Parse(time.RFC3339Nano, page.ViewerActivity[issue.ID])
+	if len(page.ViewerActivity) != 1 || parseErr != nil || latest.Before(comment.CreatedAt) || !activityAt.Equal(latest) {
+		t.Fatalf("activity did not match the latest viewer event: %v, expected %s", page.ViewerActivity, latest)
+	}
+}
+
 func TestInsightPagesCoverFullScopeWithBoundedResponses(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {

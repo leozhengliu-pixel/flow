@@ -11,6 +11,7 @@ import { AppLink } from '@/components/ui/app-link'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { useI18n } from '@/i18n/i18n'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { issuePath } from '@/lib/app-routes'
 import { toast } from '@/lib/toast'
@@ -198,7 +199,7 @@ export function CodingSessionConversation({ session, data, onChange, onOpenChang
   const missingError = session.state === 'error' && !lastErrorId && (loaded || Boolean(error))
   const lastAgentText = [...items].reverse().find(item => item.kind === 'text') as Extract<StreamItem, { kind: 'text' }> | undefined
   const creator = data.users.find(user => user.id === session.creatorId)
-  const issue = session.issueId ? data.issues.find(candidate => candidate.id === session.issueId) : undefined
+  const issue = useLinkedIssue(session.issueId, data)
   const model = codingModelLabel(session)
 
   // Prompts carry the author's name (the viewer's own too) and a relative time with the full date on hover.

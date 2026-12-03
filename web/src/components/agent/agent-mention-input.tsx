@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { FileText, Link2, PanelBottom } from 'lucide-react'
 import { ProjectIcon, StatusIcon } from '@/components/issue/issue-icons'
 import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
+import { fetchIssueRecord } from '@/lib/api'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { isMacPlatform } from '@/components/project-detail/project-detail-shortcuts'
 import { matchesSearch } from '@/lib/search-match'
@@ -21,7 +22,7 @@ import { withUploadLimit } from '@/lib/upload-limit'
 import embedStyles from '@/components/editor/embeds/embed.module.css'
 import type { EmbedSource } from '@/components/editor/embeds/embed-providers'
 import { formattingMarkdown, planPaste } from './agent-paste'
-import type { BootstrapData, PersonalAgentSkill, WorkflowState } from '@/types/flow'
+import type { BootstrapData, Issue, PersonalAgentSkill, WorkflowState } from '@/types/flow'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { agentSkillPath } from '@/lib/app-routes'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
@@ -129,7 +130,7 @@ export function AgentMentionInput({
   const dismissedSlash = useRef<{ node: Text; start: number } | null>(null)
   const retries = useRef(new Map<HTMLElement, () => void>())
   // The page only holds the issues it loaded, so fetch workspace issues while the menu is open.
-  const candidates = useIssueCandidates(data, query !== null)
+  const candidates = useIssueCandidates(data, query !== null, query ?? '')
 
   const skillList = useMemo(() => orderedAgentSkills(data.agentSkills), [data.agentSkills])
   const options = useMemo(() => {
@@ -513,22 +514,27 @@ export function AgentMentionInput({
     sync()
   }
 
-  const insertChip = (option: MentionOption) => {
+  const insertChip = (option: MentionOption, replace?: HTMLAnchorElement) => {
     const editor = editorRef.current
-    if (!editor) return
-    editor.focus({ preventScroll: true })
-    const range = pasteRange()
-    range.deleteContents()
+    if (!editor || (replace && !editor.contains(replace))) return
     const chip = document.createElement('span')
     chip.contentEditable = 'false'
     chip.className = option.type === 'skill' ? `${styles.chip} ${styles.skillChip}` : styles.chip
     chip.dataset.mentionType = option.type
     chip.dataset.mentionId = option.id
     chip.dataset.mentionLabel = option.label
-    const after = document.createTextNode(' ')
-    range.insertNode(after)
-    range.insertNode(chip)
-    placeCaret(after, 1)
+    if (replace) {
+      replace.replaceWith(chip)
+      setHint(current => current?.link === replace ? null : current)
+    } else {
+      editor.focus({ preventScroll: true })
+      const range = pasteRange()
+      range.deleteContents()
+      const after = document.createTextNode(' ')
+      range.insertNode(after)
+      range.insertNode(chip)
+      placeCaret(after, 1)
+    }
     setChips(current => [...current, { el: chip, option }])
     sync()
   }
@@ -561,6 +567,7 @@ export function AgentMentionInput({
     setQuery(null)
     sync()
     setHint({ link, embed: embed && aloneOnLine(link) ? embed : undefined, active: 0 })
+    return link
   }
 
   /** Tab on the link popup: the link's line becomes an embedded player or preview, with a line after it to type on. */
@@ -586,9 +593,14 @@ export function AgentMentionInput({
 
   const pasteUrl = (url: Extract<ReturnType<typeof planPaste>, { kind: 'url' }>['url']) => {
     if (url.kind === 'issue') {
+      if (new URL(url.href).pathname.split('/')[1] !== encodeURIComponent(data.workspace.urlKey)) { insertLink(url.href); return }
+      const option = (issue: Issue): MentionOption => ({ type: 'issue', id: issue.id, label: issue.identifier, key: `issue:${issue.id}`, group: '', detail: issue.title, icon: <StatusIcon state={issue.state} size={14}/> })
       const issue = data.issues.find(item => item.identifier.toUpperCase() === url.identifier)
-      if (issue) { insertChip({ type: 'issue', id: issue.id, label: issue.identifier, key: `issue:${issue.id}`, group: '', detail: issue.title, icon: <StatusIcon state={issue.state} size={14}/> }); return }
-      insertLink(url.href)
+      if (issue) { insertChip(option(issue)); return }
+      const link = insertLink(url.href)
+      if (link && data.issueCollectionPaged) {
+        void fetchIssueRecord(url.identifier, undefined, data.workspace.urlKey).then(issue => insertChip(option(issue), link)).catch(() => undefined)
+      }
       return
     }
     insertLink(url.href, url.embed)

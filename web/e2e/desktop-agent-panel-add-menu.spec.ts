@@ -16,7 +16,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!
 for (const scheme of ['dark', 'light'] as const) {
   test(`the panel's "+" sits between the tools and send, is lit on hover and while open, and its menu keeps off the window edge (${scheme})`, async ({ page, workspaceKey }) => {
     await page.emulateMedia({ colorScheme: scheme })
-    await page.route('**/api/bootstrap*', async route => {
+    await page.route('**/api/issue-records/bootstrap*', async route => {
       const response = await route.fetch(), data = await response.json()
       data.agentSkills = [{ id: 'skill-1', name: 'Flow parity skill', instructions: 'Reply with the single word parity.', userId: data.viewer.id, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' }]
       await route.fulfill({ response, json: data })

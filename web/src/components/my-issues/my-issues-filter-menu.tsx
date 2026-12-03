@@ -34,14 +34,21 @@ import { CUSTOMER_NUMBER_COMPARISONS, parseCustomerNumberInput } from '@/compone
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { ReleasePipelineIcon } from '@/components/releases/release-icons'
 import { MyIssuesPhoneFilterIcon } from './my-issues-phone-filter-icons'
+import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
+import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
+import { explorerFilterOptions, explorerPropertyOptions } from '@/components/issue-explorer/issue-explorer-model'
+import type { IssueQueryInput } from '@/lib/api'
+import type { BootstrapData } from '@/types/flow'
 
 export type IssueFilterScope = 'issues' | 'project'
+export type IssueFilterCountScope = { data: BootstrapData; query: IssueQueryInput }
 
 export interface MyIssuesFilterMenuProps {
   open: boolean
   trigger: ReactElement
   filters?: MyIssuesAppliedFilter[]
   options?: (filter: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  issueCountScope?: IssueFilterCountScope
   onOpenChange: (open: boolean) => void
   onToggle: (filter: MyIssuesFilterKey, option: MyIssuesFilterOption) => void
   availableFields?: MyIssuesFilterKey[]
@@ -97,7 +104,16 @@ const DOCUMENT_FILTER_GROUPS = [
 /** The reference app shows a value picker's search once it lists this many rows (Documents: Creator 3 rows has none, Owner 4 has one). */
 const DOCUMENT_SEARCH_MINIMUM = 4
 
-export function MyIssuesFilterMenu({ align = 'center', availableFields, layout = 'issues', filters = [], onAddGroup, onAdvanced, onOpenChange, onToggle, open, options, scope = 'issues', surface, trigger, variant = 'root' }: MyIssuesFilterMenuProps) {
+const countGroups: Partial<Record<MyIssuesFilterKey, string>> = {
+  status: 'status', priority: 'priority', assignee: 'assignee', creator: 'creator', team: 'team',
+  project: 'project', projectMilestone: 'milestone', cycle: 'cycle', estimate: 'estimate', labels: 'labels',
+}
+const countFromRecords = new Set<MyIssuesFilterKey>([
+  'agent', 'agentSession', 'relations', 'triageIntelligence', 'suggestedLabel', 'dates',
+  'projectProperties', 'initiative', 'addedToCycle', 'releases', 'subscribers', 'externalSource', 'autoClosed', 'links', 'template',
+])
+
+export function MyIssuesFilterMenu({ align = 'center', availableFields, layout = 'issues', filters = [], onAddGroup, onAdvanced, onOpenChange, onToggle, open, options: sourceOptions, issueCountScope, scope = 'issues', surface, trigger, variant = 'root' }: MyIssuesFilterMenuProps) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const desktop = useDesktopLayout()
@@ -105,6 +121,30 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const aiAllowed = workspaceAIAllowed(useWorkspacePreferences())
   const phoneRoot = phone && surface === 'my-issues' && variant === 'root'
   const [activeField, setActiveField] = useState<MyIssuesFilterKey>()
+  const issueCountData = issueCountScope?.data
+  const pagedIssueCounts = issueCountData?.issueCollectionPaged
+  const groupBy = open && activeField ? countGroups[activeField] : undefined
+  const groups = useIssueRecordGroups(issueCountData, issueCountScope && groupBy ? { ...issueCountScope.query, groupBy } : undefined)
+  // Composite options share the legacy counting rules. Load their scoped summaries only when opened.
+  const needsRecords = Boolean(pagedIssueCounts && open && activeField && countFromRecords.has(activeField))
+  const scoped = useScopedIssueRecords(issueCountData, issueCountScope?.query ?? {}, undefined, needsRecords)
+  const scopedOptions = useMemo(() => needsRecords && issueCountData && !scoped.loading && !scoped.error
+    ? explorerPropertyOptions(issueCountData, scoped.issues) : undefined,
+  [needsRecords, issueCountData, scoped.issues, scoped.loading, scoped.error])
+  const options = useMemo(() => {
+    if (!sourceOptions || !pagedIssueCounts) return sourceOptions
+    const counts = new Map(groups?.map(group => [group.value, group.count]))
+    return (field: MyIssuesFilterKey) => {
+      if (field === activeField && scopedOptions) return explorerFilterOptions(field, scopedOptions)
+      const values = sourceOptions(field)
+      const resolved = field === activeField && groups
+      const options = values?.map(option => ({ ...option, count: resolved ? (option.aliases ?? [option.id]).reduce((sum, id) => sum + (counts.get(id) ?? 0), 0) : undefined }))
+      if (field !== 'estimate' || !resolved) return options
+      const existing = new Set(values?.map(option => option.id))
+      const added = groups.filter(group => group.value && !existing.has(group.value)).map(group => ({ id: group.value, label: group.value, count: group.count }))
+      return [...(options ?? []), ...added]
+    }
+  }, [activeField, groups, pagedIssueCounts, scopedOptions, sourceOptions])
   const [query, setQuery] = useState('')
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null)
   const [menuOffset, setMenuOffset] = useState(3.5)

@@ -26,7 +26,7 @@ test('all three create commands complete real writes and fullscreen has a workin
   await expect(composer).toHaveAttribute('data-expanded', 'true')
   await composer.locator('.title-editor').fill('[audit] Fullscreen command issue')
   await shot('command-fullscreen')
-  const issueSaved = page.waitForResponse(response => response.url().endsWith('/api/issues') && response.request().method() === 'POST')
+  const issueSaved = page.waitForResponse(response => response.url().endsWith('/api/issue-records') && response.request().method() === 'POST')
   await composer.getByRole('button', { name: 'Create issue', exact: true }).click()
   expect((await issueSaved).status()).toBe(201)
   await expect(composer).toBeHidden()
@@ -89,7 +89,7 @@ test('clipboard toast uses a neutral desktop copy icon while compact styles stay
   const composer = page.locator('[data-flow-motion="create"]')
   await expect(composer).toBeVisible()
   await composer.locator('.title-editor').fill('[audit] Clipboard shell issue')
-  const saved = page.waitForResponse(response => response.url().endsWith('/api/issues') && response.request().method() === 'POST')
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/issue-records') && response.request().method() === 'POST')
   await composer.getByRole('button', { name: 'Create issue', exact: true }).click()
   const issue = await (await saved).json() as { identifier: string }
   await page.goto(`/${workspaceKey}/issue/${issue.identifier}/audit-clipboard-shell-issue`)

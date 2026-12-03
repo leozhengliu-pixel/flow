@@ -11,6 +11,7 @@ import type { Editor } from '@tiptap/react'
 import { focusEditorStart } from '@/components/issue/editor/focus-editor-start'
 import { ChevronRight, CircleDashed, Diamond, ExternalLink, Link2, Maximize2, Minimize2, MoreHorizontal, Paperclip, Repeat2, Trash2, X } from 'lucide-react'
 import type { BootstrapData, Draft, Issue, IssueLabel, IssueSuggestionPreview } from '@/types/flow'
+import { useCycleIssueProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { teamTreeOptions } from '@/components/property/team-tree-options'
 import { CalendarIcon, CycleIcon, LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -285,6 +286,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const nextUpcomingCycleId = [...cycles].filter(item => item.status === 'upcoming').sort((left,right)=>left.startsAt.localeCompare(right.startsAt))[0]?.id
   const estimateSettings = resolvedTeamSettings(data.teamSettings, teamId)
   const cyclesEnabled = Boolean(data.cycleSettings[teamId]?.enabled)
+  const cycleIssueProgress = useCycleIssueProgress(data, teamId, data.issues, open && Boolean(cycles.length || cycle))
   const estimateType = estimateSettings?.estimateType ?? 'notUsed'
   const issueLabels = useMemo(() => labelsForResource(data.labels, 'issue', data.labelGroups), [data.labelGroups, data.labels])
   const availableLabels = useMemo(() => {
@@ -527,7 +529,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
             {project && project.milestones.length > 0 && <MiniProperty label="Milestone" value={projectMilestone?.name ?? 'Milestone'} valueIsEntityName={Boolean(projectMilestone)} selectedId={projectMilestoneId} icon={<Diamond size={14}/>} options={[{id:'',label:'No milestone',icon:<Diamond size={14}/>},...project.milestones.map(item => ({id:item.id,label:item.name,icon:<Diamond size={14}/>,i18nIgnore:true}))]} onChange={setProjectMilestoneId}/>}
             {estimateType!=='notUsed'&&<MiniProperty {...estimateMenuProps(estimate, estimateSettings)} value={estimate >= 0 ? estimateShortLabel(estimate, estimateType) : 'Estimate'} ariaLabel={estimate >= 0 ? `Change estimate. Current estimate is ${estimateLabel(estimate, estimateType)}` : 'Change estimate. No estimate is selected'} icon={<EstimateIcon/>} onChange={value=>setEstimate(Number(value))}/>}
             <MiniProperty multiple label="Labels" ariaLabel={t('Change labels')} value={selectedLabels.length ? selectedLabels.map(label => label.name).join(', ') : 'Labels'} selectedIds={labelIds} icon={<LabelIcon/>} groupHeading={phone ? 'Workspace labels' : undefined} searchPlaceholder={phone ? 'Add labels…' : undefined} phoneSurfaceClassName={styles.labelsMenu} options={availableLabels.map(item => ({ id: item.id, label: item.name, color: item.color, description: item.description, issueCount: item.issueCount, scope: item.scope, resourceType: item.resourceType, groupId: item.groupId, groupLabel: item.groupId ? labelGroupNames.get(item.groupId) : undefined, groupColor: item.groupId ? labelGroupColors.get(item.groupId) : undefined }))} onChange={toggleLabel} emptyLabel="Start typing to create a new label" onCreate={onCreateLabel ? async (name, groupId) => { const label = await onCreateLabel(name, groupId); setLabelIds(current => toggleGroupedLabelIds(current, label.id, [...availableLabels, label])) } : undefined}/>
-            {(cyclesEnabled || cycle) && <MiniProperty label="Cycle" value={cycle?.name ?? 'Cycle'} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(data.issues,cycle.id)}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={0}/>} triggerClassName={cycle ? undefined : `mini-property-trigger ${styles.cycleChip}`} options={[{id:'',label:'No cycle',icon:<CycleIcon noCycle/>},...cycles.map(item=>({id:item.id,label:item.name,icon:<CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(data.issues,item.id)}/>,i18nIgnore:true}))]} onChange={setCycleId} ariaLabel="Add to cycle"/>}
+            {(cyclesEnabled || cycle) && <MiniProperty label="Cycle" value={cycle?.name ?? 'Cycle'} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(cycle.id)}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={0}/>} triggerClassName={cycle ? undefined : `mini-property-trigger ${styles.cycleChip}`} options={[{id:'',label:'No cycle',icon:<CycleIcon noCycle/>},...cycles.map(item=>({id:item.id,label:item.name,icon:<CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(item.id)}/>,i18nIgnore:true}))]} onChange={setCycleId} ariaLabel="Add to cycle"/>}
             <MoreActions active={open && !linkOpen} dueDate={dueDate} recurrence={recurrence} onDueDateChange={setDueDate} onRecurrenceChange={(value, firstDue) => { setRecurrence(value); if (value && firstDue) setDueDate(firstDue) }} onInsertLink={() => setLinkOpen(true)}/>
             </div>
           </div>
@@ -589,7 +591,6 @@ export function ExistingDraftDiscardDialog({ description = 'Your draft will be d
 }
 
 function MiniProperty(props: React.ComponentProps<typeof PropertyMenu>) { return <PropertyMenu compact menuContext="New issue" {...props}/> }
-function cycleIssueProgress(issues: Issue[], cycleId: string) { const scoped=issues.filter(issue=>issue.cycleId===cycleId&&!issue.archivedAt);return scoped.length?Math.round(scoped.filter(issue=>issue.state.type==='completed'||issue.state.type==='canceled').length/scoped.length*100):0 }
 
 /** The due date doubles as a recurring issue's first due date (the reference app's model). */
 function MoreActions({ active, dueDate, recurrence, onDueDateChange, onRecurrenceChange, onInsertLink }: { active: boolean; dueDate: string; recurrence: string; onDueDateChange: (date: string) => void; onRecurrenceChange: (value: string, firstDue?: string) => void; onInsertLink: () => void }) {

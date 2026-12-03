@@ -19,7 +19,7 @@ const SKILLS = [
 ] as const
 
 async function openAgent(page: Page, workspaceKey: string, count: number) {
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch(), data = await response.json()
     data.agentSkills = SKILLS.slice(0, count).map(([id, name, instructions], index) => ({ id, name, instructions, userId: data.viewer.id, createdAt: `2026-11-0${index + 1}T00:00:00Z`, updatedAt: `2026-11-0${index + 1}T00:00:00Z` }))
     await route.fulfill({ response, json: data })
@@ -347,8 +347,8 @@ test.describe('light', () => {
     await menu.getByRole('menuitem', { name: /^Skill/ }).hover()
     await expect(menu.getByRole('menuitem', { name: /^Skill/ })).toHaveCSS('color', 'lch(10 0 282)')
     expect(await menu.getByRole('menuitem', { name: /^Skill/ }).evaluate(element => getComputedStyle(element, '::before').backgroundColor)).toBe('lch(95 0 282)')
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
+    await menu.press('Escape')
+    await expect(menu).toBeHidden()
     await page.locator('[role=textbox]').first().click()
     await page.keyboard.type('/')
     const slash = page.getByRole('listbox', { name: 'Insert block' })

@@ -38,7 +38,7 @@ function query(limit: number, cursor?: string) {
  * first page on realtime activity, and loads the summaries of issues the
  * loaded notifications point at that the app does not hold.
  */
-export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[] }) {
+export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null }) {
   const scopeKey = `${workspaceKey}\0${viewerId}`
   const scopeRef = useLatestRef(scopeKey)
   const [page, setPage] = useState<PageState>(() => ({ scope: scopeKey, items: EMPTY_NOTIFICATIONS, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false }))
@@ -132,6 +132,17 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, [notification]) } : current)
   }, [scopeKey])
+
+  const selectedLoaded = Boolean(selectedId && activePage.items.some(item => item.id === selectedId))
+  useEffect(() => {
+    if (!enabled || !selectedId || selectedLoaded || !activePage.settled) return
+    const abort = new AbortController()
+    const params = new URLSearchParams({ id: selectedId, includeSnoozed: 'true', limit: '1' })
+    void fetchInboxNotifications(`?${params}`, abort.signal, workspaceKey).then(page => {
+      if (!abort.signal.aborted) upsert(page.notifications[0])
+    }).catch(() => undefined)
+    return () => abort.abort()
+  }, [activePage.settled, enabled, selectedLoaded, selectedId, upsert, workspaceKey])
 
   // Realtime notification patches land in the app's data.notifications.
   const seenLive = useRef(new Map<string, Notification>())

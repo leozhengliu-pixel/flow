@@ -112,10 +112,10 @@ export function labelTeamUsage(label: IssueLabel, data: BootstrapData) {
   return usage
 }
 
-export function matchesLabelFilters(label: IssueLabel, filters: LabelFilters, context: { usage: number; teamUsage: () => Map<string, number>; now?: Date }) {
+export function matchesLabelFilters(label: IssueLabel, filters: LabelFilters, context: { usage: number; usedBySelectedTeam?: boolean; teamUsage: () => Map<string, number>; now?: Date }) {
   if (filters.teams.length) {
     const owned = !isWorkspaceLabel(label) && filters.teams.includes(label.scope ?? '')
-    const used = owned || (isWorkspaceLabel(label) && filters.teams.some(team => context.teamUsage().has(team)))
+    const used = owned || (isWorkspaceLabel(label) && (context.usedBySelectedTeam ?? filters.teams.some(team => context.teamUsage().has(team))))
     if (filters.teamOperator === 'is' ? !used : used) return false
   }
   const value = filters.lastApplied

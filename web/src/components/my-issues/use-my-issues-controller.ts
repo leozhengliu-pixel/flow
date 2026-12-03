@@ -2,13 +2,16 @@ import { normalizeStoredFilters } from '@/components/issue-explorer/advanced-fil
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { MyIssuesBulkAction } from './my-issues-bulk-action-bar'
 import type { MyIssuesDetailsSummary, MyIssuesSummaryItem } from './my-issues-details-pane'
-import { consolidateFilters, toggleFilterOption, updateFilterOperator, updateFilterValues, type MyIssuesAppliedFilter, type MyIssuesFilterOperator } from './my-issues-filter-types'
+import { consolidateFilters, issueFiltersToQueryAst, toggleFilterOption, updateFilterOperator, updateFilterValues, type IssueQueryAstNode, type MyIssuesAppliedFilter, type MyIssuesFilterOperator } from './my-issues-filter-types'
 import type { MyIssuesGroupData, MyIssuesRowData } from './my-issues-list'
 import { useMyIssuesSelection } from './use-my-issues-state'
 import type { MyIssuesDisplayOptions, MyIssuesProperty, MyIssuesView } from './my-issues-surface'
 import { matchesExplorerFilter } from '@/components/issue-explorer/issue-explorer-model'
 import { statusGroupIndex } from '@/lib/status-groups'
-import { buildIssueGroups, type IssueGroupingContext } from '@/components/issue-explorer/issue-grouping'
+import { buildIssueGroups, needsScopedIssueDisplay, type IssueGroupingContext } from '@/components/issue-explorer/issue-grouping'
+import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
+import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
+import type { BootstrapData, Issue } from '@/types/flow'
 
 export interface MyIssuesControllerAdapter {
   navigate: (href: string) => void
@@ -28,9 +31,19 @@ export interface MyIssuesControllerOptions {
   drillRows?: MyIssuesRowData[]
   /** Workspace context for status order, cycle and release groupings. */
   groupingContext?: IssueGroupingContext
+  pagedDisplay?: { data: BootstrapData; groupsForIssues: (issues: Issue[], hierarchy: Issue[], showTree: boolean) => MyIssuesGroupData[] }
 }
 
-export function useMyIssuesController({ workspaceSlug, initialView, initialGroups, initialDisplay, initialFilters = [], adapter, drillRows, groupingContext }: MyIssuesControllerOptions) {
+export function myIssuesMembership(view: MyIssuesView, data: BootstrapData): IssueQueryAstNode {
+  const viewerId = data.viewer.id
+  const membership = { field: { assigned: 'assignee', created: 'creator', subscribed: 'subscribers', activity: 'myActivity', shared: 'sharedWith' }[view], values: [viewerId] }
+  if (view !== 'shared') return membership
+  const memberTeams = new Set(data.teamMembers.filter(member => member.userId === viewerId).map(member => member.teamId))
+  const sharedTeams = data.teams.filter(team => team.private && !memberTeams.has(team.id)).map(team => team.id)
+  return sharedTeams.length ? { or: [membership, { and: [{ field: 'team', values: sharedTeams }, { field: 'sharedWith', operator: 'isNotEmpty' }] }] } : membership
+}
+
+export function useMyIssuesController({ workspaceSlug, initialView, initialGroups, initialDisplay, initialFilters = [], adapter, drillRows, groupingContext, pagedDisplay }: MyIssuesControllerOptions) {
   const [view, setView] = useState(initialView)
   const [groups, setGroups] = useState(initialGroups)
   const [filters, setFilters] = useState(() => readFilters(workspaceSlug, initialView, initialFilters, groupingContext?.data?.teams))
@@ -42,15 +55,33 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
   const [bulkLoading, setBulkLoading] = useState(false)
   const [bulkError, setBulkError] = useState<string>()
   const displayRequest = useRef(0)
-  const [seenInitialGroups, setSeenInitialGroups] = useState(initialGroups)
-  if (seenInitialGroups !== initialGroups) {
-    setSeenInitialGroups(initialGroups)
-    setGroups(initialGroups)
+  const data = pagedDisplay?.data
+  const groupsForIssues = pagedDisplay?.groupsForIssues
+  const membership = data ? myIssuesMembership(view, data) : undefined
+  const showAllSubIssues = Boolean(membership && display.nestedSubIssues && display.showSubIssues && !drillRows)
+  // "Show all" includes relatives outside the tab's membership. Keep cursor
+  // pagination for flat workspaces and load the tab's tree only when needed.
+  const hierarchyGroups = useIssueRecordGroups(data, showAllSubIssues && membership ? {
+    groupBy: 'none',
+    filter: { and: [membership, { or: [{ field: 'parent', operator: 'isNotEmpty' }, { field: 'hasSubIssues', operator: 'isNotEmpty' }] }] },
+  } : undefined)
+  const showTree = Boolean(hierarchyGroups?.some(group => group.count > 0))
+  const useScopedDisplay = Boolean(pagedDisplay && !drillRows && (showTree || needsScopedIssueDisplay(display)))
+  const scopedDisplay = useScopedIssueRecords(data, {
+    archived: display.showArchived ? 'all' : 'false',
+    includeViewerActivity: view === 'activity' || display.ordering === 'myActivity' || display.grouping === 'activityDate' || display.subGrouping === 'activityDate' || display.properties.has('myActivity') || undefined,
+    filter: data && membership && !showTree ? { and: [issueFiltersToQueryAst(filters, { data }), membership] } : membership,
+  }, undefined, useScopedDisplay, showTree ? 'tree' : true)
+  const incomingGroups = useMemo(() => useScopedDisplay && groupsForIssues ? groupsForIssues(scopedDisplay.issues, scopedDisplay.hierarchy, showTree) : initialGroups, [useScopedDisplay, groupsForIssues, scopedDisplay.issues, scopedDisplay.hierarchy, initialGroups, showTree])
+  const [seenInitialGroups, setSeenInitialGroups] = useState(incomingGroups)
+  if (seenInitialGroups !== incomingGroups) {
+    setSeenInitialGroups(incomingGroups)
+    setGroups(incomingGroups)
   }
-  const visibleGroups = useMemo(() => projectGroups(drillRows ? [{ id: 'insights', label: 'Issues', issues: drillRows }] : applyFilters(groups, filters, groupingContext), display, groupingContext), [display, filters, groups, drillRows, groupingContext])
-  const visibleSelection = useMyIssuesSelection(visibleGroups)
+  const visibleGroups = useMemo(() => projectGroups(drillRows ? [{ id: 'insights', label: 'Issues', issues: drillRows }] : !pagedDisplay || showTree ? applyFilters(groups, filters, groupingContext) : groups, display, groupingContext), [display, filters, groups, drillRows, groupingContext, pagedDisplay, showTree])
+  const visibleSelection = useMyIssuesSelection(visibleGroups, !pagedDisplay || useScopedDisplay)
   const summary = useMemo(() => deriveSummary(visibleGroups), [visibleGroups])
-  const counts = useMemo(() => ({ [view]: visibleGroups.reduce((total, group) => total + group.issues.length, 0) }) as Partial<Record<MyIssuesView, number>>, [view, visibleGroups])
+  const counts = useMemo(() => ({ [view]: new Set(visibleGroups.flatMap(group => group.issues.map(issue => issue.id))).size }) as Partial<Record<MyIssuesView, number>>, [view, visibleGroups])
 
   const changeView = (next: MyIssuesView) => {
     if (next === view) return
@@ -100,7 +131,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
   }
 
   return {
-    view, groups, visibleGroups, filters, display, detailsOpen, detailsWidth, summary, counts,
+    view, groups, visibleGroups, filters, display, detailsOpen, detailsWidth, summary, counts, scopedDisplay, useScopedDisplay, showTree,
     selectedIds: visibleSelection.selectedIds, selectedIssues: visibleSelection.selectedIssues,
     previewIssue: visibleSelection.previewIssue, displaySaveState, filterSaveState, bulkLoading, bulkError,
     viewHref: (next: MyIssuesView) => myIssuesViewHref(workspaceSlug, next),

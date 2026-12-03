@@ -5,17 +5,21 @@ import { I18nProvider } from '@/i18n/i18n'
 import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
 import { translateToChinese } from '@/i18n/translate'
 import { backlog, completed, label, makeBootstrap, makeIssue, started, teammate, viewer } from '@/test/fixtures'
+import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { listIssueRecordGroups, listIssueRecords } from '@/lib/api'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
+import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
-  return { Virtuoso: () => null, GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+  return {
+    Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => <>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>,
+    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     const [start, setStart] = React.useState(0)
     let offset = 0
     return <div data-testid="paged-list" style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
@@ -26,7 +30,7 @@ vi.mock('react-virtuoso', async () => {
 })
 vi.mock('@/components/my-issues/my-issues-list', async importOriginal => {
   const actual = await importOriginal<typeof import('@/components/my-issues/my-issues-list')>()
-  return { ...actual, MyIssuesRow: ({ issue, onOpen, nestedLines, showSubIssueProgress }: { issue: { id: string; title: string }; onOpen: (issue: { id: string }) => void; nestedLines?: readonly boolean[]; showSubIssueProgress?: boolean }) => <button data-depth={nestedLines?.length ?? 0} data-progress={String(showSubIssueProgress ?? true)} onClick={() => onOpen(issue)}>{issue.title}</button> }
+  return { ...actual, MyIssuesRow: ({ issue, onOpen, nestedLines, showSubIssueProgress }: { issue: MyIssuesRowData; onOpen: (issue: MyIssuesRowData) => void; nestedLines?: readonly boolean[]; showSubIssueProgress?: boolean }) => <button data-depth={nestedLines?.length ?? 0} data-parent={issue.parent?.title} data-progress={String(showSubIssueProgress ?? true)} onClick={() => onOpen(issue)}>{issue.title}</button> }
 })
 
 afterEach(() => clearPagedIssueListCache())
@@ -100,9 +104,9 @@ describe('server-backed issue groups', () => {
     expect(onTotal).toHaveBeenCalledWith(10000000)
     await userEvent.click(screen.getByRole('button', { name: 'Next page viewport' }))
     await screen.findByRole('button', { name: 'Issue 100' })
-    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ groupValue: 'state-backlog', cursor: 'page-2', limit: 100 }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ groupValue: 'state-backlog', cursor: 'page-2', limit: 100 }), expect.any(AbortSignal), expect.any(String))
     await userEvent.click(screen.getByRole('button', { name: 'Issue 100' }))
-    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-100' }), expect.arrayContaining(['issue-100', 'issue-101']))
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-100' }), expect.arrayContaining(['issue-100', 'issue-101']), expect.objectContaining({ index: 0 }))
   })
 
   it('sizes the identifier column to the longest loaded identifier', async () => {
@@ -136,7 +140,7 @@ describe('server-backed issue groups', () => {
     expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
     // Only the visible second page was fetched again (by its own cursor); the first page stays cached until it is reached.
     expect(listIssueRecords).toHaveBeenCalledTimes(3)
-    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ groupValue: 'state-backlog', cursor: 'page-2' }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ groupValue: 'state-backlog', cursor: 'page-2' }), expect.any(AbortSignal), data.workspace.urlKey)
     expect(screen.getByText('Backlog').closest('header')).toHaveTextContent('300')
   })
 
@@ -248,7 +252,7 @@ describe('server-backed issue list loading states', () => {
     expect(caret.parentElement).toHaveClass('flow-loading-footer')
     expect(caret).toHaveStyle({ animationDelay: '350ms' })
     expect(screen.queryByRole('button', { name: /Load issues/ })).not.toBeInTheDocument()
-    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-2' }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-2' }), expect.any(AbortSignal), expect.any(String))
   })
 
   it('shows another viewer none of the rows cached for the previous one, and none after logout', async () => {
@@ -308,15 +312,19 @@ describe('nested sub-issues in server-backed lists', () => {
   it('asks the server for nested groups and shows each sub-issue under its parent, whatever its own status', async () => {
     // The server leaves Child A (In progress) out of its own group and returns it with its parent's page.
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 5 }, { value: 'state-started', count: 1 }] })
-    vi.mocked(listIssueRecords).mockImplementation(async query => query?.groupValue === 'state-started'
-      ? { items: [makeIssue({ id: 'orphan', title: 'Orphan', parentId: 'filtered-out' })], hasMore: false, total: -1 }
-      : { items: [makeIssue({ id: 'other', title: 'Other', state: backlog }), makeIssue({ id: 'parent', title: 'Parent', state: backlog })], descendants: [hierarchy()[0], hierarchy()[3], hierarchy()[4]], hasMore: false, total: -1 })
+    vi.mocked(listIssueRecords).mockImplementation(async query => {
+      const items = query?.filter?.field === 'id' ? [makeIssue({ id: 'filtered-out', title: 'Parent outside the filter' })]
+        : query?.groupValue === 'state-started' ? [makeIssue({ id: 'orphan', title: 'Orphan', parentId: 'filtered-out' })]
+        : [makeIssue({ id: 'other', title: 'Other', state: backlog }), makeIssue({ id: 'parent', title: 'Parent', state: backlog })]
+      const descendants = query?.groupValue === 'state-backlog' ? [hierarchy()[0], hierarchy()[3], hierarchy()[4]] : undefined
+      return { items, descendants, hasMore: false, total: -1 }
+    })
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
-    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} nestedSubIssues onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} groupOrder="asc" nestedSubIssues onOpenIssueRecord={vi.fn()}/></I18nProvider>)
     await screen.findByRole('button', { name: 'Grandchild' })
-    expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ nested: true }), expect.any(AbortSignal))
-    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ nested: true, groupValue: 'state-backlog' }), expect.any(AbortSignal))
-    await screen.findByRole('button', { name: 'Orphan' })
+    expect(listIssueRecordGroups).toHaveBeenCalledWith(expect.objectContaining({ nested: true }), expect.any(AbortSignal), data.workspace.urlKey)
+    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ nested: true, groupValue: 'state-backlog' }), expect.any(AbortSignal), data.workspace.urlKey)
+    expect(await screen.findByRole('button', { name: 'Orphan' })).toHaveAttribute('data-parent', 'Parent outside the filter')
     // A sub-issue whose parent is not in the list stays a top-level row of its own group.
     expect(rows()).toEqual(['Other:0', 'Parent:0', 'Child A:1', 'Child B:1', 'Grandchild:2', 'Orphan:0'])
     // Group headers count the nested rows under their parent's group, like the full list.
@@ -337,11 +345,11 @@ describe('nested sub-issues in server-backed lists', () => {
     await screen.findByRole('button', { name: 'Filler 0' })
     await userEvent.click(screen.getByRole('button', { name: 'Next page viewport' }))
     await screen.findByRole('button', { name: 'Late grandchild' })
-    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ nested: true, cursor: 'page-2' }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ nested: true, cursor: 'page-2' }), expect.any(AbortSignal), expect.any(String))
     expect(rows()).toEqual(['Late parent:0', 'Late child:1', 'Late grandchild:2'])
     // Opening a nested row keeps the list order for previous / next.
     await userEvent.click(screen.getByRole('button', { name: 'Late child' }))
-    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'late-child' }), expect.arrayContaining(['late-parent', 'late-child', 'late-grandchild']))
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'late-child' }), expect.arrayContaining(['late-parent', 'late-child', 'late-grandchild']), expect.objectContaining({ index: 1 }))
   })
 
   it('re-queries when a loaded sub-issue moves to another parent', async () => {
@@ -439,14 +447,14 @@ describe('nested sub-issues in server-backed lists', () => {
       const header = title.closest('header')!
       expect(header).toHaveTextContent('1')
       expect(screen.queryByText(value)).not.toBeInTheDocument()
-      expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupBy, groupValue: value }), expect.any(AbortSignal))
+      expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupBy, groupValue: value }), expect.any(AbortSignal), data.workspace.urlKey)
       if (layout === 'list') {
         fireEvent.click(within(header).getByRole('button', { name: 'Collapse group' }))
-        expect(collapse).toHaveBeenCalledWith(value, true)
+        expect(collapse).toHaveBeenCalledWith(pagedGroupId(groupBy, value), true)
       } else {
         expect(screen.getByRole('listitem', { name })).toContainElement(title)
         fireEvent.click(within(header).getByRole('button', { name: 'Add new issue' }))
-        expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: value, totalCount: 1 }))
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: pagedGroupId(groupBy, value), totalCount: 1 }))
       }
     })
 

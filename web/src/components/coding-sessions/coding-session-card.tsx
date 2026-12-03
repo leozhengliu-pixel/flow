@@ -9,6 +9,8 @@ import { AppLink } from '@/components/ui/app-link'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { issuePath } from '@/lib/app-routes'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
+import { codingSessionTitle } from './coding-session-page-model'
 import { useCodingSessionOpener } from './use-coding-session-opener'
 import type { BootstrapData } from '@/types/flow'
 import type { CodingSession } from '@/types/coding-sessions'
@@ -23,7 +25,6 @@ import { notifyCodingSessionChanged } from './coding-session-events'
 import './coding-sessions.css'
 import './coding-session-stream.css'
 
-const sessionTitle = (session: CodingSession, data: BootstrapData) => session.displayTitle || data.issues.find(issue => issue.id === session.issueId)?.title || session.repository || 'Coding session'
 
 /**
  * The session's status row, like the reference app's session card in issue activity: a status icon (a spinner while the
@@ -81,6 +82,7 @@ export function CodingSessionCard({ sessionId, initial, data, onDismiss }: { ses
   const { t, locale } = useI18n()
   const clock = useCurrentTimeMs()
   const { session, error, apply } = useCodingSession(sessionId, initial)
+  const issue = useLinkedIssue(session?.issueId, data)
   const opener = useCodingSessionOpener(session, data, onDismiss)
   const [stopping, setStopping] = useState(false)
   const stop = async () => {
@@ -93,7 +95,6 @@ export function CodingSessionCard({ sessionId, initial, data, onDismiss }: { ses
     finally { setStopping(false) }
   }
   if (!session) return error ? <p className="coding-session-error-text" role="alert">{error}</p> : <div className="coding-session-card is-loading" role="status">{t('Loading coding session…')}</div>
-  const issue = session.issueId ? data.issues.find(item => item.id === session.issueId) : undefined
   const creator = data.users.find(user => user.id === session.creatorId)
   const created = Number.isNaN(Date.parse(session.createdAt)) ? '' : activityTimeLabel(session.createdAt, clock, locale).replace(/m(?= ago$)/, 'min')
   return <article className="coding-session-card" data-state={session.state} aria-label={t('Coding session')}>
@@ -104,7 +105,7 @@ export function CodingSessionCard({ sessionId, initial, data, onDismiss }: { ses
         {creator && <><span>{t('started by')}</span><strong data-i18n-ignore>{creator.displayName || creator.name}</strong></>}
         {created && <time dateTime={session.createdAt}>{created}</time>}
       </span>
-      <span className="coding-session-card-subject" data-i18n-ignore>{sessionTitle(session, data)}</span>
+      <span className="coding-session-card-subject" data-i18n-ignore>{codingSessionTitle(session, { issues: issue ? [issue] : [] })}</span>
       {issue && <AppLink className="coding-session-link" href={`${issuePath(data.workspace.urlKey, issue)}#agent-session-${session.agentSessionId}`}>{t('Open issue')}</AppLink>}
       {onDismiss && isCodingSessionTerminal(session) && <button type="button" className="coding-session-icon-button" aria-label={t('Dismiss')} onClick={onDismiss}><X size={14}/></button>}
     </header>
@@ -129,13 +130,13 @@ export function CodingSessionDialog({ sessionId, initial, data, open, onOpenChan
   const [shown, setShown] = useState<{ id: string; initial?: CodingSession }>({ id: sessionId, initial })
   const [agentHidden, setAgentHidden] = useState(false)
   const { session } = useCodingSession(shown.id, shown.initial)
-  const issue = session?.issueId ? data.issues.find(item => item.id === session.issueId) : undefined
+  const issue = useLinkedIssue(session?.issueId, data)
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="coding-session-dialog" aria-describedby={undefined} closeLabel={t('Close')}>
       <header className="coding-session-dialog-bar">
         {issue && <AppLink className="coding-session-dialog-crumb" href={issuePath(data.workspace.urlKey, issue)}><GitBranch size={14} aria-hidden="true"/><span data-i18n-ignore>{issue.identifier}</span></AppLink>}
         {issue && <span className="coding-session-dialog-separator" aria-hidden="true">›</span>}
-        <DialogTitle className="coding-session-dialog-title"><span className="sr-only">{t('Coding session')}</span><span aria-hidden="true" data-i18n-ignore>{session ? sessionTitle(session, data) : ''}</span></DialogTitle>
+        <DialogTitle className="coding-session-dialog-title"><span className="sr-only">{t('Coding session')}</span><span aria-hidden="true" data-i18n-ignore>{session ? codingSessionTitle(session, { issues: issue ? [issue] : [] }) : ''}</span></DialogTitle>
         <button type="button" className="coding-session-agent-toggle" aria-pressed={!agentHidden} aria-label={t(agentHidden ? 'Show agent' : 'Hide agent')} onClick={() => setAgentHidden(value => !value)}><AgentCursorGlyph size={14}/></button>
       </header>
       <CodingSessionView key={shown.id} sessionId={shown.id} initial={shown.initial} data={data} agentHidden={agentHidden} onDismiss={onDismiss ? () => { onDismiss(); onOpenChange(false) } : undefined} onOpenSession={next => setShown({ id: next.id, initial: next })}/>

@@ -126,7 +126,7 @@ test('meeting attendee avatars keep their initials beside the name in every layo
   expect(response.status()).toBe(201)
   const meeting = await response.json()
   let name = ''
-  await page.route('**/api/bootstrap*', async route => {
+  await page.route('**/api/issue-records/bootstrap*', async route => {
     const response = await route.fetch(), data = await response.json()
     for (const user of [data.viewer, ...data.users]) if (user.id === boot.viewer.id) user.displayName = user.name = name
     await route.fulfill({ response, json: data })

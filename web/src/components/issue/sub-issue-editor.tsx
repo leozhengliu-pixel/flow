@@ -10,6 +10,7 @@ import type { Editor } from '@tiptap/react'
 import { focusEditorStart } from '@/components/issue/editor/focus-editor-start'
 
 import type { BootstrapData, Issue } from '@/types/flow'
+import { useCycleIssueProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { Avatar } from '@/components/issue/issue-row'
 import { CycleIcon, LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { PropertyMenu } from '@/components/property/property-menu'
@@ -62,6 +63,7 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
   const project = data.projects.find(item => item.id === projectId)
   const cycle = data.cycles.find(item => item.id === cycleId)
   const cycles = data.cycles.filter(item => item.teamId === parent.team.id && item.status !== 'completed')
+  const cycleIssueProgress = useCycleIssueProgress(data, parent.team.id, data.issues, Boolean(cycleId || cycles.length))
   const nextUpcomingCycleId = [...cycles].filter(item => item.status === 'upcoming').sort((left,right)=>left.startsAt.localeCompare(right.startsAt))[0]?.id
   const labelScopes = new Set(labelTeamScopeIds(parent.team.id, data.teams, data.teamSettings))
   const labels = labelsForResource(data.labels, 'issue', data.labelGroups).filter(label => !label.scope || label.scope === 'Workspace' || labelScopes.has(label.scope))
@@ -89,7 +91,7 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
       {estimateType!=='notUsed'&&<PropertyMenu compact {...estimateMenuProps(estimate, estimateSettings)} value={estimate >= 0 ? estimateShortLabel(estimate, estimateType) : 'Estimate'} ariaLabel={estimate >= 0 ? `Change estimate. Current estimate is ${estimateLabel(estimate, estimateType)}` : 'Set estimate'} icon={<EstimateIcon size={14}/>} onChange={id=>setEstimate(Number(id))}/>}
       <PropertyMenu compact label="Assignee" value={assignee?.displayName ?? 'Assignee'} selectedId={assigneeId} icon={assignee ? <Avatar id={assignee.id} name={assignee.displayName}/> : <NoAssigneeIcon size={14}/>} options={assigneeMenuOptions(data.users.filter(user => user.active), { teamId: parent.team.id, allowAgents: agentsAvailable(data), emptyIconSize: 14 })} searchPlaceholder="Assign to…" onChange={setAssigneeId}/>
       <PropertyMenu compact multiple label="Labels" value={labelIds.length ? `${labelIds.length} labels` : 'Labels'} selectedIds={labelIds} icon={<LabelIcon size={14}/>} options={labels.map(label => ({ id: label.id, label: label.name, color: label.color, description: label.description, issueCount: label.issueCount, scope: label.scope, resourceType: label.resourceType, groupId: label.groupId, groupLabel: label.groupId ? labelGroupNames.get(label.groupId) : undefined, groupColor: label.groupId ? labelGroupColors.get(label.groupId) : undefined }))} onChange={toggleLabel}/>
-      <PropertyMenu compact label="Cycle" value={cycle?.name ?? ''} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} icon={<CycleIcon size={14}/>} options={[{ id: '', label: 'No cycle', icon: <CycleIcon noCycle size={14}/> }, ...cycles.map(item => ({ id: item.id, label: item.name, icon: <CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(data.issues,item.id)} size={14}/>, i18nIgnore: true }))]} onChange={setCycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(data.issues,cycle.id)} size={14}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon size={14}/>} triggerClassName="sub-issue-cycle-trigger" ariaLabel="Add to cycle"/>
+      <PropertyMenu compact label="Cycle" value={cycle?.name ?? ''} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} icon={<CycleIcon size={14}/>} options={[{ id: '', label: 'No cycle', icon: <CycleIcon noCycle size={14}/> }, ...cycles.map(item => ({ id: item.id, label: item.name, icon: <CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(item.id)} size={14}/>, i18nIgnore: true }))]} onChange={setCycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(cycle.id)} size={14}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon size={14}/>} triggerClassName="sub-issue-cycle-trigger" ariaLabel="Add to cycle"/>
       <SubIssueMoreMenu data={data} dueDate={dueDate} project={project} onDueDate={setDueDate} onProject={setProjectId}/>
       <button type="button" className="sub-issue-attach" aria-label="Attach images, files, or videos" title={attachments.length ? `${attachments.length} file${attachments.length === 1 ? '' : 's'} selected` : undefined} onClick={() => fileRef.current?.click()}><Paperclip/>{attachments.length > 0 && <span>{attachments.length}</span>}</button>
       <input ref={fileRef} type="file" multiple hidden onChange={event => { setAttachments(Array.from(event.target.files ?? [])); event.target.value = '' }}/>
@@ -104,5 +106,3 @@ function SubIssueMoreMenu({ data, dueDate, project, onDueDate, onProject }: { da
     <DropdownMenu.Sub><DropdownMenu.SubTrigger><CalendarDays/><span>{dueDate || 'Set due date'}</span><kbd>D</kbd><ChevronRight/></DropdownMenu.SubTrigger><DropdownMenu.Portal><DropdownMenu.SubContent data-flow-motion="floating" className="sub-issue-due-menu" sideOffset={4}><DueDateCommand value={dueDate} onSelect={async value => onDueDate(value)}/></DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>
   </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
 }
-
-function cycleIssueProgress(issues: Issue[], cycleId: string) { const scoped=issues.filter(issue=>issue.cycleId===cycleId&&!issue.archivedAt);return scoped.length?Math.round(scoped.filter(issue=>issue.state.type==='completed'||issue.state.type==='canceled').length/scoped.length*100):0 }

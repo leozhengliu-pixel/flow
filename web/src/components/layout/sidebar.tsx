@@ -115,6 +115,7 @@ import {
   teamTriagePath,
 } from "@/lib/app-routes";
 import { useTriageCount } from "@/components/triage/use-triage-count";
+import { useIssuesById } from "@/components/issue/use-issues-by-id";
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
 import { useI18n } from "@/i18n/i18n";
 import type {
@@ -122,6 +123,7 @@ import type {
   BootstrapData,
   Favorite,
   FavoriteFolder,
+  Issue,
   Team,
   Workspace,
 } from "@/types/flow";
@@ -967,8 +969,9 @@ export function FavoritesSection({
   );
   const [renaming, setRenaming] = useState<string>(),
     [renameValue, setRenameValue] = useState("");
+  const favoriteIssues = useIssuesById(favorites.filter(favorite => favorite.resourceType === 'issue').map(favorite => favorite.resourceId), data);
   const descriptors = favorites
-    .map((favorite) => favoriteDescriptor(data, favorite, workspaceSlug))
+    .map((favorite) => favoriteDescriptor(data, favorite, workspaceSlug, favoriteIssues.get(favorite.resourceId)))
     .filter((item): item is FavoriteDescriptor => Boolean(item))
     .sort(
       (a, b) =>
@@ -1255,9 +1258,10 @@ export function favoriteDescriptor(
   data: BootstrapData,
   favorite: Favorite,
   workspaceSlug: string,
+  linkedIssue?: Issue,
 ): FavoriteDescriptor | undefined {
   if (favorite.resourceType === "issue") {
-    const issue = data.issues.find((item) => item.id === favorite.resourceId);
+    const issue = linkedIssue ?? data.issues.find((item) => item.id === favorite.resourceId);
     if (issue)
       return {
         favorite,

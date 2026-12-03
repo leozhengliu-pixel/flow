@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Circle, FileText, Hash, MoreHorizontal, Plus, RefreshCw, Star, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { ProjectIcon, StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
+import { useIssueSearch } from '@/components/issue/use-issue-search'
+import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { PropertyMenu, type PropertyOption } from '@/components/property/property-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -48,6 +50,8 @@ function DefaultFavoritesEditor({ data, team }: Props) {
   const [manualOpen, setManualOpen] = useState(false)
   const [manualType, setManualType] = useState('issue')
   const [manualId, setManualId] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -70,18 +74,20 @@ function DefaultFavoritesEditor({ data, team }: Props) {
     return () => { active = false }
   }, [team.id, attempt])
 
+  const linkedIssues = useIssuesById(items.filter(item => item.resourceType === 'issue').map(item => item.resourceId), data)
+  const issueChoices = useIssueSearch(query, data.issues, Boolean(data.issueCollectionPaged && pickerOpen), data.workspace.urlKey)
   const resources = useMemo(() => {
     const entries: (PropertyOption & { favorite: Favorite })[] = []
     const add = (resourceType: string, resourceId: string, label: string, icon: ReactNode, description?: string) => {
       entries.push({ id: `${resourceType}:${resourceId}`, favorite: { resourceType, resourceId }, label, icon, description, end: description, i18nIgnore: true, keywords: `${t(TYPE_LABELS[resourceType])} ${resourceId} ${description ?? ''}` })
     }
-    for (const issue of data.issues) add('issue', issue.id, issue.title, <StatusIcon state={issue.state} size={16} />, issue.identifier)
+    for (const issue of [...issueChoices, ...linkedIssues.values()]) add('issue', issue.id, issue.title, <StatusIcon state={issue.state} size={16} />, issue.identifier)
     for (const project of data.projects) add('project', project.id, project.name, <ViewGlyph icon={project.icon || 'Project'} color={project.color} />, t('Project'))
     for (const view of data.savedViews ?? []) add('view', view.id, view.name, <ViewGlyph icon={view.icon} color={view.color} />, t('View'))
     for (const document of data.documents ?? []) add('document', document.id, document.title, <FileText size={16} />, t('Document'))
     for (const item of data.teams) if (!item.retiredAt) add('team', item.id, item.name, <TeamIcon team={item} size={16} />, t('Team'))
     return new Map(entries.map(item => [item.id, item]))
-  }, [data.issues, data.projects, data.savedViews, data.documents, data.teams, t])
+  }, [issueChoices, linkedIssues, data.projects, data.savedViews, data.documents, data.teams, t])
 
   const existing = useMemo(() => new Set(items.map(resourceKey)), [items])
   const options = useMemo(() => Array.from(resources.values()).map(item => ({ ...item, disabled: existing.has(item.id) })), [resources, existing])
@@ -129,6 +135,7 @@ function DefaultFavoritesEditor({ data, team }: Props) {
         <h2>{t('Resources')}<span aria-label={t('Favorite count')}>{loading ? '' : items.length}</span></h2>
         <div className="team-defaults-actions">
           <PropertyMenu label={t('Add default favorite')} searchPlaceholder={t('Search resources…')} options={options}
+            onSearchChange={setQuery} onOpenChange={open => { setPickerOpen(open); if (!open) setQuery('') }}
             onChange={id => { const item = resources.get(id); if (item) add(item.favorite) }} align="end" surfaceClassName="team-defaults-picker"
             customTrigger={({ open, openMenu }) => <button type="button" className="settings-action" aria-expanded={open} aria-haspopup="dialog" disabled={disabled || full} onClick={() => openMenu()}><Plus size={14} />{t('Add favorite')}</button>} />
           <DropdownMenu><FlowTooltip label={t('More options')}><DropdownMenuTrigger asChild><button type="button" className="settings-icon-action" aria-label={t('More options')} disabled={disabled || full}><MoreHorizontal size={16} /></button></DropdownMenuTrigger></FlowTooltip>

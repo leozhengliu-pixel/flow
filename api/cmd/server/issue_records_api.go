@@ -186,6 +186,20 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if query.Summary && r.URL.Query().Get("includeViewerActivity") == "true" {
+		ids := make([]string, 0, len(page.Items)+len(page.Descendants))
+		for _, issue := range page.Items {
+			ids = append(ids, issue.ID)
+		}
+		for _, issue := range page.Descendants {
+			ids = append(ids, issue.ID)
+		}
+		page.ViewerActivity, err = s.store.IssueViewerActivity(r.Context(), query.Workspace, requestActor(s, r).ID, ids)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
 	if r.URL.Query().Get("includeStatusHistory") == "true" {
 		intervals, err := s.store.IssueInsightIntervals(r.Context(), query.Workspace, page.Items, metadata.States)
 		if err != nil {

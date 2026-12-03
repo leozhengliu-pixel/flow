@@ -11,6 +11,7 @@
 .virtualCards{
   width:100%;
 }
+.pagedCard{padding-bottom:8px}
 .cards[data-virtualized=true]{
   min-height:0;
   flex:1 1 auto;
@@ -21,7 +22,7 @@
   --board-card-hover:var(--board-card-surface-hover);
   --board-card-border:var(--board-card-outline);
   --board-card-shadow:0 .5px 1px 1px var(--shadow-color-card);
-  min-width:max-content;
+  min-width:0;
   height:100%;
   display:flex;
   gap:0;

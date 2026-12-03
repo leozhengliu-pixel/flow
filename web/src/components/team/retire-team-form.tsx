@@ -1,6 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
 import { toast } from "@/lib/toast";
+import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records';
 
 import {
   Dialog,
@@ -12,21 +13,15 @@ import { useI18n } from "@/i18n/i18n";
 import { batchUpdateIssues, updateTeam } from "@/lib/api";
 import { teamHierarchy } from "@/lib/team-hierarchy";
 import { teamWorkflowStates } from "@/lib/team-workflow";
-import type { BootstrapData, Team, WorkflowState } from "@/types/flow";
+import type { BootstrapData, Issue, Team, WorkflowState } from "@/types/flow";
 
 import "./retire-team-form.css";
 
 type IssueAction = "move" | "cancel";
 type SubTeamAction = "retire" | "detach";
 
-function openIssuesForTeam(data: BootstrapData, teamId: string) {
-  return data.issues.filter(
-    (issue) =>
-      issue.team.id === teamId &&
-      !issue.archivedAt &&
-      issue.state.type !== "completed" &&
-      issue.state.type !== "canceled",
-  );
+function openIssueForTeam(issue: Issue, teamId: string) {
+  return issue.team.id === teamId && !issue.archivedAt && issue.state.type !== 'completed' && issue.state.type !== 'canceled';
 }
 
 function canceledStateForTeam(
@@ -62,10 +57,9 @@ export function RetireTeamForm({
     () => teamHierarchy(data.teams, data.teamSettings),
     [data.teams, data.teamSettings],
   );
-  const openIssues = useMemo(
-    () => openIssuesForTeam(data, team.id),
-    [data, team.id],
-  );
+  const { issues: openIssues, loading: loadingIssues, error: issuesError } = useScopedIssueRecords(data,
+    { teamId: team.id, filter: { field: 'statusType', operator: 'notIn', values: ['completed', 'canceled'] } },
+    issue => openIssueForTeam(issue, team.id), open);
   const descendantIds = useMemo(() => {
     const all = hierarchy.subtree(team.id);
     return [...all].filter((id) => id !== team.id);
@@ -110,7 +104,7 @@ export function RetireTeamForm({
   }, [data.teamMembers, data.teams, data.viewer.id, t, team.id]);
 
   const [issueAction, setIssueAction] = useState<IssueAction>(
-    openIssues.length ? "move" : "cancel",
+    openIssues.length || data.issueCollectionPaged ? "move" : "cancel",
   );
   const [targetTeamId, setTargetTeamId] = useState(
     () => teamOptions[0]?.value ?? "",
@@ -127,7 +121,7 @@ export function RetireTeamForm({
 
   const targetTeam = data.teams.find((item) => item.id === targetTeamId);
   const canSubmit =
-    !busy &&
+    !busy && !loadingIssues && !issuesError &&
     (openIssues.length === 0 ||
       issueAction === "cancel" ||
       Boolean(targetTeamId));
@@ -258,6 +252,8 @@ export function RetireTeamForm({
           )}
         </p>
 
+        {loadingIssues && <p role="status">{t('Loading issues')}</p>}
+        {issuesError && <p role="alert">{issuesError}</p>}
         {openIssues.length > 0 && (
           <section className="retire-team-section">
             <h3>{t("Handle issues")}</h3>

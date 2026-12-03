@@ -14,6 +14,10 @@ export function milestoneIssueProgress(issues: MilestoneIssue[], projectId: stri
   return scoped.length ? Math.round(done / scoped.length * 100) : 0
 }
 
+export function milestoneTotalProgress(totals: { total: number; completed: number } | undefined) {
+  return totals?.total ? Math.round(totals.completed / totals.total * 100) : 0
+}
+
 export function indexMilestoneIssueProgress(issues: readonly MilestoneIssue[]) {
   const byProject = new Map<string, Map<string, { done: number; total: number }>>()
   for (const issue of issues) {

@@ -5,7 +5,7 @@ for (const width of [375, 390]) for (const theme of ['Light', 'Dark'] as const) 
   test(`keeps multiple reviewers and their add action reachable ${width} ${theme} ${language}`, async ({ page, request, workspaceKey }) => {
     await preferences(request, workspaceKey, theme, language)
     await createReview(request, workspaceKey)
-    await page.route('**/api/bootstrap*', async route => {
+    await page.route('**/api/issue-records/bootstrap*', async route => {
       const response = await route.fetch()
       const data = await response.json()
       const users = [

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createIssue,
   createProject,
@@ -29,8 +29,10 @@ describe('API client contract', () => {
   beforeEach(() => {
     fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('VITE_PAGED_ISSUES', undefined)
     window.history.replaceState({}, '', '/workspace/issues/all')
   })
+  afterEach(() => vi.unstubAllEnvs())
 
   it('strips server-owned default favorite fields even from full runtime objects', async () => {
     fetchMock.mockResolvedValue(response({ items: [] }))
@@ -48,7 +50,7 @@ describe('API client contract', () => {
     fetchMock.mockResolvedValue(response({ workspace: { id: 'workspace-1' } }))
     await fetchBootstrap()
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/bootstrap')
+    expect(url).toBe('/api/issue-records/bootstrap')
     expect(new Headers(init.headers).get('X-Workspace-Key')).toBe('workspace')
     expect(new Headers(init.headers).get('X-Client-ID')).toBe(realtimeClientId())
     expect(init.credentials).toBe('same-origin')
@@ -56,9 +58,17 @@ describe('API client contract', () => {
     fetchMock.mockResolvedValue(response({ id: 'issue-1' }))
     await createIssue({ title: 'Issue', description: '', teamId: 'team-1', labelIds: ['label-1'] })
     const issueRequest = fetchMock.mock.calls[1][1] as RequestInit
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/issue-records')
     expect(issueRequest.method).toBe('POST')
     expect(JSON.parse(String(issueRequest.body))).toMatchObject({ title: 'Issue', teamId: 'team-1', labelIds: ['label-1'] })
     expect(new Headers(issueRequest.headers).get('Content-Type')).toBe('application/json')
+  })
+
+  it('honors the explicit rollback for workspace bootstrap', async () => {
+    vi.stubEnv('VITE_PAGED_ISSUES', 'false')
+    fetchMock.mockResolvedValue(response({ workspace: {} }))
+    await fetchBootstrap()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/bootstrap')
   })
 
   it('covers common issue, project, inbox, presence, and search endpoints', async () => {
@@ -77,8 +87,8 @@ describe('API client contract', () => {
     await searchWorkspace('customer request', ['issue'], 10)
 
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
-      '/api/issues/issue/1', '/api/issues/issue/1', '/api/projects', '/api/projects/project/1', '/api/projects/project/1',
-      '/api/notifications?archived=true', '/api/notifications/notification/1', '/api/realtime/presence',
+      '/api/issue-records/issue/1', '/api/issue-records/issue/1', '/api/projects', '/api/projects/project/1', '/api/projects/project/1',
+      '/api/notifications?archived=true', '/api/notifications/notification/1', '/api/realtime/presence?issues=paged',
       '/api/search?q=customer+request&limit=10&types=issue',
     ])
     expect(JSON.parse(String((fetchMock.mock.calls[2][1] as RequestInit).body))).toMatchObject({
@@ -136,7 +146,7 @@ describe('API client contract', () => {
     await listIssues({ teamId: ['team-1', 'team-2'], archived: 'all', limit: 25, cursor: 'next/page', sort: 'updatedAt', direction: 'desc', filter: { and: [{ field: 'priority', operator: 'is', values: ['1'] }] } })
     const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
     const parsed = new URL(url, 'http://flow.local')
-    expect(parsed.pathname).toBe('/api/issues')
+    expect(parsed.pathname).toBe('/api/issue-records')
     expect(parsed.searchParams.get('teamId')).toBe('team-1,team-2')
     expect(parsed.searchParams.get('cursor')).toBe('next/page')
     expect(JSON.parse(parsed.searchParams.get('filter') ?? '{}')).toEqual({ and: [{ field: 'priority', operator: 'is', values: ['1'] }] })

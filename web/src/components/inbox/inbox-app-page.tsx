@@ -121,7 +121,9 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const { t } = useI18n()
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
-  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues })
+  // Desktop/email notifications link to `/inbox?notification=<id>`.
+  const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
   const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
   const savedPulseFrequency = effectivePulseFrequency(data)
@@ -144,8 +146,6 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   }
   const issueById = useMemo(() => new Map(inboxData.issues.map(issue => [issue.id, issue])), [inboxData.issues])
   const [notifications, setNotifications] = useState<InboxProjection[]>(source)
-  // Desktop/email notifications link to `/inbox?notification=<id>`.
-  const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
   const selectedProjection = selectedId ? notifications.find(item => item.id === selectedId) : undefined
   // Paged workspaces load the opened notification's project/initiative updates on demand.
   useRequestEntityUpdates('project', [selectedProjection?.projectId])

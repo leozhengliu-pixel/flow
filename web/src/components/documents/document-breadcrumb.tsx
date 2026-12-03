@@ -11,6 +11,7 @@ import type { ReactElement, ReactNode } from 'react'
 
 import { AgentEntityHover } from '@/components/agent/agent-entity-hover'
 import { AppLink } from '@/components/ui/app-link'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
 import { initiativePath, issuePath, projectPath, teamDocumentsPath, teamHomePath } from '@/lib/app-routes'
@@ -42,7 +43,7 @@ export function DocumentBreadcrumb({ data, document, origin, onBack }: {
   const parent = documentParent(data, document)
   const separator = <span aria-hidden="true" className="document-breadcrumb-separator">›</span>
   const documentsLabel = t('Documents')
-  const issue = parent?.type === 'issue' ? data.issues.find(item => item.id === parent.id) : undefined
+  const issue = useLinkedIssue(parent?.type === 'issue' ? parent.id : undefined, data)
   const hover = (link: ReactElement, entity: Parameters<typeof AgentEntityHover>[0]['entity']) => <AgentEntityHover data={data} entity={entity} side="bottom" sideOffset={8} alignOffset={4}>{link}</AgentEntityHover>
   // Each crumb carries its own separator, so on a phone a crumb that collapses takes its chevron with it.
   const ancestor = (crumb: ReactNode) => <span className="document-breadcrumb-ancestor">{crumb}{separator}</span>

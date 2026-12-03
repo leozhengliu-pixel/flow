@@ -21,7 +21,7 @@ export function releaseProgress(data: BootstrapData, release: Release) {
   if (release.issueCount !== undefined) {
     return release.issueCount > 0 ? Math.round((release.completedCount ?? 0) / release.issueCount * 100) : 0
   }
-  const issues = data.issues.filter(issue => release.issueIds.includes(issue.id))
+  const issues = data.issueCollectionPaged ? [] : data.issues.filter(issue => !issue.archivedAt && release.issueIds.includes(issue.id))
   if (!issues.length) return 0
   const completed = issues.filter(issue => issue.state.type === 'completed' || issue.state.type === 'canceled').length
   return Math.round(completed / issues.length * 100)
@@ -149,11 +149,11 @@ export type ReleaseCompletion = { progress: number; summary: string; tooltip: st
 /** Completion ring data; canceled releases show none (the reference app's release list). */
 export function releaseCompletion(data: BootstrapData, release: Release): ReleaseCompletion | undefined {
   if (release.status === 'canceled') return undefined
-  const issues = data.issues.filter(issue => release.issueIds.includes(issue.id))
+  const issues = data.issueCollectionPaged ? [] : data.issues.filter(issue => !issue.archivedAt && release.issueIds.includes(issue.id))
   const total = release.issueCount ?? issues.length
   if (!total) return { progress: 0, summary: '0%', tooltip: 'No scoped issues', done: 0, started: 0, notStarted: 0, total: 0 }
   const done = release.completedCount ?? issues.filter(issue => issue.state.type === 'completed' || issue.state.type === 'canceled').length
-  const started = issues.filter(issue => issue.state.type === 'started').length
+  const started = data.issueCollectionPaged ? release.startedCount ?? 0 : issues.filter(issue => issue.state.type === 'started').length
   const progress = done / total
   return { progress, summary: `${Math.round(progress * 100)}%`, tooltip: '', done, started, notStarted: Math.max(total - done - started, 0), total }
 }

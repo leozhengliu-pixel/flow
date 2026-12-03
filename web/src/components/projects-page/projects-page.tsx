@@ -7,7 +7,8 @@ import type { BootstrapData, Customer, Initiative, Invitation, Issue, IssueLabel
 import { customerRowDataFor, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues, projectCustomerRowData } from '@/components/issue-explorer/customer-filter'
 import { customerFilterOptions } from '@/components/issue-explorer/issue-explorer-model'
 import type { ProjectCustomerFilterChoice } from './project-customer-filter'
-import { currentProjectMilestone, indexMilestoneIssueProgress } from '@/components/issue/milestone-progress'
+import { currentProjectMilestone, type indexMilestoneIssueProgress } from '@/components/issue/milestone-progress'
+import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
 import { SavedViewEditor, SavedViewMenu, type SavedViewTarget } from '@/components/issue-explorer/saved-view-editor'
 import { NewProjectDialog, type NewProjectDraft, type NewProjectMilestoneDraft } from './new-project-dialog'
 import { projectPeopleChoices } from './project-people'
@@ -121,7 +122,7 @@ export type ProjectsPageProps = {
   /** Workspace feature flags; feature-dependent display properties (Initiatives, Customers) follow them. */
   featureFlags?: Record<string, boolean>
   /** Customers and their requests: the Customers / Customer revenue properties, orderings and filters. */
-  customerData?: Pick<BootstrapData, 'customers' | 'customerRequests' | 'viewer' | 'users'> & Partial<Pick<BootstrapData, 'customerStatuses' | 'customerTiers' | 'workspaceSettings'>>
+  customerData?: Pick<BootstrapData, 'customers' | 'customerRequests' | 'viewer' | 'users'> & Partial<Pick<BootstrapData, 'customerStatuses' | 'customerTiers' | 'workspaceSettings' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>>
   teamSettings?: TeamHierarchySettings
   teamParents?: Record<string, string>
   viewerId?: string
@@ -332,7 +333,7 @@ export function ProjectsPage({
     }
     return map
   }, [projectCollection, currentProjectRelations])
-  const milestoneProgress = useMemo(() => indexMilestoneIssueProgress(issues), [issues])
+  const milestoneProgress = useMilestoneIssueProgress(customerData?.workspace ? { ...customerData, workspace: customerData.workspace } : undefined, issues, scopedProjects.filter(project => project.milestones?.length).map(project => project.id))
   // Customers known to the page: the bootstrap's plus those the project directory returned.
   const customerSource = useMemo(() => {
     if (!customerData) return undefined

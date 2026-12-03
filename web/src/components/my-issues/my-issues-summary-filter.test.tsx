@@ -6,8 +6,20 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeBootstrap } from '@/test/fixtures'
 import { MyIssuesPage } from './my-issues-page'
+import { myIssuesMembership } from './use-my-issues-controller'
 
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => true }))
+
+it('counts private-team shares outside the viewer\'s teams alongside direct shares', () => {
+  const data = makeBootstrap({ teamMembers: [] })
+  const [team] = data.teams
+  data.teams = [team, { ...team, id: 'private-team', private: true }, { ...team, id: 'joined-team', private: true }]
+  data.teamMembers = [{ teamId: 'joined-team', userId: data.viewer.id, role: 'member', joinedAt: '2026-08-01T00:00:00Z' }]
+  expect(myIssuesMembership('shared', data)).toEqual({ or: [
+    { field: 'sharedWith', values: [data.viewer.id] },
+    { and: [{ field: 'team', values: ['private-team'] }, { field: 'sharedWith', operator: 'isNotEmpty' }] },
+  ] })
+})
 
 it.each([['team-1', 'team'], ['2', 'priority']])('recovers a saved summary value %s without changing valid priority filters', (value, field) => {
   localStorage.clear()

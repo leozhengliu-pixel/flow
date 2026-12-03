@@ -16,6 +16,7 @@ import { issueMoveTeams } from '@/lib/issue-team-move'
 import { takeQueuedShortcut } from '@/components/ui/menu-shortcuts'
 import { useI18n } from '@/i18n/i18n'
 import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
+import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import type { BootstrapData, Issue, IssueRelation, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesCreateContext, MyIssuesRowData } from './my-issues-list'
 import { IssueRowActionContext, useIssueRowActions, type IssueRowActionContextValue } from './use-issue-row-actions'
@@ -47,7 +48,7 @@ const INVERSE_LABEL: Partial<Record<IssueRelationType, string>> = { blocked_by: 
 function useRowHelpers(row: MyIssuesRowData) {
   const context = useIssueRowActions()!
   const { data } = context
-  const issue = data.issues.find(item => item.id === row.id)
+  const issue = context.issuesById?.get(row.id) ?? data.issues.find(item => item.id === row.id)
   const update = (input: IssueUpdateInput, message?: string, issueId = row.id) => context.onUpdateIssue(issueId, input).then(() => { if (message) toast.success(message) }).catch(error => toast.error(error instanceof Error ? error.message : 'Could not update issue'))
   return { context, data, issue, update }
 }
@@ -60,7 +61,7 @@ export function IssueRowEstimateItem({ row }: { row: MyIssuesRowData }) {
   const values = estimateValues(settings)
   if (!values.length) return null
   const type = settings?.estimateType ?? 'notUsed'
-  const current = context.data.issues.find(item => item.id === row.id)?.estimate
+  const current = row.estimate
   const update = (estimate: number) => void context.onUpdateIssue(row.id, { estimate }).catch(() => toast.error('Could not update issue'))
   return <Sub label="Estimate" shortcut="⇧ E">
     <Item label="No estimate" icon={<EstimateIcon none/>} checked={current === undefined || current === null || current < 0} onSelect={() => update(-1)}/>
@@ -124,7 +125,10 @@ export function IssueRowActionGroups({ row, onDelete }: { row: MyIssuesRowData; 
 }
 
 function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () => void }) {
-  const { context, data, issue, update } = useRowHelpers(row)
+  const { context, data, issue: cached, update } = useRowHelpers(row)
+  // A fully hydrated local issue list can still contain summary records.
+  const needsIssueRecord = cached?.isSummary || (!cached && data.issueCollectionPaged)
+  const issue = useLinkedIssue(needsIssueRecord ? row.id : undefined, data, true) ?? cached
   const { t } = useI18n()
   const viewerId = data.viewer.id
   const subscribed = Boolean(issue?.subscriberIds.includes(viewerId))
@@ -143,7 +147,8 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const remind = (at: Date) => void createIssueReminder(row.id, at.toISOString()).then(() => toast.success('Reminder set')).catch(() => toast.error('Could not set reminder'))
   const at = (days: number, hour = 9) => { const date = new Date(); date.setDate(date.getDate() + days); date.setHours(hour, 0, 0, 0); return date }
   const nextMonday = () => { const date = at(((8 - new Date().getDay()) % 7) || 7); return date }
-  const makeCopy = () => issue && void createIssue({ title: `${issue.title} (copy)`, description: issue.description, teamId: issue.team.id, stateId: issue.state.id, priority: issue.priority, estimate: issue.estimate, assigneeId: issue.assignee?.id, projectId: issue.project?.id, projectMilestoneId: issue.projectMilestoneId, cycleId: issue.cycleId, dueDate: issue.dueDate, labelIds: issue.labels.map(label => label.id), parentId: issue.parentId })
+  const resolveIssue = () => issue && !issue.isSummary ? Promise.resolve(issue) : fetchIssueRecord(row.id, undefined, data.workspace.urlKey)
+  const makeCopy = () => void resolveIssue().then(issue => createIssue({ title: `${issue.title} (copy)`, description: issue.description, teamId: issue.team.id, stateId: issue.state.id, priority: issue.priority, estimate: issue.estimate, assigneeId: issue.assignee?.id, projectId: issue.project?.id, projectMilestoneId: issue.projectMilestoneId, cycleId: issue.cycleId, dueDate: issue.dueDate, labelIds: issue.labels.map(label => label.id), parentId: issue.parentId }))
     .then(created => { toast.success(`Created ${created.identifier}`); context.onOpenIssue?.(created) }).catch(() => toast.error('Could not copy issue'))
   const createRelated = (extra: MyIssuesCreateContext) => context.onCreateIssue?.({ teamId: row.teamId, ...extra })
   const markAs = (mark: MarkAs, target: Issue) => {
@@ -151,18 +156,19 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
     if (mark.id === 'subIssueOf') return void update({ parentId: target.id }, `Sub-issue of ${target.identifier}`)
     void createRelation(row.id, mark.relation!, target.id).then(() => toast.success(`${mark.label.replace('…', '')} ${target.identifier}`)).catch(() => toast.error('Could not add relation'))
   }
-  const parent = row.parentId ? data.issues.find(item => item.id === row.parentId) : undefined
   const relations = (issue?.relations ?? []).filter(relation => relation.issueId === row.id || relation.relatedIssueId === row.id)
+  const relatedIssueId = (relation: IssueRelation) => relation.issueId === row.id ? relation.relatedIssueId : relation.issueId
+  const relatives = useIssuesById([row.parentId, ...relations.map(relatedIssueId)], data)
+  const parent = relatives.get(row.parentId ?? '')
   const removeRelation = (relation: IssueRelation) => void deleteRelation(relation.issueId, relation.id).then(() => toast.success('Relation removed')).catch(() => toast.error('Could not remove relation'))
   const relationName = (relation: IssueRelation) => {
     const outgoing = relation.issueId === row.id
-    const other = data.issues.find(item => item.id === (outgoing ? relation.relatedIssueId : relation.issueId))
+    const other = relatives.get(relatedIssueId(relation))
     return `${(outgoing ? RELATION_LABEL[relation.type] : INVERSE_LABEL[relation.type]) ?? 'Related to'} ${other?.identifier ?? ''}`.trim()
   }
   const remove = onDelete ?? (context.onDeleteIssues ? () => void context.onDeleteIssues!([row.id]).catch(() => toast.error('Could not delete issue')) : undefined)
   const moveTeams = issueMoveTeams(data).map(item => item.team).filter(team => team.id !== row.teamId)
   const onConvertIssue = context.onConvertIssue
-  const resolveIssue = () => issue ? Promise.resolve(issue) : fetchIssueRecord(row.id, undefined, data.workspace.urlKey)
   const convert = onConvertIssue ? (kind: 'project' | 'template') => {
     const runConvert = () => void resolveIssue().then(target => onConvertIssue(target, kind)).catch(error => toast.error(error instanceof Error ? error.message : 'Could not convert issue'))
     if (kind === 'project') {
@@ -173,6 +179,7 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
     }
     runConvert()
   } : undefined
+  const bodyPending = Boolean(needsIssueRecord && (!issue || issue.isSummary))
 
   return <>
     <Separator/>
@@ -194,9 +201,9 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       <Item label="Copy URL" shortcut="⌘ ⇧ ," onSelect={() => copy(url, 'URL copied')}/>
       <Item label="Copy title" shortcut="⌘ ⇧ '" onSelect={() => copy(row.title, 'Title copied')}/>
       <Item label="Copy title as link" shortcut="⌘ C" onSelect={copyLink}/>
-      <Item label="Copy issue as Markdown" onSelect={() => copy(`# [${row.identifier} ${row.title}](${url})\n\n${issue?.description ?? row.description ?? ''}`.trim(), 'Copied as Markdown')}/>
+      <Item label="Copy issue as Markdown" disabled={bodyPending} onSelect={() => copy(`# [${row.identifier} ${row.title}](${url})\n\n${issue?.description ?? row.description ?? ''}`.trim(), 'Copied as Markdown')}/>
       <Item label="Copy git branch name" shortcut="⌘ ⇧ ." onSelect={() => copy(branch, 'Branch name copied')}/>
-      <Item label="Copy as prompt" shortcut="⌘ ⌥ P" onSelect={() => copy(prompt(), 'Prompt copied')}/>
+      <Item label="Copy as prompt" shortcut="⌘ ⌥ P" disabled={bodyPending} onSelect={() => copy(prompt(), 'Prompt copied')}/>
     </Sub>
     {convert && <Sub label="Convert to">
       <Item label="Project…" onSelect={() => convert('project')}/>
@@ -209,7 +216,7 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       }}/></Sub>
     </Sub>}
     <Sub label="Open in">
-      {tools.map(tool => <Item key={tool.id} label={tool.name} onSelect={() => { const link = tool.link(prompt(), settings ?? {}); if (link) window.open(link, '_blank', 'noopener'); else toast.error(`${tool.name} is not configured`) }}/>)}
+      {tools.map(tool => <Item key={tool.id} label={tool.name} disabled={bodyPending} onSelect={() => { const link = tool.link(prompt(), settings ?? {}); if (link) window.open(link, '_blank', 'noopener'); else toast.error(`${tool.name} is not configured`) }}/>)}
       <ConfigureCodingToolsItem path={`${settingsPath(data.workspace.urlKey, 'code-and-reviews')}/coding-tools`}/>
     </Sub>
     <Separator/>
@@ -247,8 +254,8 @@ function Separator() {
   return <ContextMenu.Separator className={styles.menuSeparator}/>
 }
 
-function Item({ label, icon, shortcut, checked, top = false, onSelect }: { label: string; icon?: ReactNode; shortcut?: string; checked?: boolean; top?: boolean; onSelect: () => void }) {
-  return <ContextMenu.Item className={top ? styles.menuItem : styles.submenuItem} onSelect={onSelect}>{top ? <ContextMenuIcon label={label}/> : icon}<span>{label}</span>{checked ? <span aria-label="Selected">✓</span> : shortcut ? <kbd>{shortcut}</kbd> : null}</ContextMenu.Item>
+function Item({ label, icon, shortcut, checked, disabled, top = false, onSelect }: { label: string; icon?: ReactNode; shortcut?: string; checked?: boolean; disabled?: boolean; top?: boolean; onSelect: () => void }) {
+  return <ContextMenu.Item className={top ? styles.menuItem : styles.submenuItem} disabled={disabled} onSelect={onSelect}>{top ? <ContextMenuIcon label={label}/> : icon}<span>{label}</span>{checked ? <span aria-label="Selected">✓</span> : shortcut ? <kbd>{shortcut}</kbd> : null}</ContextMenu.Item>
 }
 
 function Sub({ label, shortcut, issueSearch = false, children, disabled, open, onOpenChange }: { label: string; shortcut?: string; issueSearch?: boolean; children: ReactNode; disabled?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void }) {
@@ -259,11 +266,12 @@ function Sub({ label, shortcut, issueSearch = false, children, disabled, open, o
 
 function IssueSearch({ data, exclude, onPick }: { data: BootstrapData; exclude: string; onPick: (issue: Issue) => void }) {
   const [open, setOpen] = useState(true)
-  const candidates = useIssueCandidates(data, true)
+  const [query, setQuery] = useState('')
+  const candidates = useIssueCandidates(data, open, query)
   const options = useMemo(() => candidates.filter(item => item.id !== exclude).map(item => ({ id: item.id, label: `${item.identifier} ${item.title}` })), [candidates, exclude])
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ open, options, onOpenChange: setOpen, closeOnSelect: false, onSelect: option => { const target = candidates.find(item => item.id === option.id); if (target) onPick(target) } })
   return <div onKeyDown={event => { event.stopPropagation(); command.onKeyDown(event) }}>
-    <div className={styles.issueSearch}><input ref={commandInputRef} aria-label="Search issues" placeholder="Search issues…" value={command.query} onChange={event => command.onQueryChange(event.target.value)}/></div>
+    <div className={styles.issueSearch}><input ref={commandInputRef} aria-label="Search issues" placeholder="Search issues…" value={command.query} onChange={event => { command.onQueryChange(event.target.value); setQuery(event.target.value) }}/></div>
     <div className={styles.issueResults}>
       {command.filteredOptions.slice(0, 8).map(option => { const target = candidates.find(item => item.id === option.id); return <ContextMenu.Item key={option.id} className={styles.submenuItem} onSelect={() => command.choose(option)}>{target && <StatusIcon state={target.state} size={14}/>}<span className={styles.issueIdentifier} data-i18n-ignore>{target?.identifier}</span><span data-i18n-ignore>{target?.title}</span></ContextMenu.Item> })}
       {!command.filteredOptions.length && <div className={styles.issueEmpty}>No matching issues</div>}

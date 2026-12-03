@@ -14,6 +14,7 @@ test('keeps the desktop tab, root filter and row action inventories compact', as
   await page.getByRole('combobox',{name:'Grouping',exact:true}).click()
   await page.getByRole('option',{name:'No grouping',exact:true}).click()
   await page.keyboard.press('Escape')
+  await expect(page.locator('[data-issue-row-id]').first()).toBeVisible()
   await expect(page.locator('[data-my-issues-group-header]')).toHaveCount(0)
   await page.goto(issueList.route)
   await page.getByRole('button',{name:'Add filter',exact:true}).click()

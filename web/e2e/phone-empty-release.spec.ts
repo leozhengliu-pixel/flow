@@ -31,7 +31,7 @@ test('opens releases for an unassigned phone issue without adding a property row
   await page.reload()
   await page.getByRole('button',{name:'Issue options',exact:true}).tap()
   await page.getByRole('option',{name:/^Release/}).tap()
-  const selected=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes(`/api/issues/${issue.id}/releases`))
+  const selected=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes(`/api/issue-records/${issue.id}/releases`))
   await page.locator('.issue-release-picker--root .issue-release-option').filter({hasText:'Phone release'}).tap()
   expect((await selected).ok()).toBe(true)
   const savedData=await(await request.get('/api/bootstrap',{headers})).json() as BootstrapData

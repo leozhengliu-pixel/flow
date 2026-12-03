@@ -49,7 +49,7 @@ import { useEntityInlineComments } from '@/components/detail/entity-inline-comme
 import { projectPath } from '@/lib/app-routes'
 import { projectDescriptionExtensions } from './project-description-text'
 
-type Props = ProjectDetailProps & { projectIssues: Issue[]; save: (input: ProjectMutationInput) => Promise<void> }
+type Props = ProjectDetailProps & { projectIssues: Issue[]; projectCustomerIssueIds?: ReadonlySet<string>; save: (input: ProjectMutationInput) => Promise<void> }
 
 function ProjectPlus({ size = 16 }: { size?: number }) {
   return <><Plus className="project-overview__desktop-icon" size={size}/><PlusIcon className="project-overview__mobile-icon" height={size} width={size}/></>
@@ -63,7 +63,7 @@ function MilestoneMenuIcon() {
   return <><MoreHorizontal className="project-overview__desktop-icon" size={12}/><svg aria-hidden="true" className="project-overview__mobile-icon" fill="currentColor" focusable="false" height="16" viewBox="0 0 16 16" width="16"><path d="M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg></>
 }
 
-export function ProjectOverview({ issueData, issueSummary, project, projects, projectRelations, integrationConnections, viewer, onUpdate, initiatives, documents, projectStatuses, projectUpdates, users, teams, labels, labelGroups, projectIssues, save, onCreateLabel, onCreateResource, onUpdateResource, onDeleteResource, onCreateMilestone, onUpdateMilestone, onDeleteMilestone, onMoveMilestone, onConvertMilestone, onOpenMilestoneIssues = () => onTabChange('issues'), onTabChange, pickerRequest, onPickerRequestHandled, onOpenDocumentHistory, onReloadWorkspace, sidePanelOpen = false, resolvedCommentsOpen = false, onResolvedCommentsClose }: Props & { onOpenMilestoneIssues?: (milestoneId?: string) => void; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void; /** The details or insights panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen?: boolean; resolvedCommentsOpen?: boolean; onResolvedCommentsClose?: () => void }) {
+export function ProjectOverview({ issueData, issueSummary, project, projects, projectRelations, integrationConnections, viewer, onUpdate, initiatives, documents, projectStatuses, projectUpdates, users, teams, labels, labelGroups, projectIssues, projectCustomerIssueIds, save, onCreateLabel, onCreateResource, onUpdateResource, onDeleteResource, onCreateMilestone, onUpdateMilestone, onDeleteMilestone, onMoveMilestone, onConvertMilestone, onOpenMilestoneIssues = () => onTabChange('issues'), onTabChange, pickerRequest, onPickerRequestHandled, onOpenDocumentHistory, onReloadWorkspace, sidePanelOpen = false, resolvedCommentsOpen = false, onResolvedCommentsClose }: Props & { onOpenMilestoneIssues?: (milestoneId?: string) => void; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void; /** The details or insights panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen?: boolean; resolvedCommentsOpen?: boolean; onResolvedCommentsClose?: () => void }) {
   const statuses = useMemo(() => uniqueById(projectStatuses.length ? projectStatuses : projects.map(item => item.status)), [projectStatuses, projects])
   const members = users.filter(user => (project.memberIds ?? []).includes(user.id))
   const selectedMemberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead?.id ? [project.lead.id] : [])])]
@@ -71,7 +71,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const [creatingMilestone, setCreatingMilestone] = useState(false)
   // The reference app always shows the Customers row (with "Add customer request" while the project has none).
   const customersEnabled = issueData?.workspaceSettings.featureFlags['customer-requests'] !== false
-  const projectIssueIds = useMemo(() => new Set(projectIssues.map(issue => issue.id)), [projectIssues])
+  const projectIssueIds = useMemo(() => projectCustomerIssueIds ?? new Set(projectIssues.map(issue => issue.id)), [projectCustomerIssueIds, projectIssues])
   const selectedInitiatives = initiatives.filter(initiative => (project.initiatives ?? []).includes(initiative.id))
   const selectedLabelIds = (project.labelIds ?? []).filter(id => labels.some(label => label.id === id))
   const outline = useMemo(() => projectOutline(project.description, project.milestones ?? []), [project.description, project.milestones])

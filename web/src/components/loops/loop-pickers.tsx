@@ -3,6 +3,7 @@ import { translatedKeywords } from '@/lib/search-match';
 import { Command } from "cmdk";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { StatusIcon, TeamIcon } from "@/components/issue/issue-icons";
+import { useIssueCandidates } from "@/components/issue/use-issue-candidates";
 import { ViewGlyph } from "@/components/views/view-icon-picker";
 import { useI18n } from "@/i18n/i18n";
 import type { BootstrapData, Issue } from "@/types/flow";
@@ -153,7 +154,7 @@ export function RunLoopOnPicker({
   onOpenChange,
   onSelect,
 }: {
-  data: Pick<BootstrapData, "issues">;
+  data: Pick<BootstrapData, "issues"> & Partial<Pick<BootstrapData, "workspace" | "viewer">>;
   open: boolean;
   /** Limit to the loop's team scope when set. */
   teamIds?: string[];
@@ -162,14 +163,15 @@ export function RunLoopOnPicker({
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
+  const candidates = useIssueCandidates(data, open, query, teamIds);
   const issues = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return data.issues
+    return candidates
       .filter((issue) => !teamIds?.length || teamIds.includes(issue.team?.id))
       .filter((issue) => !needle || `${issue.identifier} ${issue.title}`.toLowerCase().includes(needle))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
       .slice(0, needle ? 50 : 12);
-  }, [data.issues, query, teamIds]);
+  }, [candidates, query, teamIds]);
   const items: PickerItem[] = issues.map((issue) => {
     const state = issue.state;
     return { id: issue.id, label: issue.title, detail: issue.identifier, entity: true, icon: state ? <StatusIcon state={state} size={14} /> : undefined };

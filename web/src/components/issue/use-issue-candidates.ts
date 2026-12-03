@@ -4,21 +4,28 @@ import type { BootstrapData, Issue } from '@/types/flow'
 
 /**
  * Issues an issue picker can offer. The page's data only holds the issues it has loaded, so recent
- * workspace issues are fetched while the picker is open and merged in.
+ * workspace issues are fetched while the picker is open. Typed searches cover older records.
  */
-export function useIssueCandidates(data: BootstrapData, open: boolean): Issue[] {
-  const [fetched, setFetched] = useState<Issue[]>([])
+export function useIssueCandidates(data: Pick<BootstrapData, 'issues'> & Partial<Pick<BootstrapData, 'workspace' | 'viewer'>>, open: boolean, query = '', teamIds?: string[]): Issue[] {
+  const text = query.trim()
+  const workspaceKey = data.workspace?.urlKey
+  const teams = teamIds?.join(',') || undefined
+  const scope = JSON.stringify([workspaceKey, data.viewer?.id, text, teams])
+  const [fetched, setFetched] = useState<{ scope: string; issues: Issue[] }>()
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
-    listIssueRecords({ archived: 'false', sort: 'updatedAt', direction: 'desc', limit: 250 }, controller.signal, data.workspace.urlKey)
-      .then(page => setFetched(page.items))
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [data.workspace.urlKey, open])
+    const timer = setTimeout(() => {
+      void listIssueRecords({ q: text || undefined, teamId: teams, archived: 'false', sort: 'updatedAt', direction: 'desc', limit: text ? 50 : 250 }, controller.signal, workspaceKey)
+        .then(page => { if (!controller.signal.aborted) setFetched({ scope, issues: page.items }) })
+        .catch(() => undefined)
+    }, text ? 150 : 0)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [workspaceKey, open, scope, teams, text])
   return useMemo(() => {
     const byId = new Map<string, Issue>()
-    for (const item of [...data.issues, ...fetched]) if (!item.archivedAt) byId.set(item.id, item)
+    for (const item of fetched?.scope === scope ? fetched.issues : []) if (!item.archivedAt) byId.set(item.id, item)
+    for (const item of data.issues) if (!item.archivedAt) byId.set(item.id, item)
     return [...byId.values()]
-  }, [data.issues, fetched])
+  }, [data.issues, fetched, scope])
 }

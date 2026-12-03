@@ -1672,6 +1672,8 @@ export interface IssueRecordPage {
   /** StartCursor and EndCursor address the first and last item of the page (pass as before / after); HasPrevious reports rows before the page. Set only for queries with Cursors. */
   startCursor?: string
   total: number
+  /** ViewerActivity contains the requesting viewer's last activity on the returned records. */
+  viewerActivity?: Record<string, string>
 }
 
 export interface IssueRelation {
@@ -2880,6 +2882,7 @@ export interface Release {
   stageFrozenAt?: string | null
   startDate?: string | null
   startedAt?: string | null
+  startedCount?: number
   status: string
   subscriberIds: string[]
   targetDate?: string | null
@@ -2954,6 +2957,7 @@ export interface ReleasePartial {
   stageFrozenAt?: string | null
   startDate?: string | null
   startedAt?: string | null
+  startedCount?: number
   status?: string
   subscriberIds?: string[]
   targetDate?: string | null

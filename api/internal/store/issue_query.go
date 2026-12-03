@@ -381,6 +381,8 @@ type IssueRecordPage struct {
 	// first 1000 are returned).
 	Descendants          []domain.Issue `json:"descendants,omitempty"`
 	DescendantsTruncated bool           `json:"descendantsTruncated,omitempty"`
+	// ViewerActivity contains the requesting viewer's last activity on the returned records.
+	ViewerActivity map[string]string `json:"viewerActivity,omitempty"`
 }
 
 type IssueRecordGroup struct {
@@ -522,13 +524,17 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 			}
 		}
 		if node.Field == "sharedWith" {
-			// Issues explicitly shared with these users (issue permission grants).
-			if len(node.Values) == 0 || len(node.Values) > 100 {
-				return "", nil, ErrIssueQuery
+			grant := "SELECT 1 FROM issue_permission_records p WHERE p.workspace_key=i.workspace_key AND p.issue_id=i.id"
+			if strings.EqualFold(node.Operator, "isNotEmpty") && len(node.Values) == 0 {
+				clauses = append(clauses, "EXISTS ("+grant+")")
+			} else {
+				if len(node.Values) == 0 || len(node.Values) > 100 {
+					return "", nil, ErrIssueQuery
+				}
+				users, values := bindList("p.subject_id", node.Values)
+				clauses = append(clauses, "EXISTS ("+grant+" AND p.subject_type='user' AND "+users+")")
+				args = append(args, values...)
 			}
-			users, values := bindList("p.subject_id", node.Values)
-			clauses = append(clauses, "EXISTS (SELECT 1 FROM issue_permission_records p WHERE p.workspace_key=i.workspace_key AND p.issue_id=i.id AND p.subject_type='user' AND "+users+")")
-			args = append(args, values...)
 			return "(" + strings.Join(clauses, " AND ") + ")", args, nil
 		}
 		if node.Field == "customerId" || node.Field == "customers" {

@@ -97,14 +97,14 @@ test.describe('unconfirmed in-app workspace switch', () => {
     const bootstrapHeld = new Promise<void>(resolve => { releaseBootstrap = resolve })
     const accountHeld = new Promise<void>(resolve => { releaseAccount = resolve })
     const order: string[] = []
-    const isBootstrap = (url: URL) => url.pathname === '/api/bootstrap'
+    const isBootstrap = (url: URL) => url.pathname === '/api/issue-records/bootstrap'
     const isAccountBootstrap = (url: URL) => url.pathname === '/api/account/bootstrap'
     await page.route(isBootstrap, async route => {
       if (route.request().headers()['x-workspace-key'] === workspaceKey) await bootstrapHeld
       await route.continue()
     })
     page.on('request', request => {
-      if (new URL(request.url()).pathname === '/api/issues' && request.method() === 'POST') {
+      if (new URL(request.url()).pathname === '/api/issue-records' && request.method() === 'POST') {
         order.push(request.headers()['x-workspace-key'])
       }
     })
@@ -132,7 +132,7 @@ test.describe('unconfirmed in-app workspace switch', () => {
       await expect(composer.locator('button[type="submit"]')).toBeDisabled()
       expect(order).toEqual([])
       const saved = page.waitForResponse(response =>
-        new URL(response.url()).pathname === '/api/issues' && response.request().method() === 'POST',
+        new URL(response.url()).pathname === '/api/issue-records' && response.request().method() === 'POST',
       )
       order.push('account released')
       releaseAccount()

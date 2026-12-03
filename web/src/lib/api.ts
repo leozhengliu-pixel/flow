@@ -1,4 +1,5 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
+import { pagedIssuesEnabled } from './paged-issues';
 import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { clearLocalStores } from '@/lib/local-store-db'
@@ -436,7 +437,7 @@ export function fetchSyncChanges(workspaceKey: string, after: string, signal?: A
 }
 
 export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
-  if (projection === 'issue-detail' || import.meta.env.VITE_PAGED_ISSUES === 'true') return fetchPagedBootstrap(workspaceKey, projection, signal, quiet)
+  if (projection === 'issue-detail' || pagedIssuesEnabled()) return fetchPagedBootstrap(workspaceKey, projection, signal, quiet)
   const headers: Record<string, string> = {}
   if (workspaceKey) headers['X-Workspace-Key'] = workspaceKey
   if (projection) headers['X-Flow-Projection'] = projection
@@ -478,6 +479,7 @@ export type IssueQueryInput = {
   labelGroupId?: string;
   includeTotal?: boolean;
   includeStatusHistory?: boolean;
+  includeViewerActivity?: boolean;
   /** Nested sub-issues: sub-issues whose parent matches come with the parent's page (`descendants`), not as rows of their own. */
   nested?: boolean;
 };
@@ -489,7 +491,12 @@ export function listIssueRecords(filters: IssueQueryInput = {}, signal?: AbortSi
     if (value === undefined) continue
     params.set(key, key === 'filter' || key === 'groupCases' ? JSON.stringify(value) : Array.isArray(value) ? value.join(',') : String(value))
   }
-  return request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
+  const page = request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
+  if (!filters.includeViewerActivity) return page
+  return page.then(result => {
+    const decorate = (issue: Issue) => ({ ...issue, myActivityAt: result.viewerActivity?.[issue.id] })
+    return { ...result, items: result.items.map(decorate), descendants: result.descendants?.map(decorate) }
+  })
 }
 
 /** The reference app's per-project customers (requests on the project and its issues), sent with each page. */
@@ -510,13 +517,13 @@ export function listProjectRecords(filters: ProjectQueryInput = {}, signal?: Abo
 export type IssueRecordGroupsInput = IssueQueryInput & { aggregate?: 'estimatePoints' }
 export type IssueRecordGroup = { value: string; count: number; estimatePoints?: number }
 
-export function listIssueRecordGroups(filters: IssueRecordGroupsInput, signal?: AbortSignal): Promise<{ groups: IssueRecordGroup[] }> {
+export function listIssueRecordGroups(filters: IssueRecordGroupsInput, signal?: AbortSignal, workspaceKey?: string): Promise<{ groups: IssueRecordGroup[] }> {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) {
     if (value === undefined || key === 'cursor' || key === 'groupValue' || key === 'groupValues') continue
     params.set(key, key === 'filter' || key === 'groupCases' ? JSON.stringify(value) : Array.isArray(value) ? value.join(',') : String(value))
   }
-  return request(`/api/issue-records/groups?${params}`, { signal })
+  return request(`/api/issue-records/groups?${params}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
 }
 
 export function fetchIssueRecord(id: string, signal?: AbortSignal, workspaceKey?: string): Promise<Issue> {
@@ -2860,7 +2867,7 @@ export function updatePresence(
   active = true,
 ): Promise<Presence[] | undefined> {
   return request(
-    import.meta.env.VITE_PAGED_ISSUES === 'true' ? '/api/realtime/presence?issues=paged' : '/api/realtime/presence',
+    pagedIssuesEnabled() ? '/api/realtime/presence?issues=paged' : '/api/realtime/presence',
     { ...jsonRequest("POST", { clientId, issueId, route, active }), headers: { "Content-Type": "application/json", "X-Flow-Presence": "minimal" } },
   );
 }
@@ -2898,7 +2905,7 @@ export async function createIssue(input: {
   nextOccurrenceAt?: string;
   icon?: string;
 }): Promise<Issue> {
-  return request(import.meta.env.VITE_PAGED_ISSUES === 'true' ? '/api/issue-records' : '/api/issues', {
+  return request(pagedIssuesEnabled() ? '/api/issue-records' : '/api/issues', {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -2940,7 +2947,7 @@ export function updateIssue(
   issueId: string,
   input: IssueUpdateInput,
 ): Promise<Issue> {
-  const path = `${import.meta.env.VITE_PAGED_ISSUES === 'true' ? '/api/issue-records' : '/api/issues'}/${issueId}`;
+  const path = `${pagedIssuesEnabled() ? '/api/issue-records' : '/api/issues'}/${issueId}`;
   // Writes of one issue run in order, each sending the version the one
   // before it returned (see issue-mutation-queue).
   return queueIssueUpdate(issueId, path, input, (body) => request(path, jsonRequest("PATCH", body)));
@@ -3386,8 +3393,8 @@ export function deleteAttachment(
     method: "DELETE",
   });
 }
-export function fetchInboxNotifications(query = ""): Promise<NotificationList> {
-  return request(`/api/notifications${query}`);
+export function fetchInboxNotifications(query = "", signal?: AbortSignal, workspaceKey?: string): Promise<NotificationList> {
+  return request(`/api/notifications${query}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) });
 }
 export function updateInboxNotification(
   notificationId: string,
@@ -3694,10 +3701,11 @@ export function fetchNotificationDeliveries(): Promise<NotificationDelivery[]> {
 }
 export function acknowledgeDesktopNotifications(
   notificationIds: string[],
+  workspaceKey?: string,
 ): Promise<void> {
   return request(
     "/api/desktop-notifications/ack",
-    jsonRequest("POST", { notificationIds }),
+    { ...jsonRequest("POST", { notificationIds }), headers: { 'Content-Type': 'application/json', ...(workspaceKey ? { 'X-Workspace-Key': workspaceKey } : {}) } },
   );
 }
 export function retryNotificationDelivery(

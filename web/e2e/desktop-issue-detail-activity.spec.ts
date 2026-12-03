@@ -200,7 +200,7 @@ test('opens every action submenu and applies desktop date and reminder presets',
   await expect(dates.locator('.due-date-command')).toHaveCSS('min-width', '207px')
   await expect(dates.locator('.due-date-shortcut')).toBeHidden()
   await expect(dates.getByRole('option', { name: /^End of this week/ })).toBeVisible()
-  const update = page.waitForResponse(res => res.request().method() === 'PATCH' && res.url().endsWith(`/api/issues/${issue.id}`))
+  const update = page.waitForResponse(res => res.request().method() === 'PATCH' && res.url().endsWith(`/api/issue-records/${issue.id}`))
   await dates.getByRole('option', { name: /^End of this week/ }).click()
   expect((await update).ok()).toBeTruthy()
   const saved = await (await request.get(`/api/issue-records/${issue.id}`, { headers })).json() as Issue

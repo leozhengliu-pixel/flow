@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { completed, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { Release, ReleasePipeline } from '@/types/flow'
 
-import { pickChangelogTargetRelease, releaseIssueQuery, releaseProgress, releaseStatusForStage, releasesInInclusiveRange } from './release-view-model'
+import { pickChangelogTargetRelease, releaseCompletion, releaseIssueQuery, releaseProgress, releaseStatusForStage, releasesInInclusiveRange } from './release-view-model'
 
 const pipeline = {
   stages: ['Planning', 'In progress', 'Released', 'Canceled'],
@@ -48,6 +48,7 @@ describe('releaseProgress', () => {
 
   it('uses the server count when the paged issue collection is empty', () => {
     expect(releaseProgress(data, { ...release, issueCount: 18, completedCount: 9 } as Release)).toBe(50)
+    expect(releaseCompletion({ ...data, issueCollectionPaged: true }, { ...release, issueCount: 18, completedCount: 9, startedCount: 3 })).toMatchObject({ total: 18, done: 9, started: 3, notStarted: 6 })
   })
 
   it('keeps the bootstrap fallback for older cached responses', () => {

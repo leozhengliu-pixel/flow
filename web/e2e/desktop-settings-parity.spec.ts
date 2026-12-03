@@ -46,7 +46,7 @@ test('desktop settings keep measured select text, workspace sections, empty head
 })
 
 test('desktop integrations separate installed services, discover, search, and retain both chat providers', async ({ page, workspaceKey }) => {
-  await page.route('**/api/bootstrap', async route => {
+  await page.route('**/api/issue-records/bootstrap', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.integrationConnections = [{ id: 'audit-gh', provider: 'github', status: 'connected', name: 'GitHub' }]
@@ -105,7 +105,7 @@ test('teams sort by supported columns, expose member links, and show live overvi
 })
 
 test('profile renders the actual email and settings footer controls navigate', async ({ page, workspaceKey }) => {
-  await page.route('**/api/bootstrap', async route => {
+  await page.route('**/api/issue-records/bootstrap', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.viewer.email = 'audit@example.test'

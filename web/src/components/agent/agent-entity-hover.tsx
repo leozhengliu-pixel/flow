@@ -12,9 +12,11 @@ import { LabelHoverPreviewContent } from '@/components/property/label-hover-prev
 import { InitiativeStatusIcon } from '@/components/initiatives/initiative-shared'
 import { ReleaseStatusIcon } from '@/components/releases/release-icons'
 import { UserAvatar } from '@/components/ui/user-avatar'
+import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { liveActorUser } from '@/lib/actor-attribution'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
+import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import type { BootstrapData, FlowDocument, Initiative, Issue, Project, SavedView } from '@/types/flow'
 import type { AgentEntity } from './agent-entity-refs'
@@ -146,7 +148,7 @@ function DocumentCard({ data, document }: { data: BootstrapData; document: FlowD
   const { t } = useI18n()
   const date = useDateFormat()
   const parent = documentParent(data, document)
-  const issue = parent?.type === 'issue' ? (data.issues ?? []).find(item => item.id === parent.id) : undefined
+  const issue = useLinkedIssue(parent?.type === 'issue' ? parent.id : undefined, data)
   const summary = documentSummary(document)
   const revisions = document.revisions ?? []
   const lastEditor = revisions.length ? revisions.reduce((latest, revision) => Date.parse(revision.createdAt) > Date.parse(latest.createdAt) ? revision : latest).author : document.creator
@@ -191,6 +193,10 @@ function ViewCard({ data, view }: { data: BootstrapData; view: SavedView }) {
 export function AgentEntityCardBody({ data, entity }: { data: BootstrapData; entity: AgentEntity }) {
   const { t } = useI18n()
   const date = useDateFormat()
+  const milestoneGroups = useIssueRecordGroups(data, entity.kind === 'milestone' ? {
+    projectId: entity.project.id, archived: 'all', groupBy: 'statusType',
+    filter: { field: 'projectMilestoneId', values: [entity.milestone.id] },
+  } : undefined)
   switch (entity.kind) {
     case 'issue': return <IssueCard issue={entity.issue}/>
     case 'project': return <ProjectCard data={data} project={entity.project}/>
@@ -249,12 +255,14 @@ export function AgentEntityCardBody({ data, entity }: { data: BootstrapData; ent
     case 'milestone': {
       const { milestone, project } = entity
       const issues = data.issueCollectionPaged ? undefined : data.issues.filter(issue => issue.projectMilestoneId === milestone.id)
-      const percent = issues?.length ? Math.round(issues.filter(issue => issue.state.type === 'completed').length / issues.length * 100) : 0
+      const count = issues?.length ?? milestoneGroups?.reduce((sum, group) => sum + group.count, 0)
+      const completed = issues?.filter(issue => issue.state.type === 'completed').length ?? milestoneGroups?.find(group => group.value === 'completed')?.count ?? 0
+      const percent = count ? Math.round(completed / count * 100) : 0
       return <>
         <div className={styles.title}><MilestoneProgressIcon progress={percent} size={16}/><span data-i18n-ignore>{milestone.name} <span className={styles.muted}>· {project.name}</span></span></div>
         <hr className={styles.rule}/>
         <div className={styles.props}>
-          {issues && <Prop icon={<Progress percent={percent}/>}>{fill(t('{percent}% of {count} issues'), { percent, count: issues.length })}</Prop>}
+          {count !== undefined && <Prop icon={<Progress percent={percent}/>}>{fill(t('{percent}% of {count} issues'), { percent, count })}</Prop>}
           {milestone.targetDate && <Prop icon={<CalendarIcon className={styles.dim} size={16}/>}>{date(milestone.targetDate)}</Prop>}
         </div>
       </>

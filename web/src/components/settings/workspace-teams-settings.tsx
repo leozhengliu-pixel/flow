@@ -4,6 +4,7 @@ import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, MoreHorizonta
 import { Link, useNavigate } from "react-router-dom";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
+import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups';
 import { toast } from "@/lib/toast";
 
 import {
@@ -72,11 +73,13 @@ export function WorkspaceTeamsSettings({
     for (const item of data.teamMembers) counts.set(item.teamId, (counts.get(item.teamId) ?? 0) + 1);
     return counts;
   }, [data.teamMembers]);
+  const issueGroups = useIssueRecordGroups(data, visibility !== 'Recently deleted' ? { groupBy: 'team', archived: 'all' } : undefined);
   const issueCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    if (data.issueCollectionPaged) return new Map(issueGroups?.map(({ value, count }) => [value, count]));
     for (const issue of data.issues) counts.set(issue.team.id, (counts.get(issue.team.id) ?? 0) + 1);
     return counts;
-  }, [data.issues]);
+  }, [data.issueCollectionPaged, data.issues, issueGroups]);
   const normalized = query.trim().toLowerCase();
   const teams = data.teams
     .filter((team) => (visibility === "Retired" ? Boolean(team.retiredAt) : !team.retiredAt))

@@ -60,7 +60,7 @@ func releaseIssueIDs(releases []domain.Release) []string {
 func applyReleaseProgress(releases []domain.Release, states map[string]string) {
 	for index := range releases {
 		seen := map[string]bool{}
-		total, completed := 0, 0
+		total, completed, started := 0, 0, 0
 		for _, issueID := range releases[index].IssueIDs {
 			if issueID == "" || seen[issueID] {
 				continue
@@ -71,12 +71,16 @@ func applyReleaseProgress(releases []domain.Release, states map[string]string) {
 			}
 			seen[issueID] = true
 			total++
-			if stateType == "completed" || stateType == "canceled" {
+			switch stateType {
+			case "completed", "canceled":
 				completed++
+			case "started":
+				started++
 			}
 		}
 		releases[index].IssueCount = total
 		releases[index].CompletedCount = completed
+		releases[index].StartedCount = started
 	}
 }
 

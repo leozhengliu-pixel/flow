@@ -10,7 +10,7 @@ const SAVED: unknown[] = []
 export async function mockFeishu(page: Page) {
   SAVED.length = 0
   await page.addInitScript(() => { localStorage.setItem('flow:locale', 'en-US') })
-  await page.route('**/api/bootstrap', async route => {
+  await page.route('**/api/issue-records/bootstrap', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.chatPlatform = 'feishu'

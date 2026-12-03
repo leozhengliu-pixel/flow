@@ -34,7 +34,7 @@ for (const width of [1440, 375, 390]) for (const theme of ['dark', 'light'] as c
       expect((await request.post('/api/labels', { headers, data: { name, resourceType: 'issue' } })).status()).toBe(201)
     }
     const boot = await (await request.get('/api/bootstrap', { headers })).json()
-    await page.route('**/api/bootstrap*', async route => {
+    await page.route('**/api/issue-records/bootstrap*', async route => {
       const response = await route.fetch(), data = await response.json()
       data.userSettings[data.viewer.id].language = locale
       data.userSettings[data.viewer.id].interfaceTheme = theme === 'dark' ? 'Dark' : 'Light'
@@ -122,9 +122,13 @@ for (const width of [1440, 375, 390]) for (const theme of ['dark', 'light'] as c
     await expect(checkbox).not.toHaveAttribute('data-disabled')
     await expect(checkbox).toHaveAttribute('aria-checked', 'true')
     await capture(subscriptions, `subscribe-selected-${key}`)
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
-    if (phone) await page.getByRole('button', { name: /Close sidebar|关闭侧边栏/ }).click({ position: { x: width - 10, y: 10 } })
+    await subscriptions.press('Escape')
+    await expect(subscriptions).toBeHidden()
+    if (await teamMenu.isVisible()) await teamMenu.press('Escape')
+    await expect(teamMenu).toBeHidden()
+    const closeSidebar = page.getByRole('button', { name: /Close sidebar|关闭侧边栏/ })
+    if (phone && await closeSidebar.isVisible()) await closeSidebar.click({ position: { x: width - 10, y: 10 } })
+    await expect(page).toHaveURL(`/${workspaceKey}/agent`)
     await page.getByRole('button', { name: zh ? '添加文件等' : 'Add files and more', exact: true }).first().click()
     const rowRole = phone ? 'option' : 'menuitem'
     const skillRow = page.getByRole(rowRole, { name: zh ? /^技能/ : /^Skill/ })

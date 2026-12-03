@@ -547,6 +547,10 @@ export interface GetIssueRecordsLegacyQuery {
   includeTotal?: boolean
   /** Nested sub-issues: an issue whose parent also matches is not an item of its own; each page returns the matching sub-issues (all levels) of its items in `descendants` (at most 1000, `descendantsTruncated` when more match), and `total` counts the top-level items. */
   nested?: boolean
+  /** Return issue summaries without issue bodies. */
+  projection?: "list"
+  /** With projection=list, include the requesting viewer's latest activity timestamps for the returned issues. */
+  includeViewerActivity?: boolean
 }
 
 /** Arguments of `getIssueRecordsLegacy`. */

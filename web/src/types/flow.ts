@@ -361,6 +361,8 @@ export interface IssueSourceMetadata {
   emailIntakeMetadata?: { trusted?: boolean };
 }
 export interface Issue {
+  /** Present on list records that request the viewer's last activity. */
+  myActivityAt?: string;
   isSummary?: boolean;
   // A complete cached document remains visible while a newer list version is fetched.
   needsDetailRefresh?: boolean;
@@ -996,6 +998,7 @@ export interface Release {
   issueIds: UUID[];
   issueCount?: number;
   completedCount?: number;
+  startedCount?: number;
   subscriberIds: UUID[];
   resources: ReleaseResource[];
   creator: User;
@@ -3068,6 +3071,7 @@ export interface CursorPage<T> {
 }
 /** A server-backed page of issues. Filters are encoded as a JSON query AST. */
 export interface IssueQueryPage extends CursorPage<Issue> {
+  viewerActivity?: Record<string, string>
   statusIntervals?: Record<string, { stateId: string; stateType?: string; enteredAt: string; exitedAt?: string }[]>
   /** Nested queries: the matching sub-issues (all levels) of the page's items, in the page's order. */
   descendants?: Issue[]

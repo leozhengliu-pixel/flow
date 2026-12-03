@@ -132,6 +132,6 @@ describe('server-backed status groups across team workflows', () => {
     await screen.findByText('Issue 2')
     expect(screen.getAllByText('Done')).toHaveLength(1)
     expect(screen.getByText('Done').closest('header')).toHaveTextContent('30')
-    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupValues: ['p-done', 's-done'], groupValue: undefined }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ groupValues: ['p-done', 's-done'], groupValue: undefined }), expect.any(AbortSignal), data.workspace.urlKey)
   })
 })

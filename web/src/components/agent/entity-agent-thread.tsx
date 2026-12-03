@@ -27,6 +27,7 @@ import { hasAgentBlocks } from './agent-content-model'
 import type { AgentMessage, AgentMessagePart, AgentSession, BootstrapData, PersonalAgentSkill } from '@/types/flow'
 import { AgentMentionInput, type AgentMention, type AgentSkillMention, type AgentUpload } from './agent-mention-input'
 import { mentionIcon } from './agent-mention-icon'
+import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import {
   agentDraftStorageKey,
@@ -560,11 +561,13 @@ function SentRichText({ ariaLabel, className, data, mentions, text }: { ariaLabe
 
 /** A sent message with its @-mentions shown as chips (stored mentions, or issue identifiers). */
 function MentionedText({ data, mentions, text }: { data: BootstrapData; mentions?: AgentMessage['mentions']; text: string }) {
+  const tokens = mentions?.length ? [] : [...new Set(text.match(/@[A-Z][A-Z0-9]*-\d+/g) ?? [])]
+  const issues = useIssuesById(mentions?.length ? mentions.filter(item => item.type === 'issue').map(item => item.id) : tokens.map(token => token.slice(1)), data)
   const chips = mentions?.length
     ? mentions.map(item => ({ token: `@${item.label}`, mention: item }))
-    : [...new Set(text.match(/@[A-Z][A-Z0-9]*-\d+/g) ?? [])].flatMap(token => {
-        const issue = data.issues.find(item => item.identifier === token.slice(1))
-        return issue ? [{ token, mention: { type: 'issue' as const, id: issue.id, label: issue.identifier } }] : []
+    : tokens.flatMap(token => {
+        const issue = issues.get(token.slice(1))
+        return issue ? [{ token, mention: { type: 'issue' as const, id: token.slice(1), label: issue.identifier } }] : []
       })
   if (!chips.length) return <>{text}</>
   const pattern = new RegExp(`(${chips.map(item => item.token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|')})`)
@@ -572,9 +575,9 @@ function MentionedText({ data, mentions, text }: { data: BootstrapData; mentions
     const chip = chips.find(item => item.token === part)
     if (!chip) return <span key={index}>{part}</span>
     const { mention } = chip
-    const issue = mention.type === 'issue' ? data.issues.find(item => item.id === mention.id) : undefined
+    const issue = mention.type === 'issue' ? issues.get(mention.id) : undefined
     return <span key={index} className={styles.sentMention} data-i18n-ignore>
-      {mentionIcon(mention, data)}
+      {mentionIcon(mention, data, issue)}
       {issue ? <><span>{issue.identifier}</span> {issue.title}</> : mention.label}
     </span>
   })}</>

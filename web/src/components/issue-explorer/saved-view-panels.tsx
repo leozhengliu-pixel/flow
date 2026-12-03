@@ -10,6 +10,7 @@ import { avatarColor } from '@/components/issue/avatar-color'
 import { useI18n } from '@/i18n/i18n'
 import { personDisplayName } from '@/lib/people'
 import { listIssueRecordGroups, type IssueQueryInput } from '@/lib/api'
+import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
 import { useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
 import { estimatePoints, formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
@@ -45,17 +46,19 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
   const [tab, setTab] = useState<'assignee' | 'labels' | 'project' | 'team'>('assignee')
   const owner = users.find(user => user.id === view.ownerId)
   const localItems = useMemo(() => summaryItems(rows, tab, inline), [rows, tab, inline])
-  const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab === 'labels' ? 'label' : tab, groupCases: undefined }) : undefined
+  const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
+  const workspaceKey = workspace.urlKey
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [remote, setRemote] = useState<{ key?: string; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()
-    void listIssueRecordGroups(JSON.parse(queryKey), abort.signal).then(result => {
+    void listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey).then(result => {
       if (!abort.signal.aborted) setRemote({ key: queryKey, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: queryKey, error: true }) })
     return () => abort.abort()
-  }, [queryKey, retry, summaryRevision])
+  }, [queryKey, retry, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== queryKey || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === queryKey && remote.error)
   const items = (queryKey ? (remote.key === queryKey ? remote.groups ?? [] : []).map(group => {
@@ -81,7 +84,7 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
           if (abort.signal.aborted) return
           if (tab === 'team' && team.id !== group.value) continue
           const field = tab === 'labels' ? 'labels' : tab
-          const result = await listIssueRecordGroups({ ...query, groupBy: 'estimate', groupValue: undefined, filter: { and: [query.filter ?? { and: [] }, { field, operator: group.value ? 'in' : 'isEmpty', values: [group.value] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }, abort.signal)
+          const result = await listIssueRecordGroups({ ...query, groupBy: 'estimate', groupValue: undefined, filter: { and: [query.filter ?? { and: [] }, { field, operator: group.value ? 'in' : 'isEmpty', values: [group.value] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }, abort.signal, workspaceKey)
           if (result.groups.some(bucket => bucket.count > 0)) total = (total ?? 0) + result.groups.reduce((sum, bucket) => sum + bucket.count * estimatePoints(bucket.value === '' ? undefined : Number(bucket.value), team.settings), 0)
         }
         if (total !== undefined) values[group.value] = total
@@ -89,7 +92,7 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
     })().catch(() => undefined)
     return () => abort.abort()
-  }, [estimatesKey, tab])
+  }, [estimatesKey, tab, workspaceKey])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name
   const tabLabel = t(tab === 'assignee' ? 'Assignees' : tab === 'labels' ? 'Labels' : tab === 'project' ? 'Projects' : 'Teams')
   return <aside aria-label={t('View sidebar')} className={inline ? `${styles.panel} ${styles.inline}${belowFilterBar ? ` ${styles.belowFilterBar}` : ''}` : styles.panel}>

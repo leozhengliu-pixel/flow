@@ -28,6 +28,9 @@ import { ProjectInsights } from "./project-insights";
 import { IssueAgentTasks, IssueAgentTasksProvider } from '@/components/agent/issue-agent-tasks';
 import { ProjectCustomerRequestsLauncher, ProjectCustomerRequestsPage } from "@/components/customer/project-customer-requests";
 import { projectCustomerRequests } from "@/components/customer/customer-request-events";
+import { useIssueRecordGroups } from "@/hooks/use-issue-record-groups";
+import { useScopedIssueRecords } from "@/hooks/use-scoped-issue-records";
+import type { IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
 import {
   ProjectActionsMenu,
   ProjectDescriptionHistoryDialog,
@@ -141,6 +144,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
   );
   const issueFilters = activeSavedViewId ? viewIssueFilters : tabIssueFilters;
   const issueDisplay = activeSavedViewId ? viewIssueDisplay : tabIssueDisplay;
+  const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
   const [milestoneScopeId, setMilestoneScopeId] = useState<string>(
     () => new URLSearchParams(location.search).get("projectMilestoneId") ?? "",
   );
@@ -148,9 +152,20 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     () => issues.filter((issue) => issue.project?.id === project.id),
     [issues, project.id],
   );
+  const paged = props.issueData?.issueCollectionPaged;
+  const projectScope = { projectId: project.id, archived: "all" as const };
+  const insightIssues = useScopedIssueRecords(props.issueData, projectScope, undefined, Boolean(paged && insightsOpen));
+  const deleteGroups = useIssueRecordGroups(props.issueData, deleteOpen ? { ...projectScope, groupBy: "none" } : undefined);
+  const deleteIssueCount = paged ? deleteGroups?.reduce((count, group) => count + group.count, 0) : projectIssues.length;
   // The reference app shows the Customers tab once the project (or one of its issues) has a request.
   const customerRequestsEnabled = props.issueData?.workspaceSettings.featureFlags["customer-requests"] !== false && props.issueData?.viewerRole !== "guest";
-  const projectIssueIdSet = useMemo(() => new Set(projectIssues.map((issue) => issue.id)), [projectIssues]);
+  const requestIssues = useScopedIssueRecords(props.issueData, {
+    projectId: project.id,
+    archived: 'all',
+    filter: { field: 'customers', values: ['customer-count:gte:1'] },
+  }, undefined, customerRequestsEnabled && Boolean(props.issueData?.issueCollectionPaged && props.issueData.customerRequests?.some(request => request.issueId && !request.archivedAt)));
+  const customerIssues = props.issueData?.issueCollectionPaged ? requestIssues.issues : projectIssues;
+  const projectIssueIdSet = useMemo(() => new Set(customerIssues.map((issue) => issue.id)), [customerIssues]);
   const customerRequestsTab = customerRequestsEnabled && (tab === "requests" || projectCustomerRequests(props.issueData?.customerRequests ?? [], project, projectIssueIdSet).length > 0);
   const openCustomerRequests = useCallback(() => onTabChange("requests"), [onTabChange]);
   const scopedProjectIssues = useMemo(
@@ -667,6 +682,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             <>
               <ProjectIssueFilterMenu
                 issueData={props.issueData}
+                projectId={project.id}
                 filters={issueFilters}
                 issues={projectIssues}
                 onChange={changeIssueFilters}
@@ -678,6 +694,8 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
                 issues={projectIssues}
                 filters={issueFilters}
                 insightsOpen={insightsOpen}
+                issueGroups={issueGroups}
+                teamIds={project.teamIds}
                 onInsightsOpenChange={(open) => {
                   setInsightsOpen(open);
                   if (open) {
@@ -751,6 +769,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             <ProjectOverview
               {...props}
               issueSummary={issueSummary}
+              projectCustomerIssueIds={projectIssueIdSet}
               project={displayedProject}
               sidePanelOpen={detailsOpen || insightsOpen}
               resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0}
@@ -766,7 +785,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             />
           )}
           {tab === "requests" && props.issueData && (
-            <ProjectCustomerRequestsPage data={props.issueData} project={displayedProject} issues={projectIssues} />
+            <ProjectCustomerRequestsPage data={props.issueData} project={displayedProject} issues={customerIssues} />
           )}
           {/* Comment and update threads show their agent sessions inline (one task directory for the page); a session
               without a source comment sits under the feed. */}
@@ -797,6 +816,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
                 onClearMilestoneScope={() => openMilestoneIssues()}
                 onDisplayChange={changeIssueDisplay}
                 onFiltersChange={changeIssueFilters}
+                onGroupSummariesChange={setIssueGroups}
                 projectIssues={scopedProjectIssues}
               />
             ))}
@@ -852,9 +872,11 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
         )}
         {insightsOpen && (
           <ProjectInsights
-            issues={projectIssues}
+            issues={paged ? insightIssues.issues : projectIssues}
             labels={issueLabels}
             users={users}
+            loading={insightIssues.loading}
+            error={Boolean(insightIssues.error)}
           />
         )}
       </div>
@@ -868,8 +890,9 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
           >
             <Dialog.Title>Delete “{project.name}”?</Dialog.Title>
             <Dialog.Description id="project-delete-description">
-              All of its {projectIssues.length} issues will be archived and
-              unassociated from the project.
+              {deleteIssueCount === undefined
+                ? t("All of its issues will be archived and unassociated from the project.")
+                : t("All of its {count} issues will be archived and unassociated from the project.").replace("{count}", String(deleteIssueCount))}
               <br />
               <br />
               Deleted projects are available in the “Recently deleted” view for

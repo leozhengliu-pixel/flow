@@ -64,7 +64,7 @@ test('issue keyboard actions use the actual property controls and persist assign
   await page.keyboard.press('p')
   const priority = page.getByRole('dialog', { name: 'Change Priority', exact: true })
   await expect(priority).toBeVisible()
-  const savedPriority = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/api/issues/${issue.id}`))
+  const savedPriority = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/api/issue-records/${issue.id}`))
   await priority.getByRole('option', { name: /^Urgent/ }).click()
   expect((await (await savedPriority).json() as { priority: number }).priority).toBe(1)
   await expect(priority).toHaveCount(0)
@@ -76,7 +76,7 @@ test('issue keyboard actions use the actual property controls and persist assign
   await expect(page.getByRole('dialog', { name: 'Change Assignee', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Change Assignee', exact: true })).toHaveCount(0)
-  const assigned = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/api/issues/${issue.id}`))
+  const assigned = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/api/issue-records/${issue.id}`))
   await page.keyboard.press('i')
   expect((await (await assigned).json() as { assignee?: { id: string } }).assignee?.id).toBe(boot.viewer.id)
   // Headless Chromium on macOS turns Command-Period into the system cancel action before the page sees it,

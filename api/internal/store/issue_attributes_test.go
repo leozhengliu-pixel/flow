@@ -74,6 +74,7 @@ func TestSparseIssueAttributesFilterGroupAndResumeMigration(t *testing.T) {
 			{IssueFilter{Field: "suggested:duplicate", Operator: "isNotEmpty"}, 310},
 			{IssueFilter{Field: "suggested:related", Operator: "isEmpty"}, 310},
 			{IssueFilter{Field: "sharedWith", Values: []string{"shared-user"}}, 310},
+			{IssueFilter{Field: "sharedWith", Operator: "isNotEmpty"}, 310},
 			{IssueFilter{Not: &IssueFilter{Or: []IssueFilter{{Field: "relation:blocked_by", Operator: "isNotEmpty"}, {Field: "hasLinks", Operator: "isNotEmpty"}}}}, 310},
 		} {
 			page, err := repository.QueryIssueRecords(ctx, IssueRecordQuery{Workspace: workspace, Filter: IssueFilter{And: []IssueFilter{{Field: "status", Values: []string{"attribute-state"}}, test.filter}}, IncludeTotal: true, Limit: 1})

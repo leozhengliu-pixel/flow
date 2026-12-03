@@ -135,7 +135,7 @@ test.describe('mobile document view', () => {
         creator: { ...doc.creator, name: ownerName, displayName: ownerName },
         revisions: doc.revisions.map(revision => ({ ...revision, createdAt: editedAt, author: { ...revision.author, name: ownerName, displayName: ownerName } })),
       })
-      await page.route('**/api/bootstrap*', async route => {
+      await page.route('**/api/issue-records/bootstrap*', async route => {
         const response = await route.fetch()
         const data = await response.json()
         for (const user of [data.viewer, ...data.users]) user.name = user.displayName = ownerName
@@ -187,7 +187,7 @@ test.describe('mobile document view', () => {
         const response = await request.post('/api/documents', { headers, data: { title: '[mobile] Long metadata', content: '[mobile] Body' } })
         expect(response.status()).toBe(201)
         const document = await response.json() as { slugId: string }
-        await page.route('**/api/bootstrap*', async route => {
+        await page.route('**/api/issue-records/bootstrap*', async route => {
           const response = await route.fetch()
           const data = await response.json()
           data.viewer.name = ownerName
@@ -220,6 +220,7 @@ test.describe('mobile document view', () => {
         expect(avatars[0]).toBeCloseTo(avatars[1], 1)
         await panel.locator('.document-history-action button').click()
         await expect(page.locator('.document-history-dialog')).toBeVisible()
+        await page.unrouteAll({ behavior: 'wait' })
       })
     }
   }

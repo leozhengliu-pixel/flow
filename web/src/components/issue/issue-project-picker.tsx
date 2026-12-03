@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { ProjectIcon, NoProjectIcon } from '@/components/issue/issue-icons'
 import { MilestoneProgressIcon } from '@/components/issue/milestone-progress-icon'
-import { isMilestoneDateOverdue, milestoneIssueProgress } from '@/components/issue/milestone-progress'
+import { isMilestoneDateOverdue } from '@/components/issue/milestone-progress'
+import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { PropertyShortcutTooltip } from '@/components/property/issue-property-hover'
 import { NewProjectDialog, type NewProjectDraft } from '@/components/projects-page/new-project-dialog'
@@ -55,6 +56,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   ).map(item => allProjects.find(project => project.id === item.id)!)
   const milestones = [...(project?.milestones ?? []), ...(project ? createdMilestones[project.id] ?? [] : [])].filter((item, index, values) => values.findIndex(value => value.id === item.id) === index)
   const milestone = milestones.find(item => item.id === issue.projectMilestoneId)
+  const milestoneProgress = useMilestoneIssueProgress(data, data.issues, project && milestones.length ? [project.id] : [])
   const projectLabels = labelsForResource(data.labels, 'project', data.labelGroups)
   const projectOptions = [
     { id: '', label: t('No project'), shortcut: '0', icon: <NoProjectIcon size={16}/> },
@@ -62,7 +64,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   ]
   const milestoneOptions = [
     { id: '', label: t('No milestone'), shortcut: '0', icon: <MilestoneProgressIcon unassigned/> },
-    ...milestones.map(item => ({ id: item.id, label: item.name, icon: <MilestoneProgressIcon overdue={isMilestoneDateOverdue(item.targetDate)} progress={milestoneIssueProgress(data.issues, project?.id, item.id)}/>, end: item.targetDate ? formatDate(item.targetDate, { month: 'short', day: 'numeric' }) : undefined, i18nIgnore: true })),
+    ...milestones.map(item => ({ id: item.id, label: item.name, icon: <MilestoneProgressIcon overdue={isMilestoneDateOverdue(item.targetDate)} progress={milestoneProgress(project!.id, item.id)}/>, end: item.targetDate ? formatDate(item.targetDate, { month: 'short', day: 'numeric' }) : undefined, i18nIgnore: true })),
   ]
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -109,7 +111,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
     searchShortcut="Shift M"
     ariaLabel={milestone ? `${t('Change milestone')}. ${milestone.name}` : t('Set milestone')}
     triggerClassName={milestone ? 'label-project-trigger issue-milestone-trigger' : 'label-project-trigger issue-milestone-trigger is-empty'}
-    trigger={<><MilestoneProgressIcon overdue={isMilestoneDateOverdue(milestone?.targetDate)} progress={milestone ? milestoneIssueProgress(data.issues, project.id, milestone.id) : undefined} unassigned={!milestone}/><span data-i18n-ignore={milestone ? true : undefined}>{milestone?.name ?? t('Set milestone')}</span></>}
+    trigger={<><MilestoneProgressIcon overdue={isMilestoneDateOverdue(milestone?.targetDate)} progress={milestone ? milestoneProgress(project.id, milestone.id) : undefined} unassigned={!milestone}/><span data-i18n-ignore={milestone ? true : undefined}>{milestone?.name ?? t('Set milestone')}</span></>}
     onChange={projectMilestoneId => onUpdate({ projectMilestoneId })}
     onCreate={async name => { const created = onCreateMilestone ? await onCreateMilestone(project.id, { name }) : await createProjectMilestoneRequest(project.id, { name }); setCreatedMilestones(current => ({ ...current, [project.id]: [...(current[project.id] ?? []), created] })); await onUpdate({ projectMilestoneId: created.id }) }}
   /> : null

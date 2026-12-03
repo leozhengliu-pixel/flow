@@ -58,7 +58,7 @@ export function CycleTimelineCard({ cycle, issues, stats, derivedStatus = cycle.
   const { t, formatDate } = useI18n()
   const upcoming = cycle.status === 'upcoming'
   const refreshKey = useMemo(() => issues.filter(issue => issue.cycleId === cycle.id).map(issue => `${issue.id}:${issue.state.id}:${issue.estimate ?? ''}:${issue.updatedAt}`).join('|'), [issues, cycle.id])
-  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, refreshKey)
+  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, `${stats.scope}:${stats.started}:${stats.completed}:${refreshKey}`)
   const measure = stats.estimates ? 'points' : 'issues'
   const series = graph ? cycleGraphSeries(graph, measure) : undefined
   const scope = series?.scope ?? stats.scope

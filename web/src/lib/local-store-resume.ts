@@ -2,8 +2,9 @@ import type { AccountBootstrap, AuthSession, BootstrapData, SyncChanges } from '
 import type { AppRoute } from './app-routes'
 import { ApiError, requestRetryingBusy } from './api-client'
 import { localStoreBootstrap } from './local-store-bootstrap'
-import { clearUnlistedLocalStores, isLocalStoreQuotaError, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalHead, retainedLocalWorkspaceId, retainLocalStoreAuthority, LOCAL_STORE_BUDGET, type LocalCollections, type LocalMeta, type LocalResume } from './local-store-db'
+import { clearUnlistedLocalStores, isLocalStoreQuotaError, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalHead, retainedLocalWorkspaceId, retainLocalStoreAuthority, LOCAL_STARTUP_ISSUE_LIMIT, LOCAL_STORE_BUDGET, type LocalCollections, type LocalMeta, type LocalResume } from './local-store-db'
 import { readRememberedWorkspace } from './navigation-cache'
+import { pagedIssuesEnabled } from './paged-issues'
 import {
   LOCAL_STORE_HEADER, LOCAL_STORE_ISSUE_CAPABILITY, LOCAL_STORE_PULSE_CURSOR, LocalStoreRefreshRequired, LocalStoreReset, decimal,
   localKinds, localRowBytes, localRowFingerprint, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges,
@@ -19,7 +20,7 @@ const confirmed = new WeakMap<BootstrapData, { checkpoint: LocalMeta; seeded: bo
 export const localStoreLoadedWorkspace = (data: BootstrapData) => confirmed.get(data)
 
 export function localStoreRoute(route: AppRoute) {
-  if (!localStoreEnabled() || import.meta.env.VITE_PAGED_ISSUES === 'true') return false
+  if (!localStoreEnabled()) return false
   if (route.kind === 'my-issues') return route.view !== 'activity' && route.view !== 'shared'
   return ['workspace-issues', 'team-issues', 'team-board'].includes(route.kind)
 }
@@ -144,10 +145,12 @@ async function loadDirectory(scope: Scope, signal?: AbortSignal) {
 }
 
 async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal) {
-  const [manifest, { directory, authority }] = await Promise.all([
-    readLocalIssueManifest(scope, false, signal),
-    loadDirectory(scope, signal),
-  ])
+  const boundSeed = pagedIssuesEnabled()
+  const manifest = await readLocalIssueManifest(scope, boundSeed, signal)
+  // The local workspace view materializes every issue. Keep that startup
+  // optimization for small collections and use server paging above its limit.
+  if (boundSeed && manifest.issueCount! > LOCAL_STARTUP_ISSUE_LIMIT) return undefined
+  const { directory, authority } = await loadDirectory(scope, signal)
   signal?.throwIfAborted()
   if (authority.authzEpoch !== manifest.authzEpoch || authority.head !== manifest.head) {
     throw new LocalStoreRefreshRequired('checkpoint-changed', 'Directory checkpoint changed')
@@ -262,6 +265,7 @@ async function resumeWorkspace(scope: Scope, signal?: AbortSignal) {
       const startup = await db.readIssueStartup()
       baseline = startup?.meta
       if (!baseline?.resume) break
+      if (pagedIssuesEnabled() && baseline.resume.issueCount > LOCAL_STARTUP_ISSUE_LIMIT) return undefined
       if (baseline.resume.schema !== 2) {
         markLocalStoreErase('schema-mismatch')
         return undefined
@@ -271,6 +275,7 @@ async function resumeWorkspace(scope: Scope, signal?: AbortSignal) {
         return page
       }) : undefined
       const caughtUp = await catchUpLocalIssues(db, baseline, signal, LOCAL_STORE_BUDGET, reused)
+      if (pagedIssuesEnabled() && (caughtUp?.checkpoint.resume?.issueCount ?? 0) > LOCAL_STARTUP_ISSUE_LIMIT) return undefined
       const restored = caughtUp && (caughtUp.checkpoint === baseline && startup?.view
         ? workspaceView(db, baseline, startup.view) : await renderWorkspace(db, caughtUp.checkpoint))
       if (restored) return restored

@@ -10,6 +10,7 @@ import type { MyIssuesCreateContext } from './my-issues-list'
  */
 export interface IssueRowActionContextValue {
   data: BootstrapData
+  issuesById?: ReadonlyMap<string, Issue>
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<unknown>
   onDeleteIssues?: (issueIds: string[]) => Promise<void>
   onOpenIssue?: (issue: Issue) => void
