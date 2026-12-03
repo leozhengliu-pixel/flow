@@ -4771,6 +4771,8 @@ Object.assign(zhCN, {
   "Existing documents": "现有文档",
   "New link…": "新建链接…",
   "Add link to team": "向团队添加链接",
+  "Add link to project": "向项目添加链接",
+  "Edit project link": "编辑项目链接",
   optional: "可选",
   "Enter a valid URL": "请输入有效的网址",
   "Could not add section": "无法添加分区",

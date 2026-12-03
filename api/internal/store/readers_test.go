@@ -169,10 +169,12 @@ func TestTeamResourceVisitors(t *testing.T) {
 	}
 	sections[20].Name = strings.Repeat("legal selected section 数据 <&> ", 25000)
 	resources[40].Title = strings.Repeat("legal selected resource 数据 <&> ", 25000)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamResourceSections", "teamPinnedResources"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	link := domain.ProjectResource{ID: "sw18-project-link", ProjectID: "sw18-project", Type: "link", Title: "Project handbook", URL: "https://example.test/project", CreatedAt: at, PinnedTeamIDs: []string{teamID}}
+	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamResourceSections", "teamPinnedResources", "projects"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "SW18"})
 		data.TeamResourceSections = append(slices.Clone(sections), domain.TeamResourceSection{ID: "sw18-hidden-section", TeamID: "other", Name: strings.Repeat("unrelated ", 30000)})
 		data.TeamPinnedResources = append(slices.Clone(resources), domain.TeamPinnedResource{ID: "sw18-hidden-resource", TeamID: "other", Title: strings.Repeat("unrelated ", 30000)})
+		data.Projects = append(data.Projects, domain.Project{ID: link.ProjectID, Name: "Project", Resources: []domain.ProjectResource{link}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -199,6 +201,7 @@ func TestTeamResourceVisitors(t *testing.T) {
 		}
 		return 0
 	})
+	resources = append(resources, link.TeamLinkPin(teamID))
 	read, workspaceFound, teamFound, err := view.BeginTeamResourceRead(t.Context(), workspace, teamID)
 	if err != nil || !workspaceFound || !teamFound {
 		t.Fatal("begin team resource read", err)
@@ -230,8 +233,13 @@ func TestTeamResourceVisitors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teamPinnedResources"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teamPinnedResources", "projects"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamPinnedResources[0].Title = "Changed after read snapshot"
+		for i := range data.Projects {
+			if data.Projects[i].ID == link.ProjectID {
+				data.Projects[i].Resources[0].PinnedTeamIDs = nil
+			}
+		}
 		return nil
 	}); err != nil {
 		_ = read.Close()

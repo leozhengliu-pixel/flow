@@ -47,10 +47,6 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const path = `/${workspaceKey}/project/${project.slugId}/activity`
     const updates = `/api/projects/${project.id}/updates`
     await setAcceptanceAppearance(page, profile, workspaceKey)
-    if (profile.locale === 'zh-CN') {
-      const profileResponse = await request.patch('/api/account/profile', { headers, data: { username: 'acceptance-reviewer', displayName: '张 伟' } })
-      expect(profileResponse.ok()).toBe(true)
-    }
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
     let snapshotCaptured = false
@@ -63,7 +59,10 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     })
     try {
       await page.goto(path)
-      await expect(page.locator('.project-activity__composer')).toBeVisible()
+      // This case isolates the read/write ordering even on builds with the phone overlay regression.
+      await expect(page.locator('.project-activity__composer')).toBeVisible({ timeout: 15_000 })
+      const close = page.getByRole('button', { name: /Close project details|关闭项目详情/ })
+      if (profile.phone && await close.count()) await close.click()
       await page.getByRole('tab', { name: /^(Update|更新)$/ }).click()
       await expect.poll(() => snapshotCaptured).toBe(true)
       const body = 'Delivered the first milestone.'

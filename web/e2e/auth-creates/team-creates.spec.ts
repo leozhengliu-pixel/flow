@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import { join } from 'node:path'
 import { seedFixtureIssues } from '../issue-list-fixture'
 import { createFixtureWorkspace } from '../workspace-fixture'
-import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance } from '../acceptance-fixture'
+import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance } from '../acceptance-fixture'
 import type { BootstrapData, Cycle, FlowDocument, Issue, Project, Release, ReleasePipeline, TeamPinnedResource } from '../../src/types/flow'
 
 // Document creation and Team resources against the real API with authentication on, as a workspace member who is
@@ -40,7 +40,7 @@ test.beforeAll(async () => {
   const run = crypto.randomBytes(4).toString('hex')
   const password = crypto.randomBytes(12).toString('base64url')
   const ownerEmail = `owner-${run}@example.test`
-  const owner = await account('Workspace Owner', ownerEmail, password)
+  const owner = await account('张 伟', ownerEmail, password)
   const workspace = `creates-${run}`
   await createFixtureWorkspace(owner, 'Creates', workspace)
   const publicTeam = await call<Team>(owner, 'POST', `/api/workspaces/${workspace}/teams`, { name: 'Platform', key: `PL${run.slice(0, 3).toUpperCase()}` })
@@ -61,7 +61,7 @@ test.beforeAll(async () => {
 for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
   test.use({ viewport: profile.viewport, colorScheme: profile.colorScheme, hasTouch: profile.phone, isMobile: profile.phone })
 
-  test('keeps the requested workspace across fresh sign-in and an existing session', async ({ page }) => {
+  test('keeps the requested workspace when visiting sign-in', async ({ page }) => {
     const rememberAlternate = async (context: APIRequestContext) => {
       const response = await context.put('/api/account/last-workspace', { data: { workspaceKey: fixture.alternateWorkspace } })
       expect(response.status()).toBe(204)
@@ -73,13 +73,18 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await setAcceptanceAppearance(page, profile)
       const destination = `/${fixture.workspace}/team/${fixture.publicTeam.key}/documents?source=sign-in#documents`
       const loginPath = `/login?returnTo=${encodeURIComponent(destination)}`
-      await page.goto(loginPath)
-      await page.locator('input[name="email"]').fill(fixture.ownerEmail)
-      await page.locator('input[name="password"]').fill(fixture.password)
-      await page.locator('form .auth-primary').click()
-      await expect(page).toHaveURL(destination)
       const documents = page.getByRole('button', { name: profile.locale === 'zh-CN' ? '新建文档' : 'New document', exact: true }).first()
-      await expect(documents).toBeVisible({ timeout: LOAD })
+      // Cover password submission on both layouts without exhausting the local auth budget.
+      if (profile.name === 'desktop-en-US-light' || profile.name === 'phone-zh-CN-dark') {
+        await page.goto(loginPath)
+        await page.locator('input[name="email"]').fill(fixture.ownerEmail)
+        await page.locator('input[name="password"]').fill(fixture.password)
+        await page.locator('form .auth-primary').click()
+        await expect(page).toHaveURL(destination, { timeout: LOAD })
+        await expect(documents).toBeVisible({ timeout: LOAD })
+      } else {
+        await page.context().addCookies(fixture.ownerState.cookies)
+      }
 
       await rememberAlternate(page.request)
       await page.goto(loginPath)
@@ -92,6 +97,33 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await owner.dispose()
     }
   })
+})
+
+test('displays a two-character author avatar and lead chip on phone Activity', async ({ page }) => {
+  const profile = acceptanceProfiles.find(item => item.name === 'phone-zh-CN-dark')!
+  const { workspace, publicTeam } = fixture
+  await page.context().addCookies(fixture.ownerState.cookies)
+  await page.setViewportSize(profile.viewport)
+  await page.emulateMedia({ colorScheme: profile.colorScheme })
+  await setAcceptanceAppearance(page, profile, workspace)
+  try {
+    const { viewer } = await call<BootstrapData>(page.request, 'GET', '/api/bootstrap', undefined, workspace)
+    const project = await call<Project>(page.request, 'POST', '/api/projects', { name: '项目', teamIds: [publicTeam.id], leadId: viewer.id }, workspace)
+    await call(page.request, 'POST', `/api/projects/${project.id}/updates`, { body: '项目进展顺利。', health: 'onTrack' }, workspace)
+    await page.goto(`/${workspace}/project/${project.slugId}/activity`)
+    const update = page.locator('.project-activity__update')
+    await expect(update.getByText('项目进展顺利。')).toBeVisible({ timeout: LOAD })
+    await expect(update.locator('[data-script="cjk"][data-initials="2"]')).toHaveText('张伟')
+    await expectAcceptanceAppearance(page, profile)
+    await acceptanceCrop(update, 'activity-cjk-avatar')
+    await page.getByRole('button', { name: '打开项目详情', exact: true }).click()
+    const lead = page.locator('.project-lead-trigger')
+    await expect(lead.locator('[data-script="cjk"][data-initials="2"]')).toHaveText('张伟')
+    await expect(lead).toContainText('张 伟')
+    await acceptanceCrop(lead, 'activity-cjk-lead')
+  } finally {
+    await call(page.request, 'PATCH', '/api/account/settings', { language: 'en-US', interfaceTheme: 'system' }, workspace)
+  }
 })
 
 /** Every API request of the page, its status and timing, kept for the failure report. */
@@ -115,14 +147,6 @@ function responses(page: Page, method: string, path: string) {
   const seen: Response[] = []
   page.on('response', response => { if (response.request().method() === method && new URL(response.url()).pathname === path) seen.push(response) })
   return seen
-}
-
-async function signIn(page: Page) {
-  await page.goto('/login')
-  await page.locator('input[name="email"]').fill(fixture.email)
-  await page.locator('input[name="password"]').fill(fixture.password)
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
-  await expect(page).toHaveURL(new RegExp(`/${fixture.workspace}(/|$)`), { timeout: LOAD })
 }
 
 async function signInWithBusyAccount(page: Page) {
@@ -307,7 +331,7 @@ test.describe('creates as a team member with authentication on', () => {
     ['a refresh that never answers', () => undefined],
   ] as const) {
     test(`a confirmed create opens and stays created with ${name}`, async ({ page }) => {
-      await signIn(page)
+      await page.context().addCookies(fixture.memberState.cookies)
       await page.goto(`/${fixture.workspace}/team/${fixture.publicTeam.key}/documents`)
       await expect(page.getByRole('button', { name: 'New document', exact: true }).first()).toBeEnabled({ timeout: LOAD })
       await page.route(url => url.pathname === '/api/issue-records/bootstrap' || url.pathname === '/api/bootstrap', route => degrade(route))

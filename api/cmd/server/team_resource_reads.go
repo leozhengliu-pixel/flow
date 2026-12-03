@@ -15,7 +15,7 @@ type teamResourcesRead struct {
 	Resources []domain.TeamPinnedResource  `json:"resources"`
 }
 
-func projectTeamResources(data domain.Bootstrap, teamID string) teamResourcesRead {
+func projectTeamResources(data domain.Bootstrap, teamID string, projectAllowed func(domain.Project) bool) teamResourcesRead {
 	result := teamResourcesRead{TeamID: teamID, Sections: []domain.TeamResourceSection{}, Resources: []domain.TeamPinnedResource{}}
 	for _, item := range data.TeamResourceSections {
 		if item.TeamID == teamID {
@@ -29,6 +29,13 @@ func projectTeamResources(data domain.Bootstrap, teamID string) teamResourcesRea
 	}
 	sort.SliceStable(result.Sections, func(i, j int) bool { return result.Sections[i].Position < result.Sections[j].Position })
 	sort.SliceStable(result.Resources, func(i, j int) bool { return result.Resources[i].Position < result.Resources[j].Position })
+	for _, project := range data.Projects {
+		for _, link := range project.Resources {
+			if link.Type == "link" && slices.Contains(link.PinnedTeamIDs, teamID) && (projectAllowed == nil || projectAllowed(project)) {
+				result.Resources = append(result.Resources, link.TeamLinkPin(teamID))
+			}
+		}
+	}
 	return result
 }
 
@@ -67,5 +74,5 @@ func (s *server) listTeamResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "team not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, projectTeamResources(data, teamID))
+	writeJSON(w, http.StatusOK, projectTeamResources(data, teamID, nil))
 }

@@ -190,7 +190,7 @@ func TestTeamResourcesDifferential(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		expected := projectTeamResources(domain.Bootstrap{TeamResourceSections: sections, TeamPinnedResources: resources}, teamID)
+		expected := projectTeamResources(domain.Bootstrap{TeamResourceSections: sections, TeamPinnedResources: resources}, teamID, nil)
 		expected.TeamID = ""
 		beforeSections := pointRecordFingerprint(t, repo, workspace, "teamResourceSections")
 		beforeResources := pointRecordFingerprint(t, repo, workspace, "teamPinnedResources")

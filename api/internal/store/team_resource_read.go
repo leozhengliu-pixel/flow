@@ -132,6 +132,12 @@ func (s *SQLiteStore) BeginTeamResourceAuthorizationRead(ctx context.Context, wo
 		sort.SliceStable(read.Data.TeamPinnedResources, func(i, j int) bool {
 			return read.Data.TeamPinnedResources[i].Position < read.Data.TeamPinnedResources[j].Position
 		})
+		if err := read.visitTeamProjectLinks(ctx, teamID, access.policy, func(pin domain.TeamPinnedResource) error {
+			read.Data.TeamPinnedResources = append(read.Data.TeamPinnedResources, pin)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.validateTeamAccess(ctx, access); err != nil {
 		return nil, err
@@ -197,6 +203,87 @@ func (r *ResourceRead) teamResourceReadCallerSource(ctx context.Context, data do
 				candidate.TeamPinnedResources = append(candidate.TeamPinnedResources, resource)
 			}
 		}
+		for _, project := range data.Projects {
+			var links []domain.ProjectResource
+			for _, link := range project.Resources {
+				if link.Type == "link" && slices.Contains(link.PinnedTeamIDs, teamID) {
+					if err := r.reserve(ctx, uint64(len(link.ID)+len(link.Title)+len(link.URL))*8+4096); err != nil {
+						return nil, err
+					}
+					link.PinnedTeamIDs = []string{teamID}
+					links = append(links, link)
+				}
+			}
+			if len(links) > 0 {
+				candidate.Projects = append(candidate.Projects, domain.Project{ID: project.ID, TeamIDs: project.TeamIDs, Resources: links})
+			}
+		}
 	}
 	return captureMetadataLogicalSource(ctx, candidate, copyStamp{workspaceID: data.Workspace.ID, revision: -1})
+}
+
+func (r *ResourceRead) visitTeamProjectLinks(ctx context.Context, teamID string, policy *resourceAccessPolicy, visit func(domain.TeamPinnedResource) error) error {
+	return r.visitNative(ctx, "projects", func(_ int, record metadataLogicalNode) error {
+		resources, err := metadataAggregateChild(ctx, metadataAggregateStoredNode{record}, "Resources")
+		if err != nil || resources == nil {
+			return err
+		}
+		allowed, checked := false, false
+		return r.nativeArray(ctx, resources.(metadataAggregateStoredNode).value, func(_ int, node metadataLogicalNode) error {
+			if checked && !allowed {
+				return nil
+			}
+			matches, err := r.isTeamProjectLink(ctx, node, teamID)
+			if err != nil || !matches {
+				return err
+			}
+			if !checked {
+				checked = true
+				if err := r.withHeader(ctx, record, []string{"TeamIDs"}, func(value reflect.Value) error {
+					project := value.Interface().(domain.Project)
+					allowed = policy.projectAllowed(project) && (!policy.selected() || slices.ContainsFunc(project.TeamIDs, policy.teamAllowed))
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			if !allowed {
+				return nil
+			}
+			value, err := r.node(ctx, node, true)
+			if err != nil {
+				return err
+			}
+			return visit(value.Interface().(domain.ProjectResource).TeamLinkPin(teamID))
+		})
+	})
+}
+
+func (r *ResourceRead) isTeamProjectLink(ctx context.Context, node metadataLogicalNode, teamID string) (bool, error) {
+	var link, pinned bool
+	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+		switch key.String() {
+		case "Type":
+			match, err := r.nativeEqual(ctx, child, "link")
+			link = match
+			if err == nil && !link {
+				return ErrMetadataIterationDone
+			}
+			return err
+		case "PinnedTeamIDs":
+			return r.nativeArray(ctx, child, func(_ int, id metadataLogicalNode) error {
+				match, err := r.nativeEqual(ctx, id, teamID)
+				if err == nil && match {
+					pinned = true
+					return ErrMetadataIterationDone
+				}
+				return err
+			})
+		}
+		return nil
+	})
+	if err == ErrMetadataIterationDone {
+		err = nil
+	}
+	return link && pinned, err
 }

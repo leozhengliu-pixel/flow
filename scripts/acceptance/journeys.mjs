@@ -232,6 +232,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const unpinned = await click('Unpin project link from the team', selectedTeam, gone(selectedTeam), { write: patch(`${resources}/${resource.id}`) })
     assert.ok(!unpinned.pinnedTeamIds?.includes(team.id))
     if (pinFailure) throw pinFailure
+    const { resources: teamResources } = await read(`/api/teams/${team.id}/resources`)
+    assert.ok(!teamResources.some(item => item.url === url), 'unpinned project link is still in Team resources')
+    await goto(page, overview)
     await twoTabs(overview, async tab => {
       await visible(tab.getByRole('heading', { name: /Team resources|团队资源/ }))()
       await missing(tab.locator(`a.team-resource-row[href="${url}"]`))()
@@ -361,8 +364,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       const before = await detail.getAttribute('href')
       await act('Select the next issue with ArrowDown', () => page.keyboard.press('ArrowDown'), visible(page.locator(`.issue-breadcrumb-current:not([href="${before}"]):visible`).first()))
     } else {
-      const unselected = page.locator('[data-issue-row-id]:not([aria-current=true], [data-active=true])').first()
-      await click('Open a different issue from split view on the phone', unselected, visible(issueTitle(page)))
+      const unselected = page.locator('a[data-issue-row-id]:not([aria-current=true], [data-active=true])').first()
+      const href = await unselected.getAttribute('href', { timeout })
+      assert.ok(href, 'the issue row has a destination')
+      await click('Open a different issue from split view on the phone', unselected.locator('[data-row-title]'), async () => {
+        await route(page, url => url.pathname === href)()
+        await visible(issueTitle(page))()
+      })
     }
   })
 

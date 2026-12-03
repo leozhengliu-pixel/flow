@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,15 +137,64 @@ func (r *TeamResourceRead) VisitSections(visit func(domain.TeamResourceSection) 
 }
 
 func (r *TeamResourceRead) VisitResources(visit func(domain.TeamPinnedResource) error) error {
-	if !r.resources {
-		return nil
-	}
-	return r.visit("teamPinnedResources", func(reader io.Reader) error {
-		var resource domain.TeamPinnedResource
-		if err := json.NewDecoder(reader).Decode(&resource); err != nil {
+	if r.resources {
+		if err := r.visit("teamPinnedResources", func(reader io.Reader) error {
+			var resource domain.TeamPinnedResource
+			if err := json.NewDecoder(reader).Decode(&resource); err != nil {
+				return err
+			}
+			return visit(resource)
+		}); err != nil {
 			return err
 		}
-		return visit(resource)
+	}
+	if !r.store.BoundedMetadataEnabled() {
+		return nil
+	}
+	// Development reads have no installed authorization scope. Read project
+	// pins from the same SQL snapshot as team-owned resources.
+	read, err := r.store.MetadataCollectionsInSnapshot(r.ctx, r.tx, r.workspace, "projects")
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	projectType := reflect.TypeFor[domain.Project]()
+	return read.VisitArray("projects", func(ctx context.Context, record MetadataArrayRecord) error {
+		input := record.Reader.(io.ReaderAt)
+		var resources metadataCollectionRange
+		if err := visitCredentialFields(ctx, input, record.EncodedBytes, projectType, func(index int, value metadataCollectionRange) error {
+			if projectType.Field(index).Name == "Resources" {
+				resources = value
+			}
+			return nil
+		}); err != nil || resources.size == 0 {
+			return err
+		}
+		scanner := progressRecordScanner(ctx, input, resources)
+		if err := scanner.spaces(); err != nil {
+			return err
+		}
+		if token, err := scanner.peek(); err != nil || token == 'n' {
+			return err
+		}
+		return scanner.array(func(part metadataCollectionRange) error {
+			work := &ResourceRead{store: r.store}
+			defer work.Close()
+			if part.size > int64(metadataWorkBytes())/12 {
+				return ErrMetadataWorkBudget
+			}
+			if err := work.reserve(ctx, uint64(part.size)*12+4096); err != nil {
+				return err
+			}
+			var link domain.ProjectResource
+			if err := json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(&link); err != nil {
+				return err
+			}
+			if link.Type == "link" && slices.Contains(link.PinnedTeamIDs, r.teamID) {
+				return visit(link.TeamLinkPin(r.teamID))
+			}
+			return nil
+		}, 0)
 	})
 }
 

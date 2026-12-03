@@ -1182,6 +1182,7 @@ function ResourceRow({ ctx, data, item, onEditLink, onNavigate, team }: {
     : resourceDisplayTitle({ type: item.resourceType, title: item.title, url: item.url ?? '' });
   const href = document ? documentPath(data.workspace.urlKey, document) : item.url || undefined;
   const external = !document && Boolean(item.url);
+  const projectLink = item.resourceType === 'link' && item.id.startsWith('project-link:');
   const unpin = () => void unpinResource(team.id, item)
     .then(() => toast.success(t('Unpinned from team overview')))
     .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('Could not remove resource')));
@@ -1189,11 +1190,11 @@ function ResourceRow({ ctx, data, item, onEditLink, onNavigate, team }: {
     <a
       className="team-resource-row"
       data-flow-menu-row
-      draggable
+      draggable={!projectLink}
       href={href}
       rel={external ? "noreferrer" : undefined}
       target={external ? "_blank" : undefined}
-      onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData('application/x-flow-team-resource', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+      onDragStart={projectLink ? undefined : event => { event.stopPropagation(); event.dataTransfer.setData('application/x-flow-team-resource', item.id); event.dataTransfer.effectAllowed = 'move'; }}
       onClick={event => {
         if (!document || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -1212,9 +1213,11 @@ function ResourceRow({ ctx, data, item, onEditLink, onNavigate, team }: {
       <FlowContextMenuPortal>
         <FlowMenuContent label={t('Link actions')}>
           {item.url && <FlowMenuItem icon={<IssueActionGlyph label="Copy URL" fallback={null}/>} label="Copy link" onSelect={() => void navigator.clipboard.writeText(item.url!).then(() => toast.success(t('Link copied'))).catch(() => toast.error(t('Could not copy link')))}/>}
-          <FlowMenuItem icon={<IssueActionGlyph label="Pin to team" fallback={null}/>} label="Unpin" onSelect={unpin}/>
-          {item.resourceType === "link" && <FlowMenuItem icon={<IssueActionGlyph label="Rename…" fallback={null}/>} label="Edit" onSelect={() => { setTimeout(() => onEditLink(item), 0); }}/>}
-          <FlowMenuItem icon={<FlowGlyph name="delete"/>} label="Delete" onSelect={unpin}/>
+          {!projectLink && <>
+            <FlowMenuItem icon={<IssueActionGlyph label="Pin to team" fallback={null}/>} label="Unpin" onSelect={unpin}/>
+            {item.resourceType === "link" && <FlowMenuItem icon={<IssueActionGlyph label="Rename…" fallback={null}/>} label="Edit" onSelect={() => { setTimeout(() => onEditLink(item), 0); }}/>}
+            <FlowMenuItem icon={<FlowGlyph name="delete"/>} label="Delete" onSelect={unpin}/>
+          </>}
         </FlowMenuContent>
       </FlowContextMenuPortal>
     </FlowContextMenuRoot>

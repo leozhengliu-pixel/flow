@@ -2290,7 +2290,14 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if r.Method == http.MethodGet && len(parts) == 4 && parts[3] == "resources" {
 			// Carry only this team's authorized resource rows into the handler,
 			// rather than projecting workspace metadata a second time.
-			*r = *r.WithContext(context.WithValue(r.Context(), teamResourcesReadKey{}, projectTeamResources(data, teamID)))
+			key, hasKey := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			rows := projectTeamResources(data, teamID, func(project domain.Project) bool {
+				if len(project.TeamIDs) == 0 {
+					return !hasKey || !apiKeyTeamRestrictionSelected(key)
+				}
+				return slices.ContainsFunc(project.TeamIDs, teamAllowed)
+			})
+			*r = *r.WithContext(context.WithValue(r.Context(), teamResourcesReadKey{}, rows))
 		}
 		return true
 	case "notifications":

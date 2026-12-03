@@ -45,6 +45,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Honor the requested workspace and route after sign-in.
 - Keep team resource reloads scoped to the workspace where they started.
 - Load issue details when reopening a saved split view. On phones, tapping a row opens the issue and Back returns to the view.
+- Show pinned project links in Team resources for people with access to the project, and localize the project link dialog titles in Simplified Chinese.
 - Keep confirmed project updates visible while earlier reads finish. On phones, Activity opens with the composer accessible and project details closed.
 - Show progress immediately when creating a document from Team Documents.
 - Keep document edits from scanning unrelated project records in bounded workspaces. The store indexes project IDs and reciprocal document links with the installed metadata, so saves and link changes can find just the relevant project rows. The budget tests check spool reads and use median request times to resist runner noise.

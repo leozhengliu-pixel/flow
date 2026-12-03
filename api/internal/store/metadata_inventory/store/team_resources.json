@@ -1,0 +1,15 @@
+{
+  "source": "store/team_resources.go",
+  "unmigrated": 0,
+  "consumers": {
+    "VisitResources": {
+      "owner": "P21",
+      "status": "reviewed",
+      "accessors": ["MetadataCollectionsInSnapshot"],
+      "temperature": "hot",
+      "temperatureReason": "Team Overview reads in development mode with authorization disabled.",
+      "callers": ["server/team_resources.go:writeBoundedTeamResources"],
+      "reason": "Streams project link records within the team resource reader's owned SQL snapshot. Only the resources field is decoded link by link under a separate work allowance. TestTeamResourceVisitors verifies that the returned pins and other resources use one revision. Authenticated reads use the installed source with project access checks."
+    }
+  }
+}

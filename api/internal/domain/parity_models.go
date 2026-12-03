@@ -91,6 +91,17 @@ type TeamPinnedResource struct {
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
+
+// Project links are owned by their project. Team pages show a projection of
+// that link so renames, deletion and unpinning take effect together.
+func (r ProjectResource) TeamLinkPin(teamID string) TeamPinnedResource {
+	return TeamPinnedResource{
+		ID: "project-link:" + teamID + ":" + r.ID, TeamID: teamID,
+		ResourceType: "link", ResourceID: r.ID, URL: r.URL, Title: r.Title,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt,
+	}
+}
+
 type AgentActivity struct {
 	Signal         string         `json:"signal,omitempty"`
 	SignalMetadata map[string]any `json:"signalMetadata,omitempty"`

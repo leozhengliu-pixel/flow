@@ -159,7 +159,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_read.go":               "f4f874005ef3eeb3a84f51796225fc5751391ae0f3e0d2da09fdf10c32a118e9",
 		"former_members.go":              "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":               "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
-		"team_resource_read.go":          "b955812cd1104f1cc7bc602ead1abffc6bb63f7cee89ebd08f70916e65537943",
+		"team_resource_read.go":          "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
 		"team_member_request.go":         "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).

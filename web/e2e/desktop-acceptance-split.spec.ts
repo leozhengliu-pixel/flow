@@ -22,13 +22,16 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await page.goto(issueList.route)
     await expect(page.locator('[data-issue-row-id]').first()).toBeVisible()
     await expect.poll(() => page.evaluate(key => Boolean(localStorage.getItem(key)), cacheKey)).toBe(true)
-    await page.evaluate(({ key, issues, workspace }) => {
+    await page.addInitScript(({ key, issues, view, workspace }) => {
       const cached = JSON.parse(localStorage.getItem(key)!)
       // A retained startup record from before paged loading can carry issue summaries.
       cached.data.issues = issues.map(issue => ({ ...issue, description: undefined, isSummary: true, needsDetailRefresh: true }))
+      cached.data.savedViews = [view]
+      cached.data.issueCollectionPaged = false
+      cached.data.resourceDetailsOmitted = false
       localStorage.setItem(key, JSON.stringify(cached))
       localStorage.setItem(`${workspace}:issue-explorer:workspace:details`, 'false')
-    }, { key: cacheKey, issues: issueList.issues, workspace: workspaceKey })
+    }, { key: cacheKey, issues: issueList.issues, view, workspace: workspaceKey })
 
     const errors: Error[] = []
     page.on('pageerror', error => errors.push(error))
@@ -40,7 +43,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       const row = page.locator(`[data-issue-row-id="${issue.id}"]`)
       await expect(row).toBeVisible()
       if (profile.phone) {
-        await row.tap()
+        await row.locator('[data-row-title]').tap()
         await expect(page).toHaveURL(new RegExp(`/issue/${issue.identifier}(?:[/-]|$)`))
       } else {
         await expect(page.locator('.title-editor')).toBeVisible()

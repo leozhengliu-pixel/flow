@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,14 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 				}
 				data.TeamResourceSections = nil
 				data.TeamPinnedResources = nil
+				for _, scope := range []struct{ team, name string }{{f.public, "public-project"}, {private, "private-project"}} {
+					projectID := prefix + scope.name
+					data.Projects = append(data.Projects, domain.Project{
+						ID: projectID, Name: scope.name, SlugID: projectID, TeamIDs: []string{scope.team},
+						Resources: []domain.ProjectResource{{ID: projectID + "-link", ProjectID: projectID, Type: "link", Title: scope.name,
+							URL: "https://example.test/" + scope.name, PinnedTeamIDs: []string{f.public}, CreatedAt: at}},
+					})
+				}
 				for _, team := range []string{f.public, private, child} {
 					// Repeated/empty IDs force legal inline arrays. Equal
 					// positions must preserve the original order and fields.
@@ -183,6 +192,14 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 											}
 											if rows.Sections == nil || rows.Resources == nil {
 												t.Fatal("empty resources lost array shape")
+											}
+											if row.ref == f.public {
+												if !slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "public-project" }) {
+													t.Fatal("public project link did not appear in its team's resources")
+												}
+												if (principal.name == "sql-admin-private-outsider" || credential.name == "selected-set") && slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "private-project" }) {
+													t.Fatal("public team pin exposed a private project link")
+												}
 											}
 											if len(rows.Sections) != 0 && (rows.Sections[0].Name != "first tie" || rows.Sections[1].Name != "second tie" ||
 												rows.Resources[0].Title != "first tie" || rows.Resources[1].Title != "second tie") {
