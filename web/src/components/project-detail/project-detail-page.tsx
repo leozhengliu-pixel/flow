@@ -892,7 +892,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             <Dialog.Description id="project-delete-description">
               {deleteIssueCount === undefined
                 ? t("All of its issues will be archived and unassociated from the project.")
-                : t("All of its {count} issues will be archived and unassociated from the project.").replace("{count}", String(deleteIssueCount))}
+                : t("All of its {count} issues will be archived and unassociated from the project.").replace("{count}", () => String(deleteIssueCount))}
               <br />
               <br />
               Deleted projects are available in the “Recently deleted” view for

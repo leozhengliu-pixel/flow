@@ -14,10 +14,11 @@ describe('useIssueSearch', () => {
 
   it('adds server matches for issues the paged workspace data has not loaded', async () => {
     const loaded = [issue('a', 'DEV-1', 'Loaded')]
+    const workspaceKey = 'workspace'
     listIssueRecords.mockResolvedValue({ items: [issue('a', 'DEV-1', 'Loaded'), issue('b', 'DEV-4', 'Import your data')], hasMore: false, total: 2 })
-    const { result } = renderHook(() => useIssueSearch(' import ', loaded))
+    const { result } = renderHook(() => useIssueSearch(' import ', loaded, true, workspaceKey))
     await waitFor(() => expect(result.current.map(item => item.identifier)).toEqual(['DEV-1', 'DEV-4']))
-    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ q: 'import', limit: 50 }), expect.any(AbortSignal))
+    expect(listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ q: 'import', limit: 50 }), expect.any(AbortSignal), workspaceKey)
   })
 
   it('does not search while disabled', async () => {

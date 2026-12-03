@@ -79,7 +79,7 @@ describe('context-aware command menu', () => {
     expect(screen.getByLabelText('Command context')).toHaveTextContent('Open issue…')
     await user.type(input(), 'TST-99')
     await user.click(await screen.findByRole('option', { name: /Server-only issue/ }))
-    expect(api.listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ q: 'TST-99' }), expect.any(AbortSignal))
+    expect(api.listIssueRecords).toHaveBeenCalledWith(expect.objectContaining({ q: 'TST-99' }), expect.any(AbortSignal), data.workspace.urlKey)
     expect(onOpenResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'issue', id: remote.id, identifier: 'TST-99' }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })

@@ -7,7 +7,11 @@ import { makeBootstrap } from '@/test/fixtures'
 import type { TeamDefaultFavorite } from '@/types/flow'
 import { DefaultFavoritesSettings } from './team-default-favorites-settings'
 
-vi.mock('@/lib/api', () => ({ fetchTeamDefaultFavorites: vi.fn(), replaceTeamDefaultFavorites: vi.fn() }))
+vi.mock('@/lib/api', () => ({
+  fetchIssueRecord: vi.fn().mockRejectedValue(new Error('Issue not found')),
+  fetchTeamDefaultFavorites: vi.fn(),
+  replaceTeamDefaultFavorites: vi.fn(),
+}))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn() } }))
 
 const data = makeBootstrap({ savedViews: [], documents: [] })
