@@ -339,6 +339,30 @@ func (s *SQLiteStore) beginDocumentCheckpointWrite(ctx context.Context) (*sqlTx,
 	return tx, func() {}, err
 }
 
+func requireDocumentCommitDurability(ctx context.Context, tx *sqlTx) error {
+	switch tx.dialect {
+	case "postgres":
+		var fsync string
+		if err := tx.QueryRowContext(ctx, `SELECT current_setting('fsync'),`+documentCheckpointPostgresCommit).
+			Scan(&fsync, new(string)); err != nil {
+			return err
+		}
+		if fsync != "on" {
+			return ErrBoundedMetadataCoverage
+		}
+	case "mysql":
+		var flush, binlog, syncBinlog int
+		if err := tx.QueryRowContext(ctx, `SELECT @@GLOBAL.innodb_flush_log_at_trx_commit,@@GLOBAL.log_bin,@@GLOBAL.sync_binlog`).
+			Scan(&flush, &binlog, &syncBinlog); err != nil {
+			return err
+		}
+		if flush != 1 || binlog != 0 && syncBinlog != 1 {
+			return ErrBoundedMetadataCoverage
+		}
+	}
+	return nil
+}
+
 // StageDocumentCheckpoint binds the patch to the same installed snapshot the
 // caller authorized and validated. The document row serializes this insert
 // against ordinary writers and against folds on other replicas.
@@ -359,25 +383,8 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 	}
 	defer closeConn()
 	defer tx.Rollback()
-	if s.dialect == "postgres" {
-		var fsync string
-		if err := tx.QueryRowContext(ctx, `SELECT current_setting('fsync'),`+documentCheckpointPostgresCommit).
-			Scan(&fsync, new(string)); err != nil {
-			return checkpoint, err
-		}
-		if fsync != "on" {
-			return checkpoint, ErrBoundedMetadataCoverage
-		}
-	}
-	if s.dialect == "mysql" {
-		var flush, binlog, syncBinlog int
-		if err := tx.QueryRowContext(ctx, `SELECT @@GLOBAL.innodb_flush_log_at_trx_commit,@@GLOBAL.log_bin,@@GLOBAL.sync_binlog`).
-			Scan(&flush, &binlog, &syncBinlog); err != nil {
-			return checkpoint, err
-		}
-		if flush != 1 || binlog != 0 && syncBinlog != 1 {
-			return checkpoint, ErrBoundedMetadataCoverage
-		}
+	if err := requireDocumentCommitDurability(ctx, tx); err != nil {
+		return checkpoint, err
 	}
 	// SQLite's writer transaction already excludes concurrent mutations.
 	lock := ""

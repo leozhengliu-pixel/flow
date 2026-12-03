@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { gone, route, timeout, visible } from './observe.mjs'
+import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-body.mjs'
 
 export const editor = page => page.locator('.document-editor .ProseMirror[contenteditable=true]').first()
 export const issueRows = page => page.locator('[data-issue-row-id]').first()
@@ -13,7 +14,7 @@ const remove = path => ({ method: 'DELETE', path, status: 204 })
 const goto = (page, path) => page.goto(path, { waitUntil: 'commit', timeout })
 const asText = string => new RegExp(string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
 
-export async function runJourneys({ page, context, seed, meter, probe, prefix, mobile }) {
+export async function runJourneys({ page, context, seed, meter, probe, prefix, mobile, bodyMetrics, resourceSample, resourceSamples }) {
   const { run, step } = meter
   const root = `/${seed.workspace}`
   const team = seed.teams[0]
@@ -30,6 +31,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
   const views = page.locator('.team-home-tabs')
   const resourceRow = title => page.locator('.team-resource-row').filter({ hasText: title }).first()
   const promisedNotice = page.locator('[data-flow-toast], [role="status"]').filter({ hasText: /saving|confirm|创建|保存|确认/i }).first()
+  const body = observeDocumentBody(page)
   const click = (name, target, done, extra = {}) => step(name, { click: target, done, ...extra })
   const open = (name, path, target) => step(name, { act: () => goto(page, path), done: visible(target), navigation: true })
   const act = (name, action, done, extra) => step(name, { act: action, done, ...extra })
@@ -82,6 +84,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await teamTab('Select Overview tab', overview, /^(Overview|概览)$/, homeReady)
   })
 
+  const fuzzDurationMs = Number(process.env.ACCEPTANCE_BODY_FUZZ_MS ?? 0)
   for (const parent of ['team', 'project']) await run(`${parent}-document`, async () => {
     const trigger = parent === 'team' ? button(documentButton) : button(/Add document or link|添加文档或链接/)
     if (parent === 'team') await open('Open team Documents', docs, trigger)
@@ -94,29 +97,44 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const documentPath = new URL(page.url()).pathname
     assert.match(documentPath, /\/document\//)
     assert.equal((parent === 'team' ? created.teamIds : created.projectIds).includes(parent === 'team' ? team.id : seed.project), true)
+    await poll(() => body.joins.has(created.id))
+    const usesDeltas = body.joins.get(created.id)
+    const { apiMiB, apiCPUPercent } = await resourceSample()
+    const apiWithOneEditor = { apiMiB, apiCPUPercent }
     const line = `${prefix} ${parent} autosave checkpoint.`
     await editor(page).click()
+    const typedAt = performance.now()
+    body.typed()
     await page.keyboard.insertText(line)
     const breadcrumb = page.locator('.document-breadcrumbs')
     const leave = parent === 'team' ? breadcrumb.getByRole('link', { name: docsMenu }).first() : breadcrumb.getByRole('link', { name: seed.projectName }).first()
     const leavePath = await leave.getAttribute('href', { timeout })
-    let save
-    try {
-      save = await click('Leave through the breadcrumb immediately after typing', leave, route(page, url => url.pathname === leavePath), {
-        write: patch(`/api/documents/${created.id}`), feedback: visible(promisedNotice),
-      })
-    } catch (error) {
-      const retry = button(/^(Retry|重试)$/)
-      if (!(await retry.isVisible())) throw error
-      save = await click('Retry the document save', retry, route(page, url => url.pathname === leavePath), {
-        write: patch(`/api/documents/${created.id}`), feedback: visible(promisedNotice),
-      })
+    const done = route(page, url => url.pathname === leavePath)
+    const leaving = performance.now()
+    const saved = usesDeltas ? undefined : page.waitForResponse(response =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname === `/api/documents/${created.id}`,
+    ).then(response => ({ ms: performance.now() - typedAt, bytes: response.request().postDataBuffer()?.length })).catch(() => null)
+    await click('Leave through the breadcrumb immediately after typing', leave, done, usesDeltas ? {} : {
+      write: patch(`/api/documents/${created.id}`), feedback: visible(promisedNotice),
+    })
+    const navigationMs = performance.now() - leaving
+    if (usesDeltas) {
+      await poll(() => body.samples.some(sample => sample.documentId === created.id))
+      bodyMetrics.push({ parent, transport: 'websocket', navigationMs, apiWithOneEditor, ...bodyTiming(body.samples.filter(sample => sample.documentId === created.id)) })
+    } else {
+      bodyMetrics.push({ parent, transport: 'patch', navigationMs, apiWithOneEditor, save: await saved })
     }
-    assert.ok(save.content?.includes(line) || JSON.stringify(save.contentData ?? {}).includes(line), 'save response lacks latest edit')
+    await poll(async () => (await read(`/api/documents/${created.id}?history=summary`)).content?.includes(line))
     await goto(page, documentPath)
     await twoTabs(documentPath, tab => visible(editor(tab).getByText(line, { exact: true }))())
     await findOne(`/api/documents?q=${encodeURIComponent(line)}`, item => item.id === created.id || item.content?.includes(line))
-  })
+    if (usesDeltas && !mobile && parent === 'team' && fuzzDurationMs > 0) {
+      const fuzz = {}
+      bodyMetrics.push(fuzz)
+      await fuzzDocumentBody({ page, context, path: documentPath, id: created.id, editor, read, poll, durationMs: fuzzDurationMs,
+        firstObserver: body, apiWithOneEditor, resourceSamples, result: fuzz })
+    }
+  }, { trace: mobile || parent !== 'team' || !(fuzzDurationMs > 0) })
 
   await run('team-resource-link', async () => {
     const add = button(/Add resources|添加资源/)

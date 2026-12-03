@@ -538,9 +538,19 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 	_, joined := client.documents[message.documentID]
 	issueID := client.issueDocuments[message.documentID]
 	revoked := client.credentialRevoked
+	bodyDelta := client.hasDocumentBodyAccess(message.documentID)
 	h.mu.Unlock()
 	if !joined || revoked {
 		return store.ErrAuthForbidden
+	}
+	if bodyDelta && client.checkBodyAccess != nil {
+		ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
+		defer cancel()
+		_, err := client.checkBodyAccess(ctx, message.documentID)
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			client.cancel()
+		}
+		return err
 	}
 	if client.checkCredential != nil {
 		valid, err := client.checkCredential()

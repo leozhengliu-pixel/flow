@@ -66,3 +66,12 @@ export function bytesToBase64(bytes: Uint8Array) {
   }
   return chunks.join('')
 }
+
+export function base64ToBytes(value: string) {
+  const native = (Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array }).fromBase64
+  if (native) return native(value)
+  const binary = atob(value)
+  const result = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) result[index] = binary.charCodeAt(index)
+  return result
+}

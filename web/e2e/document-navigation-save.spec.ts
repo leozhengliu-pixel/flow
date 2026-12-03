@@ -5,62 +5,73 @@ import type { BootstrapData, FlowDocument } from '../src/types/flow'
 test.use({ viewport: { width: 1440, height: 900 } })
 test.skip(({ isMobile }) => isMobile, 'Desktop breadcrumb')
 
-type Patches = { count: number; failing: boolean; release: () => void }
-
-/**
- * Seeds a team document, holds its PATCH responses (the first one until `release`, optionally answering the first
- * PATCH with a 500 while `failing`), types one line and returns the team's Documents path.
- */
-async function openEditedDocument(page: Page, request: APIRequestContext, workspaceKey: string, failing = false) {
+async function seedDocument(request: APIRequestContext, workspaceKey: string) {
   const headers = { 'X-Workspace-Key': workspaceKey }
   const boot = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
   const team = boot.teams[0]
   const created = await request.post('/api/documents', { headers, data: { title: 'Navigation save', content: 'Saved body', teamIds: [team.id] } })
   expect(created.status()).toBe(201)
   const doc = await created.json() as FlowDocument
-  let release!: () => void
-  const held = new Promise<void>(resolve => { release = resolve })
-  const patches: Patches = { count: 0, failing, release }
-  await page.route(url => url.pathname === `/api/documents/${doc.id}`, async route => {
-    if (route.request().method() !== 'PATCH') return route.continue()
-    patches.count++
-    await held
-    if (patches.failing) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'save failed' }) })
-    return route.continue()
-  })
-  await page.goto(`/${workspaceKey}/document/${doc.slugId}`, { waitUntil: 'domcontentloaded' })
-  const first = page.locator('.document-editor .ProseMirror p').first()
-  await expect(first).toHaveText('Saved body')
-  await first.click()
-  await page.keyboard.press('End')
-  await page.keyboard.insertText(' typed')
-  await expect(first).toHaveText('Saved body typed')
-  return { patches, documentsPath: `/${workspaceKey}/team/${team.key}/documents` }
+  return {
+    headers, id: doc.id,
+    documentPath: `/${workspaceKey}/document/${doc.slugId}`,
+    documentsPath: `/${workspaceKey}/team/${team.key}/documents`,
+  }
 }
 
-test('a held breadcrumb click shows saving feedback at once and navigates when the save is acknowledged', async ({ page, request, workspaceKey }) => {
-  const { patches, documentsPath } = await openEditedDocument(page, request, workspaceKey)
+async function editDocument(page: Page, path: string) {
+  await page.goto(path, { waitUntil: 'domcontentloaded' })
+  const body = page.locator('.document-editor .ProseMirror')
+  await expect(body).toHaveText('Saved body')
+  await body.click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' typed')
+  await expect(body).toHaveText('Saved body typed')
+}
+
+test('navigates before the server receives the last edit and persists it afterward', async ({ page, request, workspaceKey }) => {
+  const { documentPath, documentsPath, id, headers } = await seedDocument(request, workspaceKey)
+  let patches = 0
+  page.on('request', req => { if (req.method() === 'PATCH' && new URL(req.url()).pathname === `/api/documents/${id}`) patches++ })
+  let forward: (() => void) | undefined
+  await page.routeWebSocket('**/api/realtime/socket?**', socket => {
+    const server = socket.connectToServer()
+    socket.onMessage(message => {
+      if (Buffer.isBuffer(message) && message[0] === 1) forward = () => server.send(message)
+      else server.send(message)
+    })
+  })
+  await editDocument(page, documentPath)
   const start = Date.now()
   await page.getByRole('navigation', { name: 'Document breadcrumb' }).getByRole('link', { name: 'Documents' }).click()
-  await expect(page.getByText('Saving…')).toBeVisible({ timeout: 500 })
-  expect(Date.now() - start).toBeLessThan(1500)
-  await expect.poll(() => patches.count).toBeGreaterThan(0)
-  expect(new URL(page.url()).pathname).not.toBe(documentsPath)
-  patches.release()
   await expect(page).toHaveURL(new RegExp(`${documentsPath}$`))
-  await expect(page.getByText('Saving…')).toBeHidden()
+  expect(Date.now() - start).toBeLessThan(1500)
+  await expect.poll(() => forward).toBeDefined()
+  forward!()
+  await expect.poll(async () => {
+    const result = await request.get(`/api/documents/${id}?history=summary`, { headers })
+    return (await result.json()).content
+  }).toBe('Saved body typed')
+  expect(patches).toBe(0)
 })
 
-test('a failed save keeps the page with Retry and Stay on page, and a successful retry navigates', async ({ page, request, workspaceKey }) => {
-  const { patches, documentsPath } = await openEditedDocument(page, request, workspaceKey, true)
+test('replays offline edits after leaving the document and reconnecting', async ({ page, request, workspaceKey }) => {
+  const { documentPath, documentsPath, id, headers } = await seedDocument(request, workspaceKey)
+  let offline = true
+  await page.routeWebSocket('**/api/realtime/socket?**', socket => {
+    if (offline) socket.close({ code: 1013 })
+    else socket.connectToServer()
+  })
+  await editDocument(page, documentPath)
+  await expect(page.locator('.document-editor').getByRole('alert')).toContainText('Saving…')
   await page.getByRole('navigation', { name: 'Document breadcrumb' }).getByRole('link', { name: 'Documents' }).click()
-  await expect(page.getByText('Saving…')).toBeVisible({ timeout: 500 })
-  patches.release()
-  await expect(page.getByText('Could not save your changes')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Stay on page' }).or(page.getByRole('link', { name: 'Stay on page' }))).toBeVisible()
-  expect(new URL(page.url()).pathname).not.toBe(documentsPath)
-  await expect(page.locator('.document-editor .ProseMirror p').first()).toHaveText('Saved body typed')
-  patches.failing = false
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`${documentsPath}$`))
+  offline = false
+  await page.goto(documentPath)
+  await expect(page.locator('.document-editor .ProseMirror')).toHaveText('Saved body typed')
+  await expect.poll(async () => {
+    const result = await request.get(`/api/documents/${id}?history=summary`, { headers })
+    return (await result.json()).content
+  }).toBe('Saved body typed')
+  await expect(page.locator('.document-editor').getByRole('alert')).toHaveCount(0)
 })

@@ -51,19 +51,24 @@ type issueSocketAccess struct {
 
 // socketAccessScope says which joined sockets a re-check covers.
 type socketAccessScope struct {
-	// all: every joined document and every socket's credential.
-	all bool
+	// all: every joined document and every socket's credential. A periodic
+	// sweep can retain body policy that still matches the authorization epoch.
+	all, periodic bool
 	// issues: issue id → the team the change left it in ("" unknown, always
 	// re-check); "*" covers every joined issue description.
 	issues map[string]string
 	// documents: standalone documents by id or collaboration id; "*" all.
 	documents map[string]bool
+	// changedDocuments includes ordinary updates that are policy-neutral
+	// unless the authorization epoch changed.
+	changedDocuments map[string]bool
 	// users: re-check these users' credentials and joined documents.
 	users map[string]bool
 }
 
 func (scope *socketAccessScope) merge(other socketAccessScope) {
 	scope.all = scope.all || other.all
+	scope.periodic = scope.periodic || other.periodic
 	for id, team := range other.issues {
 		if scope.issues == nil {
 			scope.issues = map[string]string{}
@@ -79,6 +84,12 @@ func (scope *socketAccessScope) merge(other socketAccessScope) {
 		}
 		scope.documents[id] = true
 	}
+	for id := range other.changedDocuments {
+		if scope.changedDocuments == nil {
+			scope.changedDocuments = map[string]bool{}
+		}
+		scope.changedDocuments[id] = true
+	}
 	for id := range other.users {
 		if scope.users == nil {
 			scope.users = map[string]bool{}
@@ -88,7 +99,7 @@ func (scope *socketAccessScope) merge(other socketAccessScope) {
 }
 
 func (scope socketAccessScope) empty() bool {
-	return !scope.all && len(scope.issues) == 0 && len(scope.documents) == 0 && len(scope.users) == 0
+	return !scope.all && !scope.periodic && len(scope.issues) == 0 && len(scope.documents) == 0 && len(scope.changedDocuments) == 0 && len(scope.users) == 0
 }
 
 // socketAccessQueue coalesces re-checks per workspace; each workspace has at
@@ -199,6 +210,8 @@ func collaborationAccessScope(event domain.RealtimeEvent) (socketAccessScope, bo
 			return socketAccessScope{issues: map[string]string{"*": ""}}, true
 		}
 		return socketAccessScope{issues: map[string]string{event.AggregateID: ""}}, true
+	case kind == "document.updated" && event.AggregateID != "":
+		return socketAccessScope{changedDocuments: map[string]bool{event.AggregateID: true}}, true
 	case strings.HasPrefix(kind, "document."):
 		if event.AggregateID == "" {
 			return socketAccessScope{documents: map[string]bool{"*": true}}, true
@@ -263,7 +276,7 @@ func (s *server) queueAllSocketAccessChecks() {
 		return
 	}
 	for _, workspace := range s.realtime.socketWorkspaces() {
-		s.socketAccess.push(workspace, socketAccessScope{all: true}, s.scheduleSocketAccessChecks)
+		s.socketAccess.push(workspace, socketAccessScope{periodic: true}, s.scheduleSocketAccessChecks)
 	}
 }
 
@@ -384,7 +397,7 @@ func (h *realtimeHub) socketAccessWork(workspace string, scope socketAccessScope
 	defer hub.mu.Unlock()
 	for _, client := range hub.sockets[workspace] {
 		user := scope.users[client.userID]
-		item := socketAccessWork{client: client, credential: (scope.all || user) && client.checkCredential != nil}
+		item := socketAccessWork{client: client, credential: (scope.all || scope.periodic || user) && client.checkCredential != nil}
 		for documentID, issueID := range client.issueDocuments {
 			if _, joined := client.documents[documentID]; !joined {
 				continue
@@ -392,7 +405,7 @@ func (h *realtimeHub) socketAccessWork(workspace string, scope socketAccessScope
 			team, listed := scope.issues[issueID]
 			_, every := scope.issues["*"]
 			access := client.issueAccess[documentID]
-			if scope.all || user || every || listed && (team == "" || access == nil || access.teamID != team) {
+			if scope.all || scope.periodic || user || every || listed && (team == "" || access == nil || access.teamID != team) {
 				if access != nil {
 					access.checkedAt = time.Time{}
 					access.generation++
@@ -401,8 +414,11 @@ func (h *realtimeHub) socketAccessWork(workspace string, scope socketAccessScope
 			}
 		}
 		for collaborationID, access := range client.documentAccess {
-			if scope.all || user || scope.documents["*"] || scope.documents[collaborationID] || scope.documents[access.documentID] {
+			changed := scope.changedDocuments[collaborationID] || scope.changedDocuments[access.documentID]
+			if scope.all || user || scope.documents["*"] || scope.documents[collaborationID] || scope.documents[access.documentID] || changed && access.body.recordID == "" {
 				access.checkedAt = time.Time{}
+				item.targets = append(item.targets, socketAccessTarget{documentID: collaborationID})
+			} else if scope.periodic || changed {
 				item.targets = append(item.targets, socketAccessTarget{documentID: collaborationID})
 			}
 		}
@@ -496,6 +512,16 @@ func (h *realtimeHub) setEditAccess(client *realtimeSocketClient, documentID str
 // standalone document and removes it when the user lost access.
 func (h *realtimeHub) recheckStandaloneDocument(client *realtimeSocketClient, collaborationID string) {
 	if client.checkDocument == nil {
+		return
+	}
+	h.mu.Lock()
+	bodyDelta := client.hasDocumentBodyAccess(collaborationID)
+	h.mu.Unlock()
+	if bodyDelta && client.checkBodyAccess != nil {
+		ctx, cancel := context.WithTimeout(h.background.Load().serving, 3*time.Second)
+		defer cancel()
+		_, err := client.checkBodyAccess(ctx, collaborationID)
+		client.retryForDatabase(err)
 		return
 	}
 	role, conflict, err := client.checkDocument(collaborationID)

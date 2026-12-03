@@ -95,11 +95,13 @@ interface DescriptionEditorProps {
     documentVersion?: number
     viewer: User
     saveDelay?: number
+    /** Standalone document bodies are saved by the durable collaboration outbox. */
+    documentBody?: (snapshot: Pick<DescriptionSnapshot, 'markdown' | 'documentJSON'>) => void
     /** Standalone documents also support an HTTP save while the socket is reconnecting. */
     allowDisconnectedSave?: boolean
     snapshotOnSave?: boolean
     onCheckpoint?: (checkpoint: DescriptionCheckpoint, updateIds: string[]) => Promise<boolean>
-    onPersist: (snapshot: DescriptionSnapshot, updateIds: string[], expectedVersion: number) => Promise<void>
+    onPersist?: (snapshot: DescriptionSnapshot, updateIds: string[], expectedVersion: number) => Promise<void>
     onPresence?: (users: User[]) => void
     /** The viewer lost access while the document was open: reload the issue or document to show its access state. */
     onRevoked?: () => void
@@ -160,6 +162,8 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   const [unsaved] = useState(createFlagStore)
   const hasRouter = useContext(UNSAFE_DataRouterContext) !== null
   const recoveryKey = collaboration ? descriptionRecoveryKey(collaboration.workspaceKey, collaboration.issueId ?? collaboration.documentId, collaboration.viewer.id) : ''
+  const outboxScope = collaboration?.documentBody ? JSON.stringify([recoveryKey, collaboration.documentId]) : undefined
+  const onDocumentBody = useStableCallback((snapshot: Pick<DescriptionSnapshot, 'markdown' | 'documentJSON'>) => collaboration?.documentBody?.(snapshot))
   const durableRecoveryKey = collaboration?.snapshotOnSave && collaboration.allowDisconnectedSave ? JSON.stringify([recoveryKey, collaboration.documentId]) : undefined
   const [backupFailed, setBackupFailed] = useState(false)
   const backupIDs = useRef(new Set<string>())
@@ -211,9 +215,10 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       viewer: collaboration.viewer,
       seededWithoutServerState,
       knownContentVersion: seededWithoutServerState || collaboration.issueId ? undefined : collaboration.documentVersion,
+      outboxScope,
     })
     return { document, provider, appliedState: collaboration.contentState }
-  }, [collaboration?.documentId, collaboration?.issueId, collaboration?.workspaceKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [collaboration?.documentId, collaboration?.issueId, collaboration?.workspaceKey, outboxScope]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const scheduleCollaborativePersist = () => {
     if (!collaborationSession || !collaboration || blockedRef.current || serverReadOnlyRef.current) return
@@ -231,7 +236,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     immediatelyRender: false,
     editable: !readOnly,
     onBeforeCreate: ({ editor: current }) => {
-      if (!collaboration?.snapshotOnSave || !collaborationSession) return
+      if ((!outboxScope && !collaboration?.snapshotOnSave) || !collaborationSession) return
       const fragment = collaborationSession.document.getXmlFragment('prosemirror')
       if (!fragment.length) return
       // Mount the bound document directly, avoiding a full replacement
@@ -355,6 +360,13 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     },
     onUpdate: ({ editor: current, transaction }) => {
       syncMentionState(current)
+      if (outboxScope) {
+        window.clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = window.setTimeout(() => {
+          if (!current.isDestroyed) onDocumentBody({ markdown: current.getMarkdown(), documentJSON: JSON.stringify(current.getJSON()) })
+        }, 400)
+        return
+      }
       const origin = transaction.getMeta(ySyncPluginKey)
       if (origin?.isChangeOrigin && !origin.isUndoRedoOperation) return
       const snapshot = collaboration?.snapshotOnSave ? undefined : serializeDescription(current, collaborationSession?.document)
@@ -371,8 +383,8 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     },
     onTransaction: ({ editor: current }) => { liveEditorRef.current = current; syncSlashState(current); syncMentionState(current) },
     onSelectionUpdate: ({ editor: current }) => { syncSlashState(current); syncMentionState(current) },
-    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession) void persistRef.current(); onBlur?.() },
-  }, collaboration?.allowDisconnectedSave ? [collaborationSession] : [])
+    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession && !outboxScope) void persistRef.current(); onBlur?.() },
+  }, collaboration?.allowDisconnectedSave || outboxScope ? [collaborationSession] : [])
 
   useEffect(() => {
     if (!editor || !collaboration?.issueId) return
@@ -398,8 +410,10 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   }, [editor, collaboration?.issueId])
 
   const persist = async () => {
+    if (outboxScope && collaborationSession) return collaborationSession.provider.flushDocumentOutbox()
     // A read-only viewer's save would be refused too: its changes stay downloadable instead.
-    if (!editor || !collaborationSession || !collaboration || revisionRef.current === savedRevisionRef.current) return
+    const onPersist = collaboration?.onPersist
+    if (!editor || !collaborationSession || !collaboration || !onPersist || revisionRef.current === savedRevisionRef.current) return
     window.clearTimeout(persistTimerRef.current)
     const run = async () => {
       if (revisionRef.current === savedRevisionRef.current) return
@@ -427,7 +441,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
           backedUp = [...backupIDs.current]
           const snapshot = serializeDescription(editor, collaborationSession.document)
           if (collaboration.snapshotOnSave) onChange?.(snapshot)
-          await collaboration.onPersist(snapshot, updateIds, expectedVersion)
+          await onPersist(snapshot, updateIds, expectedVersion)
           versionRef.current = Math.max(versionRef.current, expectedVersion + 1)
           clearDescriptionRecovery(recoveryKey, snapshot, revisionRef.current === revision ? backupStateRef.current : undefined)
         }
@@ -652,26 +666,37 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       setSaveError(current => current === readOnlyEditsMessage ? undefined : current)
       if (unsaved && !blockedRef.current) void persistRef.current()
     }
+    const onOutbox = ({ pending, failed, backupFailed }: { pending: boolean; failed: boolean; backupFailed: boolean }) => {
+      unsaved.set(pending)
+      setBackupFailed(backupFailed)
+      if (!blockedRef.current) setSaveError(failed ? 'Saving…' : undefined)
+    }
     collaborationSession.provider.on('status', onStatus)
     collaborationSession.provider.on('access', onAccess)
+    collaborationSession.provider.on('outbox', onOutbox)
     syncPresence()
     window.clearTimeout(destroyTimerRef.current)
     startTimerRef.current = window.setTimeout(() => collaborationSession.provider.start(), 0)
     return () => {
       window.clearTimeout(startTimerRef.current)
       window.clearTimeout(persistTimerRef.current)
-      collaborationSession.provider.stop()
+      if (!outboxScope) collaborationSession.provider.stop()
       collaborationSession.provider.awareness.off('change', syncPresence)
       collaborationSession.provider.off('status', onStatus)
       collaborationSession.provider.off('access', onAccess)
+      collaborationSession.provider.off('outbox', onOutbox)
       // oxlint-disable-next-line react-hooks/exhaustive-deps -- presenceRef holds the latest callback (not a DOM node), and the cleanup must call the latest one
       presenceRef.current?.([])
       destroyTimerRef.current = window.setTimeout(() => {
-        collaborationSession.provider.destroy()
-        collaborationSession.document.destroy()
+        const destroy = () => {
+          collaborationSession.provider.destroy()
+          collaborationSession.document.destroy()
+        }
+        if (outboxScope) void collaborationSession.provider.flushDocumentOutbox().catch(() => undefined).finally(destroy)
+        else destroy()
       }, 0)
     }
-  }, [collaborationSession, collaboration?.allowDisconnectedSave, presenceRef, revokedRef, revokedMessageRef])
+  }, [collaborationSession, collaboration?.allowDisconnectedSave, outboxScope, presenceRef, revokedRef, revokedMessageRef, unsaved])
   useEffect(() => {
     editorRef?.(editor)
     return () => editorRef?.(null)
@@ -762,7 +787,10 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
         ? t('Local backup is unavailable. Keep this page open or download your changes.')
         : t(saveError!)}</span>
       <button type="button" onClick={() => downloadDescriptionRecovery(revisionRef.current > savedRevisionRef.current ? serializeDescription(editor, collaborationSession?.document) : recovery?.snapshot ?? serializeDescription(editor, collaborationSession?.document))}>{t('Download local changes')}</button>
-      {!blocked && !serverReadOnly && <RetrySaveButton unsaved={unsaved} label={t('Retry save')} onRetry={() => void persistRef.current()}/>}
+      {!blocked && !serverReadOnly && <RetrySaveButton unsaved={unsaved} label={t('Retry save')} onRetry={() => {
+        if (outboxScope) collaborationSession?.provider.retryDocumentUpdates()
+        else void persistRef.current()
+      }}/>}
       {blocked && <button type="button" onClick={() => window.location.reload()}>{t('Reload latest version')}</button>}
     </div>}
     <EditorContent editor={editor}/>

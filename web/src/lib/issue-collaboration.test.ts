@@ -2,11 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs'
 import { viewer } from '@/test/fixtures'
 
-const { loadDocument } = vi.hoisted(() => ({ loadDocument: vi.fn() }))
+const { loadDocument, recovery } = vi.hoisted(() => ({
+  loadDocument: vi.fn(),
+  recovery: { append: vi.fn(), seal: vi.fn(), clear: vi.fn() },
+}))
 vi.mock('@/lib/api-client', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/api-client')>(),
   realtimeClientId: () => 'client-1',
   request: loadDocument,
+}))
+vi.mock('@/components/issue/editor/document-recovery', () => ({
+  stageDocumentRecovery: recovery.append,
+  sealDocumentRecovery: recovery.seal,
+  clearDocumentRecovery: recovery.clear,
 }))
 
 class MockWebSocket {
@@ -81,6 +89,53 @@ describe('issue collaboration provider', () => {
     expect(MockWebSocket.instances).toHaveLength(2)
     provider.stop()
     provider.destroy()
+  })
+
+  it('applies edits instantly, seals one body batch after idle, and replays the same frame when an ack is lost', async () => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const { mergeUpdates } = await import('yjs')
+    const staged: Uint8Array[] = []
+    const scope = 'document-recovery-test'
+    const batchId = 'collab_sealed_for_replay'
+    let sealed: Uint8Array | undefined
+    recovery.append.mockImplementation(async (_scope, _id, update: Uint8Array) => { staged.push(update) })
+    recovery.seal.mockImplementation(async () => {
+      if (staged.length) sealed = mergeUpdates(staged.splice(0))
+      return sealed ? [{ id: batchId, update: sealed }] : []
+    })
+    recovery.clear.mockResolvedValue(undefined)
+    vi.mocked(crypto.randomUUID).mockReturnValueOnce('00000000-0000-4000-8000-000000000001')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope: scope })
+    const sync = () => {
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      expect(JSON.parse(String(socket.sent[0]))).toMatchObject({ type: 'document.join', bodyDeltas: true })
+      socket.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }))
+      return socket
+    }
+    const frames = (socket: MockWebSocket) => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1)
+    provider.start()
+    const first = sync()
+    await vi.advanceTimersByTimeAsync(0)
+    document.getText('body').insert(0, 'hello')
+    document.getText('body').insert(5, ' world')
+    expect(document.getText('body').toString()).toBe('hello world')
+    await vi.advanceTimersByTimeAsync(399)
+    expect(frames(first)).toHaveLength(0)
+    expect(recovery.append).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(frames(first)).toHaveLength(1)
+
+    first.close()
+    await vi.advanceTimersByTimeAsync(400)
+    const second = sync()
+    expect(frames(second)).toEqual(frames(first))
+    second.message(frames(second)[0].buffer)
+    expect(recovery.clear).toHaveBeenCalledWith(scope, [batchId, 'sealed_for_replay'])
+    expect(document.getText('body').toString()).toBe('hello world')
+    provider.destroy()
+    document.destroy()
   })
 
   it('ignores malformed and unrelated sync messages and prevents duplicate starts', async () => {

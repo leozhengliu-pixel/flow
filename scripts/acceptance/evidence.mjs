@@ -17,6 +17,16 @@ const redact = value => String(value)
   .replace(/\b(?:[a-f0-9]{24,}|[A-Za-z0-9_-]{48,})\b/g, '[value]')
   .slice(0, 600)
 
+function histogramUpperMs(histogram, q) {
+  let count = 0
+  for (const [index, bucket] of histogram.buckets.entries()) {
+    if ((count += bucket) >= Math.ceil(histogram.count * q)) {
+      return index < histogram.bounds.length ? histogram.bounds[index] * 1e3 : null
+    }
+  }
+  return null
+}
+
 function serverExcerpt(text) {
   const relevant = []
   for (const line of text.trim().split('\n')) {
@@ -132,6 +142,8 @@ if (mode === 'seed') {
   }
   const accessByID = new Map(requests.filter(row => row.requestId).map(row => [row.requestId, row]))
   const browser = browserText ? JSON.parse(browserText) : null
+  const bodyAck = records.filter(row => row.kind === 'document-body-ack' && row.count > 0)
+    .reduce((latest, row) => !latest || latest.at <= row.at ? row : latest, null)
   const authorization = browser?.authorization?.map(sample => {
     const request = accessByID.get(sample.requestId)
     const match = request ? correlate(request, true) : null
@@ -159,6 +171,9 @@ if (mode === 'seed') {
   if (requests.some(row => row.path === '/api/issue-records/bootstrap') && !images.length) {
     telemetryGaps.push('no bootstrap image stage received')
   }
+  if (browser?.scenarios?.some(scenario => scenario.documentBody?.transport === 'websocket') && !bodyAck) {
+    telemetryGaps.push('no document body WebSocket acknowledgement histogram received')
+  }
   await writeJSON(join(output, 'server-evidence.json'), {
     processRSSPeakBytes: rss.length ? Math.max(...rss.map(row => row.bytes)) : null,
     rss, traceCount: traces.length, telemetryGaps, requests: requests.length,
@@ -169,6 +184,7 @@ if (mode === 'seed') {
     server,
     documentSaves: {
       serverSamples: saveTimes.length, serverP50Ms: saveTimes[Math.ceil(saveTimes.length / 2) - 1] ?? null, serverP95Ms: p95(saveTimes),
+      socketAck: bodyAck && { samples: bodyAck.count, p50UpperMs: histogramUpperMs(bodyAck, .5), p95UpperMs: histogramUpperMs(bodyAck, .95) },
       responses: Object.fromEntries([...new Set(saveRequests.map(row => row.status))].map(status => [status, saveRequests.filter(row => row.status === status).length])),
       loggedFallbackRequests: slowDocumentSaves.filter(save => save.reasons.length).length,
       loggedFallbackAttempts,

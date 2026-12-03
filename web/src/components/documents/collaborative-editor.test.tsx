@@ -20,7 +20,7 @@ describe('document editor', () => {
   it('gives the shared editor the document upload function so pasted media never keeps a blob: URL', async () => {
     const upload = vi.fn().mockResolvedValue('/uploads/shot.png')
     const data = makeBootstrap()
-    const { container } = render(<CollaborativeEditor data={data as never} document={{ id: 'doc-1', title: 'Doc' } as never} value="" presence={[]} onPresence={vi.fn()} onChange={vi.fn()} onPersist={vi.fn().mockResolvedValue(undefined)} onUploadFile={upload}/>)
+    const { container } = render(<CollaborativeEditor data={data as never} document={{ id: 'doc-1', title: 'Doc' } as never} value="" presence={[]} onPresence={vi.fn()} onChange={vi.fn()} onUploadFile={upload}/>)
     await waitFor(() => expect(container.querySelector('.ProseMirror')).not.toBeNull())
     const editor = (container.querySelector('.ProseMirror') as unknown as { editor: Editor }).editor
     expect(editor.storage.image.upload).toBe(upload)
@@ -30,7 +30,7 @@ describe('document editor', () => {
     const data = makeBootstrap()
     const document = { id: 'doc-1', title: 'Doc' } as FlowDocument
     const editorRef = vi.fn<(editor: Editor | null) => void>()
-    const props = { document, value: 'A draft', presence: [], onPresence: vi.fn(), onChange: vi.fn(), onPersist: vi.fn(), editorRef }
+    const props = { document, value: 'A draft', presence: [], onPresence: vi.fn(), onChange: vi.fn(), editorRef }
     const { container, rerender } = render(<CollaborativeEditor {...props} data={data}/>)
     await waitFor(() => expect(container.querySelector('.ProseMirror')).toBeInTheDocument())
     const content = container.querySelector('.ProseMirror')

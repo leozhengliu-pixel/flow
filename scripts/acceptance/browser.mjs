@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-body.mjs'
 import { api, memorySample, owner, ownerToken, startLoad } from './load.mjs'
 import { editor, issueRows, poll, runJourneys } from './journeys.mjs'
-import { gone, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
+import { gone, p50, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url))
 const { chromium } = require('playwright')
@@ -66,12 +67,16 @@ async function documentSaveRun(profile) {
   const context = await newContext(profile)
   const monitor = watch(context, origin.origin)
   const page = await context.newPage()
+  const body = observeDocumentBody(page)
   const path = `${root}/document/${seed.saveDocumentSlug}`
-  const savePath = `/api/documents/${seed.saveDocument}`
+  const id = seed.saveDocument
+  const savePath = `/api/documents/${id}`
   const write = { method: 'PATCH', path: savePath, status: 200 }
   const saveFields = new Set()
   const titleFields = new Set()
   const socketPaths = new Set()
+  const patches = []
+  let typedAt, usesDeltas, apiWithOneEditor
   let binaryFramesSent = 0
   page.on('websocket', socket => {
     socketPaths.add(new URL(socket.url()).pathname)
@@ -83,13 +88,22 @@ async function documentSaveRun(profile) {
     const target = fields.includes('title') ? titleFields : saveFields
     for (const field of fields) target.add(field)
   })
+  page.on('response', response => {
+    const request = response.request()
+    if (request.method() !== 'PATCH' || new URL(response.url()).pathname !== savePath || !response.ok() ||
+      Object.hasOwn(request.postDataJSON() ?? {}, 'title') || typedAt === undefined) return
+    patches.push({ bytes: request.postDataBuffer().length, elapsedMs: performance.now() - typedAt })
+  })
   const editorBody = editor(page)
+  const read = async path => (await probe('GET', path)).json()
   const meter = steps(context, page, monitor, output, profile.name, journey => { record.journeys.push(journey) }, false)
   let load
   try {
     await context.addCookies([{ name: 'flow_clone_session', value: token, url: origin.href, httpOnly: true }])
     await page.goto(path, { waitUntil: 'commit', timeout })
     await visible(editorBody)()
+    await poll(() => body.joins.has(id))
+    usesDeltas = body.joins.get(id)
     load = startLoad(seed, tokens, token, small, 'document-save')
     record.workload = load.results
     await poll(() => load.results.connected === load.results.streams, 20_000).catch(error => {
@@ -102,6 +116,8 @@ async function documentSaveRun(profile) {
     }
     const append = async line => {
       await page.keyboard.press('Enter')
+      typedAt = performance.now()
+      body.typed()
       await page.keyboard.insertText(line)
     }
     const documentBreadcrumb = page.getByRole('navigation', { name: 'Document breadcrumb' })
@@ -110,25 +126,31 @@ async function documentSaveRun(profile) {
       assert.equal(saved.id, seed.saveDocument)
       assert.ok(saved.content?.includes(line), 'save response lacks latest edit')
     }
-    await meter.run('legacy-document-autosave', async () => {
+    await meter.run('document-autosave', async () => {
       for (let edit = 0; edit < 6; edit++) {
         const line = `Acceptance ${runId} autosave ${edit + 1}`
         await placeCaret()
+        const seen = body.samples.length
         const saved = await meter.step('Autosave text in the existing document', {
-          act: () => append(line), done: visible(editorBody.getByText(line, { exact: true })), write,
+          act: () => append(line), done: visible(editorBody.getByText(line, { exact: true })), write: usesDeltas ? undefined : write,
         })
-        checkSave(saved, line)
+        if (usesDeltas) await poll(() => body.samples.length > seen)
+        else checkSave(saved, line)
       }
+      const { apiMiB, apiCPUPercent } = await memorySample()
+      apiWithOneEditor = { apiMiB, apiCPUPercent }
     }, { trace: false })
-    await meter.run('legacy-document-leave', async () => {
+    const left = await meter.run('document-leave', async () => {
       const line = `Acceptance ${runId} save on leaving`
       const leavePath = await project.getAttribute('href', { timeout })
       await placeCaret()
       await append(line)
       const saved = await meter.step('Leave through the project breadcrumb', {
-        click: project, done: () => page.waitForURL(url => url.pathname === leavePath, { timeout }), write,
+        click: project, done: () => page.waitForURL(url => url.pathname === leavePath, { timeout, waitUntil: 'commit' }),
+        write: usesDeltas ? undefined : write,
       })
-      checkSave(saved, line)
+      if (!usesDeltas) checkSave(saved, line)
+      await poll(async () => (await read(`${savePath}?history=summary`)).content?.includes(line))
       const reopened = await context.newPage()
       try {
         await reopened.goto(path, { waitUntil: 'commit', timeout })
@@ -140,7 +162,27 @@ async function documentSaveRun(profile) {
         await reopened.close()
       }
     }, { trace: false })
-    await meter.run('legacy-document-title', async () => {
+    const timing = values => ({ p50: p50(values), p95: p95(values) })
+    record.documentBody = {
+      transport: usesDeltas ? 'websocket' : 'patch',
+      navigationMs: left.actions[0]?.feedbackMs ?? null,
+      apiWithOneEditor,
+      ...(usesDeltas ? bodyTiming(body.samples.filter(sample => sample.documentId === id)) : {
+        samples: patches.length,
+        bytes: timing(patches.map(sample => sample.bytes)),
+        keystrokeToAckMs: timing(patches.map(sample => sample.elapsedMs)),
+      }),
+    }
+    const fuzzDurationMs = Number(process.env.ACCEPTANCE_BODY_FUZZ_MS ?? 0)
+    if (usesDeltas && fuzzDurationMs > 0 && !stopping && apiWithOneEditor) await meter.run('document-body-fuzz', async () => {
+      await page.goto(path, { waitUntil: 'commit', timeout })
+      await visible(editorBody)()
+      const result = record.documentBody.fuzz = {}
+      await fuzzDocumentBody({ page, context, path, id, editor, read, poll, durationMs: fuzzDurationMs, firstObserver: body,
+        apiWithOneEditor, resourceSamples: status.memory, result })
+    }, { trace: false })
+    if (usesDeltas) assert.equal(saveFields.size, 0, 'body edits used PATCH')
+    await meter.run('document-title', async () => {
       await page.goto(path, { waitUntil: 'commit', timeout })
       const title = page.getByRole('textbox', { name: 'Document title' })
       await visible(title)()
@@ -451,7 +493,11 @@ async function profileRun(profile) {
       try { await (await probe('PATCH', teamPath, { name: seed.teamNames[0] })).body?.cancel() }
       catch (error) { status.infrastructure.push(`restore generated team name: ${error.message}`) }
     }
-    if (!stopping && !profile.fast3g) await runJourneys({ page: warmPage, context: warmContext, seed, meter, probe, prefix, mobile: profile.mobile })
+    if (!stopping && !profile.fast3g) {
+      record.documentBody = []
+      await runJourneys({ page: warmPage, context: warmContext, seed, meter, probe, prefix, mobile: profile.mobile,
+        bodyMetrics: record.documentBody, resourceSample: memorySample, resourceSamples: status.memory })
+    }
     await warmContext.tracing.stop()
   } catch (error) {
     record.error = String(error.message).split('\n')[0]

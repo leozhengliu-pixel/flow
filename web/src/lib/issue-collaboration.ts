@@ -2,13 +2,19 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwareness
 import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector, encodeStateVectorFromUpdate, parseUpdateMeta, type Doc } from 'yjs'
 import { ApiError, realtimeClientId, request } from '@/lib/api-client'
 import type { FlowDocument, User } from '@/types/flow'
+import { clearDocumentRecovery, sealDocumentRecovery, stageDocumentRecovery } from '@/components/issue/editor/document-recovery'
+import { base64ToBytes, bytesToBase64 } from '@/components/issue/editor/editor-content'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { pagedIssuesEnabled } from './paged-issues'
+
+export { base64ToBytes } from '@/components/issue/editor/editor-content'
 
 /** How long a tab may stay hidden before its collaboration socket is released. */
 const hiddenSuspendMs = 20_000
 const updateFrame = 1
 const awarenessFrame = 2
+const documentFlushDelayMs = 400
+const documentAckTimeoutMs = 5_000
 /** The server closes a socket that sends a larger frame (maxCollaborationFrameSize). */
 export const MAX_COLLABORATION_FRAME_BYTES = 2 << 20
 
@@ -20,6 +26,7 @@ type Status = 'connecting' | 'connected' | 'disconnected' | 'conflict' | 'oversi
 type Listener = (event: { status: Status }) => void
 /** `readOnly`: the server refuses this viewer's edits (a viewer or commenter); remote edits and cursors still arrive. */
 type AccessListener = (event: { readOnly: boolean }) => void
+type OutboxListener = (event: { pending: boolean; failed: boolean; backupFailed: boolean }) => void
 
 interface SyncMessage {
   type: 'document.sync'
@@ -29,6 +36,7 @@ interface SyncMessage {
   more?: boolean
   reusedBase?: boolean
   checkpoints?: boolean
+  bodyDeltas?: boolean
   /** Viewers and commenters join read-only. */
   readOnly?: boolean
 }
@@ -52,6 +60,17 @@ export class IssueCollaborationProvider {
   private seedQueued = false
   private readonly listeners = new Set<Listener>()
   private readonly accessListeners = new Set<AccessListener>()
+  private readonly outboxListeners = new Set<OutboxListener>()
+  private readonly outboxScope?: string
+  private readonly bodySeed?: Uint8Array
+  private readonly documentDrafts = new Map<string, { update: Uint8Array; backedUp: Promise<boolean> }>()
+  private outboxReady = false
+  private outboxLoading?: Promise<void>
+  private outboxFailed = false
+  private outboxBackupFailed = false
+  private bodyDeltas = false
+  private flushTimer?: number
+  private ackTimer?: number
   /** The server refuses this viewer's edits; unsent local edits wait until it may edit again. */
   private readOnly = false
   private socket?: WebSocket
@@ -70,7 +89,7 @@ export class IssueCollaborationProvider {
   private suspended = false
   private hiddenTimer?: number
 
-  constructor({ document, workspaceKey, issueId, documentId, viewer, seededWithoutServerState, knownContentVersion }: {
+  constructor({ document, workspaceKey, issueId, documentId, viewer, seededWithoutServerState, knownContentVersion, outboxScope }: {
     document: Doc
     workspaceKey: string
     issueId?: string
@@ -78,6 +97,7 @@ export class IssueCollaborationProvider {
     viewer: User
     seededWithoutServerState: boolean
     knownContentVersion?: number
+    outboxScope?: string
   }) {
     this.document = document
     this.workspaceKey = workspaceKey
@@ -85,6 +105,11 @@ export class IssueCollaborationProvider {
     this.documentId = documentId
     this.seededWithoutServerState = seededWithoutServerState
     this.knownContentVersion = knownContentVersion
+    this.outboxScope = outboxScope
+    if (outboxScope && seededWithoutServerState) {
+      const seed = encodeStateAsUpdate(document)
+      if (seed.byteLength <= 1 << 20) this.bodySeed = seed
+    }
     if (knownContentVersion !== undefined) this.recordBaseClocks(encodeStateVector(document))
     this.awareness = new Awareness(document)
     this.localUser = {
@@ -102,6 +127,11 @@ export class IssueCollaborationProvider {
     this.started = true
     if (!this.awareness.getLocalState()) this.awareness.setLocalStateField('user', this.localUser)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    if (this.outboxScope) {
+      window.addEventListener('pagehide', this.flushDocumentUpdates)
+      window.addEventListener('online', this.retryDocumentUpdates)
+      void this.prepareOutbox(this.outboxScope)
+    }
     if (document.visibilityState === 'hidden') {
       // Opened in a background tab: connect when it is first shown.
       this.suspended = true
@@ -115,6 +145,12 @@ export class IssueCollaborationProvider {
     this.started = false
     this.suspended = false
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    window.removeEventListener('pagehide', this.flushDocumentUpdates)
+    window.removeEventListener('online', this.retryDocumentUpdates)
+    window.clearTimeout(this.flushTimer)
+    this.flushTimer = undefined
+    window.clearTimeout(this.ackTimer)
+    this.ackTimer = undefined
     window.clearTimeout(this.hiddenTimer)
     this.synced = false
     this.sentUpdates.clear()
@@ -133,16 +169,116 @@ export class IssueCollaborationProvider {
 
   on(event: 'status', listener: Listener): void
   on(event: 'access', listener: AccessListener): void
-  on(event: 'status' | 'access', listener: Listener | AccessListener) {
+  on(event: 'outbox', listener: OutboxListener): void
+  on(event: 'status' | 'access' | 'outbox', listener: Listener | AccessListener | OutboxListener) {
     if (event === 'status') this.listeners.add(listener as Listener)
-    else this.accessListeners.add(listener as AccessListener)
+    if (event === 'access') this.accessListeners.add(listener as AccessListener)
+    if (event === 'outbox') this.outboxListeners.add(listener as OutboxListener)
   }
 
   off(event: 'status', listener: Listener): void
   off(event: 'access', listener: AccessListener): void
-  off(event: 'status' | 'access', listener: Listener | AccessListener) {
+  off(event: 'outbox', listener: OutboxListener): void
+  off(event: 'status' | 'access' | 'outbox', listener: Listener | AccessListener | OutboxListener) {
     if (event === 'status') this.listeners.delete(listener as Listener)
-    else this.accessListeners.delete(listener as AccessListener)
+    if (event === 'access') this.accessListeners.delete(listener as AccessListener)
+    if (event === 'outbox') this.outboxListeners.delete(listener as OutboxListener)
+  }
+
+  private prepareOutbox(scope: string) {
+    if (this.outboxLoading) return this.outboxLoading
+    const drafts = [...this.documentDrafts]
+    this.outboxLoading = (async () => {
+      const backedUp = await Promise.all(drafts.map(([, draft]) => draft.backedUp))
+      const idBytes = new TextEncoder().encode(this.documentId).byteLength
+      let sealed = false
+      try {
+        const updates = await sealDocumentRecovery(scope, MAX_COLLABORATION_FRAME_BYTES - idBytes - 48)
+        if (this.destroyed) return
+        this.document.transact(() => {
+          for (const entry of updates) {
+            const id = entry.id.startsWith('collab_') ? entry.id : `collab_${entry.id}`
+            if (this.pendingUpdates.has(id)) continue
+            if (this.appliedUpdateIds.has(id)) {
+              void clearDocumentRecovery(scope, [entry.id]).catch(() => undefined)
+              continue
+            }
+            applyUpdate(this.document, entry.update, this)
+            this.pendingUpdates.set(id, entry.update)
+          }
+        }, this)
+        sealed = true
+      } catch {
+        this.outboxFailed = true
+      }
+      for (const [index, [id, draft]] of drafts.entries()) {
+        if (!backedUp[index]) this.pendingUpdates.set(id, draft.update)
+        if (sealed || !backedUp[index]) this.documentDrafts.delete(id)
+      }
+    })().finally(() => {
+      this.outboxLoading = undefined
+      this.outboxReady = true
+      this.flushPendingUpdates()
+      this.notifyOutbox()
+    })
+    return this.outboxLoading
+  }
+
+  private notifyOutbox() {
+    if (!this.outboxScope) return
+    const pending = this.pendingUpdates.size > 0 || this.documentDrafts.size > 0
+    this.outboxListeners.forEach(listener => listener({
+      pending,
+      failed: pending && (this.outboxFailed || this.readOnly || !this.synced && navigator.onLine === false),
+      backupFailed: pending && this.outboxBackupFailed,
+    }))
+  }
+
+  private flushDocumentUpdates = () => {
+    window.clearTimeout(this.flushTimer)
+    this.flushTimer = undefined
+    if (this.outboxScope && (!this.outboxReady || this.documentDrafts.size)) {
+      const preparing = this.outboxLoading
+      if (preparing) {
+        void preparing.then(() => {
+          if (!this.destroyed && this.flushTimer === undefined && this.documentDrafts.size) this.flushDocumentUpdates()
+        })
+      } else {
+        void this.prepareOutbox(this.outboxScope)
+      }
+      return
+    }
+    this.flushPendingUpdates()
+  }
+
+  retryDocumentUpdates = () => {
+    if (!this.started || this.destroyed || this.revoked || this.conflicted) return
+    this.outboxFailed = false
+    if (!this.socket && !this.suspended) {
+      window.clearTimeout(this.reconnectTimer)
+      this.connect()
+    }
+    this.sentUpdates.clear()
+    this.flushDocumentUpdates()
+    this.notifyOutbox()
+  }
+
+  async flushDocumentOutbox() {
+    if (!this.outboxScope) return
+    this.flushDocumentUpdates()
+    if (this.pendingUpdates.size === 0 && this.documentDrafts.size === 0 && this.outboxReady) return
+    let timer: number
+    let listener: OutboxListener
+    try {
+      await new Promise<void>((resolve, reject) => {
+        listener = ({ pending }) => { if (!pending) resolve() }
+        this.outboxListeners.add(listener)
+        timer = window.setTimeout(() => reject(new Error('Document changes are still pending')), documentAckTimeoutMs)
+      })
+    } finally {
+      window.clearTimeout(timer!)
+      this.outboxListeners.delete(listener!)
+    }
   }
 
   /** The server refuses this viewer's edits (see the `access` event). */
@@ -160,6 +296,7 @@ export class IssueCollaborationProvider {
     this.awareness.destroy()
     this.socket?.close(1000, 'editor closed')
     this.pendingUpdates.clear()
+    this.documentDrafts.clear()
     this.pendingBytes = 0
     this.deferredUpdate = false
     this.serverClocks.clear()
@@ -208,7 +345,7 @@ export class IssueCollaborationProvider {
   }
 
   private connect = () => {
-    if (this.destroyed || !this.started) return
+    if (this.destroyed || !this.started || this.socket) return
     this.emit('connecting')
     const url = new URL('/api/realtime/socket', window.location.origin)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -219,10 +356,11 @@ export class IssueCollaborationProvider {
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     socket.onopen = () => {
-      this.retry = 0
+      if (this.socket !== socket) return
       this.sendJoin(socket)
     }
     socket.onmessage = event => {
+      if (this.socket !== socket) return
       if (typeof event.data === 'string') this.handleTextMessage(event.data)
       else if (event.data instanceof ArrayBuffer) this.handleBinaryMessage(new Uint8Array(event.data))
     }
@@ -232,10 +370,14 @@ export class IssueCollaborationProvider {
       if (this.socket && this.socket !== socket) return
       if (this.socket === socket) this.socket = undefined
       this.synced = false
+      window.clearTimeout(this.ackTimer)
+      this.ackTimer = undefined
       this.sentUpdates.clear()
       this.receivedServerState = false
       removeAwarenessStates(this.awareness, [...this.awareness.getStates().keys()].filter(id => id !== this.document.clientID), this)
       this.emit('disconnected')
+      this.outboxFailed = true
+      this.notifyOutbox()
       if (!this.destroyed && this.started && !this.suspended) {
         activeBrowserTelemetry()?.record({ kind: 'reconnect', status: 'collaboration' })
         const delay = Math.min(10_000, 400 * 2 ** this.retry++)
@@ -266,13 +408,15 @@ export class IssueCollaborationProvider {
   private suspendWhenHidden = () => {
     if (this.destroyed || !this.started || this.suspended || document.visibilityState !== 'hidden') return
     // Unsent edits keep the socket until they are flushed (a read-only viewer's cannot be).
-    if (!this.readOnly && (this.pendingUpdates.size > 0 || this.deferredUpdate)) {
+    if (!this.readOnly && (this.pendingUpdates.size > 0 || this.documentDrafts.size > 0 || this.deferredUpdate)) {
       this.hiddenTimer = window.setTimeout(this.suspendWhenHidden, 5_000)
       return
     }
     this.suspended = true
     window.clearTimeout(this.reconnectTimer)
     window.clearInterval(this.heartbeatTimer)
+    window.clearTimeout(this.ackTimer)
+    this.ackTimer = undefined
     this.synced = false
     this.sentUpdates.clear()
     this.receivedServerState = false
@@ -295,6 +439,11 @@ export class IssueCollaborationProvider {
       void this.refreshBase(message.recordId)
       return
     }
+    if (message.type === 'document.rejoin' && 'documentId' in message && message.documentId === this.documentId && this.socket?.readyState === WebSocket.OPEN) {
+      this.synced = false
+      this.sendJoin(this.socket)
+      return
+    }
     if (message.type === 'document.conflict' && 'documentId' in message && message.documentId === this.documentId) {
       this.conflicted = true
       this.stop()
@@ -313,6 +462,11 @@ export class IssueCollaborationProvider {
       this.emit('revoked')
       return
     }
+    if (message.type === 'error' && this.outboxScope && this.pendingUpdates.size > 0) {
+      this.outboxFailed = true
+      this.notifyOutbox()
+      return
+    }
     if ((message.type === 'document.access' || message.type === 'document.readonly') && 'documentId' in message && message.documentId === this.documentId) {
       // The viewer's role changed while the document is open (document.access), or the server refused an edit
       // (document.readonly). Refused edits stay in the document and pending, and are sent if editing is allowed again.
@@ -325,6 +479,7 @@ export class IssueCollaborationProvider {
     this.setReadOnly(sync.readOnly === true)
     this.receivedServerState ||= sync.reusedBase === true || Boolean(sync.contentState) || sync.updates.length > 0
     this.checkpoints = sync.checkpoints === true
+    this.bodyDeltas = sync.bodyDeltas === true
     if (sync.contentState) this.applyServerUpdate(base64ToBytes(sync.contentState))
     sync.updates.forEach(update => {
       this.applyServerUpdate(base64ToBytes(update.data))
@@ -334,7 +489,10 @@ export class IssueCollaborationProvider {
     })
     if (sync.more) return
     this.synced = true
+    this.retry = 0
+    this.outboxFailed = Boolean(this.outboxScope && !this.bodyDeltas)
     this.flushPendingUpdates()
+    this.notifyOutbox()
     this.sendAwarenessUpdate([this.document.clientID])
     this.emit('connected')
   }
@@ -342,6 +500,8 @@ export class IssueCollaborationProvider {
   private sendJoin(socket: WebSocket) {
     socket.send(JSON.stringify({
       type: 'document.join', issueId: this.issueId, documentId: this.documentId, knownContentVersion: this.knownContentVersion,
+      bodyDeltas: this.outboxScope ? true : undefined,
+      bodySeed: this.bodySeed && !this.receivedServerState ? bytesToBase64(this.bodySeed) : undefined,
     }))
   }
 
@@ -397,7 +557,7 @@ export class IssueCollaborationProvider {
     if (origin === this) return
     // The initial Markdown seed is read-only until a user edits it. The first
     // local update must include that seed because subsequent structs refer to it.
-    const includeSeed = this.seededWithoutServerState && !this.receivedServerState && !this.seedQueued
+    const includeSeed = !this.bodySeed && this.seededWithoutServerState && !this.receivedServerState && !this.seedQueued
     this.seedQueued ||= includeSeed
     this.queueDocumentUpdate(includeSeed ? encodeStateAsUpdate(this.document) : update)
   }
@@ -408,6 +568,19 @@ export class IssueCollaborationProvider {
   }
 
   private queueDocumentUpdate(update: Uint8Array) {
+    if (this.outboxScope) {
+      const id = `collab_${crypto.randomUUID()}`
+      const backedUp = stageDocumentRecovery(this.outboxScope, id, update).then(() => true, () => {
+        this.outboxBackupFailed = true
+        this.notifyOutbox()
+        return false
+      })
+      this.documentDrafts.set(id, { update, backedUp })
+      window.clearTimeout(this.flushTimer)
+      this.flushTimer = window.setTimeout(this.flushDocumentUpdates, documentFlushDelayMs)
+      this.notifyOutbox()
+      return
+    }
     if (this.deferredUpdate || this.pendingUpdates.size >= 128 || this.pendingBytes + update.byteLength > 1024 * 1024) {
       // Y.Doc already owns every edit. Retain a dirty marker while offline or
       // backpressured, then derive a delta against acknowledged server clocks.
@@ -423,8 +596,21 @@ export class IssueCollaborationProvider {
   }
 
   private acknowledgeUpdate(id: string) {
-    this.pendingBytes -= this.pendingUpdates.get(id)?.byteLength ?? 0
+    const update = this.pendingUpdates.get(id)
+    if (!update) return
     this.pendingUpdates.delete(id)
+    if (this.outboxScope) {
+      void clearDocumentRecovery(this.outboxScope, [id, id.replace(/^collab_/, '')]).catch(() => undefined)
+      this.outboxFailed = !this.bodyDeltas
+      if (!this.pendingUpdates.size) {
+        window.clearTimeout(this.ackTimer)
+        this.ackTimer = undefined
+        if (!this.documentDrafts.size) this.outboxBackupFailed = false
+      }
+      this.notifyOutbox()
+    } else {
+      this.pendingBytes -= update.byteLength
+    }
   }
 
   private recordAppliedUpdate(id: string) {
@@ -451,11 +637,13 @@ export class IssueCollaborationProvider {
     // Edits the server refused were never acknowledged: send them again once editing is allowed.
     if (!readOnly) this.sentUpdates.clear()
     this.accessListeners.forEach(listener => listener({ readOnly }))
+    this.notifyOutbox()
     if (!readOnly) this.flushPendingUpdates()
   }
 
   private flushPendingUpdates() {
     if (!this.synced || this.readOnly || this.socket?.readyState !== WebSocket.OPEN) return
+    if (this.outboxScope && (!this.outboxReady || !this.bodyDeltas || this.flushTimer !== undefined)) return
     if ((this.socket.bufferedAmount ?? 0) > 2 * 1024 * 1024) return
     if (this.deferredUpdate && this.pendingUpdates.size === 0) {
       const update = encodeStateAsUpdate(this.document, encodeStateVector(this.serverClocks))
@@ -468,6 +656,13 @@ export class IssueCollaborationProvider {
       if ((this.socket.bufferedAmount ?? 0) > 2 * 1024 * 1024) return
       const frame = encodeFrame(updateFrame, this.documentId, updateId, update)
       if (frame.byteLength > MAX_COLLABORATION_FRAME_BYTES) {
+        if (this.outboxScope) {
+          this.outboxFailed = true
+          this.oversized = true
+          this.emit('oversized')
+          this.notifyOutbox()
+          return
+        }
         // Sending it would only get the socket closed, reconnect and send it again, forever. Keep the edit in the
         // document and derive the delta again on the next local edit, in case it fits by then (deleted content
         // stays in it while the undo history holds it). Resending already sent updates in that delta is safe.
@@ -483,6 +678,15 @@ export class IssueCollaborationProvider {
       }
       this.socket.send(frame)
       this.sentUpdates.add(updateId)
+      if (this.outboxScope && this.ackTimer === undefined) {
+        this.ackTimer = window.setTimeout(() => {
+          this.ackTimer = undefined
+          if (this.pendingUpdates.size === 0) return
+          this.outboxFailed = true
+          this.notifyOutbox()
+          this.socket?.close()
+        }, documentAckTimeoutMs)
+      }
     }
     if (this.oversized) {
       this.oversized = false
@@ -540,15 +744,6 @@ function decodeFrame(frame: Uint8Array) {
   }
   if (kind !== updateFrame && kind !== awarenessFrame) return null
   return { kind, documentId, updateId, payload: frame.slice(offset) }
-}
-
-export function base64ToBytes(value: string) {
-  const native = (Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array }).fromBase64
-  if (native) return native(value)
-  const binary = atob(value)
-  const result = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) result[index] = binary.charCodeAt(index)
-  return result
 }
 
 function collaborationColor(value: string) {

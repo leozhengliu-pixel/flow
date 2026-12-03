@@ -538,6 +538,10 @@ func RealtimeMessage(rec *Recorder, transport, kind string, size int) {
 	rec.observe(realtimeFrames, l, float64(size))
 }
 
+func DocumentBodyAck(rec *Recorder, elapsed time.Duration) {
+	rec.observe(documentBodyAckDuration, labels{}, elapsed.Seconds())
+}
+
 func RecordDocumentBody(ctx context.Context) {
 	if r := fromContext(ctx); r != nil {
 		r.recorder.observe(documentSize, labels{route: r.route}, float64(r.readBytes.Load()))

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"flow/api/internal/boundedcrdt"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 	"flow/api/internal/telemetry"
@@ -34,12 +35,14 @@ const (
 var errInvalidCollaborationFrame = errors.New("invalid collaboration frame")
 
 type realtimeSocketMessage struct {
-	binary     bool
-	data       []byte
-	documentID string
-	shared     *sharedSocketPayload
-	reserved   int64
-	sent       chan error
+	binary        bool
+	data          []byte
+	documentID    string
+	shared        *sharedSocketPayload
+	reserved      int64
+	sent          chan error
+	bodyAckSocket uint64
+	bodyReceived  time.Time
 }
 
 type realtimeSocketClient struct {
@@ -65,14 +68,15 @@ type realtimeSocketClient struct {
 	documentAccess map[string]*documentSocketAccess
 	// checkDocument re-reads the socket user's role on a standalone
 	// document (by collaboration id) when its access changes.
-	checkDocument func(collaborationID string) (role string, conflict bool, err error)
-	send          chan realtimeSocketMessage
-	queuedBytes   atomic.Int64
-	cancel        context.CancelFunc
-	queueMu       sync.Mutex
-	queueClosed   bool
-	budget        *realtimeBudget
-	baseBytes     int64
+	checkDocument   func(collaborationID string) (role string, conflict bool, err error)
+	checkBodyAccess func(context.Context, string) (documentBodySocketAccess, error)
+	send            chan realtimeSocketMessage
+	queuedBytes     atomic.Int64
+	cancel          context.CancelFunc
+	queueMu         sync.Mutex
+	queueClosed     bool
+	budget          *realtimeBudget
+	baseBytes       int64
 }
 
 const maxSocketQueueBytes = 8 << 20
@@ -119,6 +123,7 @@ func (client *realtimeSocketClient) enqueue(message realtimeSocketMessage, copyD
 
 type collaborationEventPayload struct {
 	DocumentID string `json:"documentId"`
+	RecordID   string `json:"recordId,omitempty"`
 	ClientID   string `json:"clientId"`
 	UpdateID   string `json:"updateId,omitempty"`
 	Data       string `json:"data"`
@@ -137,6 +142,7 @@ type collaborationSyncMessage struct {
 	More         bool                      `json:"more,omitempty"`
 	ReusedBase   bool                      `json:"reusedBase,omitempty"`
 	Checkpoints  bool                      `json:"checkpoints,omitempty"`
+	BodyDeltas   bool                      `json:"bodyDeltas,omitempty"`
 	// ReadOnly tells viewers and commenters the server rejects their edits.
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
@@ -147,6 +153,7 @@ type documentSocketAccess struct {
 	canEdit    bool
 	checkedAt  time.Time
 	ownedBytes int64
+	body       documentBodySocketAccess
 }
 
 // documentAccessTTL bounds how long a socket keeps editing a document after
@@ -254,6 +261,11 @@ func (h *realtimeHub) broadcastDocumentConflict(workspace, collaborationID strin
 	h.invalidateDocumentAccess(workspace, collaborationID)
 }
 
+func (h *realtimeHub) broadcastDocumentRefresh(workspace, collaborationID, recordID string) {
+	raw, _ := json.Marshal(map[string]string{"type": "document.refresh", "documentId": collaborationID, "recordId": recordID})
+	h.broadcastDocument(workspace, collaborationID, 0, realtimeSocketMessage{data: raw, documentID: collaborationID})
+}
+
 func (h *realtimeHub) broadcastDocument(workspace, documentID string, excludedSocketID uint64, message realtimeSocketMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -319,6 +331,9 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	client.checkDocument = func(collaborationID string) (string, bool, error) {
 		return s.socketDocumentRole(r, workspace, collaborationID)
 	}
+	client.checkBodyAccess = func(ctx context.Context, id string) (documentBodySocketAccess, error) {
+		return s.documentBodyAccess(ctx, client, id)
+	}
 	// Access checks run on other goroutines (access changes, the sweep);
 	// each reads through its own copy of the request.
 	client.checkIssue = func(issueID string) (domain.Issue, bool, bool, error) {
@@ -364,6 +379,9 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 				writeCancel()
 				if err == nil && s.telemetry != nil {
 					telemetry.RealtimeMessage(s.telemetry, "collaboration_out", collaborationTelemetryKind(messageType, message.data), len(message.data))
+					if message.bodyAckSocket == client.id {
+						telemetry.DocumentBodyAck(s.telemetry, time.Since(message.bodyReceived))
+					}
 				}
 				message.release(client)
 				if message.sent != nil {
@@ -392,7 +410,7 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errRealtimeBudget) {
 			break
 		}
-		if client.retryForDatabase(err) {
+		if errors.Is(err, store.ErrResourceAccessChanged) || client.retryForDatabase(err) {
 			break
 		}
 		if err != nil {
@@ -434,6 +452,8 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		IssueID             string `json:"issueId"`
 		DocumentID          string `json:"documentId"`
 		KnownContentVersion *int64 `json:"knownContentVersion"`
+		BodyDeltas          bool   `json:"bodyDeltas"`
+		BodySeed            string `json:"bodySeed"`
 	}
 	if err := json.Unmarshal(raw, &command); err != nil || command.Type != "document.join" {
 		return errors.New("unsupported collaboration command")
@@ -453,6 +473,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		return nil
 	}
 	var contentState string
+	var bodyAccess documentBodySocketAccess
 	readOnly := false
 	headerJoined := false
 	cursor := store.CollaborationRecoveryCursor{KnownContentVersion: command.KnownContentVersion}
@@ -484,6 +505,13 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		client.issueAccess[command.DocumentID] = &issueSocketAccess{teamID: issue.Team.ID, canEdit: canEdit, checkedAt: time.Now()}
 		s.realtime.mu.Unlock()
 	} else {
+		if command.BodyDeltas {
+			epoch, err := s.store.DocumentBodySocketEpoch(r.Context(), client.workspace)
+			if err != nil {
+				return err
+			}
+			bodyAccess.epoch = epoch
+		}
 		var data domain.Bootstrap
 		if s.store.BoundedMetadataEnabled() {
 			ctx, closeOutputs := beginMetadataOutputReads(r.Context())
@@ -498,6 +526,13 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			}
 			read, err := s.store.BeginCollaborationDocumentRead(ctx, client.workspace, userID, command.DocumentID, key)
 			if err != nil {
+				if command.BodyDeltas && errors.Is(err, store.ErrAuthForbidden) {
+					if err := s.validateDocumentBodyEpoch(ctx, client.workspace, bodyAccess.epoch); err != nil {
+						return err
+					}
+					sendSocketJSON(client, map[string]any{"type": "document.revoked", "documentId": command.DocumentID})
+					return nil
+				}
 				return err
 			}
 			defer read.Close()
@@ -522,7 +557,16 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		// issue descriptions, but are authorized by the document's role:
 		// viewers and commenters join read-only.
 		document, conflict, err := collaborationDocument(data, command.DocumentID)
+		if command.BodyDeltas {
+			if err := s.validateDocumentBodyEpoch(r.Context(), client.workspace, bodyAccess.epoch); err != nil {
+				return err
+			}
+		}
 		if err != nil || documentRole(s, data, document) == "none" {
+			if command.BodyDeltas {
+				sendSocketJSON(client, map[string]any{"type": "document.revoked", "documentId": command.DocumentID})
+				return nil
+			}
 			return errors.New("document is outside your teams")
 		}
 		if conflict {
@@ -531,6 +575,37 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		}
 		contentState = document.ContentState
 		readOnly = !canEditDocument(documentRole(s, data, document)) || !socketCredentialMayWrite(r, "/api/documents/"+document.ID)
+		if command.BodyDeltas {
+			bodyAccess.recordID = document.ID
+			bodyAccess.actorID = firstNonEmpty(client.userID, data.Viewer.ID)
+			bodyAccess.canEdit = !readOnly
+			if !readOnly {
+				var seed []byte
+				if command.BodySeed != "" && len(command.BodySeed) <= base64.StdEncoding.EncodedLen(store.MaxDocumentBodySeedBytes) {
+					seed, err = base64.StdEncoding.DecodeString(command.BodySeed)
+					if err != nil || len(seed) > store.MaxDocumentBodySeedBytes {
+						return errInvalidCollaborationFrame
+					}
+					mentionAttrs, err := boundedcrdt.ValidateDocumentUpdate(r.Context(), s.documentBodyAdmission(r.Context()), seed)
+					if err != nil {
+						return err
+					}
+					if mentionAttrs {
+						if err := s.refuseFormerMemberCollaborationUpdate(r, client, command.DocumentID, seed); err != nil {
+							return err
+						}
+					}
+				}
+				if err := s.store.RegisterDocumentBodyGeneration(r.Context(), client.workspace, document.ID, command.DocumentID, seed); err != nil {
+					if errors.Is(err, store.ErrDocumentBodyGeneration) {
+						sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": command.DocumentID})
+						return nil
+					}
+					return err
+				}
+				bodyAccess.registered = true
+			}
+		}
 		if s.store.BoundedMetadataEnabled() {
 			command.DocumentID, err = s.realtime.joinDocumentHeader(r.Context(), client, command.DocumentID, document.ID, !readOnly)
 			if err != nil {
@@ -546,10 +621,20 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	if !headerJoined {
 		s.realtime.joinDocument(client, command.DocumentID)
 	}
+	if bodyAccess.recordID != "" {
+		s.realtime.mu.Lock()
+		if access := client.documentAccess[command.DocumentID]; access != nil {
+			bodyAccess.recordID = access.documentID
+			bodyAccess.epoch = strings.Clone(bodyAccess.epoch)
+			bodyAccess.actorID = strings.Clone(bodyAccess.actorID)
+			access.body = bodyAccess
+		}
+		s.realtime.mu.Unlock()
+	}
 	message := collaborationSyncMessage{
 		Type: "document.sync", DocumentID: command.DocumentID, ContentState: contentState,
-		Updates: []collaborationSyncUpdate{}, ReadOnly: readOnly,
-		Checkpoints: command.IssueID == "" && !readOnly && documentRecordCredential(r) == nil && s.store.DocumentCheckpointsAvailable(),
+		Updates: []collaborationSyncUpdate{}, ReadOnly: readOnly, BodyDeltas: bodyAccess.recordID != "",
+		Checkpoints: !command.BodyDeltas && command.IssueID == "" && !readOnly && documentRecordCredential(r) == nil && s.store.DocumentCheckpointsAvailable(),
 	}
 	bytes := len(contentState)
 	flush := func(more bool) error {
@@ -648,7 +733,11 @@ func (s *server) handleCollaborationFrame(r *http.Request, client *realtimeSocke
 	}
 	s.realtime.mu.Lock()
 	issueID := client.issueDocuments[documentID]
+	bodyDelta := client.hasDocumentBodyAccess(documentID)
 	s.realtime.mu.Unlock()
+	if bodyDelta && kind == collaborationUpdateFrame {
+		return s.handleDocumentBodyDelta(r, client, documentID, requestedUpdateID, payload)
+	}
 	if issueID != "" {
 		currentDocumentID, err := s.store.IssueDocumentID(ctx, client.workspace, issueID)
 		if err != nil {
@@ -915,12 +1004,16 @@ func (s *server) receiveCollaborationEvent(workspace string, event domain.Realti
 	if workspace == accountAccessWorkspace {
 		return true
 	}
-	if event.Type != "document.update" && event.Type != "document.awareness" {
+	if event.Type != "document.update" && event.Type != "document.awareness" && event.Type != "document.refresh" {
 		return false
 	}
 	var payload collaborationEventPayload
 	if json.Unmarshal(event.Payload, &payload) != nil || payload.DocumentID == "" ||
 		len(payload.Data) > base64.StdEncoding.EncodedLen(maxCollaborationFrameSize) {
+		return true
+	}
+	if event.Type == "document.refresh" {
+		s.realtime.broadcastDocumentRefresh(workspace, payload.DocumentID, payload.RecordID)
 		return true
 	}
 	data, err := base64.StdEncoding.DecodeString(payload.Data)

@@ -46,6 +46,7 @@ const (
 	documentCheckpointDeferred
 	documentPointFallbacks
 	documentWorkspaceLockHeld
+	documentBodyAckDuration
 )
 
 type aggregation uint8
@@ -97,6 +98,7 @@ var measurements = [...]metricSpec{
 	documentCheckpointDeferred: {"flow.document.checkpoint.stuck_documents", "{document}", gauge},
 	documentPointFallbacks:     {"flow.document.point_write.fallbacks", "{attempt}", counter},
 	documentWorkspaceLockHeld:  {"flow.document.save.workspace_lock_held", "s", timeHistogram},
+	documentBodyAckDuration:    {"flow.document.collaboration.ack.duration", "s", timeHistogram},
 }
 
 const bucketCount = 15

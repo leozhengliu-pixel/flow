@@ -197,6 +197,10 @@ func (e *XmlElement) GetAttribute(mc *meter.Meter, name string) (string, bool) {
 // prior value. Reuses the Map.Set machinery — attributes are
 // map-keyed entries on the same Branch.
 func (e *XmlElement) SetAttribute(mc *meter.Meter, txn *doc.TransactionMut, name, value string) {
+	e.SetAttributeValue(mc, txn, name, value)
+}
+
+func (e *XmlElement) SetAttributeValue(mc *meter.Meter, txn *doc.TransactionMut, name string, value any) {
 	mc.Enter()
 	defer mc.Leave()
 

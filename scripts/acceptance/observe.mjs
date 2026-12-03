@@ -7,6 +7,7 @@ const anonymousPaths = new Set(['/api/auth/session', '/api/account/bootstrap'])
 const expectedAnonymous = request => request.method === 'GET' && anonymousPaths.has(request.path) && request.status === 401 && request.anonymous
 const round = ms => Math.round(ms)
 export const p95 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.95 * values.length) - 1] : null
+export const p50 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.5 * values.length) - 1] : null
 
 export function watch(context, origin) {
   const requests = [], errors = []

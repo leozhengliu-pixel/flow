@@ -661,10 +661,46 @@ func (s *server) checkDocumentSavePolicy(r *http.Request, policy domain.Bootstra
 // content were validated before its receipt was committed.
 func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, input documentInput, checkpoint *documentCheckpointInstall) (domain.Document, error) {
 	id := r.PathValue("id")
+	fold, foldingBody := r.Context().Value(documentBodyFoldKey{}).(documentBodyFold)
 	var updated, current domain.Document
 	var compactCollaborationID, replacedCollaborationID string
 	unchanged := false
 	workspace := workspaceKey(r)
+	bodyPatch := checkpoint == nil && !foldingBody && documentBodyFields(input)
+	var bodyGeneration store.DocumentBodyGeneration
+	var releaseSeed func()
+	if bodyPatch {
+		var err error
+		releaseSeed, err = s.store.AdmitRequestBodyWork(r.Context(), store.MaxDocumentBodySeedBytes)
+		if err == nil {
+			defer releaseSeed()
+			bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
+		}
+		if err == nil && bodyGeneration.RecordID != "" {
+			var release func()
+			input, release, err = s.prepareDocumentBodyPatch(r, bodyGeneration, input)
+			if release != nil {
+				defer release()
+			}
+		}
+		if err != nil {
+			if w != nil && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
+				writeVersionConflict(w, nil)
+			} else if w != nil {
+				respondMutation(w, err, http.StatusOK, nil)
+			}
+			return domain.Document{}, err
+		}
+	}
+	mergedBody := bodyGeneration.RecordID != ""
+	if bodyPatch {
+		workspace = bodyGeneration.Workspace
+	}
+	if mergedBody {
+		// Preparation resolved and authorized this alias. Pin the same record
+		// for the writer and its reference run.
+		id = bodyGeneration.RecordID
+	}
 	scope := documentMutationScope(r.Context(), id, input.IssueID)
 	if input.ProjectIDs != nil && input.IssueID == nil {
 		// Re-deriving the inherited scope reads the attached issue's team.
@@ -676,7 +712,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		defer closeOutputs()
 	}
 	request := store.DocumentUpdateWriteRequest{Ref: id, ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
-	request.EditorSave = checkpoint == nil && documentEditorSave(input) && s.canUseDocumentPointSave(r)
+	request.EditorSave = checkpoint == nil && !foldingBody && documentEditorSave(input) && s.canUseDocumentPointSave(r)
 	var directory memberDirectory
 	key := documentRecordCredential(r)
 	if request.EditorSave {
@@ -700,6 +736,10 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
 	scope = store.WithDocumentUpdateWrite(scope, request)
+	var replace store.DocumentBodyReplacement
+	if bodyPatch && !mergedBody {
+		scope = store.WithDocumentBodyReplacement(scope, &replace)
+	}
 	payload := any(input)
 	eventType := "document.updated"
 	if input.Favorite != nil {
@@ -716,13 +756,14 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		// needs to identify the acknowledged checkpoint that installed it.
 		payload = publicapi.DocumentSnapshotReceipt{Receipt: checkpoint.head.Receipt}
 	}
-	err := s.store.MutateWorkspace(scope, workspaceKey(r), eventType, id, payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(scope, workspace, eventType, id, payload, func(data *domain.Bootstrap) error {
+		replace = store.DocumentBodyReplacement{}
 		compactCollaborationID, replacedCollaborationID = "", ""
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
 		}
-		if checkpoint == nil && !canEditDocument(documentRole(s, *data, *document)) {
+		if checkpoint == nil && !foldingBody && !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
@@ -739,9 +780,22 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if checkpoint != nil && *input.ExpectedContentVersion != document.ContentVersion {
 			return store.ErrDocumentCheckpointConflict
 		}
+		if foldingBody && (firstNonEmpty(document.CollaborationID, document.ID) != fold.collaboration || *input.ExpectedContentVersion != document.ContentVersion) {
+			return errConflict
+		}
+		if mergedBody && (bodyGeneration.RecordID != document.ID || bodyGeneration.CollaborationID != firstNonEmpty(document.CollaborationID, document.ID) || *input.ExpectedContentVersion != document.ContentVersion) {
+			current = *document
+			return errConflict
+		}
+		if bodyPatch && !mergedBody {
+			replace = store.DocumentBodyReplacement{RecordID: document.ID, CollaborationID: firstNonEmpty(document.CollaborationID, document.ID)}
+		}
 		now := time.Now().UTC()
 		if checkpoint != nil {
 			now = time.UnixMilli(checkpoint.head.UpdatedAt).UTC()
+		}
+		if foldingBody {
+			now = fold.last
 		}
 		before := *document
 		favoritesBefore := len(data.Favorites)
@@ -767,7 +821,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			// first compaction happened.
 			accepted := input.ExpectedContentVersion == nil && document.ContentVersion == 0 || input.ExpectedContentVersion != nil && *input.ExpectedContentVersion == document.ContentVersion
 			if accepted && *input.ContentState != document.ContentState {
-				if checkpoint == nil {
+				if checkpoint == nil && !foldingBody {
 					if err := refuseFormerMemberStateMentions(data, before.ContentData, before.ContentState, *input.ContentState, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
 						return err
 					}
@@ -791,7 +845,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			}
 		}
 		if input.ContentData != nil {
-			if checkpoint == nil {
+			if checkpoint == nil && !foldingBody {
 				if err := refuseFormerMemberRichMentions(data, before.ContentData, before.ContentState, input.ContentData, firstNonEmpty(before.CollaborationID, before.ID)); err != nil {
 					return err
 				}
@@ -863,7 +917,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		unchanged = false
 		// The checkpoint's base version includes any document edit from
 		// the same millisecond, the precision of the checkpoint clock.
-		if checkpoint == nil || now.UnixMilli() >= before.UpdatedAt.UnixMilli() {
+		updatesLastEditor := checkpoint == nil || now.UnixMilli() >= before.UpdatedAt.UnixMilli()
+		if foldingBody {
+			updatesLastEditor = !now.Before(before.UpdatedAt)
+		}
+		if updatesLastEditor {
 			document.MarkUpdated(data.Viewer, now)
 		}
 		document.Version++
@@ -886,8 +944,17 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 				started := time.UnixMilli(checkpoint.head.FirstAt).UTC()
 				document.Revisions[0].StartedAt = &started
 			}
+			if foldingBody {
+				started := fold.first
+				document.Revisions[0].StartedAt = &started
+			}
 			// One "edited" notice per editing burst (debounced per editor).
 			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentChanges, recipients: documentSubscribers(data, *document)}, now)
+		}
+		if foldingBody && contentChanged && len(document.Revisions) > 0 {
+			for _, author := range fold.authors {
+				document.Revisions[0].AuthorIDs = appendUnique(document.Revisions[0].AuthorIDs, author)
+			}
 		}
 		if contentChanged && bodyRef == nil {
 			if mentioned := newDocumentMentions(data, before.Content, before.ContentData, document.Content, document.ContentData); len(mentioned) > 0 {
@@ -916,6 +983,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return updated, s.store.ClearDocumentCheckpoint(r.Context(), checkpoint.head)
 	}
 	if err == nil {
+		if mergedBody && !unchanged {
+			s.broadcastDocumentBodyPatch(workspace, updated)
+		}
 		if compactCollaborationID != "" {
 			// The new base state is stored first; replaying an already
 			// included Yjs update is idempotent, so pruning is crash-safe.
@@ -941,7 +1011,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	if w != nil {
 		if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
-		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) {
+		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) {
 			writeVersionConflict(w, nil)
 		} else if request.EditorSave && (errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid)) {
 			clearSessionCookie(w, r)

@@ -1,0 +1,344 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/boundedcrdt"
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+
+	"github.com/Deln0r/ygo"
+	"github.com/coder/websocket"
+)
+
+func joinBodyDeltas(t *testing.T, socket *websocket.Conn, id, seed string) collaborationSyncMessage {
+	t.Helper()
+	command, err := json.Marshal(map[string]any{"type": "document.join", "documentId": id, "bodyDeltas": true, "bodySeed": seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSocket(t, socket, websocket.MessageText, command)
+	_, raw := readSocketMessage(t, socket)
+	var reply collaborationSyncMessage
+	if err := json.Unmarshal(raw, &reply); err != nil || reply.Type != "document.sync" || !reply.BodyDeltas {
+		t.Fatalf("body delta join: %s (%v)", raw, err)
+	}
+	return reply
+}
+
+func encodeBodyTestState(t *testing.T, markdown string) (string, []byte) {
+	t.Helper()
+	return encodeBodyTestTree(t, parseDocumentBody(markdown))
+}
+
+func encodeBodyTestTree(t *testing.T, rich map[string]any) (string, []byte) {
+	t.Helper()
+	doc, err := boundedcrdt.NewDoc(t.Context(), func(uint64) (func(), error) { return func() {}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	if err := doc.ReconcileDocumentJSON(rich); err != nil {
+		t.Fatal(err)
+	}
+	state, err := doc.EncodeState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, raw
+}
+
+func TestDocumentBodySocketAppendFoldAndReplay(t *testing.T) {
+	repo, handler := newDocumentLifecycleServer(t)
+	service := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+	const workspace = "test-workspace"
+	doc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Fold target"}, http.StatusCreated)
+	socket := dialAuthenticatedCollaborationSocket(t, httpServer.Client(), httpServer.URL, "fold-editor")
+	t.Cleanup(func() { _ = socket.CloseNow() })
+	joinBodyDeltas(t, socket, doc.ID, "")
+	const base = "# Summary\n\nA **bold** note with a [link](https://example.test)"
+	const attachment = "::file[Report](/uploads/monthly%20report.txt){size=\"7\" type=\"text/plain\"}"
+	display := firstNonEmpty(doc.Creator.DisplayName, doc.Creator.Name)
+	markdown := base + "\n\nOutboxNeedle @" + display + "\n\n" + attachment
+	rich := parseDocumentBody(base)
+	rich["content"] = append(documentChildren(rich), documentChildren(mentionDocument(domain.User{ID: doc.Creator.ID, Name: display}, "OutboxNeedle"))...)
+	rich["content"] = append(documentChildren(rich), map[string]any{"type": "file", "attrs": map[string]any{
+		"src": "/uploads/monthly report.txt", "title": "Report", "size": 7, "contentType": "text/plain",
+	}})
+	state, update := encodeBodyTestTree(t, rich)
+	const updateID = "collab_body_test"
+	frame := encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, updateID, update)
+	writeSocket(t, socket, websocket.MessageBinary, frame)
+	assertUpdateFrame(t, socket, doc.ID, updateID, update)
+	heads, err := repo.DueDocumentBodyDeltas(t.Context(), time.Now().Add(time.Second), time.Time{})
+	if err != nil || len(heads) != 1 {
+		t.Fatalf("durable fold heads = %+v, %v", heads, err)
+	}
+	receipts, err := repo.DocumentBodyDeltaReceipts(t.Context(), heads[0])
+	if err != nil || len(receipts) != 1 || receipts[0].ActorID != doc.Creator.ID {
+		t.Fatalf("durable actor = %+v, %v; creator %s", receipts, err, doc.Creator.ID)
+	}
+	if err := service.foldDocumentBody(t.Context(), heads[0]); err != nil {
+		t.Fatal(err)
+	}
+	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+doc.ID, nil, http.StatusOK)
+	baseline := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Patch target"}, http.StatusCreated)
+	patched := requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+baseline.ID, map[string]any{
+		"content": markdown, "contentData": rich, "contentState": state,
+	}, http.StatusOK)
+	if saved.Content != patched.Content || !jsonEqual(saved.ContentData, patched.ContentData) || len(saved.Revisions) != len(patched.Revisions) ||
+		!saved.UpdatedAt.Equal(receipts[0].CreatedAt) || len(saved.Revisions) == 0 || saved.Revisions[0].Author.ID != receipts[0].ActorID {
+		t.Fatalf("fold = %q, patch = %q, matching rich body = %t, revisions = %d vs %d, actor/time = %+v",
+			saved.Content, patched.Content, jsonEqual(saved.ContentData, patched.ContentData), len(saved.Revisions), len(patched.Revisions), receipts[0])
+	}
+	if saved.Revisions[0].Content != patched.Revisions[0].Content || !jsonEqual(saved.Revisions[0].ContentData, patched.Revisions[0].ContentData) {
+		t.Fatal("fold and PATCH projected different history")
+	}
+	results := requestJSON[domain.SearchResponse](t, handler, http.MethodGet, "/api/search?q=OutboxNeedle&types=document", nil, http.StatusOK)
+	for _, id := range []string{doc.ID, baseline.ID} {
+		if !slices.ContainsFunc(results.Results, func(result domain.SearchResult) bool { return result.ID == id }) {
+			t.Fatalf("search did not index document %s: %+v", id, results.Results)
+		}
+	}
+	writeSocket(t, socket, websocket.MessageBinary, frame)
+	assertUpdateFrame(t, socket, doc.ID, updateID, update)
+	if rows, err := repo.DocumentCollaborationUpdates(t.Context(), workspace, doc.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("replayed batch was appended again: %d rows, %v", len(rows), err)
+	}
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, updateID, []byte{0, 0}))
+	if _, raw := readSocketMessage(t, socket); !strings.Contains(string(raw), `"type":"error"`) {
+		t.Fatalf("changed bytes accepted for an existing ID: %s", raw)
+	}
+}
+
+func TestDocumentBodySocketRevokesEditors(t *testing.T) {
+	httpServer, owner, _, alice, bob, document := documentNotificationFixture(t)
+	writer := dialAuthenticatedCollaborationSocket(t, alice.client, httpServer.URL, "body-writer")
+	reader := dialAuthenticatedCollaborationSocket(t, bob.client, httpServer.URL, "body-reader")
+	defer writer.CloseNow()
+	defer reader.CloseNow()
+	if joinBodyDeltas(t, writer, document.ID, "").ReadOnly || !joinBodyDeltas(t, reader, document.ID, "").ReadOnly {
+		t.Fatal("body delta socket did not enforce initial roles")
+	}
+	_, update := encodeBodyTestState(t, "Editor update")
+	writeSocket(t, reader, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, document.ID, "collab_readonly", update))
+	expectSocketNotice(t, reader, "document.readonly", document.ID)
+	authRequest[[]domain.DocumentPermission](t, owner, http.MethodPut, httpServer.URL+"/api/documents/"+document.ID+"/permissions", map[string]any{
+		"permissions": []map[string]string{{"subjectType": "user", "subjectId": alice.user.ID, "role": "editor"}},
+	}, "test-workspace", http.StatusOK)
+	writeSocket(t, writer, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, document.ID, "collab_after_body_revoke", update))
+	assertUpdateFrame(t, writer, document.ID, "collab_after_body_revoke", update)
+	expectSocketNotice(t, reader, "document.revoked", document.ID)
+}
+
+func TestDocumentBodySocketRetriesStaleDenial(t *testing.T) {
+	repo, handler := newDocumentLifecycleServer(t)
+	service := &server{store: repo, realtime: newRealtimeHub()}
+	const workspace = "test-workspace"
+	doc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Open document"}, http.StatusCreated)
+	client := service.realtime.addSocket(workspace, "stale-policy-client", func() {})
+	t.Cleanup(func() { service.realtime.removeSocket(client) })
+	client.documents[doc.ID] = struct{}{}
+	client.documentAccess[doc.ID] = &documentSocketAccess{documentID: doc.ID, canEdit: true,
+		body: documentBodySocketAccess{recordID: doc.ID, registered: true}}
+	checks := 0
+	client.checkDocument = func(string) (string, bool, error) {
+		checks++
+		if checks == 1 {
+			// A concurrent change invalidates the role read, without changing
+			// this editor's access to the open document.
+			requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Unrelated document"}, http.StatusCreated)
+			return "", false, store.ErrAuthForbidden
+		}
+		return "editor", false, nil
+	}
+	access, err := service.documentBodyAccess(t.Context(), client, doc.ID)
+	if err != nil || !access.canEdit || checks != 2 || !service.realtime.joinedDocument(client, doc.ID) || len(client.send) != 0 {
+		t.Fatalf("stale authorization permanently changed access: %+v, checks=%d, err=%v", access, checks, err)
+	}
+	client.documentAccess[doc.ID].checkedAt = time.Time{}
+	client.checkDocument = func(string) (string, bool, error) { return "", false, store.ErrAuthForbidden }
+	if _, err := service.documentBodyAccess(t.Context(), client, doc.ID); !errors.Is(err, store.ErrAuthForbidden) || service.realtime.joinedDocument(client, doc.ID) {
+		t.Fatalf("confirmed authorization denial did not remove the editor: %v", err)
+	}
+	message := <-client.send
+	defer message.release(client)
+	if !strings.Contains(string(message.data), `"type":"document.revoked"`) {
+		t.Fatalf("expected revocation notice, got %s", message.data)
+	}
+}
+
+func TestDocumentBodyPatchMergesLiveGenerationBySlug(t *testing.T) {
+	repo, handler := newDocumentLifecycleServer(t)
+	service := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+	const workspace = "test-workspace"
+	state, _ := encodeBodyTestState(t, "Original body")
+	doc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{
+		"title": "Shared notes", "content": "Original body", "contentState": state,
+	}, http.StatusCreated)
+	socket := dialAuthenticatedCollaborationSocket(t, httpServer.Client(), httpServer.URL, "live-editor")
+	t.Cleanup(func() { _ = socket.CloseNow() })
+	joinBodyDeltas(t, socket, doc.ID, "")
+	_, concurrent := encodeBodyTestState(t, "Offline addition")
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, "collab_concurrent", concurrent))
+	assertUpdateFrame(t, socket, doc.ID, "collab_concurrent", concurrent)
+	patched := requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+doc.SlugID, map[string]any{"content": "New body"}, http.StatusOK)
+	if firstNonEmpty(patched.CollaborationID, patched.ID) != doc.ID || patched.Content != "New body" {
+		t.Fatalf("PATCH replaced the active generation: %+v", patched)
+	}
+	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: doc.ID, CollaborationID: doc.ID}
+	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+doc.ID, nil, http.StatusOK)
+	if !strings.Contains(saved.Content, "New body") || strings.Count(saved.Content, "Offline addition") != 1 || strings.Contains(saved.Content, "Original") {
+		t.Fatalf("merged body = %q", saved.Content)
+	}
+	renamed := requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+doc.ID, map[string]any{"title": "Renamed notes"}, http.StatusOK)
+	if renamed.SlugID == doc.SlugID {
+		t.Fatal("document did not receive a new slug")
+	}
+	for _, edit := range []struct{ ref, content string }{{doc.SlugID, "Former slug edit"}, {doc.ID, "Canonical edit"}} {
+		patched := requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+edit.ref, map[string]any{"content": edit.content}, http.StatusOK)
+		if firstNonEmpty(patched.CollaborationID, patched.ID) != doc.ID || patched.Content != edit.content {
+			t.Fatalf("PATCH by %q replaced the active generation: %q (%q)", edit.ref, patched.Content, patched.CollaborationID)
+		}
+	}
+}
+
+func TestDocumentBodyFoldAfterCheckpoint(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+	f := newCheckpointHTTPFixture(t)
+	doc := f.grant(t, f.create(t, "Checkpoint and body deltas"), "editor")
+	f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	address := strings.Replace(f.address, "http://", "ws://", 1) + "/api/realtime/socket?workspace=" + url.QueryEscape(f.db.key) + "&clientId=mixed-checkpoint-editor"
+	socket, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPClient: f.viewer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socket.CloseNow() })
+	joinBodyDeltas(t, socket, doc.ID, "")
+	update, err := base64.StdEncoding.DecodeString(f.second.StateUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const updateID = "collab_after_checkpoint"
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, updateID, update))
+	assertUpdateFrame(t, socket, doc.ID, updateID, update)
+	service := &server{store: f.db.repo, realtime: newRealtimeHub()}
+	head := store.DocumentBodyDeltaHead{Workspace: f.db.key, RecordID: doc.ID, CollaborationID: doc.ID}
+	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	saved := authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
+	if want := checkpointHTTPBase + " first second"; saved.Content != want {
+		t.Fatalf("folded content = %q, want %q", saved.Content, want)
+	}
+	editor := f.db.users[1]
+	if saved.UpdatedBy == nil || saved.UpdatedBy.ID != editor.ID || saved.UpdatedBy.Name != editor.Name || saved.UpdatedBy.ID == saved.Creator.ID {
+		t.Fatalf("last editor = %+v, want %s (%s)", saved.UpdatedBy, editor.Name, editor.ID)
+	}
+
+	_, later := encodeBodyTestState(t, "Added before rename")
+	const laterID = "collab_before_rename"
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, laterID, later))
+	assertUpdateFrame(t, socket, doc.ID, laterID, later)
+	renamed := authRequest[domain.Document](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]string{"title": "New title"}, f.db.key, http.StatusOK)
+	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	saved = authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
+	if !strings.Contains(saved.Content, "Added before rename") || !saved.UpdatedAt.Equal(renamed.UpdatedAt) || saved.UpdatedBy == nil || saved.UpdatedBy.ID != doc.Creator.ID {
+		t.Fatalf("fold after rename: body %q, last edit %s by %+v", saved.Content, saved.UpdatedAt, saved.UpdatedBy)
+	}
+}
+
+func TestDocumentBodyFoldWaitsForDurableDependencies(t *testing.T) {
+	repo, handler := newDocumentLifecycleServer(t)
+	service := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
+	ctx := t.Context()
+	const workspace = "test-workspace"
+	document := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Out of order"}, http.StatusCreated)
+	crdt := ygo.NewDoc()
+	text := checkpointTestParagraph(crdt)
+	tx := crdt.WriteTxn()
+	err := text.Insert(tx, 0, "First")
+	tx.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, vector := ygo.EncodeStateAsUpdate(crdt), ygo.EncodeStateVector(crdt)
+	tx = crdt.WriteTxn()
+	err = text.Insert(tx, 5, " second")
+	tx.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ygo.EncodeDiff(crdt, vector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RegisterDocumentBodyGeneration(ctx, workspace, document.ID, document.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := repo.DocumentBodySocketEpoch(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := time.Now().UTC()
+	appendDelta := func(index int, update []byte) {
+		t.Helper()
+		appended, err := repo.AppendDocumentBodyDelta(ctx, workspace, document.ID, document.Creator.ID, epoch, store.DocumentCollaborationUpdate{
+			ID: fmt.Sprintf("collab_dependency_%d", index), DocumentID: document.ID, Data: update, CreatedAt: created.Add(time.Duration(index) * time.Nanosecond),
+		})
+		if err != nil || !appended {
+			t.Fatalf("append delta %d: %v", index, err)
+		}
+	}
+	appendDelta(0, second)
+	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: document.ID, CollaborationID: document.ID}
+	if err := service.foldDocumentBody(ctx, head); err != nil {
+		t.Fatal(err)
+	}
+	if receipts, err := repo.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 1 {
+		t.Fatalf("pending delta must survive a fold without its base: %d (%v)", len(receipts), err)
+	}
+	for index := 1; index < documentBodyFoldBatch; index++ {
+		appendDelta(index, []byte{0, 0})
+	}
+	appendDelta(documentBodyFoldBatch, first)
+	if err := service.foldDocumentBody(ctx, head); err != nil {
+		t.Fatal(err)
+	}
+	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+document.ID, nil, http.StatusOK)
+	if saved.Content != "First second" {
+		t.Fatalf("folded out-of-order edits: %q", saved.Content)
+	}
+	if receipts, err := repo.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 0 {
+		t.Fatalf("completed fold left %d pending receipts (%v)", len(receipts), err)
+	}
+}

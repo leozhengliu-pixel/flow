@@ -69,10 +69,16 @@ The CI profile uses six readers, one writer, and two streams.
 
 Use `--journey document-save` to measure saves on an upgraded, project-linked
 document. This runs only the desktop editor journey and keeps the selected
-profile's dataset and background traffic. It records autosaves, navigation
-after an edit, reopening the saved document in a second tab, and a title edit.
+profile's dataset and background traffic. It records edit-to-ack latency,
+payload bytes, click-to-navigation time, and API container CPU and memory
+with one editor. WebSocket runs also report frame-to-ack latency. Set
+`ACCEPTANCE_BODY_FUZZ_MS=600000` to run ten minutes of concurrent edits and
+staggered reloads. The fuzz checks both tabs and the stored body for missing
+or duplicate edits and samples API CPU and memory with both editors active.
 The server evidence includes successful save latency percentiles, HTTP response
 counts, fallback reasons in mutation logs, and point-write metrics when available.
+For WebSocket edits, `documentSaves.socketAck` reports server-side histogram
+upper bounds from receipt of a body delta through delivery of its durable echo.
 
 One Chromium runner exercises a 1440×900 English desktop and a 390×844
 Simplified Chinese phone. A second phone pass covers cold sign-in and warm

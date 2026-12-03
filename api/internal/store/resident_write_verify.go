@@ -72,6 +72,8 @@ func (e *residentDocumentEdit) verify(ctx context.Context, payload any) error {
 	switch {
 	case shadow.mismatch != "":
 		return residentVerifyMismatch("resident document write differs from the scoped writer", shadow.mismatch)
+	case errors.Is(err, ErrDocumentBodyGeneration):
+		return err
 	case !errors.Is(err, errResidentShadow) || !shadow.captured:
 		return residentVerifyMismatch("the scoped writer's reference run did not reach its commit", fmt.Sprint(err))
 	case !bytes.Equal(shadow.previous, e.previous):

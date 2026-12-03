@@ -136,13 +136,13 @@ function dockerMiB(text) {
 export async function memorySample() {
   const docker = [process.env.ACCEPTANCE_DB, process.env.ACCEPTANCE_API]
   const [containers, processes, free] = await Promise.all([
-    exec('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.MemUsage}}', ...docker], { timeout: 8000 }),
+    exec('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}', ...docker], { timeout: 8000 }),
     exec('ps', ['-axo', 'pid=,ppid=,rss='], { timeout: 4000 }),
     process.platform === 'darwin' ? exec('memory_pressure', ['-Q'], { timeout: 4000 }) : null,
   ])
   const usage = new Map(containers.stdout.trim().split('\n').map(line => {
-    const [name, memory] = line.split('\t')
-    return [name, dockerMiB(memory.split('/')[0])]
+    const [name, memory, cpu] = line.split('\t')
+    return [name, { memory: dockerMiB(memory.split('/')[0]), cpu: parseFloat(cpu) }]
   }))
   if (docker.some(name => !usage.has(name))) throw new Error('missing container memory sample')
   const rows = processes.stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number))
@@ -155,8 +155,10 @@ export async function memorySample() {
   const nodeMiB = rss(new Set([process.pid]))
   const browserMiB = rss(descendants(process.pid)) - nodeMiB
   const gatewayMiB = rss(new Set([Number(process.env.ACCEPTANCE_GATEWAY_PID)]))
-  const [dbMiB, apiMiB] = docker.map(name => usage.get(name))
+  const [db, api] = docker.map(name => usage.get(name))
+  const { memory: dbMiB, cpu: dbCPUPercent } = db
+  const { memory: apiMiB, cpu: apiCPUPercent } = api
   const freePercent = free ? Number(free.stdout.match(/free percentage:\s*(\d+)%/)?.[1]) : null
-  return { at: Date.now(), dbMiB, apiMiB, gatewayMiB, nodeMiB, browserMiB,
+  return { at: Date.now(), dbMiB, apiMiB, dbCPUPercent, apiCPUPercent, gatewayMiB, nodeMiB, browserMiB,
     totalMiB: dbMiB + apiMiB + gatewayMiB + nodeMiB + browserMiB, freePercent, load1: loadavg()[0] }
 }

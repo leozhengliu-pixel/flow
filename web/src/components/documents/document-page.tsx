@@ -422,14 +422,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
               onPersistReady={persist => { persistEditorRef.current = persist }}
               onUploadFile={async file => (await uploadDocumentAttachment(document.id, file)).url}
               selectionActions={documentSelectionActions({ data, document, t, onAskAgent: askAgent, onComment: canComment ? startComment : undefined })}
-              onChange={snapshot => setBody({ value: snapshot.markdown, state: snapshot.documentJSON })}
-              onPersist={async (snapshot, sync) => {
-                const saved = await updateDocument(document.id, { content: snapshot.markdown, contentState: snapshot.contentState, contentData: snapshot.document as Record<string, unknown>, ...sync })
-                // The write has committed. A scope refresh can replace the
-                // editor and must not hold the save or its navigation open.
-                refreshAfterConfirmedWrite(() => onReload(saved))
-                return saved
-              }}/>}
+              onChange={snapshot => setBody({ value: snapshot.markdown, state: snapshot.documentJSON })}/>}
         </DocumentContentProvider>}
         {!deleted && <DocumentInlineComments data={data} document={document} comments={comments} editor={liveEditor} shell={shell} draft={commentDraft} onDraftChange={setCommentDraft} canComment={canComment} canEdit={canEdit} visible onReload={onReload} onGutterChange={setCommentGutter} onPersist={() => persistEditorRef.current?.() ?? Promise.resolve()}/>}
       </div>

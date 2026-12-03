@@ -74,15 +74,19 @@ func readSQLiteSessionPolicyEpoch(ctx context.Context, reader metadataRowReader,
 }
 
 func (s *SQLiteStore) accessStampAndEpoch(ctx context.Context, workspace string) (copyStamp, string, error) {
+	return s.accessStampAndEpochFrom(ctx, s.db, workspace)
+}
+
+func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metadataRowReader, workspace string) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
-		err := s.db.QueryRowContext(ctx, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision)
+		err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision)
 		return stamp, "", err
 	}
 	var epoch int64
 	var generation string
 	var enabled int
-	err := s.db.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled)
+	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable
 	}

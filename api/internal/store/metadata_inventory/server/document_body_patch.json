@@ -1,0 +1,15 @@
+{
+  "source": "server/document_body_patch.go",
+  "unmigrated": 0,
+  "consumers": {
+    "prepareDocumentBodyPatch": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The PATCH merge authorizes the canonical document and reads one versioned collaboration base. The writer rechecks the editable role and versions before installing the merged state.",
+      "accessors": ["BeginDocumentDetailRead"],
+      "temperature": "cold",
+      "temperatureReason": "Body PATCH callers and older editors use the merge. Delta appends use the socket's cached policy and epoch fence.",
+      "callers": ["applyDocumentUpdate (server/advanced_features.go)"]
+    }
+  }
+}

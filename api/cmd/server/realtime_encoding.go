@@ -10,6 +10,7 @@ const (
 	syncMore        = `,"more":true`
 	syncReusedBase  = `,"reusedBase":true`
 	syncCheckpoints = `,"checkpoints":true`
+	syncBodyDeltas  = `,"bodyDeltas":true`
 	syncRead        = `,"readOnly":true`
 	syncUpdate      = `{"id":`
 	syncData        = `,"data":`
@@ -38,6 +39,9 @@ func collaborationSyncBytes(message collaborationSyncMessage) int64 {
 	}
 	if message.Checkpoints {
 		size += int64(len(syncCheckpoints))
+	}
+	if message.BodyDeltas {
+		size += int64(len(syncBodyDeltas))
 	}
 	if message.ReadOnly {
 		size += int64(len(syncRead))
@@ -80,6 +84,9 @@ func encodeCollaborationSync(message collaborationSyncMessage, size int64) []byt
 	}
 	if message.Checkpoints {
 		out = append(out, syncCheckpoints...)
+	}
+	if message.BodyDeltas {
+		out = append(out, syncBodyDeltas...)
 	}
 	if message.ReadOnly {
 		out = append(out, syncRead...)

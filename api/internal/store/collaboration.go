@@ -133,7 +133,8 @@ func (s *SQLiteStore) DeleteDocumentCollaborationUpdates(ctx context.Context, wo
 	}
 	defer tx.Rollback()
 	for _, updateID := range updateIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM document_collaboration_updates WHERE workspace_key=? AND document_id=? AND update_id=?`, workspaceKey, documentID, updateID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM document_collaboration_updates WHERE workspace_key=? AND document_id=? AND update_id=?
+			AND NOT EXISTS (SELECT 1 FROM document_body_delta_receipts WHERE update_id=?)`, workspaceKey, documentID, updateID, updateID); err != nil {
 			return err
 		}
 	}

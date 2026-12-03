@@ -245,6 +245,14 @@ func acceptOTLP(path string, r *http.Request, records *json.Encoder) error {
 		for _, resource := range batch.ResourceMetrics {
 			for _, scope := range resource.ScopeMetrics {
 				for _, metric := range scope.Metrics {
+					if metric.Name == "flow.document.collaboration.ack.duration" && metric.GetHistogram() != nil {
+						for _, point := range metric.GetHistogram().DataPoints {
+							if err := records.Encode(map[string]any{"kind": "document-body-ack", "at": point.TimeUnixNano / 1e6,
+								"count": point.Count, "bounds": point.ExplicitBounds, "buckets": point.BucketCounts}); err != nil {
+								return err
+							}
+						}
+					}
 					if metric.Name == "flow.document.point_write.fallbacks" && metric.GetSum() != nil {
 						for _, point := range metric.GetSum().DataPoints {
 							if err := records.Encode(map[string]any{"kind": "document-fallback", "at": point.TimeUnixNano / 1e6,
