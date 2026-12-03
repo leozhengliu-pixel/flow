@@ -63,6 +63,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// DocumentRead's owner. Wire bodies have their own bounded reader. A
 	// viewer's read never selects a document or trash entry from an
 	// installed source older than its SQL stamp (#278).
+	// Bootstrap, collaboration and notification visibility share the saved
+	// document restriction. Search projects the flag in its existing shell.
+	// Parent detail and directory reads check only their linked document ACLs.
 	// triage_suggestion_read.go's TrustedWorkspace reads whole installed
 	// fields for a principal-free directory, with no SQL snapshot.
 	// metadata_decode.go and metadata_record_scope.go retain packed-body work
@@ -83,8 +86,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "8383d1d2a7813de54e9278602d99e068999beb418e35516bd626443e59f9db2f",
 		// Point authorization retains an installed source, and validation drops
 		// any inherited SQL reader before checking the live stamp and epoch.
-		"point_authorization.go":                 "c799a077753320690e49a8a09cbf4bcab729db2329ad1fa1587af175f73c34e8",
-		"auth.go":                                "050e8b73945393c0e72bfd136bfc26aba8f62b54340bb542207c30c45bde543c",
+		"point_authorization.go":                 "ad9f59f0bc3058f6bde66cedb28e06c2061fc25032ab949173327bd2ad86f4d4",
+		"auth.go":                                "932f8906ba16f0899e5e7e0d9bae15b94577c967f71eeccdf0535aa25250ded8",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
@@ -114,7 +117,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "6227605df18e6b8a40aeb2e28ca3c6730c146b60589384d342dcb3a0483b2a68",
+		"resource_access.go":                                  "698fa6ded7686bcd119ed4958339d9366b80dd612a0a2bef6804de10d4dd9ac9",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "135ee7327543f7c5ce3400e115d24c570e7abe197670f2b5a58bd6f1495e9763",
@@ -129,7 +132,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
 		"bootstrap_projection_read.go":                        "d919fc9f1cbe29048f5da38862dc70f0e9cc95f19387ee0c31b3ae9dc056a46d",
-		"collaboration_document_read.go":                      "bf195e68728840bb57bae475ee23b5c5f5eee428247b51df0aab23bc2a7c3867",
+		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
 		"cycle_schedule_write.go":                             "7cd7ef6d47ca9bf2a1fa4606e6fd70355f54918c13031219da78fcff5b0a1483",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
@@ -138,7 +141,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_directory_read.go":                          "23706674f70406fa2dc4350b8ae9c1de1ee9441db38e5d90fd20e47f83eae3ec",
 		"document_read.go":                                    "c3bc46b1a1db500793aa644bb979d2092b335a0c65fd904db054a072bc4c56de",
 		"general_bootstrap_read.go":                           "2eacc0ba2df641639d0b6b8f5eea365a488ca9efa79e03a0d47a313a2a51e364",
-		"installed_resource_point_read.go":                    "43ed3307c07d071da0a690578fe72c4c03c42fb47ab81809dd7776ebc3395fb6",
+		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
 		"issue_authorization_rows.go":                         "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
@@ -149,14 +152,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_event_policy_read.go":    "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":        "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":                "e32eb162a5c35bf1d68a071cbc2ae05273dfb999d8503408e8dd6adaaa67fcca",
-		"notification_visibility.go":     "25db87f9d8ee5be0e2b2943d6c96c95ee940a1f13bfd9c237fd486d83baabbc0",
+		"notification_visibility.go":     "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
 		"snapshot_read.go":               "cb171d1d1921793a1fddbd9a648e9ffd53cb622d8d1194ac63f8316ad9e9bdb1",
 		"project_directory_query.go":     "0e7707a6b304cc5ee654c4fd86a99149a9495dd3b810e4b62b66b31307d8149c",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
-		"resource_directory_read.go":     "dd065d4b008a852408b342b1e06957594a762c0549347c49f95b1a5c3e0e38fa",
+		"resource_directory_read.go":     "54557c31b1f2e7eac2c7df62e8e72036a5436a71b7ee1b70db1d6982568f9a77",
 		"resource_policy_memo.go":        "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
-		"resource_read.go":               "f4f874005ef3eeb3a84f51796225fc5751391ae0f3e0d2da09fdf10c32a118e9",
+		"resource_read.go":               "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
 		"former_members.go":              "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":               "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":          "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
@@ -172,7 +175,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_read_source.go":          "434b6412f3e6546786feba97a97e5dd5c9c1a726f579949b03bf9d78bf0f9286",
 		// Search binds its local SQL reader for bounded candidates and catalog coverage.
 		// Batched visibility uses that reader and retains only selected results.
-		"search_metadata.go": "8e106f796e65e613a1c525f4a14271ecea2fa688134878edefd57770437af91e",
+		"search_metadata.go": "8facd9e1aa9a5c21ab716fd9797f126ab74288063651b66638a6152a279912f6",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

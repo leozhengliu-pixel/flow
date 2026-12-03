@@ -102,7 +102,7 @@ func (s *server) pointPresenceRoster(r *http.Request, point *store.PointAuthoriz
 			return nil, err
 		}
 		data := point.DocumentPolicy(document)
-		documents[item.DocumentID] = found && documentRole(s, data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document)
+		documents[item.DocumentID] = found && s.rosterDocumentVisible(r, data, document)
 	}
 	visible, err := point.VisibleIssues(r.Context(), store.IssueRecordQuery{}, ids)
 	if err != nil {

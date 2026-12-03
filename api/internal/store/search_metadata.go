@@ -50,7 +50,7 @@ type searchMetadataKind struct {
 
 var searchMetadataKinds = []searchMetadataKind{
 	{"project", "projects", []string{"name", "summary", "description", "icon", "color", "status", "lead", "teamIds"}, []string{"name", "summary", "description"}},
-	{"document", "documents", []string{"title", "content", "icon", "color", "creator", "teamIds", "projectIds", "permissions", "inheritedTeamIds"}, []string{"title", "content"}},
+	{"document", "documents", []string{"title", "content", "icon", "color", "creator", "teamIds", "projectIds", "permissions", "inheritedTeamIds", "restricted"}, []string{"title", "content"}},
 	{"initiative", "initiatives", []string{"name", "summary", "description", "icon", "color", "status", "health", "creator", "owner", "leadTeamId", "contributingTeamIds", "projectIds"}, []string{"name", "summary", "description"}},
 	{"member", "users", []string{"name", "displayName", "email", "active"}, []string{"name", "displayName", "email"}},
 	{"customer", "customers", []string{"name", "domains", "ownerId", "status", "tier"}, []string{"name", "domains", "status", "tier"}},
@@ -146,6 +146,11 @@ type searchMetadataProjection struct {
 
 func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery, allowed, memberTeams map[string]bool, linkScope *DocumentLinkScope, kind searchMetadataKind, limit int) (searchMetadataProjection, error) {
 	var result searchMetadataProjection
+	var documentScope bootstrapTeamScope
+	if kind.kind == "document" && q.Scope.Access != nil {
+		teams := visibleTeamSet(&policy, policy.Viewer.ID, policy.ViewerRole)
+		documentScope = viewerTeamScope(policy, teams, policy.Viewer.ID, policy.ViewerRole)
+	}
 	records, column := "workspace_metadata_records", "data"
 	textField := ""
 	useCatalog := q.catalogFields[kind.field]
@@ -316,7 +321,7 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 			return result, err
 		}
 		for i, item := range batch {
-			if appendSearchMetadata(&result, policy, q.Scope, allowed, memberTeams, linkScope, refs, item) {
+			if appendSearchMetadata(&result, policy, q.Scope, allowed, memberTeams, linkScope, documentScope, refs, item) {
 				accepted++
 				if useCatalog {
 					acceptedKeys = append(acceptedKeys, rows[i].Key)
@@ -638,7 +643,7 @@ func notCJK(r rune) bool {
 }
 
 func searchMetadataJSONField(field, kind string) bool {
-	return slices.Contains([]string{"teamIds", "projectIds", "issueIds", "contributingTeamIds", "inheritedTeamIds", "permissions", "domains", "creator", "lead", "owner", "active"}, field) || field == "status" && kind == "project"
+	return slices.Contains([]string{"teamIds", "projectIds", "issueIds", "contributingTeamIds", "inheritedTeamIds", "permissions", "domains", "creator", "lead", "owner", "active", "restricted"}, field) || field == "status" && kind == "project"
 }
 
 func (s *SQLiteStore) searchJSONArrayMember(column, field string) string {
@@ -806,10 +811,13 @@ func decodeSearchMetadataPage(rows []searchMetadataPageRow, fields []string, kin
 				continue
 			}
 			field := fields[i]
-			if field == "active" && value.String == "1" {
-				value.String = "true"
-			} else if field == "active" && value.String == "0" {
-				value.String = "false"
+			if field == "active" || field == "restricted" {
+				switch value.String {
+				case "1":
+					value.String = "true"
+				case "0":
+					value.String = "false"
+				}
 			}
 			if searchMetadataJSONField(field, kind) {
 				object[field] = json.RawMessage(value.String)

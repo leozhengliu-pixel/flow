@@ -155,6 +155,9 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 		owner.Data, owner.Allowed, err = resourceReadMetadata(&point.policy, data, "projects", ref)
 	}
 	if err == nil {
+		err = owner.filterRestrictedDocumentLinks(ctx, &point.policy, &owner.Data, point)
+	}
+	if err == nil {
 		err = point.Validate(ctx)
 	}
 	if err != nil {

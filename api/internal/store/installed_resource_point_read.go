@@ -67,6 +67,9 @@ func (s *SQLiteStore) BeginProjectedInstalledResourcePointRead(ctx context.Conte
 	if err == nil {
 		read.Data, read.Allowed, err = resourceReadMetadata(&p, data, kind, ref)
 	}
+	if err == nil {
+		err = read.filterRestrictedDocumentLinks(ctx, &p, &read.Data, nil)
+	}
 	if err == nil && len(read.Data.Initiatives) == 1 && !read.Data.Initiatives[0].Favorite {
 		var favorite int
 		workspace := native.Workspace.URLKey

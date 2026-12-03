@@ -26,6 +26,7 @@ var metadataSummaryFields = func() map[string]bool {
 	for _, field := range fields {
 		result[field] = true
 	}
+	result["restricted"] = true
 	return result
 }()
 

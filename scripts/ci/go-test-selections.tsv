@@ -739,6 +739,7 @@ dialect	./cmd/server	TestScaleSyncResponseBudget
 dialect	./cmd/server	TestScaleTeamCreateConcurrentDifferential
 dialect	./cmd/server	TestScaleTeamCreateDifferential
 dialect	./cmd/server	TestScaleTeamCreatePeerDifferential
+dialect	./cmd/server	TestScaleTeamDocumentRestrictions
 dialect	./cmd/server	TestScaleTeamMoveAcceptDifferential
 dialect	./cmd/server	TestScaleTeamMoveAutoApplyDifferential
 dialect	./cmd/server	TestScaleTeamMoveConcurrentSameTeam

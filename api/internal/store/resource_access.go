@@ -387,6 +387,11 @@ func (s *SQLiteStore) ResourceReadMetadata(ctx context.Context, access AccessCon
 			data, allowed, err = resourceReadMetadata(p, source, kind, ref)
 		}
 	}
+	if err == nil {
+		owner := &ResourceRead{store: s}
+		err = owner.filterRestrictedDocumentLinks(ctx, p, &data, nil)
+		owner.Close()
+	}
 	if err == nil && len(data.Initiatives) == 1 && !data.Initiatives[0].Favorite {
 		// Defaults are live SQL policy, independent of the metadata revision.
 		var favorite int

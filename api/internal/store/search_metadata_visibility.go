@@ -259,7 +259,7 @@ func (r searchMetadataReferences) releaseParentsVisible(item *domain.Release) bo
 	return searchAllReferencesVisible(item.ProjectIDs, r.projects) && (item.PipelineID == "" || r.pipelines[item.PipelineID])
 }
 
-func appendSearchMetadata(result *searchMetadataProjection, policy domain.Bootstrap, q IssueRecordQuery, allowed, memberTeams map[string]bool, linkScope *DocumentLinkScope, refs searchMetadataReferences, candidate any) bool {
+func appendSearchMetadata(result *searchMetadataProjection, policy domain.Bootstrap, q IssueRecordQuery, allowed, memberTeams map[string]bool, linkScope *DocumentLinkScope, documentScope bootstrapTeamScope, refs searchMetadataReferences, candidate any) bool {
 	switch item := candidate.(type) {
 	case *domain.Project:
 		if !searchTeamsAllowed(item.TeamIDs, allowed, q.AllowedTeamIDs == nil) {
@@ -267,13 +267,19 @@ func appendSearchMetadata(result *searchMetadataProjection, policy domain.Bootst
 		}
 		result.Projects = append(result.Projects, *item)
 	case *domain.Document:
-		// Admins can read linked content only when the private team boundary allows it.
-		admin := q.Access == nil || q.Access.Admin
-		linkOpen := admin || linkScope.Open(*item, func(id string) bool { return allowed[id] })
-		readable := admin || q.Access.WorkspaceAdmin && linkOpen && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return slices.Contains(q.Access.VisibleTeamIDs, id) }))
-		implicit := !item.Restricted && len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || searchAnyTeamAllowed(item.TeamIDs, memberTeams))
-		if !readable && item.Creator.ID != policy.Viewer.ID && !implicit && !documentGrantAllows(&policy, *item, memberTeams, linkOpen) {
-			return false
+		if item.Restricted {
+			if q.Access != nil && !bootstrapDocumentVisible(&policy, *item, documentScope, linkScope) {
+				return false
+			}
+		} else {
+			// Admins can read linked content only when the private team boundary allows it.
+			admin := q.Access == nil || q.Access.Admin
+			linkOpen := admin || linkScope.Open(*item, func(id string) bool { return allowed[id] })
+			readable := admin || q.Access.WorkspaceAdmin && linkOpen && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return slices.Contains(q.Access.VisibleTeamIDs, id) }))
+			implicit := len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || searchAnyTeamAllowed(item.TeamIDs, memberTeams))
+			if !readable && item.Creator.ID != policy.Viewer.ID && !implicit && !documentGrantAllows(&policy, *item, memberTeams, linkOpen) {
+				return false
+			}
 		}
 		if q.AllowedTeamIDs != nil && len(item.TeamIDs) > 0 && !searchAnyTeamAllowed(item.TeamIDs, allowed) {
 			return false

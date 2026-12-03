@@ -203,11 +203,13 @@
   color: var(--popover-text);
   font: 450 13px/normal var(--font);
 }
-.document-share-location-item { position: relative; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; outline: 0; cursor: default; }
+.document-share-location-item { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; outline: 0; cursor: default; }
 .document-share-location-item[data-highlighted] { background: var(--theme-surface-hover); }
 .document-share-location-item[data-disabled] { opacity: .5; }
+.document-share-location-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-share-location-item > :is(svg, small) { flex-shrink: 0; }
 .document-share-location-item small { color: var(--theme-text-tertiary); font: 450 12px/normal var(--font); }
-.document-share-location-check { position: absolute; right: 8px; }
+.document-share-location-check { margin-inline-start: auto; }
 .document-share-location-heading { padding: 8px 8px 4px; color: var(--popover-text-muted); font: 500 12px/normal var(--font); }
 
 /* The phone header keeps its 32px circles (the document header collapses at 800px). */

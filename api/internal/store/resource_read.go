@@ -152,6 +152,9 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 	if err == nil {
 		read.Data, read.Allowed, err = resourceReadMetadata(p, data, kind, ref)
 	}
+	if err == nil {
+		err = read.filterRestrictedDocumentLinks(ctx, p, &read.Data, nil)
+	}
 	if err == nil && len(read.Data.Initiatives) == 1 && !read.Data.Initiatives[0].Favorite {
 		var favorite int
 		err = s.db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (

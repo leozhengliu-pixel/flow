@@ -159,9 +159,11 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 	team := f.data.Teams[0].ID
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_notifications_source", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: "hot-source-project", TeamIDs: []string{team}}}
+		data.Documents = []domain.Document{{ID: "hot-source-document", Creator: data.Viewer, TeamIDs: []string{team}, Restricted: true}}
 		now := time.Now().UTC()
 		data.Notifications = []domain.Notification{
 			{ID: "hot-source", RecipientID: principal, ProjectID: "hot-source-project", CreatedAt: now, UpdatedAt: now},
+			{ID: "hot-restricted-source", RecipientID: principal, SourceType: "document", SourceID: "hot-source-document", CreatedAt: now, UpdatedAt: now},
 			{ID: "hot-large", RecipientID: principal, Title: strings.Repeat("large body ", 40000), PulseSummary: &domain.PulseSummary{Text: strings.Repeat("generated summary ", 200000)}, CreatedAt: now.Add(-time.Second), UpdatedAt: now},
 		}
 		return nil
@@ -197,9 +199,9 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 		}
 		state, err := read.State(nil)
 		read.Close()
-		want := 1
+		want := 2
 		if !exact {
-			want = 2
+			want = 3
 		}
 		if err != nil || state.UnreadCount != want {
 			t.Fatalf("exact=%v state=%+v want=%d error=%v", exact, state, want, err)

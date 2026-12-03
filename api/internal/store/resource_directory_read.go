@@ -811,6 +811,11 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	if err != nil {
 		return nil, err
 	}
+	if output && r.principal {
+		if err := r.filterDocumentLinks(ctx, v); err != nil {
+			return nil, err
+		}
+	}
 	for _, overlay := range overlays {
 		if err := v.copyIDs(ctx, overlay.target, overlay.source); err != nil {
 			return nil, err
@@ -833,6 +838,39 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 		}
 	}
 	return v, ctx.Err()
+}
+
+func (r *ResourceDirectoryRead) filterDocumentLinks(ctx context.Context, value *ResourceDirectoryValue) error {
+	var data domain.Bootstrap
+	switch r.kind {
+	case "projects":
+		if !slices.ContainsFunc(value.Project.Resources, func(item domain.ProjectResource) bool { return item.Type == "document" }) {
+			return nil
+		}
+		data.Projects = []domain.Project{value.Project}
+	case "initiatives":
+		if !slices.ContainsFunc(value.Initiative.Resources, func(item domain.InitiativeResource) bool { return item.Type == "document" }) {
+			return nil
+		}
+		data.Initiatives = []domain.Initiative{value.Initiative}
+	default:
+		return nil
+	}
+	ctx, closeMemo := withResourcePolicyMemo(ctx, r.owner)
+	defer closeMemo()
+	access, err := r.owner.store.ResolveAccess(ctx, r.workspace, r.Data.Viewer.ID, r.key)
+	if err != nil {
+		return err
+	}
+	if err := value.owner.filterRestrictedDocumentLinks(ctx, access.policy, &data, nil); err != nil {
+		return err
+	}
+	if r.kind == "projects" {
+		value.Project.Resources = data.Projects[0].Resources
+	} else {
+		value.Initiative.Resources = data.Initiatives[0].Resources
+	}
+	return nil
 }
 
 func (v *ResourceDirectoryValue) copyIDs(ctx context.Context, target *[]string, source []string) error {

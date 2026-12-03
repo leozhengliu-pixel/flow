@@ -391,31 +391,6 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 	return nil
 }
 
-// This bounded-only predicate is the literal document closure in
-// filterBootstrapTeams, inverted to report visibility. The original closure
-// and its caller remain unchanged for legacy paths.
-func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, scope bootstrapTeamScope, links *DocumentLinkScope) bool {
-	allowed := scope.Content
-	linkOpen := links.Open(document, func(teamID string) bool { return allowed[teamID] })
-	if isWorkspaceAdminRole(data.ViewerRole) &&
-		!slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
-		return linkOpen || documentGrantAllows(data, document, allowed, false)
-	}
-	if document.Restricted {
-		return documentGrantAllows(data, document, allowed, linkOpen)
-	}
-	if len(document.TeamIDs) == 0 {
-		if len(document.Permissions) == 0 {
-			return linkOpen
-		}
-		return documentGrantAllows(data, document, allowed, linkOpen)
-	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return allowed[teamID] }) {
-		return true
-	}
-	return documentGrantAllows(data, document, allowed, linkOpen)
-}
-
 func (r *CollaborationDocumentRead) collaborationProjection(ctx context.Context, userID string, key *domain.APIKey, capture *collaborationProjectionCapture) (domain.Bootstrap, AccessContext, error) {
 	ctx = r.owner.metadataOutputContext(ctx)
 	data, err := r.owner.installedResourcePolicy(ctx)

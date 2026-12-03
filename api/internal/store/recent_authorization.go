@@ -148,7 +148,7 @@ func (r *PointAuthorization) recentReleaseVisible(ctx context.Context, id string
 }
 
 func (r *PointAuthorization) recentDocumentVisible(ctx context.Context, id string) (bool, error) {
-	value, err := r.record(ctx, "documents", id, "ID", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs", "ArchivedAt")
+	value, err := r.record(ctx, "documents", id, "ID", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs", "ArchivedAt", "Restricted")
 	if err != nil {
 		return false, err
 	}
@@ -176,6 +176,9 @@ func (r *PointAuthorization) recentDocumentVisible(ctx context.Context, id strin
 			if documentWithinKeyTeams(document, r.policy.key, NewDocumentLinkScope(data.Teams, data.TeamSettings)) {
 				return true, nil
 			}
+		}
+		if document.Restricted {
+			return false, nil
 		}
 	}
 	// Older documents may be stored as resources on a project or initiative.

@@ -2198,37 +2198,19 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 	data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, func(suggestion domain.IssueSuggestion) bool {
 		return !visibleIssueIDs[suggestion.IssueID]
 	})
-	// Documents can be scoped to private teams just like issues and projects.
-	// Keep unscoped documents workspace-visible, while preventing a member from
-	// discovering the title or content of a team document they cannot access.
-	// Admins read every document except those only in private teams closed to them.
-	//
-	// A document attached to an issue or project of a private team is scoped
-	// to that team (see DocumentLinkScope): its workspace grant, and the
-	// legacy workspace visibility, reach only people who can read the team;
-	// user and team grants still share it outside.
-	admin := isWorkspaceAdminRole(data.ViewerRole)
-	readable := func(teamID string) bool { return allowed[teamID] }
 	linkScope := NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	var hiddenRestricted map[string]bool
 	data.Documents = slices.DeleteFunc(data.Documents, func(document domain.Document) bool {
-		linkOpen := linkScope.Open(document, readable)
-		if admin && !slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
-			return !linkOpen && !documentGrantAllows(data, document, allowed, false)
-		}
-		if len(document.TeamIDs) == 0 {
-			// An unscoped document is workspace-visible until explicit
-			// document permissions are configured. Once configured, only a
-			// matching grant (or the canonical owner) may discover it.
-			if len(document.Permissions) == 0 {
-				return !linkOpen
+		hidden := !bootstrapDocumentVisible(data, document, scope, linkScope)
+		if hidden && document.Restricted {
+			if hiddenRestricted == nil {
+				hiddenRestricted = make(map[string]bool)
 			}
-			return !documentGrantAllows(data, document, allowed, linkOpen)
+			hiddenRestricted[document.ID] = true
 		}
-		if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return allowed[teamID] }) {
-			return false
-		}
-		return !documentGrantAllows(data, document, allowed, linkOpen)
+		return hidden
 	})
+	HideRestrictedDocumentLinks(data, hiddenRestricted)
 	data.Cycles = slices.DeleteFunc(data.Cycles, func(cycle domain.Cycle) bool { return !allowed[cycle.TeamID] })
 	data.Labels = slices.DeleteFunc(data.Labels, func(label domain.IssueLabel) bool {
 		scope := strings.ToLower(strings.TrimSpace(label.Scope))
@@ -2675,12 +2657,20 @@ func documentGrantAllows(data *domain.Bootstrap, document domain.Document, allow
 				return true
 			}
 		case "team":
-			if allowed[permission.SubjectID] {
+			if allowed[permission.SubjectID] && (!document.Restricted || documentGrantTeamMember(data, permission.SubjectID)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func documentGrantTeamMember(data *domain.Bootstrap, teamID string) bool {
+	return slices.Contains(data.ViewerTeamIDs, teamID) ||
+		data.Viewer.App && data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID) ||
+		slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool {
+			return member.TeamID == teamID && member.UserID == data.Viewer.ID
+		})
 }
 
 func randomToken() (string, error) {

@@ -236,9 +236,9 @@ func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKe
 			defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
 		}
 		recordUse := func() { _ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID) }
-		// A heartbeat's own usage update can advance the installed revision
-		// while it filters the response roster. Queue it when the read closes.
-		if !s.pointRoute(r) || !presencePointRequest(r) || !registerRequestReadClose(r.Context(), recordUse) {
+		// A usage update can advance the installed revision during point
+		// authorization. Queue it after presence and recent visits finish.
+		if !s.pointRoute(r) || !(presencePointRequest(r) || recentPointRequest(r)) || !registerRequestReadClose(r.Context(), recordUse) {
 			recordUse()
 		}
 	}
@@ -529,9 +529,18 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 	}
 	// The one document rule of every key read (apiKeyDocumentOutOfTeams).
 	linkScope := apiKeyDocumentLinkScope(*data, allowed)
+	var hiddenRestricted map[string]bool
 	data.Documents = slices.DeleteFunc(data.Documents, func(document domain.Document) bool {
-		return apiKeyDocumentOutOfTeams(key, allowed, linkScope, document)
+		hidden := apiKeyDocumentOutOfTeams(key, allowed, linkScope, document)
+		if hidden && document.Restricted {
+			if hiddenRestricted == nil {
+				hiddenRestricted = make(map[string]bool)
+			}
+			hiddenRestricted[document.ID] = true
+		}
+		return hidden
 	})
+	store.HideRestrictedDocumentLinks(data, hiddenRestricted)
 	visibleIssue := func(id string) bool {
 		return visibleIssues[id] || (data.IssueCollectionPaged && len(data.Issues) == 0)
 	}
@@ -2173,7 +2182,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				}
 				// The key's team restriction applies over the person-level
 				// grants (creator, admin, user grants) of its owner.
-				return !apiKeyDocumentOutsideScope(r, data, item) && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, teamAllowed) || documentRole(s, data, item) != "none")
+				return !apiKeyDocumentOutsideScope(r, data, item) && (documentRole(s, data, item) != "none" ||
+					!item.Restricted && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, teamAllowed)))
 			})
 		}
 		if len(parts) == 2 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {

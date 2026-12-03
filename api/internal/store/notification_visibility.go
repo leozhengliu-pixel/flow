@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -210,6 +211,14 @@ func (r *NotificationVisibilityRead) referenceHeaders(owner *ResourceRead, kind,
 				target.SetString(values[index].String)
 				continue
 			}
+			if target.Kind() == reflect.Bool {
+				value, err := strconv.ParseBool(values[index].String)
+				if err != nil {
+					return nil, err
+				}
+				target.SetBool(value)
+				continue
+			}
 			raw := []byte(values[index].String)
 			if target.Type() == reflect.TypeFor[time.Time]() {
 				raw, _ = json.Marshal(values[index].String)
@@ -279,7 +288,7 @@ func (r *NotificationVisibilityRead) referenceVisible(kind, ref string) (bool, e
 			if err := owner.reserve(r.ctx, uint64(len(p.metadata.Teams))*uint64(reflect.TypeFor[domain.Team]().Size()+512)*4+8192); err != nil {
 				return false, err
 			}
-			data := domain.Bootstrap{Workspace: p.metadata.Workspace, Viewer: p.metadata.Viewer, ViewerRole: p.metadata.ViewerRole, Teams: slices.Clone(p.metadata.Teams), TeamSettings: p.metadata.TeamSettings, Documents: []domain.Document{item}}
+			data := domain.Bootstrap{Workspace: p.metadata.Workspace, Viewer: p.metadata.Viewer, ViewerRole: p.metadata.ViewerRole, Teams: slices.Clone(p.metadata.Teams), TeamSettings: p.metadata.TeamSettings, TeamMembers: p.metadata.TeamMembers, Documents: []domain.Document{item}}
 			filterBootstrapTeams(&data, p.teams, p.metadata.ViewerRole == "guest")
 			if len(data.Documents) > 0 {
 				projected := data.Documents[0]

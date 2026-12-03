@@ -70,7 +70,7 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return true
 			}
 			defer read.Close()
-			return !read.Found || documentRole(s, data, read.Document) == "none" || apiKeyDocumentOutsideScope(r, data, read.Document)
+			return !read.Found || !s.rosterDocumentVisible(r, data, read.Document)
 		})
 		if readErr != nil {
 			return nil, readErr
@@ -81,10 +81,20 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return false
 			}
 			document, ok := s.store.DocumentByID(workspaceKey(r), item.DocumentID)
-			return !ok || documentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document)
+			return !ok || !s.rosterDocumentVisible(r, data, document)
 		})
 	}
 	return filterPresenceForViewer(data, values), nil
+}
+
+func (s *server) rosterDocumentVisible(r *http.Request, data domain.Bootstrap, document domain.Document) bool {
+	if apiKeyDocumentOutsideScope(r, data, document) {
+		return false
+	}
+	if document.Restricted {
+		return realtimeDocumentRole(s, data, document) != "none"
+	}
+	return documentRole(s, data, document) != "none"
 }
 
 func (s *server) pagedRealtimeEvent(r *http.Request, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {

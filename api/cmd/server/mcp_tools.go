@@ -697,7 +697,7 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		for _, item := range documents {
 			if projected, ok := visible[item.ID]; ok {
 				data.Documents = append(data.Documents, projected)
-			} else if len(item.TeamIDs) == 0 && len(item.InheritedTeamIDs) == 0 {
+			} else if !item.Restricted && len(item.TeamIDs) == 0 && len(item.InheritedTeamIDs) == 0 {
 				// MCP workspace documents retain their workspace access.
 				data.Documents = append(data.Documents, item)
 			}

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Allow document owners to choose Private for team-filed documents when `server.documents.teamRestrictions` is enabled in YAML (`documents.teamRestrictions` in Helm). The document keeps its filing team and explicit shares. Turning the setting off blocks new team restrictions and continues to enforce saved ones.
 - Update DOMPurify to 3.4.18 to fix GHSA-qm7q-q8h9-jg8q and drop the withdrawn picomatch advisory from OSV's ignore lists.
 - Fix validation of the scheduled and manually dispatched browser acceptance workflow by setting its artifact output path in a step.
 - Give compatibility bootstrap and export downloads independent admission. A busy route returns HTTP 503 with `Retry-After` immediately. Compatibility bootstraps have a 24-second work deadline. Traces and histograms report admission, time to first byte, and body duration (#291).
