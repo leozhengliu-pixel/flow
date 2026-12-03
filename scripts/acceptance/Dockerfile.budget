@@ -1,0 +1,10 @@
+FROM alpine:3.24
+WORKDIR /app
+RUN mkdir -p /app/data/uploads && chown -R 65532:65532 /app/data
+COPY --chmod=0755 flow-api /app/flow-api
+ENV FLOW_DATABASE_PATH=/app/data/flow.db \
+    FLOW_STORAGE_DRIVER=local \
+    FLOW_STORAGE_LOCAL_PATH=/app/data/uploads
+USER 65532:65532
+EXPOSE 8080
+CMD ["/app/flow-api"]

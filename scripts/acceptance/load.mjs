@@ -8,7 +8,7 @@ const cookie = 'flow_clone_session'
 const origin = process.env.ACCEPTANCE_URL
 export const owner = { email: 'acceptance-owner@example.test', password: 'initial-pass' }
 
-export function api(token, workspace, client) {
+export function api(token, workspace, client, allowServerErrors = false) {
   return async (method, path, body, signal = AbortSignal.timeout(32_000)) => {
     const response = await fetch(new URL(path, origin), {
       method, signal, redirect: 'manual',
@@ -17,7 +17,7 @@ export function api(token, workspace, client) {
         Cookie: `${cookie}=${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       }, body: body === undefined ? undefined : JSON.stringify(body),
     })
-    if (!response.ok) {
+    if (!response.ok && !(allowServerErrors && response.status >= 500)) {
       await response.body?.cancel()
       throw new Error(`${method} ${path.split('?')[0]} -> ${response.status}`)
     }
@@ -36,14 +36,16 @@ export async function ownerToken() {
   return token
 }
 
-async function drain(response) {
+export async function drain(response) {
   if (response.body) for await (const chunk of response.body) { /* keep pooling connections without holding response bodies */ }
 }
+
+export const fullReaders = 24
 
 export function startLoad(seed, tokens, ownerSession, small, label) {
   const controller = new AbortController()
   const { signal } = controller
-  const counts = { readers: small ? 6 : 24, writers: small ? 1 : 3, streams: small ? 2 : 10 }
+  const counts = { readers: small ? 6 : fullReaders, writers: small ? 1 : 3, streams: small ? 2 : 10 }
   const readerPauseMs = small ? 250 : 750
   const results = { ...counts, readerPauseMs, connected: 0, peakConnected: 0, frames: 0, peakReading: 0, reads: {}, writes: 0, failures: [] }
   let reading = 0

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/store"
@@ -17,6 +18,103 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestIssueBootstrapGateLeavesTimeForRead(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		service   time.Duration
+		remaining time.Duration
+		wantWait  time.Duration
+		wantRetry string
+	}{
+		{"predicted wait exceeds cap", 2750 * time.Millisecond, issueBootstrapFirstByteBudget, 0, "3"},
+		{"retry interval is capped", 7 * time.Second, issueBootstrapFirstByteBudget, 0, "5"},
+		{"wait capped when the slot stays full", 200 * time.Millisecond, issueBootstrapFirstByteBudget, bootstrapMaxQueueWait, "1"},
+		{"read and response time reserved", 200 * time.Millisecond, time.Second, 300 * time.Millisecond, "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gate := newMetadataReadGate(1, 64, 20*time.Second, 0)
+				handler := boundIssueBootstrapFirstByte(gate.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(test.service)
+					w.WriteHeader(http.StatusOK)
+				})))
+				const path = "/api/issue-records/bootstrap"
+				warmup := httptest.NewRecorder()
+				handler.ServeHTTP(warmup, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+				if warmup.Code != http.StatusOK || gate.serviceEstimate() != test.service {
+					t.Fatalf("warmup status=%d service=%s", warmup.Code, gate.serviceEstimate())
+				}
+				gate.slots <- struct{}{}
+				started := time.Now()
+				ctx := context.WithValue(t.Context(), requestStartedKey{}, started.Add(test.remaining-issueBootstrapFirstByteBudget))
+				busy := httptest.NewRecorder()
+				handler.ServeHTTP(busy, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+				timing := strings.Join(busy.Header().Values("Server-Timing"), ",")
+				if busy.Code != http.StatusServiceUnavailable || busy.Header().Get("Retry-After") != test.wantRetry ||
+					!strings.HasPrefix(timing, "queue;dur=") || strings.Contains(timing, "first-byte-deadline") || time.Since(started) != test.wantWait {
+					t.Fatalf("gate answered %d Retry-After=%q timing=%q after %s, want busy after %s", busy.Code, busy.Header().Get("Retry-After"), timing, time.Since(started), test.wantWait)
+				}
+				if gate.queued.Load() != 0 || gate.served.Load() != 1 || gate.rejected.Load() != 1 || len(gate.slots) != 1 {
+					t.Fatal("refused request acquired or leaked a slot")
+				}
+				<-gate.slots
+			})
+		})
+	}
+}
+
+func TestIssueBootstrapReadDeadlineIncludesPreviousQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newMetadataReadGate(1, 64, 20*time.Second, 0)
+		gate.slots <- struct{}{}
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			<-gate.slots
+		}()
+		handler := boundIssueBootstrapFirstByte(gate.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRead)
+			<-r.Context().Done()
+			w.WriteHeader(http.StatusOK)
+		})))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/issue-records/bootstrap", nil))
+		timing := strings.Join(w.Header().Values("Server-Timing"), ",")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "3" ||
+			!strings.Contains(timing, `first-byte-deadline;desc="bootstrap.read"`) || !strings.Contains(timing, "first-byte-queue;dur=250.00") {
+			t.Fatalf("deadline answered %d Retry-After=%q timing=%q", w.Code, w.Header().Get("Retry-After"), timing)
+		}
+	})
+}
+
+func TestIssueBootstrapGateSharesDeadlineWithProjectionBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newMetadataReadGate(1, 64, 20*time.Second, 0)
+		budget := newLegacyProjectionBudget(func(*http.Request) int64 { return 1 }, 1)
+		gate.projectionBudget = budget
+		if !budget.used.TryAcquire(1) {
+			t.Fatal("could not occupy the projection budget")
+		}
+		defer budget.used.Release(1)
+		gate.slots <- struct{}{}
+		go func() {
+			time.Sleep(time.Second)
+			<-gate.slots
+		}()
+		handler := boundIssueBootstrapFirstByte(gate.wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("bootstrap reached the handler with no projection budget")
+		})))
+		started := time.Now()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/issue-records/bootstrap", nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" || time.Since(started) != bootstrapMaxQueueWait {
+			t.Errorf("budget wait answered %d Retry-After=%q after %s, want gate refusal after %s", w.Code, w.Header().Get("Retry-After"), time.Since(started), bootstrapMaxQueueWait)
+		}
+		if len(gate.slots) != 0 || gate.queued.Load() != 0 || gate.served.Load() != 0 {
+			t.Fatal("the refused request acquired or leaked a slot")
+		}
+	})
+}
 
 // The bounded issue bootstrap answers within its first-byte bound: a held
 // metadata read gate or a slow metadata source ends in a retryable 503 well
@@ -100,8 +198,7 @@ func TestIssueBootstrapFirstByteBound(t *testing.T) {
 		}
 
 		t.Run("held read gate", func(t *testing.T) {
-			// Every metadata read slot is taken: the gate's 20 s queue wait is
-			// shortened to answer before the bound, with its own 503.
+			// Every slot is taken. The gate answers before the bound with its own 503.
 			gate := service.metadataGate
 			if gate.wait < 10*time.Second {
 				t.Fatalf("gate wait %s, want the production default", gate.wait)

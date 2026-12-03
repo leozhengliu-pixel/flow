@@ -60,7 +60,7 @@ func TestAcceptanceSeed(t *testing.T) {
 	profile := os.Getenv("ACCEPTANCE_PROFILE")
 	sampleDocument := 0
 	switch profile {
-	case "ci":
+	case "ci", "budget":
 		teamCount, userCount, projectCount, issueCount = 3, 18, 24, 360
 		documentCount, viewCount, initiativeCount, points, labelCount = 36, 8, 6, 30, 12
 	case "authorization":

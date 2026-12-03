@@ -17,7 +17,7 @@ import (
 // request's arrival, or answers 503 with Retry-After.
 //
 // Its steps before the first byte each had their own wait: the spool lease
-// (5 s), the metadata read gate's queue and projection budget (20 s), the
+// (5 s), the metadata read gate's queue and projection budget, the
 // store's work admission (5 s per read, and a read is repeated up to three
 // times when authorization changes under it), and the read itself. Together
 // they outlasted the browser's 30 s deadline, so the browser cancelled a
@@ -62,15 +62,6 @@ func firstByteDeadline(ctx context.Context) (time.Time, bool) {
 	return guard.deadline, true
 }
 
-// boundedGateWait is a gate's wait shortened to end before the request's
-// first-byte bound.
-func boundedGateWait(ctx context.Context, wait time.Duration) time.Duration {
-	if deadline, ok := firstByteDeadline(ctx); ok {
-		return max(0, min(wait, time.Until(deadline)-firstByteGateMargin))
-	}
-	return wait
-}
-
 // enterIssueBootstrapStage marks the step a bounded bootstrap is in. The
 // step it leaves is recorded as telemetry.
 func enterIssueBootstrapStage(ctx context.Context, stage telemetry.Stage) {
@@ -80,11 +71,11 @@ func enterIssueBootstrapStage(ctx context.Context, stage telemetry.Stage) {
 	}
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
-	if guard.committed || guard.expired {
+	if guard.committed || guard.expired || guard.finished {
 		return
 	}
 	now := time.Now()
-	telemetry.Record(guard.ctx, guard.pending, guard.since, now.Sub(guard.since))
+	guard.recordStage(now)
 	guard.pending, guard.since = stage, now
 }
 
@@ -104,9 +95,20 @@ type firstByteGuard struct {
 	mu        sync.Mutex
 	pending   telemetry.Stage
 	since     time.Time
+	queue     time.Duration
 	expired   bool
 	committed bool // set only by the handler's goroutine, under mu
+	finished  bool
 	dropped   bool // handler's goroutine only
+}
+
+// recordStage closes the pending stage with mu held.
+func (g *firstByteGuard) recordStage(now time.Time) {
+	elapsed := now.Sub(g.since)
+	if g.pending == telemetry.MetadataReadQueue {
+		g.queue += elapsed
+	}
+	telemetry.Record(g.ctx, g.pending, g.since, elapsed)
 }
 
 // boundIssueBootstrapFirstByte bounds GET /api/issue-records/bootstrap. It
@@ -143,25 +145,26 @@ func boundIssueBootstrapFirstByte(next http.Handler) http.Handler {
 
 func (g *firstByteGuard) expire() {
 	g.mu.Lock()
-	if g.committed || g.expired {
+	if g.committed || g.expired || g.finished {
 		g.mu.Unlock()
 		return
 	}
-	g.expired = true
-	pending, since := g.pending, g.since
-	g.mu.Unlock()
 	now := time.Now()
-	telemetry.Record(g.ctx, pending, since, now.Sub(since))
-	telemetry.RecordDeadline(g.ctx, g.arrived, now.Sub(g.arrived), pending)
+	pending, since := g.pending, g.since
+	g.recordStage(now)
+	queue := g.queue
+	telemetry.RecordDeadline(g.ctx, g.arrived, now.Sub(g.arrived), pending, queue)
+	g.expired = true
+	g.mu.Unlock()
+	g.cancel(errIssueBootstrapFirstByteDeadline)
 	image := g.image.Sample()
 	requestLoggerFrom(g.ctx).Warn("issue bootstrap reached its first-byte deadline; answering 503",
-		"stage", pending.String(), "stage_ms", now.Sub(since).Milliseconds(),
+		"stage", pending.String(), "stage_ms", now.Sub(since).Milliseconds(), "queue_ms", queue.Milliseconds(),
 		"elapsed_ms", now.Sub(g.arrived).Milliseconds(), "budget_ms", issueBootstrapFirstByteBudget.Milliseconds(),
 		"image_lookup", image.Lookup, "image_build", image.Build, "image_refusal", image.Refusal,
 		"image_bytes", image.ImageBytes, "image_budget_bytes", image.BudgetBytes,
 		"image_wait_ms", image.Wait.Milliseconds(), "image_decode_ms", image.Decode.Milliseconds(),
 		"served", image.Served, "projection_ms", image.Projection.Milliseconds(), "image_collections", image.Collections)
-	g.cancel(errIssueBootstrapFirstByteDeadline)
 }
 
 // commit lets the handler's status through unless the bound was reached.
@@ -177,7 +180,7 @@ func (g *firstByteGuard) commit() bool {
 	g.committed = true
 	g.timer.Stop()
 	now := time.Now()
-	telemetry.Record(g.ctx, g.pending, g.since, now.Sub(g.since))
+	g.recordStage(now)
 	telemetry.Record(g.ctx, telemetry.FirstByte, g.arrived, now.Sub(g.arrived))
 	return true
 }
@@ -185,13 +188,14 @@ func (g *firstByteGuard) commit() bool {
 func (g *firstByteGuard) answerBusy() {
 	g.dropped = true
 	g.mu.Lock()
-	pending := g.pending
+	pending, queue := g.pending, g.queue
 	g.mu.Unlock()
 	header := g.Header()
 	header.Del("Content-Length")
 	header.Del("Content-Encoding")
 	header.Del("Content-Type")
 	header.Add("Server-Timing", fmt.Sprintf("first-byte-deadline;desc=%q;dur=%.2f", pending.String(), float64(time.Since(g.arrived).Microseconds())/1000))
+	header.Add("Server-Timing", fmt.Sprintf("first-byte-queue;dur=%.2f", float64(queue.Microseconds())/1000))
 	if timing := g.image.Sample().ServerTiming(); timing != "" {
 		header.Add("Server-Timing", timing)
 	}
@@ -204,6 +208,10 @@ func (g *firstByteGuard) answerBusy() {
 func (g *firstByteGuard) finish() {
 	g.mu.Lock()
 	expired := g.expired
+	g.finished = true
+	if !g.committed && !expired && g.pending == telemetry.MetadataReadQueue {
+		g.recordStage(time.Now())
+	}
 	g.mu.Unlock()
 	if expired && !g.committed && !g.dropped {
 		g.answerBusy()

@@ -79,6 +79,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | Metrics | Signal and dimensions |
 | --- | --- |
 | `flow.http.server.duration`, `.request.size`, `.response.size` | Seconds and byte histograms by registered `http.route`, `flow.method`, and `flow.status`. Sizes count body bytes read by the handler and written to its response. |
+| `flow.http.server.interactive.duration` | Seconds histogram with the same dimensions, restricted to registered interactive routes. Excludes SSE, realtime sockets, agent streams, and terminal sessions. Use `rate(...[5m])` over the cumulative buckets for rolling percentiles. |
 | `flow.http.server.in_flight`, `.body_in_flight_bytes`, `.busy`, `.unavailable` | In-flight requests by route and method, cumulative bytes read by requests still in flight, and HTTP 503 counters with and without `Retry-After` combined. `.busy` counts the subset with `Retry-After`. |
 | `flow.db.statement.duration`, `flow.db.transaction.{retries,failures}` | SQL dispatch duration and query count by route and statement kind. Retry and failure counters identify route, database family, and classified conflict reason. |
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
@@ -89,6 +90,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.process.heap.{live,inuse,released}_bytes`, `flow.process.go.{total,managed,limit,headroom}_bytes`, `flow.process.{stack_bytes,rss_bytes,goroutines}` | Process memory and goroutines. Heap live is live after the last GC, heap in-use includes unused space in allocated spans, and managed Go bytes subtract released memory. |
 | `flow.process.gc.{cycles,pause}` | Cumulative GC count and pause histogram. |
 | `flow.metadata.work.{used_bytes,limit_bytes,peak_bytes,waiting}`, `.kind.{used_bytes,peak_bytes,waiting}`, `.refusals` | Process work budget, operation-kind totals, and contended vs over-limit refusals. |
+| `flow.metadata.read.duration` | Seconds histogram by `http.route`, `flow.method`, and `flow.kind`. The kind names the timed span: `metadata.read.queue`, `metadata.read.service`, `bootstrap.read`, or `bootstrap.prepare`. |
 | `flow.memory.budget.{used_bytes,limit_bytes,peak_bytes}` | Policy residency, cached rows, image cache, source descriptors, source disk bytes, and realtime budget. Peaks are emitted where tracked. |
 | `flow.cgroup.memory.{current_bytes,peak_bytes,max_bytes,high_bytes,peak_reset}`, `.events.{high,max,oom,oom_kill}`, `.psi.{some_avg10,full_avg10,some_us,full_us}` | Linux usage, limits, events, and pressure from the cgroup imposing the tightest hard memory limit. This can include sibling usage under a shared parent. PSI average is a percentage. Total stall count is in microseconds. v1 emits available equivalents. |
 | `flow.browser.{lcp,inp,cls,ttfb,navigation.duration,long_task.duration,heap.size}` | Web vitals, page-load and router-paint timings, long tasks, and estimated JS heap by page family where supported. |
@@ -176,7 +178,7 @@ For Prometheus-compatible `le` buckets the query is:
 ```promql
 topk(10, histogram_quantile(0.95,
   sum by (le, http_route, flow_method, flow_status) (
-    rate(flow_http_server_duration_seconds_bucket{http_route!~"unmatched|/api/events|/api/realtime/(events|socket)|.*/stream|/api/coding/environments/.*/terminal"}[5m])
+    rate(flow_http_server_interactive_duration_seconds_bucket[5m])
   )
 ))
 ```
@@ -191,17 +193,23 @@ MCP, and external request spans. Bounded directory connections such as
 `GET /api/issue-labels` also report `directory.projection` (building the
 viewer's visibility policy), `directory.select` (choosing the page),
 `directory.authority` (live authority checks) and `directory.encode` (writing
-the page). `GET /api/issue-records/bootstrap` reports `metadata.read.queue`
-(waiting for a metadata read slot and its projection budget), `bootstrap.read`
+the page). The metadata gates report `metadata.read.queue` (waiting for a
+slot and its projection budget) and `metadata.read.service` (holding the
+reservation, including response encoding when it retains the projection).
+`GET /api/issue-records/bootstrap` also reports `bootstrap.read`
 (building the viewer's metadata), `bootstrap.prepare` (checking authority and
-binding the output) and `response.first_byte` (arrival to response status). The
-bootstrap sends its status within 12 seconds of arrival or answers 503 with
-`Retry-After: 3`; such a request also reports `response.first_byte_deadline`, and
-its slow event names the stage it was in as `flow.first_byte.pending_stage`
-(for example `authorization` or `bootstrap.read`). The server log has a matching
-`issue bootstrap reached its first-byte deadline` warning with the stage, and the
-503 carries a `Server-Timing: first-byte-deadline` entry with it, visible in the
-browser's developer tools.
+binding the output) and `response.first_byte` (arrival to response status).
+The read gate waits up to two seconds for a slot and leaves room for the
+estimated service time within the 12-second first-byte budget. A gate refusal
+returns 503 with `Retry-After` in whole seconds (1 to 5) from the smoothed slot
+hold time. `Server-Timing: queue` reports the wait.
+
+If the first-byte deadline expires, the bootstrap returns 503 with
+`Retry-After: 3`. Its trace and slow event record the phase at expiry as
+`flow.first_byte.pending_stage` and the gate wait already spent as
+`flow.first_byte.queue_us`. The server warning includes `stage` and `queue_ms`,
+and the response includes `first-byte-deadline` and `first-byte-queue`
+entries in `Server-Timing`.
 
 The bootstrap first tries the workspace's shared decoded image and otherwise
 builds its response with the bounded projection; both answer the same bytes.

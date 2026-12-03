@@ -14,7 +14,7 @@
       "datasource": {"uid": "flow-metrics", "type": "prometheus"},
       "fieldConfig": {"defaults": {"unit": "s"}},
       "targets": [
-        {"refId": "A", "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_route, flow_method, flow_status) (rate(flow_http_server_duration_seconds_bucket{http_route!~\"unmatched|/api/events|/api/realtime/(events|socket)|.*/stream|/api/coding/environments/.*/terminal\"}[5m]))))", "legendFormat": "{{flow_method}} {{http_route}} {{flow_status}}"}
+        {"refId": "A", "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_route, flow_method, flow_status) (rate(flow_http_server_interactive_duration_seconds_bucket[5m]))))", "legendFormat": "{{flow_method}} {{http_route}} {{flow_status}}"}
       ]
     },
     {
@@ -25,7 +25,7 @@
       "datasource": {"uid": "flow-metrics", "type": "prometheus"},
       "fieldConfig": {"defaults": {"unit": "s"}},
       "targets": [
-        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, service_version) (rate(flow_http_server_duration_seconds_bucket{http_route!~\"unmatched|/api/events|/api/realtime/(events|socket)|.*/stream|/api/coding/environments/.*/terminal\"}[5m])))", "legendFormat": "{{service_version}}"}
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, service_version) (rate(flow_http_server_interactive_duration_seconds_bucket[5m])))", "legendFormat": "{{service_version}}"}
       ]
     },
     {

@@ -56,7 +56,7 @@ if (mode === 'seed') {
     healthResponses: requests.filter(row => row.path === '/api/health').map(({ status, ms }) => ({ status, ms })),
     server: serverExcerpt(await read('server.log')),
   })
-} else if (mode === 'summarize') {
+} else if (mode === 'summarize' || mode === 'summarize-budget') {
   const [accessText, stageText, serverText, browserText] = await Promise.all([
     read('gateway.jsonl'), read('stage.jsonl'), read('server.log'),
     readFile(join(output, 'browser.json'), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; return '' }),
@@ -165,6 +165,7 @@ if (mode === 'seed') {
     errorCounts[key] = (errorCounts[key] ?? 0) + 1
   }
   const server = serverExcerpt(serverText)
+  const bootstrapReadStages = new Set(['metadata.read.queue', 'metadata.read.service', 'bootstrap.read', 'bootstrap.prepare'])
   const telemetryGaps = []
   if (!traces.length) telemetryGaps.push('no HTTP route traces received')
   if (!rss.length) telemetryGaps.push('no process RSS gauge received')
@@ -203,6 +204,9 @@ if (mode === 'seed') {
       imageBuild: fields['flow.bootstrap.image.build'] ?? null,
       estimatedImageBytes: fields['flow.bootstrap.image.bytes'] ?? null,
       imageDecodeUs: fields['flow.bootstrap.image.decode_us'] ?? null,
+      ...(mode === 'summarize-budget' && fields['http.route'] === '/api/issue-records/bootstrap' && {
+        readStages: spans.get(id)?.filter(({ name }) => bootstrapReadStages.has(name)) ?? [],
+      }),
     })),
     bootstrapSamples: images.length,
     fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
@@ -217,7 +221,8 @@ if (mode === 'seed') {
       'A request with no image stage has unknown decode volume.',
     ],
   })
-  if (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length || authorization?.some(sample => sample.authorizationMs === null)) process.exitCode = 1
+  if (mode === 'summarize' && (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length ||
+    authorization?.some(sample => sample.authorizationMs === null))) process.exitCode = 1
 } else {
-  throw new Error('expected seed, startup or summarize mode')
+  throw new Error('unknown evidence mode')
 }

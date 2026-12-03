@@ -14,16 +14,17 @@ type workKey struct{}
 type recorderKey struct{}
 
 type request struct {
-	recorder      *Recorder
-	route, method string
-	start         time.Time
-	sampled       bool
-	inFlight      *flight
-	readBytes     atomic.Int64
-	workBytes     atomic.Int64
-	mu            sync.Mutex
-	finished      bool
-	stages        [stageCount]stageSample
+	recorder       *Recorder
+	route, method  string
+	start          time.Time
+	sampled        bool
+	inFlight       *flight
+	readBytes      atomic.Int64
+	workBytes      atomic.Int64
+	mu             sync.Mutex
+	finished       bool
+	stages         [stageCount]stageSample
+	firstByteQueue time.Duration
 	// bootstrapImage: the paged bootstrap's resident image use, if any.
 	bootstrapImage *BootstrapImage
 }
@@ -128,9 +129,11 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 	}
 	stages := r.stages
 	image := r.bootstrapImage
+	firstByteQueue := r.firstByteQueue
 	r.mu.Unlock()
 
-	record := traceRecord{labels: labels, start: r.start, end: end, stages: stages, failed: failed, bootstrapImage: image.Sample()}
+	record := traceRecord{labels: labels, start: r.start, end: end, stages: stages, failed: failed,
+		bootstrapImage: image.Sample(), firstByteQueue: firstByteQueue}
 	if slow || failed {
 		record.tail = true
 	}
@@ -386,7 +389,10 @@ func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, 
 	if r.finished {
 		return
 	}
-	s := &r.stages[stage]
+	r.stages[stage].add(start, elapsed, kind, detail)
+}
+
+func (s *stageSample) add(start time.Time, elapsed time.Duration, kind, detail string) {
 	s.count++
 	s.total += elapsed
 	if s.count == 1 || elapsed > s.longest {
@@ -399,14 +405,23 @@ func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, 
 func Record(ctx context.Context, stage Stage, start time.Time, elapsed time.Duration) {
 	if r := fromContext(ctx); r != nil && stage < stageCount {
 		r.addStage(stage, start, elapsed, "", "")
+		switch stage {
+		case MetadataReadQueue, MetadataReadService, BootstrapRead, BootstrapPrepare:
+			r.recorder.observe(metadataReadDuration, labels{route: r.route, method: r.method, kind: stage.String()}, elapsed.Seconds())
+		}
 	}
 }
 
 // RecordDeadline records that the request reached its first-byte bound after
-// elapsed while it was in pending. The slow-request event names pending.
-func RecordDeadline(ctx context.Context, start time.Time, elapsed time.Duration, pending Stage) {
+// elapsed while it was in pending, with the queue time accumulated at expiry.
+func RecordDeadline(ctx context.Context, start time.Time, elapsed time.Duration, pending Stage, queue time.Duration) {
 	if r := fromContext(ctx); r != nil {
-		r.addStage(FirstByteDeadline, start, elapsed, pending.String(), "")
+		r.mu.Lock()
+		if !r.finished {
+			r.firstByteQueue = queue
+			r.stages[FirstByteDeadline].add(start, elapsed, pending.String(), "")
+		}
+		r.mu.Unlock()
 	}
 }
 

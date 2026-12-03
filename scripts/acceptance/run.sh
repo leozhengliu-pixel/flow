@@ -12,6 +12,7 @@ revision=origin/main
 reuse_images=false
 diagnostic_api=
 diagnostic_spool_bytes=
+read_slots=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) profile=${2:?profile}; shift ;;
@@ -22,19 +23,21 @@ while [[ $# -gt 0 ]]; do
     --reuse-images) reuse_images=true ;;
     --diagnostic-api) diagnostic_api=${2:?absolute binary path}; shift ;;
     --diagnostic-spool-bytes) diagnostic_spool_bytes=${2:?bytes}; shift ;;
+    --read-slots) read_slots=${2:?slots}; shift ;;
     --help)
-      printf '%s\n' 'run.sh [--profile full|ci|authorization] [--db mysql|postgres] [--paged default|true]' \
+      printf '%s\n' 'run.sh [--profile full|ci|authorization|budget] [--db mysql|postgres] [--paged default|true]' \
         '       [--journey all|document-save]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
-        '       [--diagnostic-spool-bytes bytes]'
+        '       [--diagnostic-spool-bytes bytes] [--read-slots slots]'
       exit 0 ;;
     *) printf 'Unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
 done
-[[ $profile == full || $profile == ci || $profile == authorization ]] || exit 2
+[[ $profile == full || $profile == ci || $profile == authorization || $profile == budget ]] || exit 2
 [[ $journey == all || $journey == document-save ]] || exit 2
-[[ $profile != authorization || $journey == all ]] || exit 2
+[[ ( $profile != authorization && $profile != budget ) || $journey == all ]] || exit 2
+[[ -z $read_slots || $read_slots =~ ^[1-9][0-9]?$ ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
 if [[ -n $diagnostic_api ]]; then
@@ -51,6 +54,7 @@ if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
   if $reuse_images; then args+=(--reuse-images); fi
   if [[ -n $diagnostic_api ]]; then args+=(--diagnostic-api "$diagnostic_api"); fi
   if [[ -n $diagnostic_spool_bytes ]]; then args+=(--diagnostic-spool-bytes "$diagnostic_spool_bytes"); fi
+  if [[ -n $read_slots ]]; then args+=(--read-slots "$read_slots"); fi
   exec "$HOME/.flow-local/heavy.sh" "$0" "${args[@]}"
 fi
 
@@ -66,7 +70,7 @@ logs="$scratch/private"
 mkdir -m 700 "$logs"
 status_file="$evidence/commands.tsv"
 gateway_pid=
-browser_pid=
+client_pid=
 db=
 api=
 network=
@@ -75,6 +79,7 @@ db_lock=
 printf '%s\n' "$evidence"
 printf 'revision\t%s\nlegacy\t%s\nprofile\t%s\n' "$revision" "$legacy" "$profile" > "$evidence/run.tsv"
 printf 'journey\t%s\n' "$journey" >> "$evidence/run.tsv"
+printf 'bootstrap read slots\t%s\n' "${read_slots:-default}" >> "$evidence/run.tsv"
 if [[ -n $diagnostic_api ]]; then
   printf 'diagnostic API SHA-256\t%s\n' "$(shasum -a 256 "$diagnostic_api" | awk '{print $1}')" >> "$evidence/run.tsv"
 fi
@@ -120,7 +125,7 @@ stop_db() {
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
-  stop_process browser "$browser_pid"
+  stop_process client "$client_pid"
   stop_api
   stop_process gateway "$gateway_pid"
   stop_db
@@ -129,7 +134,7 @@ cleanup() {
   if [[ $code != 0 || $result != 0 ]]; then
     printf 'Scratch acceptance evidence: %s\n' "$evidence" >&2
   fi
-  rm -rf "$logs" "$scratch/legacy" "$scratch/acceptance"
+  rm -rf "$logs" "$scratch/legacy" "$scratch/acceptance" "$scratch/budget-api"
   if [[ $evidence != "$scratch/evidence" ]]; then rmdir "$scratch"; fi
   if [[ $code == 0 ]]; then code=$result; fi
   exit "$code"
@@ -137,7 +142,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' INT TERM
 
-if ! logged 'reserve local acceptance database' mkdir -m 700 /tmp/codex-real-browser-acceptance.lock; then
+ready() {
+  local seconds=$1
+  shift
+  local until=$((SECONDS + seconds))
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= until )); then return 1; fi
+    sleep 1
+  done
+}
+
+db_wait=0
+if [[ $profile == budget ]]; then db_wait=120; fi
+if ! logged 'reserve local acceptance database' ready "$db_wait" mkdir -m 700 /tmp/codex-real-browser-acceptance.lock; then
   printf '%s\n' 'Another acceptance run owns the local database slot.' >&2
   exit 1
 fi
@@ -151,28 +168,46 @@ if [[ $(uname -s) == Darwin ]]; then
   fi
 fi
 
+image_tag() {
+  printf 'flow-codex-real-browser-acceptance:%s-%s%s' "$short" "$1" "${image_suffix:-}"
+}
+
+if [[ $profile == budget ]]; then image_suffix=-budget; fi
 build_image() {
-  local selected=$1 tag="flow-codex-real-browser-acceptance:$short-$1"
+  local selected=$1 tag
+  tag=$(image_tag "$selected")
   local build_args=()
   if $reuse_images && logged "inspect $selected image" docker image inspect "$tag" >/dev/null 2>&1; then return; fi
+  if [[ $profile == budget ]]; then
+    local context="$scratch/budget-api" arch
+    mkdir -p "$context" || return
+    git archive "$revision" api | tar -x -C "$context" --exclude 'api/server' --exclude 'api/data' || return
+    arch=$(docker version --format '{{.Server.Arch}}') || return
+    logged 'compile budget API' env CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOMAXPROCS=2 \
+      go -C "$context/api" build -p 1 -trimpath -ldflags='-s -w' -o "$context/flow-api" ./cmd/server || return
+    docker build --progress=plain -t "$tag" -f "$repo/scripts/acceptance/Dockerfile.budget" "$context"
+    return
+  fi
   if [[ $selected == true ]]; then build_args=(--build-arg VITE_PAGED_ISSUES=true); fi
   git archive "$revision" | docker build --progress=plain -t "$tag" ${build_args[@]+"${build_args[@]}"} -
 }
 
 for arm in "${arms[@]}"; do
   if logged "build $arm image" build_image "$arm" > "$logs/build-$arm.log" 2>&1; then
-    logged "record $arm image ID" docker image inspect -f '{{.Id}}' "flow-codex-real-browser-acceptance:$short-$arm" >> "$evidence/run.tsv"
+    logged "record $arm image ID" docker image inspect -f '{{.Id}}' "$(image_tag "$arm")" >> "$evidence/run.tsv"
   else
     tail -n 24 "$logs/build-$arm.log" > "$evidence/build-$arm.failure.txt"
     exit 1
   fi
 done
 
-pw="$repo/web/node_modules/.bin/playwright"
-if [[ ! -x $pw ]]; then
-  (cd web && logged 'install browser dependencies' npm ci --no-audit --no-fund)
+if [[ $profile != budget ]]; then
+  pw="$repo/web/node_modules/.bin/playwright"
+  if [[ ! -x $pw ]]; then
+    (cd web && logged 'install browser dependencies' npm ci --no-audit --no-fund)
+  fi
+  logged 'install bundled Chromium' env PLAYWRIGHT_SKIP_BROWSER_GC=1 "$pw" install chromium
 fi
-logged 'install bundled Chromium' env PLAYWRIGHT_SKIP_BROWSER_GC=1 "$pw" install chromium
 
 mkdir -p "$scratch/legacy"
 unpack_legacy() { git archive "$legacy" api | tar -x -C "$scratch/legacy"; }
@@ -180,16 +215,6 @@ logged 'extract pinned legacy API' unpack_legacy
 cp "$repo/scripts/acceptance/legacy_rows.go" "$scratch/legacy/api/internal/store/acceptance_rows.go"
 cp "$repo/scripts/acceptance/legacy_seed_test.go" "$repo/scripts/acceptance/gateway_test.go" "$scratch/legacy/api/cmd/server/"
 (cd "$scratch/legacy/api" && logged 'compile legacy generator and gateway' env GOMAXPROCS=2 go test -p 1 -tags loadtest -c -o "$scratch/acceptance" ./cmd/server)
-
-ready() {
-  local seconds=$1
-  shift
-  local until=$((SECONDS + seconds))
-  until "$@" >/dev/null 2>&1; do
-    if (( SECONDS >= until )); then return 1; fi
-    sleep 1
-  done
-}
 
 ready_api() {
   local base=$1 until=$((SECONDS + 600))
@@ -211,6 +236,11 @@ run_arm() {
   local port telemetry_port otlp_bind otlp_prefix base tag
   local gateway_dir="$logs/$label" code=0
   local db_args=()
+  local client=browser summary_mode=summarize
+  if [[ $profile == budget ]]; then
+    client=bootstrap-load
+    summary_mode=summarize-budget
+  fi
   mkdir -m 700 "$run" "$gateway_dir" || return
   otlp_prefix=$(openssl rand -hex 16) || return
   otlp_bind=0.0.0.0
@@ -220,6 +250,7 @@ run_arm() {
   fi
   if [[ -n $diagnostic_spool_bytes ]]; then db_args+=(-e "FLOW_METADATA_SOURCE_DISK_BYTES=$diagnostic_spool_bytes"); fi
   if [[ $journey == document-save ]]; then db_args+=(-e FLOW_SLOW_MUTATION_MS=1); fi
+  if [[ -n $read_slots ]]; then db_args+=(-e "FLOW_METADATA_READ_CONCURRENCY=$read_slots"); fi
   env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" \
     "$scratch/acceptance" -test.run '^TestAcceptanceGateway$' -test.timeout 0 > "$gateway_dir/gateway.log" 2>&1 &
   gateway_pid=$!
@@ -229,7 +260,7 @@ run_arm() {
   fi
   read -r port telemetry_port < <(node -e 'console.log(require(process.argv[1]).join(" "))' "$gateway_dir/ports.json") || return
   base="http://127.0.0.1:$port"
-  tag="flow-codex-real-browser-acceptance:$short-$arm"
+  tag=$(image_tag "$arm")
   cat > "$gateway_dir/server.yaml" <<EOF || return
 version: 1
 server:
@@ -273,17 +304,17 @@ EOF
   fi
   env ACCEPTANCE_URL="$base" ACCEPTANCE_DB="$db" ACCEPTANCE_API="$api" ACCEPTANCE_GATEWAY_PID="$gateway_pid" \
     ACCEPTANCE_PROFILE="$profile" ACCEPTANCE_JOURNEY="$journey" ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_ARTIFACTS="$run" \
-    node "$repo/scripts/acceptance/browser.mjs" &
-  browser_pid=$!
-  wait "$browser_pid" || code=$?
-  browser_pid=
-  printf 'browser %s\t%s\n' "$label" "$code" >> "$status_file"
-  printf 'browser %s exited %s\n' "$label" "$code" >&2
+    node "$repo/scripts/acceptance/$client.mjs" &
+  client_pid=$!
+  wait "$client_pid" || code=$?
+  client_pid=
+  printf '%s %s\t%s\n' "$client" "$label" "$code" >> "$status_file"
+  printf '%s %s exited %s\n' "$client" "$label" "$code" >&2
   if [[ $code != 0 ]]; then result=1; fi
   # Give the exporter one batch interval to drain browser and load requests.
   sleep 6
   logged "collect $label server log" docker logs "$api" > "$gateway_dir/server.log" 2>&1 || return
-  logged "summarize $label evidence" node "$repo/scripts/acceptance/evidence.mjs" summarize "$gateway_dir" "$run" || result=1
+  logged "summarize $label evidence" node "$repo/scripts/acceptance/evidence.mjs" "$summary_mode" "$gateway_dir" "$run" || result=1
   return 0
 }
 

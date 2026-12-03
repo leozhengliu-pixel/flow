@@ -59,6 +59,21 @@ counts from `ci` and sends five requests per route without concurrent load.
 `server-evidence.json` reports the server authorization duration and browser
 elapsed time for each checked response.
 
+The `budget` profile uses the CI fixture and gateway with an API-only image
+built from the selected revision with the local Go toolchain.
+It sends one warmup followed by 24 simultaneous authenticated paged bootstraps
+and reports first-byte and completion percentiles, queue timings,
+retryable busy responses, and first-byte deadline failures in
+`bootstrap-load.json`. The trace summary is in `server-evidence.json`.
+Use `--read-slots 1` to reproduce a single-slot gate or omit it to measure the
+replica's memory-scaled default. A completed run can include 503 responses
+with a numeric `Retry-After`. Connection errors and other failed responses
+fail the run.
+
+```sh
+scripts/acceptance/run.sh --profile budget --db mysql --paged default --revision HEAD --read-slots 1
+```
+
 ## Browser and load
 
 The full run starts 24 read clients, three write clients, and ten authenticated

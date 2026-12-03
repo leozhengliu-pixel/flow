@@ -554,6 +554,16 @@ type traceRecord struct {
 	stages            [stageCount]stageSample
 	failed, tail, job bool
 	bootstrapImage    BootstrapImageSample
+	firstByteQueue    time.Duration
+}
+
+func (t *traceRecord) firstByteDeadlineAttrs() []*common.KeyValue {
+	stage := t.stages[FirstByteDeadline]
+	if stage.count == 0 {
+		return nil
+	}
+	return []*common.KeyValue{strAttr("flow.first_byte.pending_stage", stage.kind),
+		intAttr("flow.first_byte.queue_us", t.firstByteQueue.Microseconds())}
 }
 
 var scope = &common.InstrumentationScope{Name: "flow.telemetry", Version: "1"}
@@ -578,6 +588,7 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 			root.Status = &tracev1.Status{Code: tracev1.Status_STATUS_CODE_ERROR}
 		}
 		root.Attributes = append(root.Attributes, t.bootstrapImage.attrs()...)
+		root.Attributes = append(root.Attributes, t.firstByteDeadlineAttrs()...)
 		spans = append(spans, root)
 		for i, stage := range t.stages {
 			if stage.count == 0 {
@@ -593,6 +604,9 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 			}
 			if clean(stage.kind) && stage.kind != "" {
 				child.Attributes = append(child.Attributes, strAttr("flow.kind", stage.kind))
+			}
+			if Stage(i) == FirstByteDeadline {
+				child.Attributes = append(child.Attributes, t.firstByteDeadlineAttrs()...)
 			}
 			if clean(stage.detail) && stage.detail != "" {
 				switch Stage(i) {
@@ -651,10 +665,6 @@ func (r *Recorder) logData(events []event) proto.Message {
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))
-					if Stage(i) == FirstByteDeadline && slices.Contains(stageNames[:], stage.kind) {
-						// The step the request was in when it reached its bound.
-						record.Attributes = append(record.Attributes, strAttr("flow.first_byte.pending_stage", stage.kind))
-					}
 					if Stage(i) == WriteRefused {
 						// The admission stage that refused the write, and why.
 						if slices.Contains(stageNames[:], stage.detail) {
@@ -667,6 +677,7 @@ func (r *Recorder) logData(events []event) proto.Message {
 				}
 			}
 			record.Attributes = append(record.Attributes, t.bootstrapImage.attrs()...)
+			record.Attributes = append(record.Attributes, t.firstByteDeadlineAttrs()...)
 		case highWater, previousProcess:
 			if e.kind == highWater {
 				record.TimeUnixNano = nano(e.diagnostic.At)

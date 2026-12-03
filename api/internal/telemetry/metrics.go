@@ -46,6 +46,8 @@ const (
 	documentCheckpointDeferred
 	documentPointFallbacks
 	documentWorkspaceLockHeld
+	interactiveDuration
+	metadataReadDuration
 	documentBodyAckDuration
 )
 
@@ -98,6 +100,8 @@ var measurements = [...]metricSpec{
 	documentCheckpointDeferred: {"flow.document.checkpoint.stuck_documents", "{document}", gauge},
 	documentPointFallbacks:     {"flow.document.point_write.fallbacks", "{attempt}", counter},
 	documentWorkspaceLockHeld:  {"flow.document.save.workspace_lock_held", "s", timeHistogram},
+	interactiveDuration:        {"flow.http.server.interactive.duration", "s", timeHistogram},
+	metadataReadDuration:       {"flow.metadata.read.duration", "s", timeHistogram},
 	documentBodyAckDuration:    {"flow.document.collaboration.ack.duration", "s", timeHistogram},
 }
 
@@ -176,6 +180,9 @@ func (r *Recorder) requests(l labels, elapsed time.Duration, read, written int64
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.observe(seriesKey{httpDuration, l}, elapsed.Seconds())
+	if l.route != Unmatched && !longLivedRoute(l.route) {
+		i.observe(seriesKey{interactiveDuration, l}, elapsed.Seconds())
+	}
 	i.observe(seriesKey{httpRequestSize, l}, float64(read))
 	i.observe(seriesKey{httpResponseSize, l}, float64(written))
 	if busy {

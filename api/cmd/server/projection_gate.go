@@ -57,10 +57,11 @@ type projectionHoldKey struct{}
 
 // projectionHold is one request's claim on the projection gate.
 type projectionHold struct {
-	gate *metadataReadGate
-	mu   sync.Mutex
-	held bool
-	free func()
+	gate          *metadataReadGate
+	mu            sync.Mutex
+	held          bool
+	finishService func()
+	free          func()
 	// retryAfter is set when the projection gate refuses a request.
 	retryAfter       time.Duration
 	authorizationErr error
@@ -120,6 +121,10 @@ func (hold *projectionHold) release() {
 		return
 	}
 	hold.held = false
+	if hold.finishService != nil {
+		hold.finishService()
+		hold.finishService = nil
+	}
 	if hold.free != nil {
 		hold.free()
 		hold.free = nil
@@ -150,11 +155,22 @@ func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Tim
 	if hold.retryAfter > 0 && (bounded || !writeDeadline.IsZero()) {
 		return false
 	}
+	ctx := r.Context()
 	started := time.Now()
-	admission, retryAfter := hold.gate.admitUntil(r, "resource read", bounded, writeDeadline)
+	deadline := writeDeadline
+	var projectionDeadline time.Time
+	if bounded {
+		deadline = hold.gate.readAdmissionDeadline(ctx, started)
+		projectionDeadline = deadline
+	}
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if read {
+		defer func() { telemetry.Record(ctx, telemetry.MetadataReadQueue, started, time.Since(started)) }()
+	}
+	admission, retryAfter := hold.gate.admitUntil(r, "resource read", bounded, deadline)
 	switch admission {
 	case gateAdmitted:
-		free, retryAfter, ok := hold.gate.reserveProjection(r, started, bounded)
+		free, retryAfter, ok := hold.gate.reserveProjection(r, projectionDeadline)
 		if !ok {
 			<-hold.gate.slots
 			hold.retryAfter = retryAfter
@@ -164,6 +180,9 @@ func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Tim
 		hold.held = true
 		hold.gate.active.Add(1)
 		hold.gate.served.Add(1)
+		if read {
+			hold.finishService = hold.gate.beginService(ctx)
+		}
 		return true
 	case gateBusy:
 		hold.retryAfter = retryAfter
@@ -171,26 +190,25 @@ func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Tim
 	return false
 }
 
-func (g *metadataReadGate) reserveProjection(r *http.Request, started time.Time, bounded bool) (func(), time.Duration, bool) {
+func (g *metadataReadGate) reserveProjection(r *http.Request, deadline time.Time) (func(), time.Duration, bool) {
+	ctx := r.Context()
+	if ctx.Err() != nil {
+		g.cancelled.Add(1)
+		return nil, 0, false
+	}
 	budget := g.projectionBudget
 	if budget == nil {
 		return nil, 0, true
 	}
-	ctx := r.Context()
-	if bounded {
+	if !deadline.IsZero() {
 		var cancel context.CancelFunc
-		deadline := started.Add(g.wait)
-		if bound, ok := firstByteDeadline(ctx); ok && bound.Add(-firstByteGateMargin).Before(deadline) {
-			// The budget wait also ends in time to answer the first-byte bound.
-			deadline = bound.Add(-firstByteGateMargin)
-		}
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
 	bytes := min(budget.bytes, max(1, budget.estimate(r)))
 	if ctx.Err() == nil {
 		acquired := budget.used.TryAcquire(bytes)
-		if !acquired && (!bounded || g.maxQueue > 0) {
+		if !acquired && (deadline.IsZero() || g.maxQueue > 0) {
 			acquired = budget.used.Acquire(ctx, bytes) == nil
 		}
 		if acquired {
@@ -201,8 +219,8 @@ func (g *metadataReadGate) reserveProjection(r *http.Request, started time.Time,
 		g.cancelled.Add(1)
 		return nil, 0, false
 	}
-	g.rejected.Add(1)
-	return nil, 5 * time.Second, false
+	_, firstByteBound := firstByteDeadline(r.Context())
+	return nil, g.readRefusal(firstByteBound, 5*time.Second), false
 }
 
 func registeredColdRoute(r *http.Request) bool {
