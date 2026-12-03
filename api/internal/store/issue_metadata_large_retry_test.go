@@ -22,7 +22,6 @@ import (
 // attribution helpers; no conflict or refusal is manufactured by the callback.
 func TestIssueMetadataLargeConflictRetryDifferential(t *testing.T) {
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "false")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")

@@ -422,7 +422,7 @@ func TestScaleIssueEditorVerifierOwnedLookups(t *testing.T) {
 		updates[0][0] = 'X'
 		data.Issues[0].Title = "after"
 		return issue.ID, nil
-	}, true, false)
+	}, false)
 	if err != nil || read.err != nil || calls != 2 || data.Issues[0].Title != "after" || stored.Issues[0].Title != issue.Title {
 		t.Fatal("real owner/verifier independence failed", err, read.err, calls)
 	}

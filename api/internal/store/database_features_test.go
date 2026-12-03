@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -72,7 +74,6 @@ func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
 		"FLOW_RECORD_HYDRATION": "off",
 		"FLOW_RECORD_JOURNAL":   "off",
 		"FLOW_RECORD_PEER_SYNC": "shadow",
-		"FLOW_METADATA_CATALOG": "shadow",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			t.Setenv(flag, mode)
@@ -80,5 +81,29 @@ func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
 				t.Fatal("implicit bounded metadata ignored an explicit dependency setting")
 			}
 		})
+	}
+}
+
+func TestRetiredCatalogShadowKeepsBoundedStartup(t *testing.T) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
+	t.Setenv("FLOW_METADATA_CATALOG", " Shadow ")
+	logs := captureSlog(t)
+	for _, mode := range []string{"", "on"} {
+		t.Setenv("FLOW_BOUNDED_METADATA", mode)
+		if !boundedMetadataRequested("sqlite") || !metadataCatalogAutoEnabled(true) {
+			t.Fatalf("retired catalog shadow disabled preparation with bounded metadata %q", mode)
+		}
+		if err := validateBoundedMetadataCoverage("sqlite"); err != nil {
+			t.Fatalf("retired catalog shadow blocked bounded metadata %q: %v", mode, err)
+		}
+	}
+	if metadataCatalogAutoEnabled(false) || !strings.Contains(logs.String(), "FLOW_METADATA_CATALOG=shadow is retired") {
+		t.Fatalf("retired catalog shadow changed the default or did not warn: %s", logs.String())
+	}
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "shadow")
+	if err := validateBoundedMetadataCoverage("sqlite"); !errors.Is(err, ErrBoundedMetadataCoverage) || !strings.Contains(err.Error(), "peer sync shadow mode requires bounded metadata off") {
+		t.Fatalf("explicit bounded metadata with peer sync shadow: %v", err)
 	}
 }

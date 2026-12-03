@@ -79,7 +79,7 @@ func readMetadataCatalogCheckpoint(ctx context.Context, tx *sqlTx, workspace, ki
 // BackfillMetadataCatalog prepares at most 128 records / 512 KiB of summaries
 // in a read snapshot, then atomically installs them with a CAS checkpoint.
 // Large-body hashing never holds SQLite's writer. Old canonical writes may
-// race this shadow pass; finishing it still does not establish read coverage.
+// race this pass; finishing it still does not establish read coverage.
 func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, kind string) (MetadataCatalogProgress, error) {
 	progress := MetadataCatalogProgress{}
 	if workspace == "" || !validMetadataKey(RecordKey{Kind: kind}) {
@@ -218,7 +218,7 @@ func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, ki
 		after.last, after.started = "", 0
 	}
 	if after.phase == 2 {
-		// This digest describes the records observed by the shadow pass. It
+		// This digest describes the records observed by the catalog pass. It
 		// is not a transactional revision or proof of old-writer coverage.
 		after.revision, progress.Complete = metadataFingerprint([]byte(after.digest)), true
 	}
@@ -427,11 +427,6 @@ func metadataCatalogWriteBytes(workspace string, row metadataCatalogRow) int {
 func (s *SQLiteStore) ResetMetadataCatalogBackfill(ctx context.Context, workspace, kind string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE metadata_catalog_collections SET last_record_key='',started=0,phase=0,omissions=0,digest='',revision='' WHERE workspace_key=? AND field=?`, workspace, kind)
 	return err
-}
-
-func metadataCatalogShadowEnabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_METADATA_CATALOG")))
-	return mode == "shadow"
 }
 
 // metadataCollectionCursor is a catalog pass's position in its walk over

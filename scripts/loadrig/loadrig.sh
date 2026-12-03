@@ -30,7 +30,7 @@
 # GOMAXPROCS_REPLICA (4), GOMEMLIMIT_REPLICA (1536MiB), MAX_LOAD (20: refuse to start above this load average),
 # LOADRIG_MYSQL_MEMORY (1536m, Docker's memory limit for MySQL), LOADRIG_CONTAINER_PREFIX (loadrig),
 # KEEP (1 keeps data after smoke), LOADRIG_ALLOW_PULL (1 allows pulling a missing image), EXTRA_ENV ("NAME=value ..."
-# added to every replica, e.g. EXTRA_ENV="FLOW_METADATA_CATALOG=shadow" for the flag-off replicas of a real rollout).
+# added to every replica, e.g. EXTRA_ENV="FLOW_METADATA_CATALOG=off" to skip startup preparation).
 # LOADRIG_DATA_ROOT selects a per-size seed and fixture directory while retaining one shared runtime home.
 # LOADRIG_SEED_DB selects a database snapshot created by the snapshot command.
 # Reports: $LOADRIG_HOME/reports/<label>.{md,json}, <label>.replica-*.log.gz,

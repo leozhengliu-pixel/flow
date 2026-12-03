@@ -266,6 +266,9 @@ config:
   # on SQLite, MySQL, and PostgreSQL. Bounded startup prepares
   # the catalog. Use config.env to override the defaults. See the upgrade and
   # rollback steps in docs/bounded-metadata-activation.md before changing fleet flags.
+  # Drop FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
+  # FLOW_METADATA_CATALOG=shadow from config.env and any extraEnv or extraEnvFrom
+  # sources. Use server metadata-prepare for an explicit preparation report.
   # Peer journal sync, the result cache, and local-store rollout are opt-in.
   env: {}
   # The YAML configuration file (docs/configuration.md, "Configuration file";

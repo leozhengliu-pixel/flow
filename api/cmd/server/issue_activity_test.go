@@ -28,7 +28,7 @@ func ageIssueForActivityTest(t *testing.T, repo *store.SQLiteStore, workspace st
 }
 
 func TestIssueActivityPATCHBurstAndGrace(t *testing.T) {
-	for _, mode := range []string{"on", "off", "verify", "records"} {
+	for _, mode := range []string{"on", "off", "records"} {
 		t.Run(mode, func(t *testing.T) {
 			setActivityMutationMode(t, mode)
 			testIssueActivityPATCHBurstAndGrace(t)
@@ -39,11 +39,7 @@ func TestIssueActivityPATCHBurstAndGrace(t *testing.T) {
 func setActivityMutationMode(t *testing.T, mode string) {
 	t.Helper()
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-	switch mode {
-	case "verify":
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-		t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "1")
-	case "records":
+	if mode == "records" {
 		// The opt-in record paths: journal, hydration and the project and
 		// initiative record mutations, with main's narrow inputs.
 		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
@@ -143,7 +139,7 @@ func testIssueActivityPATCHBurstAndGrace(t *testing.T) {
 }
 
 func TestIssueActivityRelationsAndLinks(t *testing.T) {
-	for _, mode := range []string{"on", "off", "verify", "records"} {
+	for _, mode := range []string{"on", "off", "records"} {
 		t.Run(mode, func(t *testing.T) {
 			setActivityMutationMode(t, mode)
 			testIssueActivityRelationsAndLinks(t)
@@ -223,7 +219,7 @@ func testIssueActivityRelationsAndLinks(t *testing.T) {
 }
 
 func TestIssueActivityPrivateRelationDelivery(t *testing.T) {
-	for _, mode := range []string{"on", "off", "verify", "records"} {
+	for _, mode := range []string{"on", "off", "records"} {
 		t.Run(mode, func(t *testing.T) {
 			setActivityMutationMode(t, mode)
 			// The fixture's cleanup needs the store open: it closes last.

@@ -38,31 +38,8 @@ func TestScaleVerificationDetectsOmittedReadsAndWrites(t *testing.T) {
 					data.Issues[0].Title, _ = data.Settings["p04Required"].(string)
 				}
 				return "p04-guard", nil
-			}, true, false)
+			}, false)
 		})
-	}
-}
-
-func TestScaleVerificationProductionFallback(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-	repo := mutationInputsScaleStore(t)
-	stored, _ := repo.storedWorkspace(repo.lastWorkspaceKey)
-	stored.Settings = map[string]any{"p04Required": "full result"}
-	input := metadataFieldSnapshot(stored, []string{"users"})
-	input.Issues = []domain.Issue{{ID: "p04-guard"}}
-	tx, err := repo.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var returned string
-	id, err := repo.compareMutationCallback(t.Context(), tx, "guard test", stored, &input, []string{"users"}, nil, func(data *domain.Bootstrap) (string, error) {
-		data.Issues[0].Title, _ = data.Settings["p04Required"].(string)
-		returned = data.Issues[0].Title
-		return "p04-guard", nil
-	}, false, false)
-	if err != nil || id != "p04-guard" || input.Issues[0].Title != "full result" || returned != "full result" {
-		t.Fatalf("fallback did not use full records/response capture: %s %v %+v %q", id, err, input.Issues, returned)
 	}
 }
 
@@ -88,7 +65,7 @@ func TestScaleVerificationDetectsResponseOnlyDifferences(t *testing.T) {
 	_, _ = repo.compareMutationCallback(ctx, tx, "guard test", stored, &input, []string{"users"}, nil, func(data *domain.Bootstrap) (string, error) {
 		response, _ = data.Settings["required"].(string)
 		return "response", nil
-	}, true, false)
+	}, false)
 }
 
 func TestScaleVerificationPreservesFieldsAndIdentities(t *testing.T) {

@@ -21,6 +21,9 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
+    # Remove FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
+    # FLOW_METADATA_CATALOG=shadow from the deployment environment. Bounded
+    # startup prepares the database. Use server metadata-prepare to run it ahead of time.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
     maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS

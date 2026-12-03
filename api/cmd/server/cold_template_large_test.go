@@ -19,7 +19,6 @@ func TestColdTemplateLargeDifferential(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_ACCESS", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	role, status, err := repo.WorkspaceRole(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID)

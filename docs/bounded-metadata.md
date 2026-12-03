@@ -34,7 +34,7 @@ table runs COLD.
 
 | Variable | Needed for the flag | Notes |
 | --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when hydration and journaling are on and shadow modes are off. |
+| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when hydration and journaling are on and peer sync is outside `shadow` mode. |
 | `FLOW_RECORD_HYDRATION` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. Bounded record scopes keep unloaded values. |
 | `FLOW_RECORD_JOURNAL` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. The explicit modes are `off`, `shadow` and `on`. |
 | `FLOW_RECORD_PEER_SYNC` | must **not** be `shadow` | `off` (default) and `on` are accepted. |
@@ -54,7 +54,7 @@ table runs COLD.
 | `FLOW_METADATA_CATALOG` | unset (default) | Completes missing checkpoints at startup when bounded metadata is enabled. |
 | | `on` | Runs the startup preparation even with bounded reads off. |
 | | `off` | Skips automatic preparation. Catalog reads and journal writes still use the persisted rows and checkpoints. |
-| | `shadow` | Repairs journal coverage, builds bounded summary batches and revisits completed collections for changes. Tests compare catalog summaries, ordering and filters to canonical reads. The worker itself checks backfill progress and reports skips. |
+| | `shadow` (retired) | Logs a warning and uses the default startup behavior. |
 
 Peer sync needs a locally ready journal for either active mode and falls back
 to `off` when the journal is unavailable. Coordination must be configured to
@@ -65,8 +65,8 @@ reordered Redis events, envelope compatibility and permission changes.
 
 Catalog **complete** is persisted coverage. Startup reuses completed
 checkpoints. Bounded admission checks canonical layout, phase-2
-checkpoints and journal writer coverage. The shadow worker can reset a
-completed checkpoint while revisiting it, so stop it before bounded startup.
+checkpoints and journal writer coverage. Stop catalog shadow workers on
+older replicas before bounded startup because they can reset completed checkpoints.
 The catalog tests, `TestBoundedRollout*`, `TestMetadataPrepareCommandReadiesBoundedStart`,
 `TestScaleActivationGuard*` and `TestScaleCatalogFirstRecordThenColdWrite`
 cover the catalog, preparation and activation guards.
@@ -89,10 +89,10 @@ fleet cutover and rollback.
    [Startup refusals](#startup-refusals)).
 
 Enabling the record journal on a database that had it `off` marks each
-existing workspace as needing journal repair. Startup, the catalog shadow
-worker, and `server metadata-prepare` run that repair in bounded, resumable
-steps. Bounded admission checks the resulting coverage. Each repaired
-workspace publishes one workspace invalidation to its clients.
+existing workspace as needing journal repair. Startup and `server
+metadata-prepare` run that repair in bounded, resumable steps. Bounded
+admission checks the resulting coverage. Repair publishes workspace
+invalidations to clients.
 
 ### Preparing a database: `server metadata-prepare`
 
@@ -100,12 +100,11 @@ workspace publishes one workspace invalidation to its clients.
 needs it, then the catalog over every collection, once and at full speed, and
 exits. Give it the same configuration as the server (environment or
 `--config`). The command needs the journal in `on` or `shadow` mode. All
-supported databases can use the unset journal default. The command opens the database with bounded metadata
-and the catalog worker disabled.
-It uses the same bounded, checkpointed transactions as the worker, so it is
-safe to run while flag-off replicas serve the database, it can be interrupted
-(`Ctrl-C`, `SIGTERM`) and it can be run again; a second run repeats the
-catalog scan and finds nothing to repair.
+supported databases can use the unset journal default. The command opens the
+database with bounded metadata and automatic preparation disabled. It runs
+in bounded, checkpointed transactions while flag-off replicas serve the
+database. Interrupt it with `Ctrl-C` or `SIGTERM` and rerun it to resume.
+A second run repeats the catalog scan and checks for remaining journal gaps.
 
 It writes progress to stderr and a JSON report to stdout:
 
@@ -144,36 +143,24 @@ Do not change the collation of these columns to make prepare finish.
 For scale: on a SQLite database with 2520 small workspaces (25,200
 collections), on a busy development machine, the journal repair took 30
 seconds and the catalog 44 seconds (49 seconds for a second run, which
-rescans everything). The worker's previous pace, 25 ms per step, managed
-about 9 collections per second there, some 45 minutes per pass.
+rescans everything).
 
 ### Completing the metadata catalog
 
-Run `server metadata-prepare` (above), or, on the flag-off replicas, set
-`FLOW_METADATA_CATALOG=shadow` (with the journal on) and leave them running.
-Each replica then starts one background worker. Each pass of the worker
-first runs the journal repair, then scans every collection of every workspace
-and records a checkpoint per collection. Collections that still need the
-catalog are scanned back to back, pausing a quarter of each step's time
-between steps; collections already complete are rescanned at a gentle pace
-(25 ms between steps) to catch changes made by older writers. After a pass
-the worker logs `metadata catalog pass finished` (with `collections`,
-`complete`, `skipped`, `normalized` and `duration`), waits 30 seconds and
-starts the next pass.
+Bounded startup repairs the journal and finishes missing catalog checkpoints.
+To prepare ahead of activation, run `server metadata-prepare` and check its
+`ready` report. The command also revisits completed collections. Remove the
+retired `FLOW_METADATA_CATALOG=shadow` value from deployment environments.
+It logs a warning and uses the default startup behavior.
 
-A collection the worker cannot catalog does not stop it. It logs
-`metadata catalog: collection skipped` with the workspace, the field and the
-error (which names the record, for example `metadata agentSessions/<id>:
-invalid canonical JSON`), leaves that collection incomplete and goes on with
-the next one; every later pass tries it again. Fix or remove the record, and
-the next pass completes the collection. A bounded start refuses the
-workspace while the collection is incomplete.
+Preparation continues past a collection it cannot catalog. The command's
+`catalog.skipped` report lists the workspace, field and error for each such
+collection. Fix or remove the affected record and repeat preparation. A
+bounded start refuses the workspace while the collection is incomplete.
 
 Older SQLite writers stored some canonical rows as text instead of blobs.
-The worker and `server metadata-prepare` rewrite those rows as blobs with the
-same bytes (the record and its version do not change; clients see one
-update of it) and log `metadata catalog: canonical rows stored as text
-rewritten as blobs`. PostgreSQL and MySQL store bytes only and need nothing.
+Preparation rewrites those rows as blobs with the same bytes. PostgreSQL and
+MySQL already store bytes. Check `catalog.normalized` in the preparation report.
 
 The catalog is complete for a workspace when every collection that holds
 records has a finished checkpoint and no rows are waiting for repair. To
@@ -212,7 +199,7 @@ startup with `bounded metadata coverage is incomplete` followed by one of:
 | a coverage review error | The consumer inventory in this build is inconsistent. | Report it; keep the flag off. |
 | a collaboration-engine runtime error | The pinned collaboration engine cannot be admitted in this process. | Report it with the error text; keep the flag off. |
 | `record hydration and the record journal must both be on` | `FLOW_RECORD_HYDRATION` is not on, or `FLOW_RECORD_JOURNAL` is not `on`. | Set both and let the journal repair finish. |
-| `peer sync and catalog shadow modes require bounded metadata off` | A shadow mode conflicts with explicitly enabled bounded metadata. | Disable shadow mode or set `FLOW_BOUNDED_METADATA=off`. |
+| `peer sync shadow mode requires bounded metadata off` | Peer sync shadow mode conflicts with explicitly enabled bounded metadata. | Disable peer sync shadow mode or set `FLOW_BOUNDED_METADATA=off`. |
 
 Once the database is open, a workspace is admitted only if its data is
 covered. These errors use the same `bounded metadata coverage is incomplete`
@@ -267,7 +254,8 @@ opens checkpoints for new collections when their first records are written.
 1. Back up the database (see [Backup boundary](operations.md#backup-boundary)).
 2. Rehearse the upgrade against a restored copy with the deployment's
    memory and disk limits. Check [Tuning](#tuning) for budget overrides.
-3. Keep `FLOW_RECORD_PEER_SYNC=off` and stop any catalog shadow workers.
+3. Keep `FLOW_RECORD_PEER_SYNC=off` and stop any catalog shadow workers still
+   running on older replicas before preparing or activating bounded metadata.
    Use the same journal setting across replicas because capture triggers
    are shared. Coordinate upgrades of installations that explicitly
    disabled the journal to avoid old writers removing those triggers.
@@ -354,13 +342,7 @@ cache and work budgets, and the effective Go runtime limit at startup.
 | `bounded metadata: legacy view wait refused` | A whole-workspace read was refused (queue full or timeout). Attributes: `accessor`, `reason`, `timeout`, `waiting`. Users see 503 with `Retry-After`. |
 | `slow workspace mutation` | A write or its workspace lock hold exceeded `FLOW_SLOW_MUTATION_MS`. Includes per-stage timings. |
 | `record journal deferred to bounded repair` | A very large transaction skipped journal sidecars; the catalog is unavailable for those keys until repair runs. |
-| `metadata catalog: collection skipped` | The catalog worker (or `server metadata-prepare`) could not catalog a collection; the error names the record. The collection stays incomplete; later passes retry it. |
-| `metadata catalog pass finished` | `INFO` after a worker pass, `WARN` when `skipped` is not 0. Attributes: `collections`, `complete`, `skipped`, `normalized`, `duration`. |
-| `metadata catalog pass failed` | A pass could not list collections; the worker tries again 30 seconds later. |
-| `record journal repair: workspace skipped` | The journal repair of a workspace failed or did not finish in this pass; the next pass continues it. |
-| `record journal repair pass finished` | `INFO` after a worker pass that repaired workspaces: `workspaces`, `repaired`, `incomplete`, `duration`. |
-| `metadata catalog: canonical rows stored as text rewritten as blobs` | SQLite rows from older writers were normalised. |
-| `metadata catalog shadow worker stopped` | The catalog worker ended without being cancelled. |
+| `FLOW_METADATA_CATALOG=shadow is retired` | Flow uses default startup preparation. Remove the override and use `server metadata-prepare` for a one-shot report. |
 | `Peer sync disabled: FLOW_RECORD_PEER_SYNC=... requires an enabled, ready record journal` | Peer sync fell back to off. |
 
 Repeated COLD slot or legacy-view refusals on a route mean that route is
@@ -449,8 +431,7 @@ scripts/loadrig/loadrig.sh pair pg2              # off, drive, stop, on, drive, 
   defaults from the server. Clear feature overrides before starting it.
 - The explicit `on` and `off` profiles use `FLOW_RECORD_HYDRATION=on`,
   `FLOW_RECORD_JOURNAL=on` and `FLOW_SYNC_V2=on`; `on` adds
-  `FLOW_BOUNDED_METADATA=on`. Use `EXTRA_ENV="FLOW_METADATA_CATALOG=shadow"` to
-  add the catalog worker to the flag-off replicas, as a real rollout would.
+  `FLOW_BOUNDED_METADATA=on` and prepares the journal and catalog at startup.
 - Settings include `SCALE`, `VUS`, `DURATION`, `WARMUP`, `THINK`, `MIX`,
   `MODEL`, `GOMAXPROCS_REPLICA` and `GOMEMLIMIT_REPLICA`; the script header
   lists them all. Reports go to `$LOADRIG_HOME/reports`.

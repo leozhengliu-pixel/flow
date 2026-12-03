@@ -282,7 +282,6 @@ func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-webhook-target-")
 	loop := idgen.New("hot-webhook-loop-")

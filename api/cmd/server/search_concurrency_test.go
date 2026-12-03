@@ -21,7 +21,6 @@ func TestConcurrentWorkspaceSearch(t *testing.T) {
 	const hits, readers = 28, 12
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SQLITE_SNAPSHOT_POOL", "on")
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {

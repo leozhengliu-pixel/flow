@@ -57,7 +57,6 @@ func TestThreadWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
@@ -210,7 +209,6 @@ func TestThreadWriterRejectsOtherEdits(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, mode := range []string{"invalid-state", "identity", "owner", "issue", "comment", "created", "reorder", "append-foreign", "append-invalid"} {

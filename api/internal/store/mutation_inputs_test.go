@@ -27,25 +27,43 @@ func scaleHash(t *testing.T, data domain.Bootstrap) [32]byte {
 	return sha256.Sum256(raw)
 }
 
-func TestScaleMetadataFieldsDifferential(t *testing.T) {
-	repo := mutationInputsScaleStore(t)
-	data := repo.Bootstrap()
-	data.NextIssueNumber = 567
+func TestScaleMetadataCallbackFields(t *testing.T) {
+	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
+	identity := domain.Bootstrap{
+		Workspace:       domain.Workspace{ID: "workspace", URLKey: "key"},
+		Viewer:          domain.User{ID: "viewer", AppScopes: []string{"write"}},
+		ViewerRole:      "member",
+		NextIssueNumber: 567,
+	}
+	data := identity
+	data.Teams = []domain.Team{{ID: "team"}}
 	data.Settings = map[string]any{"nested": map[string]any{"list": []any{"value"}}}
-	for _, fields := range [][]string{nil, {"settings"}, issueCallbackFields, discussionCallbackFields} {
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
-		legacy := metadataFieldSnapshot(data, fields)
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-		narrow := metadataFieldSnapshot(data, fields)
-		if !reflect.DeepEqual(legacy, narrow) {
-			t.Fatalf("field snapshot differs for %v", fields)
-		}
-		assertNoSharedReferences(t, "metadata", reflect.ValueOf(legacy), reflect.ValueOf(narrow))
-		for _, field := range persistedMetadataFields() {
-			if slices.Contains(fields, field.name) || field.name == "workspace" || field.name == "viewer" {
-				assertNoSharedReferences(t, field.name, reflect.ValueOf(data).Field(field.index), reflect.ValueOf(narrow).Field(field.index))
+	data.SLARules = []domain.SLARule{{ID: "rule", TeamIDs: []string{"team"}}}
+	data.CommentActions = []domain.CommentAction{{ID: "action", IssueID: "issue"}}
+	data.Projects = []domain.Project{{ID: "unselected-project"}}
+	data.Issues = []domain.Issue{{ID: "sql-backed-issue"}}
+	settings := identity
+	settings.Settings = data.Settings
+	issue, discussion := settings, settings
+	issue.Teams, issue.SLARules = data.Teams, data.SLARules
+	discussion.Teams, discussion.CommentActions = data.Teams, data.CommentActions
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   domain.Bootstrap
+	}{
+		{"identity", nil, identity},
+		{"settings", []string{"settings"}, settings},
+		{"issue", issueRecordCallbackFields(domain.IssueUpdateInput{}), issue},
+		{"discussion", discussionCallbackFields, discussion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := metadataFieldSnapshot(data, tc.fields)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("callback input differs from fixture: %#v", got)
 			}
-		}
+			assertNoSharedReferences(t, "metadata", reflect.ValueOf(tc.want), reflect.ValueOf(got))
+		})
 	}
 }
 
@@ -182,9 +200,6 @@ func TestScaleFlagDefaultsOnWithLegacyRollback(t *testing.T) {
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "")
 	if !narrowMutationInputs() {
 		t.Fatal("narrow inputs are not on by default")
-	}
-	if !verifyNarrowMutationInputs() {
-		t.Fatal("test callbacks must always be verified")
 	}
 	input := issueUpdateMetadata(data)
 	assertNoSharedReferences(t, "enabled", reflect.ValueOf(data), reflect.ValueOf(input))

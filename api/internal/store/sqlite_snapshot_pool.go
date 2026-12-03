@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"os"
 	"strings"
 	"time"
 )
@@ -18,9 +17,6 @@ func (d *sqlDatabase) openSQLiteSnapshotPool(sqlDriver, dsn, path string, mainCo
 		return nil
 	}
 	conns := envPositiveInt("FLOW_SQLITE_SNAPSHOT_CONNS", 2)
-	if raw := strings.TrimSpace(strings.ToLower(os.Getenv("FLOW_SQLITE_SNAPSHOT_POOL"))); raw == "off" || raw == "0" || raw == "false" {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var mode string

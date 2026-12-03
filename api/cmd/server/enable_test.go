@@ -21,7 +21,6 @@ import (
 )
 
 func TestScaleEnabledPermissionsAndSideEffects(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Run("permissions", TestScalePermissionDifferentialPermissions)
 	t.Run("sql-events-webhooks", TestScaleMutationSideEffectsDifferentialMutations)
 	t.Run("queued-and-replayed-revocation", TestScaleQueuedAndReplayRevocationPermissions)
@@ -143,7 +142,6 @@ func scaleDatabaseState(t *testing.T, db *scaleDatabase) map[string]string {
 
 func TestScalePaginatedCascadesDifferential(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	var want map[string]string
 	for _, mode := range []string{"off", "on"} {
 		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
@@ -211,7 +209,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
 	t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	db := newScaleDatabase(t)
 	project, _, _ := scaleCascadeFixture(t, db)
 	_ = db.handler(t, true)
@@ -284,7 +281,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 
 func TestScaleUpdateNotificationsDifferential(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	var want map[string]string
 	for _, mode := range []string{"off", "on"} {
 		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
@@ -336,7 +332,6 @@ func TestScaleUpdateNotificationsDifferential(t *testing.T) {
 
 func TestScaleMixedReplicaWrites(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	other, err := store.OpenDatabase(db.config)
@@ -392,7 +387,6 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 func TestScaleTeamMoveWithEarlierValidationRecord(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	ctx := store.ContextWithActor(t.Context(), db.users[0])

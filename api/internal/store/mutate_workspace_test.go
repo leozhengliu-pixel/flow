@@ -17,7 +17,6 @@ func TestMutateWorkspaceForwarding(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	callbackError := errors.New("sw103 callback error")
 	for _, item := range []struct {
 		name             string

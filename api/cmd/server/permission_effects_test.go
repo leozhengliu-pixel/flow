@@ -9,7 +9,6 @@ import (
 )
 
 func TestScalePermissionSideEffectsDifferential(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	permissionsScalePermissionMatrix(t, true)
 }
 

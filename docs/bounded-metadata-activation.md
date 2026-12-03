@@ -40,6 +40,12 @@ from before the upgrade.
 Remove old overrides for the settings you want to inherit. Explicit `on`
 and `off` values take precedence on every database.
 
+Remove `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_VERIFY` and any
+`FLOW_METADATA_CATALOG=shadow` override. The two removed variables are
+ignored. The retired catalog value logs a warning and inherits startup
+preparation. Use `server metadata-prepare` for a readiness report before
+activation.
+
 Startup uses the database's existing startup lock to serialize journal
 installation and catalog preparation across replicas.
 Repair and backfill persist checkpoints as they progress. Later starts
@@ -61,8 +67,9 @@ binary.
 
 `FLOW_RECORD_PEER_SYNC` defaults to `off` and keeps the existing Redis event
 envelopes during rolling upgrades. Enable compact peer sync only in a
-separate fleet-wide switch. Stop catalog shadow workers before starting
-bounded replicas because a shadow revisit resets completed checkpoints.
+separate fleet-wide switch. Stop catalog shadow workers on older replicas
+before starting bounded replicas because a shadow revisit resets completed
+checkpoints.
 The sync manifest and indexed reads remain opt-in, as in the accepted load
 profile. The browser local-store allowlist stays opt-in for the staged
 rollout. The shared Redis result tier remains opt-in because it was slower
@@ -199,10 +206,10 @@ recovery on the restarted replica before restoring traffic.
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
-| `FLOW_METADATA_CATALOG` | Set `off` to skip automatic preparation and keep existing catalog rows. `shadow` runs background preparation when bounded metadata is off. |
+| `FLOW_METADATA_CATALOG` | Set `off` to skip automatic preparation and keep existing catalog rows. Run `server metadata-prepare` to prepare explicitly. |
 | `FLOW_SYNC_V2` | Switch to `off` with the journal still on. Verify the legacy change feed and have clients refresh their snapshot before resuming with legacy cursors. |
 | `FLOW_SYNC_MANIFEST`, `FLOW_INDEXED_READS` | Set both to `off` to disable those endpoints and use compatibility reads. |
-| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync and sync v2 off first. Disable the catalog worker. Journal `off` removes the capture triggers. Re-enabling it requires another coverage repair. |
+| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync, sync v2 and any explicit startup preparation off first. Journal `off` removes the capture triggers. Re-enabling it requires another coverage repair. |
 | `FLOW_RECORD_HYDRATION` | Switch bounded metadata off first, then revert hydration and verify legacy reads and writes. |
 
 ## Rehearsal evidence

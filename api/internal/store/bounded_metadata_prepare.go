@@ -17,6 +17,9 @@ func metadataCatalogAutoEnabled(bounded bool) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_METADATA_CATALOG"))) {
 	case "on":
 		return true
+	case "shadow":
+		slog.Warn("FLOW_METADATA_CATALOG=shadow is retired; using default startup preparation", "command", "server metadata-prepare")
+		return bounded
 	case "":
 		return bounded
 	default:
@@ -212,9 +215,8 @@ const uncoveredReportLimit = 20
 // PrepareBoundedMetadata runs, once and to the end, the maintenance a
 // bounded (FLOW_BOUNDED_METADATA=on) start needs: the record journal repair
 // over every workspace that still needs it, then the metadata catalog over
-// every collection, both at full speed in the same bounded, checkpointed
-// transactions the FLOW_METADATA_CATALOG=shadow worker uses. It is safe on
-// a database that flag-off replicas are serving, idempotent, and resumable
+// every collection, in bounded, checkpointed transactions. It is safe on a
+// database that flag-off replicas are serving, idempotent, and resumable
 // after an interruption. Rows it cannot catalog are reported, not fatal.
 func (s *SQLiteStore) PrepareBoundedMetadata(ctx context.Context) (BoundedMetadataPreparation, error) {
 	var result BoundedMetadataPreparation

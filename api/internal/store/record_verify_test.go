@@ -15,13 +15,12 @@ import (
 
 func TestScaleOracleResetsCapturesAndKeepsPayloadAliases(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "on")
 	data := domain.Bootstrap{Projects: []domain.Project{{ID: "p", Name: "before"}, {ID: "other", Name: "unrelated"}}, AuditLog: []domain.AuditLogEntry{{ID: "historical"}}}
 	payload := struct{ Child *struct{ ID string } }{Child: &struct{ ID string }{}}
 	alias := payload.Child
 	keys := []string{"existing"}
 	ctx := WithMetadataRecords(context.Background(), MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p"}}})
-	ctx = WithMetadataRecordVerification(ctx, &payload, &keys)
+	ctx = WithMetadataRecordVerification(EnableMetadataRecordVerificationForTesting(ctx), &payload, &keys)
 	callback := verifiedMetadataRecordMutationAdapter(ctx, "project.updated", payload, func(input *domain.Bootstrap) (string, error) {
 		payload.Child.ID = idgen.New("child_")
 		input.Projects[0].Description = payload.Child.ID

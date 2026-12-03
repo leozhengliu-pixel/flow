@@ -80,9 +80,6 @@ func TestIssueWriteAllocations(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-	// Measure the production write path, without the test-only comparison of
-	// narrowed callback inputs against full copies.
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw244.db")
 	if err != nil {
 		t.Fatal(err)

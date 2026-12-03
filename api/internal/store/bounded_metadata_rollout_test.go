@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -75,10 +74,9 @@ func rolloutCatalogPhase(t *testing.T, repo *SQLiteStore, workspace, field strin
 
 // Older writers stored some canonical rows as SQLite TEXT. SQLite's LENGTH
 // counts the characters of a TEXT value, so a row with CJK text measured
-// shorter than its bytes and the catalog's byte reader stopped mid-document:
-// "invalid canonical JSON", and the shadow worker stopped for good. The
-// backfill now measures bytes, the pass rewrites such rows as BLOBs of the
-// same bytes, and a row that really is not JSON skips only its collection.
+// shorter than its bytes and the catalog's byte reader stopped mid-document.
+// The backfill measures bytes, the pass rewrites TEXT rows as BLOBs, and a row
+// that really is not JSON skips only its collection.
 func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	rolloutEnv(t)
 	// The rows predate the journal, as on the copy that hit this (with the
@@ -170,30 +168,6 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	if incomplete[workspace] != 0 || incomplete[other] != 1 {
 		t.Fatalf("completeness %v, want only the broken collection incomplete", incomplete)
 	}
-	// The worker counts the skip, finishes its pass and keeps running; it
-	// stops only when cancelled.
-	logs := captureSlog(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- repo.RunMetadataCatalogBackfill(ctx) }()
-	deadline := time.Now().Add(60 * time.Second)
-	for !strings.Contains(logs.String(), "metadata catalog pass finished") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	line := logs.String()
-	if !strings.Contains(line, "level=WARN msg=\"metadata catalog pass finished\"") || !strings.Contains(line, "skipped=1") || strings.Contains(line, other) {
-		t.Fatalf("worker log:\n%s", line)
-	}
-	select {
-	case err := <-done:
-		t.Fatalf("worker stopped: %v", err)
-	default:
-	}
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("worker ended with %v", err)
-	}
-
 	// Removing the broken row lets the next pass finish the collection.
 	if _, err := repo.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND record_key='agent_session_broken'`, other); err != nil {
 		t.Fatal(err)
@@ -220,9 +194,8 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 }
 
 // Turning the journal on over existing workspaces leaves each one's writer
-// coverage to a bounded repair, which nothing ran in production. The repair
-// pass (worker and metadata-prepare) finishes it, resumes a partial repair
-// and finds nothing to do on a second run.
+// coverage to a bounded repair. The preparation pass resumes a partial repair,
+// finishes coverage and finds nothing to do on a second run.
 func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 	rolloutEnv(t)
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -243,71 +245,115 @@ func TestScaleCatalogReadsFetchNoCanonicalBodies(t *testing.T) {
 	}
 }
 
-func TestScaleShadowFlagWorkerStopAndRestart(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for _, mode := range []string{"", "shadow", "off", "on", "invalid"} {
-		t.Setenv("FLOW_METADATA_CATALOG", mode)
-		if got := metadataCatalogShadowEnabled(); got != (mode == "shadow") {
-			t.Fatalf("flag %q enabled=%t", mode, got)
-		}
-	}
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
+func TestScaleCatalogPreparationResumesJournalGap(t *testing.T) {
+	rolloutEnv(t)
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "restart.db")
-	s, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateWorkspace(t.Context(), "Shadow", "shadow", "us"); err != nil {
+	defer func() { _ = s.Close() }()
+	created, err := s.CreateWorkspace(ctx, "Resume", "resume", "us")
+	if err != nil {
 		t.Fatal(err)
 	}
-	catalogScalePut(t, s, "shadow", "projects", "project", 0, domain.Project{ID: "project", Name: "Canonical"})
-	status, err := s.MetadataCatalogStatus(t.Context(), "shadow", "projects")
-	if err != nil || status.Complete || status.Ready {
-		t.Fatalf("off flag built catalog: %+v %v", status, err)
+	workspace, id := created.Workspace.URLKey, created.Workspace.ID
+	before, err := s.RecordJournalHead(ctx, id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	scaleFinish(t, s, "shadow", "projects")
+	head, err := strconv.Atoi(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This writer commits canonical rows and an event without a journal token.
+	tx, err := s.db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range 129 {
+		key := fmt.Sprintf("project-%03d", i)
+		raw := []byte(fmt.Sprintf(`{"id":%q,"name":%q}`, key, key))
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'projects',?,?,?)`, workspace, key, i, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const eventID = "old-writer-event"
+	const eventPayload = `{"name":"project-128"}`
+	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: eventID, Type: "project.updated", AggregateID: "project-128", WorkspaceID: id, Payload: []byte(eventPayload), CreatedAt: "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.BackfillMetadataCatalog(ctx, workspace, "projects")
+	if err != nil || progress.Complete || progress.Processed != 128 || progress.Cursor != "project-127" {
+		t.Fatalf("first catalog batch = %+v, %v", progress, err)
+	}
+	if remaining, err := s.RepairRecordJournal(ctx, id); err != nil || !remaining {
+		t.Fatalf("first repair batch: remaining=%t, %v", remaining, err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	status, err = s.MetadataCatalogStatus(t.Context(), "shadow", "projects")
-	if err != nil || !status.Complete || status.Ready {
-		t.Fatalf("restart dropped sidecar: %+v %v", status, err)
+	s = reopened
+	var last string
+	if err := s.db.QueryRowContext(ctx, `SELECT last_record_key FROM metadata_catalog_collections WHERE workspace_key=? AND field='projects'`, workspace).Scan(&last); err != nil || last != "project-127" {
+		t.Fatalf("checkpoint after reopen = %q, %v", last, err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- s.RunMetadataCatalogBackfill(ctx) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var phase int
-		if err := s.db.QueryRowContext(t.Context(), `SELECT phase FROM metadata_catalog_collections WHERE workspace_key='shadow' AND field='projects'`).Scan(&phase); err != nil {
-			t.Fatal(err)
-		}
-		if phase != 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("worker never resumed the shadow scan")
-		}
-		time.Sleep(5 * time.Millisecond)
+	page, err := s.ReadCommittedChanges(ctx, id, before, 10, 4096)
+	if !errors.Is(err, ErrRecordJournalCoverage) || !page.ResyncRequired || len(page.Transactions) != 0 {
+		t.Fatalf("journal served before repair finished: %+v, %v", page, err)
 	}
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("worker did not stop")
+	if _, err := s.PrepareBoundedMetadata(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled preparation: %v", err)
 	}
-	canonical, err := s.ReadCanonicalRecords(t.Context(), "shadow", []RecordKey{{"projects", "project"}}, "detail")
-	if err != nil || len(canonical.Items) != 1 || canonical.Items[0].Missing {
-		t.Fatalf("stopping worker changed canonical reads: %v", err)
+	report, err := s.PrepareBoundedMetadata(ctx)
+	if err != nil || !report.Ready || report.Journal.Repaired != 1 || len(report.Catalog.Skipped) != 0 {
+		t.Fatalf("resumed preparation = %+v, %v", report, err)
+	}
+	page, err = s.ReadCommittedChanges(ctx, id, before, 10, 4096)
+	if err != nil || page.ResyncRequired || page.HasMore || len(page.Transactions) != 2 {
+		t.Fatalf("repaired journal = %+v, %v", page, err)
+	}
+	for i, change := range page.Transactions {
+		if change.Seq != strconv.Itoa(head+i+1) || len(change.Records) != 0 || !slices.Equal(change.Invalidations, []string{"workspace"}) {
+			t.Fatalf("repair change %d = %+v, want one workspace invalidation at sequence %d", i, change, head+i+1)
+		}
+	}
+	var journalID string
+	if err := s.db.QueryRowContext(ctx, `SELECT journal_id FROM record_journal_events WHERE event_id=? AND workspace_id=?`, eventID, id).Scan(&journalID); err != nil || journalID != page.Transactions[0].TxID {
+		t.Fatalf("old-writer event linked to journal transaction %q, want %q: %v", journalID, page.Transactions[0].TxID, err)
+	}
+	events, err := s.Events(ctx, "project-128")
+	if err != nil || len(events) != 1 || events[0].ID != eventID || events[0].Type != "project.updated" || string(events[0].Payload) != eventPayload {
+		t.Fatalf("events after repair = %+v, %v", events, err)
+	}
+	tail, err := s.ReadCommittedChanges(ctx, id, page.Next, 10, 4096)
+	if err != nil || tail.Head != page.Next || len(tail.Transactions) != 0 {
+		t.Fatalf("journal cursor did not resume at the repaired head: %+v, %v", tail, err)
+	}
+	q := PageRequest{Kind: "projects", Limit: 100}
+	for _, start := range []int{0, 100} {
+		catalog, err := s.ReadMetadataCatalogPage(ctx, workspace, q)
+		if err != nil || len(catalog.Items) != min(q.Limit, 129-start) || catalog.HasMore != (start == 0) {
+			t.Fatalf("catalog page from %d: items=%d more=%t, %v", start, len(catalog.Items), catalog.HasMore, err)
+		}
+		for i, item := range catalog.Items {
+			key := fmt.Sprintf("project-%03d", start+i)
+			if item.Key != (RecordKey{Kind: "projects", ID: key}) || item.Version != "1" {
+				t.Fatalf("catalog row %d: key=%+v version=%q, want %s version 1", start+i, item.Key, item.Version, key)
+			}
+		}
+		q.Cursor = catalog.Next
 	}
 }
 

@@ -57,7 +57,7 @@ func recordJournalCaptureCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "record-journal-capture: the record journal is off in this configuration")
 		return 2
 	}
-	// Maintenance never serves bounded metadata or runs the catalog worker.
+	// Maintenance opens the database without bounded metadata or preparation.
 	_ = os.Setenv("FLOW_BOUNDED_METADATA", "off")
 	_ = os.Setenv("FLOW_METADATA_CATALOG", "off")
 	repository, err := store.OpenDatabase(configuration.Database)

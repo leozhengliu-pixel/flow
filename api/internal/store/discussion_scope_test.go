@@ -16,7 +16,6 @@ func TestDiscussionOrdinalScopeDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, reload := range []bool{false, true} {
 		for _, shape := range []string{"empty-id", "overlong-id", "many-keys"} {

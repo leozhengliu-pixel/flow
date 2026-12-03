@@ -13,7 +13,7 @@ import (
 )
 
 // scaleCompleteWorkspaceCatalog completes the metadata catalog of every
-// collection of workspace, as the shadow catalog worker does.
+// collection of workspace, as explicit preparation does.
 func scaleCompleteWorkspaceCatalog(t *testing.T, f scaleFixture, workspace string) {
 	t.Helper()
 	rows, err := f.db.QueryContext(t.Context(), `SELECT DISTINCT field FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field`, workspace)

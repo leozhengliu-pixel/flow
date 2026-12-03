@@ -402,7 +402,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 			}
 		}
 	}
-	prepare := !runtimeFallback && metadataCatalogAutoEnabled(bounded)
+	prepare := metadataCatalogAutoEnabled(bounded) && !runtimeFallback
 	sqlDriver, dsn, sqlitePath, err := databaseConnection(config, driver)
 	if err != nil {
 		return nil, err
@@ -654,7 +654,6 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	if total := time.Since(opened); total >= time.Second {
 		slog.Info("workspace store opened", "driver", driver, "total_ms", total.Milliseconds(), "stages", strings.Join(timings, " "))
 	}
-	s.startMetadataCatalog()
 	s.startRecordJournalMaintenance()
 	return s, nil
 }

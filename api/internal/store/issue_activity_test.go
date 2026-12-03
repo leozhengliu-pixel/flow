@@ -105,27 +105,17 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 }
 
 func TestIssueActivityRulesPersistAcrossStores(t *testing.T) {
-	for _, mode := range []string{"on", "off", "verify", "records"} {
+	for _, mode := range []string{"on", "off", "records"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-			switch mode {
-			case "verify":
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-				t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "1")
-			case "records":
+			if mode == "records" {
 				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 				t.Setenv("FLOW_RECORD_JOURNAL", "on")
 				t.Setenv("FLOW_RECORD_HYDRATION", "on")
 				t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
 				t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
 			}
-			before, differences := NarrowMutationVerificationCounts()
 			testIssueActivityRulesPersistAcrossStores(t)
-			after, changed := NarrowMutationVerificationCounts()
-			if changed != differences || mode != "off" && after == before {
-				t.Fatalf("verification comparisons=%d mismatches=%d", after-before, changed-differences)
-			}
-			t.Logf("mode=%s verification comparisons=%d mismatches=%d", mode, after-before, changed-differences)
 		})
 	}
 }

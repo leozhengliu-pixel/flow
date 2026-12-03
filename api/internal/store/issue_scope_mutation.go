@@ -373,7 +373,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		var aggregate string
-		if len(fields) > 0 && verifyNarrowMutationInputs() {
+		if len(fields) > 0 && s.verifyMixedSourceMutation() {
 			aggregate, err = s.verifyMutationCallback(ctx, tx, "discussion", current, &data, fields, payload, mutate)
 			fields = nil
 		} else {

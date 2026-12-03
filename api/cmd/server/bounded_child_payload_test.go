@@ -17,8 +17,6 @@ func TestBoundedChildMutationPayloads(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
 	t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
-	// The test-only mutation oracle sends point edits through the fallback.
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)

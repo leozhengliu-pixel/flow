@@ -35,7 +35,7 @@ func TestScaleIssueCallbackLookupBridge(t *testing.T) {
 		}
 		input.Settings["result"] = string(updates[0])
 		return "aggregate", nil
-	}, true, false)
+	}, false)
 	if err != nil || aggregate != "aggregate" || callbacks != 2 || formerCalls != 2 || updateCalls != 2 {
 		t.Fatal("verification lost owned services or independent callbacks", aggregate, err, callbacks, formerCalls, updateCalls)
 	}
@@ -57,7 +57,7 @@ func TestScaleIssueCallbackLookupBridge(t *testing.T) {
 			_, err := invalid.owner.compareMutationCallback(ctx, invalid.tx, "issue", stored, &data, nil, nil, func(*domain.Bootstrap) (string, error) {
 				called = true
 				return "", nil
-			}, true, false)
+			}, false)
 			if !errors.Is(err, ErrMetadataRecordQuery) || called {
 				t.Fatal("foreign callback service crossed its transaction", err, called)
 			}

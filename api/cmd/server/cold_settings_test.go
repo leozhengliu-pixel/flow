@@ -174,7 +174,6 @@ func TestColdSettingsRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_ACCESS", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	_, session, err := repo.Login(t.Context(), f.data.Viewer.Email, "p03-fixture-password")
@@ -336,7 +335,7 @@ func TestColdSettingsRoutesDifferential(t *testing.T) {
 				return store.MetadataRecordScope{}, true
 			})
 		}},
-		{"verification", func(ctx context.Context) context.Context { return store.WithMetadataRecordVerification(ctx) }},
+		{"verification", store.EnableMetadataRecordVerificationForTesting},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := coldSettingsState(t, f)

@@ -41,7 +41,6 @@ var serverWorkerFrames = []string{
 var storeWorkerFrames = []string{
 	"store.(*SQLiteStore).runAPIKeyUses(",
 	"store.(*SQLiteStore).startRecordJournalMaintenance.func",
-	"store.(*SQLiteStore).startMetadataCatalog.func",
 	"store.(*SQLiteStore).runContentActivityCycleBackfill(",
 	"store.(*metadataResidency).armColdImageTimerLocked.func",
 	"store.(*SQLiteStore).joinWorkers(",

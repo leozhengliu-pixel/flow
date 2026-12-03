@@ -21,7 +21,6 @@ import (
 // event enrichment and HTTP encoding are included. Retained bytes are the
 // live heap change after GC, independently of cumulative allocation bytes.
 func TestScaleEnableEditMemory(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_VERIFY", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)

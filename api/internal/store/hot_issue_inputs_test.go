@@ -256,7 +256,7 @@ func TestScaleHotIssueInputsUpdateDifferential(t *testing.T) {
 		t.Fatal("literal/bounded update or ownership differs", outputs)
 	}
 	afterComparisons, afterDifferences := NarrowMutationVerificationCounts()
-	if afterComparisons-beforeComparisons != 2 || afterDifferences != beforeDifferences {
-		t.Fatal("P04 comparison did not retain exact selected baseline")
+	if afterComparisons-beforeComparisons != 1 || afterDifferences != beforeDifferences {
+		t.Fatal("verification did not stay on the bounded mixed-source callback")
 	}
 }

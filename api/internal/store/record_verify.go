@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -18,26 +16,26 @@ import (
 
 type metadataRecordVerificationKey struct{}
 
-// WithMetadataRecordVerification opts a migrated callback into the full-input
-// oracle. Results are response captures and other callback-owned values that
-// must be reset before the oracle executes. Publishers run only after it.
+// EnableMetadataRecordVerificationForTesting selects the full-input oracle
+// for a test request.
+func EnableMetadataRecordVerificationForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, metadataRecordVerificationKey{}, true)
+}
+
+// WithMetadataRecordVerification attaches captures reset between oracle runs.
 func WithMetadataRecordVerification(ctx context.Context, results ...any) context.Context {
-	ctx = context.WithValue(ctx, metadataRecordVerificationKey{}, true)
+	if !metadataRecordVerificationEnabled(ctx) {
+		return ctx
+	}
 	return context.WithValue(ctx, mutationResultKey{}, results)
 }
 
 func metadataRecordVerificationEnabled(ctx context.Context) bool {
 	enabled, _ := ctx.Value(metadataRecordVerificationKey{}).(bool)
-	if !enabled {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_NARROW_MUTATION_VERIFY"))) {
-	case "0", "false", "off":
-		return false
-	case "1", "true", "on":
-		return true
-	}
-	return testing.Testing()
+	return enabled
 }
 
 func metadataRecordOracleFields() []string {
@@ -91,10 +89,8 @@ func verifiedMetadataRecordMutationAdapter(ctx context.Context, event string, pa
 		comparison := narrowMutationComparisons.Add(1)
 		if path := compareMetadataRecordCallbacks(first, second, protected); path != "" {
 			narrowMutationDifferences.Add(1)
-			slog.Error("P16 record mutation verification mismatch; using full callback result", "event", event, "field", path, "comparison", comparison)
-			if testing.Testing() {
-				panic("P16 record mutation verification mismatch: " + event + " at " + path)
-			}
+			slog.Error("P16 record mutation verification mismatch", "event", event, "field", path, "comparison", comparison)
+			panic("P16 record mutation verification mismatch: " + event + " at " + path)
 		}
 		*data = full
 		if panicked != nil {

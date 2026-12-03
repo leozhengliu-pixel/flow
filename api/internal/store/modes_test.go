@@ -94,7 +94,7 @@ func TestScaleCatalogExplainIndexesModes(t *testing.T) {
 	scaleCatalogExplainIndexes(t, f.SQLiteStore, f.data.Workspace.URLKey, true)
 }
 
-func TestScaleCatalogCursorMatchesLegacyOrder(t *testing.T) {
+func TestScaleCatalogCursorOrder(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -118,36 +118,32 @@ func TestScaleCatalogCursorMatchesLegacyOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	scaleFinish(t, f.SQLiteStore, workspace, "projects")
-	for _, order := range []string{"collection", "createdAt", "updatedAt"} {
-		t.Run(order, func(t *testing.T) {
-			var legacy []string
-			for _, mode := range []string{"shadow", "on"} {
-				t.Run(mode, func(t *testing.T) {
-					t.Setenv("FLOW_RECORD_JOURNAL", mode)
-					q := PageRequest{Kind: "projects", Order: order, Limit: 2}
-					var ids []string
-					for pass := 0; ; pass++ {
-						page, err := f.ReadMetadataCatalogPage(t.Context(), workspace, q)
-						if err != nil || pass >= 5 {
-							t.Fatalf("catalog cursor: pass=%d err=%v", pass, err)
-						}
-						for _, item := range page.Items {
-							ids = append(ids, item.Key.ID)
-						}
-						if !page.HasMore {
-							break
-						}
-						q.Cursor = page.Next
+	for _, tc := range []struct {
+		order string
+		ids   []int
+	}{
+		{"collection", []int{0, 1, 2, 3, 4, 5, 6}},
+		{"createdAt", []int{6, 5, 4, 3, 2, 1, 0}},
+		{"updatedAt", []int{0, 2, 1, 4, 3, 6, 5}},
+	} {
+		t.Run(tc.order, func(t *testing.T) {
+			q := PageRequest{Kind: "projects", Order: tc.order, Limit: 2}
+			for start := 0; start < len(tc.ids); start += q.Limit {
+				ids := tc.ids[start:min(start+q.Limit, len(tc.ids))]
+				page, err := f.ReadMetadataCatalogPage(t.Context(), workspace, q)
+				if err != nil || len(page.Items) != len(ids) {
+					t.Fatalf("page starting at %d after %q: items=%d err=%v", start, q.Cursor, len(page.Items), err)
+				}
+				for i, id := range ids {
+					if want := fmt.Sprintf("cursor-project-%d", id); page.Items[i].Key.ID != want {
+						t.Fatalf("item %d = %q, want %q", start+i, page.Items[i].Key.ID, want)
 					}
-					if len(ids) != 7 {
-						t.Fatalf("catalog cursor lost records: %v", ids)
-					}
-					if mode == "shadow" {
-						legacy = ids
-					} else if !slices.Equal(ids, legacy) {
-						t.Fatalf("journal cursor changed legacy order: got=%v want=%v", ids, legacy)
-					}
-				})
+				}
+				more := start+len(ids) < len(tc.ids)
+				if page.HasMore != more || (page.Next != "") != more || more && page.Next == q.Cursor {
+					t.Fatalf("invalid continuation after item %d: more=%t next=%q", start+len(ids)-1, page.HasMore, page.Next)
+				}
+				q.Cursor = page.Next
 			}
 		})
 	}

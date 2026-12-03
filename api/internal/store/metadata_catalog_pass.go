@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 )
 
@@ -31,11 +30,7 @@ type MetadataCatalogPassReport struct {
 	Duration   time.Duration         `json:"-"`
 }
 
-// metadataCatalogRevisitPause is the pause between the bounded steps of a
-// collection the catalog had already completed: the worker rescans those to
-// catch changes made by writers without journal triggers, which is not
-// urgent. It is the pace the worker always had.
-const metadataCatalogRevisitPause = 25 * time.Millisecond
+const metadataCatalogMaxPause = 25 * time.Millisecond
 
 // metadataCatalogCASRetries bounds the retries of one collection's step that
 // keeps losing its checkpoint to concurrent writers.
@@ -45,18 +40,15 @@ type metadataCatalogPassMode int
 
 const (
 	catalogRevisit metadataCatalogPassMode = iota
-	catalogGentleRevisit
 	catalogRepairOnly
 )
 
 // metadataCatalogPass runs the catalog backfill over every collection of
 // every workspace once. Every step is the same bounded, checkpointed
-// transaction pair (BackfillMetadataCatalog), so live writers and other
-// replicas' workers interleave with it as before. Collections that still need
-// the catalog run back to back, yielding a quarter of each step's time
-// between steps; with gentleRevisit, collections already complete are
-// rescanned at the worker's original pace. A collection whose step fails is
-// logged, reported and skipped; the pass goes on with the next collection.
+// transaction pair (BackfillMetadataCatalog), so live writers can interleave.
+// An explicit preparation yields between steps and also revisits completed
+// collections. Startup skips those checkpoints. A failed collection is
+// reported and skipped so preparation can continue with the next one.
 // Only a cancelled context or a failure to find the next collection ends the
 // pass early.
 func (s *SQLiteStore) metadataCatalogPass(ctx context.Context, mode metadataCatalogPassMode) (report MetadataCatalogPassReport, err error) {
@@ -98,7 +90,6 @@ func (s *SQLiteStore) completeMetadataCatalogCollection(ctx context.Context, wor
 	if err != nil {
 		return 0, false, err
 	}
-	gentle := mode == catalogGentleRevisit && status.Complete
 	if status.Complete {
 		if mode == catalogRepairOnly {
 			return 0, true, nil
@@ -128,11 +119,7 @@ func (s *SQLiteStore) completeMetadataCatalogCollection(ctx context.Context, wor
 		if mode == catalogRepairOnly && err == nil {
 			continue
 		}
-		pause := time.Since(began) / 4
-		if gentle {
-			pause = metadataCatalogRevisitPause
-		}
-		if err := sleepContext(ctx, min(pause, metadataCatalogRevisitPause)); err != nil {
+		if err := sleepContext(ctx, min(time.Since(began)/4, metadataCatalogMaxPause)); err != nil {
 			return normalized, false, err
 		}
 	}
@@ -146,8 +133,8 @@ func (s *SQLiteStore) completeMetadataCatalogCollection(ctx context.Context, wor
 // change. Each batch is an ordinary write transaction (journal capture and
 // cache revisions as for any canonical write); a row a concurrent writer has
 // replaced in the meantime is already a BLOB and is left alone. Bounded
-// replicas leave rows to their own writers; the flag-off worker and
-// `server metadata-prepare` normalise before activation.
+// replicas leave rows to their own writers; preparation normalises before
+// activation.
 func (s *SQLiteStore) normalizeMetadataRecordStorage(ctx context.Context, workspace, kind string) (int, error) {
 	if s.dialect != "sqlite" || s.BoundedMetadataEnabled() {
 		return 0, nil
@@ -214,60 +201,5 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	case <-timer.C:
 		return nil
-	}
-}
-
-// RunMetadataCatalogBackfill is the FLOW_METADATA_CATALOG=shadow worker: a
-// cancellable loop of passes, 30 seconds apart. Each pass first repairs the
-// record journal's old-writer coverage (RepairRecordJournalPass) where the
-// journal is enabled, then runs the catalog backfill over every collection
-// (metadataCatalogPass), rescanning complete collections at the original
-// gentle pace to repair changes made by old writers, including entirely
-// deleted collections. It installs no canonical triggers. One failing
-// collection or workspace is logged and skipped; it never stops the worker.
-func (s *SQLiteStore) RunMetadataCatalogBackfill(ctx context.Context) error {
-	for {
-		if s.recordJournalRepairable() {
-			repair, err := s.RepairRecordJournalPass(ctx)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
-				slog.Warn("record journal repair pass failed", "error", err.Error())
-			} else if repair.Workspaces > 0 {
-				slog.Info("record journal repair pass finished", "workspaces", repair.Workspaces, "repaired", repair.Repaired,
-					"incomplete", len(repair.Incomplete), "duration", repair.Duration.Round(time.Millisecond).String())
-			}
-		}
-		report, err := s.metadataCatalogPass(ctx, catalogGentleRevisit)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			slog.Warn("metadata catalog pass failed", "error", err.Error(), "collections", report.Collections)
-		} else {
-			level := slog.LevelInfo
-			if len(report.Skipped) > 0 {
-				level = slog.LevelWarn
-			}
-			slog.Log(ctx, level, "metadata catalog pass finished", "collections", report.Collections, "complete", report.Completed,
-				"skipped", len(report.Skipped), "normalized", report.Normalized, "duration", report.Duration.Round(time.Millisecond).String())
-		}
-		if err := sleepContext(ctx, 30*time.Second); err != nil {
-			return err
-		}
-	}
-}
-
-func (s *SQLiteStore) startMetadataCatalog() {
-	if metadataCatalogShadowEnabled() {
-		ctx := s.WorkerContext()
-		s.workers.Add(1)
-		go func() {
-			defer s.workers.Done()
-			if err := s.RunMetadataCatalogBackfill(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("metadata catalog shadow worker stopped", "error", fmt.Sprint(err))
-			}
-		}()
 	}
 }

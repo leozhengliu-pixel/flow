@@ -779,15 +779,19 @@ automatically at startup for all three drivers.
 | `FLOW_BOUNDED_METADATA` | `on` on SQLite, MySQL, and PostgreSQL | Uses bounded metadata residency with hydration, journal coverage, and a complete catalog. Set `off` to use legacy reads and writes. |
 | `FLOW_RECORD_HYDRATION` | `on` on SQLite, MySQL, and PostgreSQL | Loads selected metadata records for scoped reads and writes. |
 | `FLOW_RECORD_JOURNAL` | `on` on SQLite, MySQL, and PostgreSQL | Captures record changes and authorization epochs. A MySQL start without trigger authority falls back to legacy metadata and sync until trigger creation succeeds. Set `off` consistently across replicas because it removes database triggers. |
-| `FLOW_METADATA_CATALOG` | Automatic with bounded metadata | Completes journal repair and missing catalog checkpoints at startup. `off` skips this work. `shadow` explicitly starts a backfill worker with bounded metadata off. |
+| `FLOW_METADATA_CATALOG` | Automatic with bounded metadata | Completes journal repair and missing catalog checkpoints at startup. `on` requests preparation even with bounded metadata off. `off` skips startup preparation. The retired `shadow` value logs a warning and uses the default. |
 | `FLOW_SYNC_V2` | `on` on SQLite, MySQL, and PostgreSQL | Enables negotiated sync v2 when the journal covers the workspace. |
 | `FLOW_SYNC_MANIFEST` | `off` | Opt-in sync capability manifests. The accepted bounded load profile leaves this off. |
 | `FLOW_INDEXED_READS` | `off` | Opt-in permission-bound indexed reads when coverage is ready. The accepted bounded load profile leaves this off. |
 | `FLOW_RECORD_PEER_SYNC` | `off` | Uses the existing Redis event envelopes. Compact journal peer sync changes the cross-replica protocol and requires a fleet-wide switch. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
-| Shadow modes | `off` | Comparison and catalog revisit workers run only when explicitly selected. |
+| Shadow modes | `off` | Peer sync and record access comparisons require an explicit setting. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. With bounded metadata off, issue bootstrap and resource reads share half the target for workspace projections. See [all tier overrides](bounded-metadata.md#tuning). |
 
+Remove `FLOW_SQLITE_SNAPSHOT_POOL` and `FLOW_NARROW_MUTATION_VERIFY` from
+your deployment environment. Flow ignores both retired variables. Remove
+`FLOW_METADATA_CATALOG=shadow` and use automatic startup preparation, or run
+`server metadata-prepare` before activation and check for `ready: true`.
 See the [upgrade and rollback runbook](bounded-metadata-activation.md).
 
 Servers that start at the same time on one database take turns with the
@@ -806,6 +810,7 @@ client host).
 | `FLOW_DATABASE_PATH` | `data/flow.db` | SQLite file path. |
 | `FLOW_DATABASE_URL` | empty | Required for PostgreSQL and MySQL. |
 | `FLOW_DATABASE_MAX_OPEN_CONNS` | `20` (`1` for SQLite) | Maximum open connections in each API replica's main pool. |
+| `FLOW_SQLITE_SNAPSHOT_CONNS` | `2` | Snapshot and search connections for file-backed WAL SQLite with one writer connection. Eligible databases also use a separate point-read connection. |
 | `FLOW_DATABASE_MAX_IDLE_CONNS` | `5` (`1` for SQLite) | Maximum idle connections in the main pool, capped at the open limit. A negative value disables idle connections. |
 | `FLOW_DATABASE_CONN_MAX_LIFETIME` | `30m` | Maximum lifetime of a pooled connection. Set it below any shorter MySQL `wait_timeout` or database proxy idle timeout. |
 | `FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT` | `10m` | How long a starting server waits for another one that holds the startup lock before it exits with an error naming the holder. Each waiting server spends this budget on its own, and servers after the first wait for each other in turn, so raise it when many replicas start at once on a large database. |

@@ -411,7 +411,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			copyMutationProjects(&metadata, storedMetadata)
 		}
 		stopWorkRetry()
-		if len(fields) > 0 && verifyNarrowMutationInputs() {
+		if len(fields) > 0 && s.verifyMixedSourceMutation() {
 			_, err = s.verifyMutationCallback(ctx, tx, "issue", storedMetadata, &metadata, fields, scope.Payload, func(input *domain.Bootstrap) (string, error) {
 				for i := range input.Issues {
 					if input.Issues[i].ID == id {

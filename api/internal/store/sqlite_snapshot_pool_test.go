@@ -1,10 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,163 +11,107 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// With bounded metadata on, SQLite read-only transactions run on the
-// snapshot pool. A read snapshot (a reload's, a legacy view's, an
-// authorization's) no longer waits for, or holds up, the one write
-// connection: it runs while a write transaction is open there and sees
-// exactly the commits made before it began, as it did on that connection.
-// A legacy view decoded from the snapshot pool equals the flag-off store's
-// answer. Flag off uses the snapshot pool only for search; standalone reads
-// are separated from the writer in both modes.
-func TestSQLiteSnapshotPool(t *testing.T) {
+func TestSQLiteSnapshotPoolOwnership(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_SQLITE_SNAPSHOT_POOL", "on")
+	t.Setenv("FLOW_METADATA_CATALOG", "")
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "pool.db")
-	open := func(bounded bool) *SQLiteStore {
+	open := func() *SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
-		repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+		repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path, MaxOpenConns: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return repo
 	}
-	legacy := open(false)
-	if legacy.db.snapshots == nil || legacy.db.sqliteReads == nil || legacy.db.useSQLiteSnapshots {
-		t.Fatal("flag-off SQLite did not configure the search and point-read pools")
-	}
-	user, token, err := legacy.Register(ctx, "SW591 owner", idgen.New("sw591-")+"@example.test", "sw591-fixture-password")
+	seed := open()
+	t.Cleanup(func() { _ = seed.Close() })
+	user, token, err := seed.Register(ctx, "Snapshot owner", idgen.New("snapshot-")+"@example.test", "snapshot-fixture-password")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := legacy.VerifyEmail(ctx, token); err != nil {
+	if err := seed.VerifyEmail(ctx, token); err != nil {
 		t.Fatal(err)
 	}
 	user.EmailVerified = true
-	created, err := legacy.CreateWorkspace(ContextWithActor(ctx, user), "SW591", "sw591", "us")
+	label := domain.IssueLabel{ID: "pool-label", Name: "Pool", Scope: "Workspace", ResourceType: "issue"}
+	created, err := seed.CreateWorkspaceWith(ContextWithActor(ctx, user), "Snapshot", "snapshot", "us", func(data *domain.Bootstrap) error {
+		data.Labels = []domain.IssueLabel{label}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	workspace := created.Workspace.URLKey
-	if err := legacy.MutateWorkspace(WithMetadataFields(ctx, "labels"), workspace, "label.created", "", nil, func(data *domain.Bootstrap) error {
-		data.Labels = append(data.Labels, domain.IssueLabel{ID: "sw591-label", Name: "Pool", Scope: "Workspace"})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := completeCatalog(ctx, legacy); err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// The flag-off answer of the stored state.
-	legacy = open(false)
-	want, ok := legacy.WorkspaceMetadata(workspace)
-	if !ok {
-		t.Fatal("SW591 legacy workspace missing")
-	}
-	if err := legacy.Close(); err != nil {
+	if err := seed.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	repo := open(true)
+	repo := open()
 	defer repo.Close()
-	if !repo.BoundedMetadataEnabled() || repo.db.snapshots == nil {
-		t.Fatal("SW591 bounded SQLite store has no snapshot pool")
+	if !repo.BoundedMetadataEnabled() || repo.db.snapshots == nil || repo.db.sqliteReads == nil {
+		t.Fatal("bounded file-backed SQLite must have both read pools")
 	}
-	// The one write connection is held by an open write transaction.
+	if repo.db.Stats().MaxOpenConnections != 1 || repo.db.snapshots.Stats().MaxOpenConnections != 2 || repo.db.sqliteReads.Stats().MaxOpenConnections != 1 {
+		t.Fatal("writer, snapshot and point-read pool capacities changed")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	writer, err := repo.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer writer.Rollback()
-	if _, err := writer.ExecContext(ctx, `UPDATE workspace_states SET updated_at=updated_at WHERE workspace_key=?`, workspace); err != nil {
+	if _, err := writer.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='labels' AND record_key=?`, []byte(`{"id":"pool-label","name":"Committed","scope":"Workspace","resourceType":"issue"}`), workspace, label.ID); err != nil {
 		t.Fatal(err)
 	}
-	read := make(chan error, 1)
-	var before int
-	go func() {
-		reader, err := repo.db.BeginTx(ctx, metadataReadOptions(repo.dialect))
-		if err == nil {
-			err = reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='labels'`, workspace).Scan(&before)
-			_ = reader.Rollback()
-		}
-		read <- err
-	}()
-	select {
-	case err := <-read:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("SW591 a read snapshot waited for the write connection")
+	view, ok := repo.WorkspaceMetadataForRead(WithColdWork(ctx, "pool test"), workspace)
+	if !ok || view.Workspace.ID != created.Workspace.ID || !slices.Equal(view.Labels, []domain.IssueLabel{label}) {
+		t.Fatalf("snapshot view lost the committed label: %+v", view.Labels)
 	}
-	// A legacy view decodes from a snapshot while the write is open.
-	viewed := make(chan domain.Bootstrap, 1)
-	go func() {
-		data, _ := repo.WorkspaceMetadataForRead(WithColdWork(context.Background(), "sw591"), workspace)
-		viewed <- data
-	}()
-	select {
-	case got := <-viewed:
-		gotJSON, _ := json.Marshal(got.Labels)
-		wantJSON, _ := json.Marshal(want.Labels)
-		if !bytes.Equal(gotJSON, wantJSON) || got.Workspace.ID != want.Workspace.ID {
-			t.Fatalf("SW591 legacy view differs from the flag-off answer:\n%s\n%s", gotJSON, wantJSON)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("SW591 a legacy view waited for the write connection")
-	}
-	// The snapshot sees the commits made before it began, not the open write.
-	if _, err := writer.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='sw591-label'`, workspace); err != nil {
-		t.Fatal(err)
-	}
+
+	const query = `SELECT json_extract(data, '$.name') FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`
 	reader, err := repo.db.BeginTx(ctx, metadataReadOptions(repo.dialect))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reader.Rollback()
-	var during int
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='labels'`, workspace).Scan(&during); err != nil {
-		t.Fatal(err)
+	var queryOnly int
+	if err := reader.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("snapshot query_only=%d: %v", queryOnly, err)
 	}
-	// A live point read has its own connection even if the snapshot pool
-	// and writer are both busy. It must not see the uncommitted deletion.
+	var name string
+	if err := reader.QueryRowContext(ctx, query, workspace, label.ID).Scan(&name); err != nil || name != "Pool" {
+		t.Fatalf("snapshot during write = %q, %v", name, err)
+	}
+	// Saturate both other pools before checking the point reader's connection.
 	secondReader, err := repo.db.BeginTx(ctx, metadataReadOptions(repo.dialect))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer secondReader.Rollback()
-	pointCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	var point int
-	if err := repo.db.QueryRowContext(pointCtx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='labels'`, workspace).Scan(&point); err != nil || point != before {
-		t.Fatalf("live point read during mutation: labels=%d want=%d err=%v", point, before, err)
+	if repo.db.Stats().InUse != 1 || repo.db.snapshots.Stats().InUse != 2 {
+		t.Fatal("transactions did not occupy their designated pools")
 	}
-	if err := writer.Rollback(); err != nil {
+	if err := repo.db.QueryRowContext(ctx, query, workspace, label.ID).Scan(&name); err != nil || name != "Pool" {
+		t.Fatalf("point read during write = %q, %v", name, err)
+	}
+	if err := writer.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	var after int
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='labels'`, workspace).Scan(&after); err != nil {
-		t.Fatal(err)
+	if err := reader.QueryRowContext(ctx, query, workspace, label.ID).Scan(&name); err != nil || name != "Pool" {
+		t.Fatalf("existing snapshot after commit = %q, %v", name, err)
 	}
-	_ = reader.Rollback()
-	if during != before || after != before || before == 0 {
-		t.Fatalf("SW591 snapshot saw %d then %d labels, want %d (uncommitted writes invisible)", during, after, before)
+	if err := repo.db.QueryRowContext(ctx, query, workspace, label.ID).Scan(&name); err != nil || name != "Committed" {
+		t.Fatalf("new point read after commit = %q, %v", name, err)
 	}
 }
 
 func TestSQLiteSearchReadsUseWAL(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_SQLITE_SNAPSHOT_POOL", "on")
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	repo, data := searchVisibilityWorkspace(t)
 	q := IssueRecordQuery{Workspace: data.Workspace.URLKey, Access: &IssueRecordAccess{

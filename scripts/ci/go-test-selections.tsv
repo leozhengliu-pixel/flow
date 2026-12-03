@@ -1633,7 +1633,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
-dialect	./internal/store	TestSQLiteSnapshotPool
+dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
 dialect	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget
@@ -1687,12 +1687,13 @@ dialect	./internal/store	TestScaleCanonicalDirectoryAndCursorBindings
 dialect	./internal/store	TestScaleCanonicalLargeRecordStream
 dialect	./internal/store	TestScaleCanonicalReadDoesNotDecodeOtherPayloads
 dialect	./internal/store	TestScaleCatalogCursorBindingAndRevision
-dialect	./internal/store	TestScaleCatalogCursorMatchesLegacyOrder
+dialect	./internal/store	TestScaleCatalogCursorOrder
 dialect	./internal/store	TestScaleCatalogDifferentialFiltersOrdersAndSlugs
 dialect	./internal/store	TestScaleCatalogExplainIndexesCatalogPlans
 dialect	./internal/store	TestScaleCatalogExplainIndexesModes
 dialect	./internal/store	TestScaleCatalogFirstRecordThenColdWrite
 dialect	./internal/store	TestScaleCatalogNewCollectionCheckpointBounds
+dialect	./internal/store	TestScaleCatalogPreparationResumesJournalGap
 dialect	./internal/store	TestScaleCatalogReadsFetchNoCanonicalBodies
 dialect	./internal/store	TestScaleChatDisplayComposedGeneration
 dialect	./internal/store	TestScaleChatDisplayNativeOwnership
@@ -1902,7 +1903,7 @@ dialect	./internal/store	TestScaleLogicalWireNativeAndOpaqueBoundaries
 dialect	./internal/store	TestScaleLogicalWireProjectOwnershipAndQuota
 dialect	./internal/store	TestScaleLogicalWireTimeJSON
 dialect	./internal/store	TestScaleMCPToolInventory
-dialect	./internal/store	TestScaleMetadataFieldsDifferential
+dialect	./internal/store	TestScaleMetadataCallbackFields
 dialect	./internal/store	TestScaleMetadataOutputOwner
 dialect	./internal/store	TestScaleMetadataOutputOwnerConcurrentClose
 dialect	./internal/store	TestScaleMigrateInventoryCount
@@ -2010,7 +2011,6 @@ dialect	./internal/store	TestScaleSessionTouchMeasurement
 dialect	./internal/store	TestScaleSessionTouchReplicaCAS
 dialect	./internal/store	TestScaleSessionTouchSustainedWriteRate
 dialect	./internal/store	TestScaleSessionTouchWritesAndFailures
-dialect	./internal/store	TestScaleShadowFlagWorkerStopAndRestart
 dialect	./internal/store	TestScaleSlackNotificationNativeOwnership
 dialect	./internal/store	TestScaleSlackNotificationPostAdmission
 dialect	./internal/store	TestScaleSlackNotificationSelectedBudget
@@ -2048,7 +2048,6 @@ dialect	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
 dialect	./internal/store	TestScaleVerificationDetectsOmittedReadsAndWrites
 dialect	./internal/store	TestScaleVerificationDetectsResponseOnlyDifferences
 dialect	./internal/store	TestScaleVerificationPreservesFieldsAndIdentities
-dialect	./internal/store	TestScaleVerificationProductionFallback
 dialect	./internal/store	TestScaleWebhookDisableWriteBodyBound
 dialect	./internal/store	TestScaleWebhookDisableWriteDifferential
 dialect	./internal/store	TestScaleWebhookDisableWriteInlineNative
@@ -2215,7 +2214,7 @@ mysql-capture	./internal/store	TestScaleActivateB1PointCommitUsesIndexes
 mysql-capture	./internal/store	TestScaleActivationRepairMakesProgressWithinWriteBudget
 mysql-capture	./internal/store	TestScaleAuthorizationWriters
 mysql-capture	./internal/store	TestScaleBoundedTransactions
-mysql-capture	./internal/store	TestScaleCatalogCursorMatchesLegacyOrder
+mysql-capture	./internal/store	TestScaleCatalogCursorOrder
 mysql-capture	./internal/store	TestScaleCatalogExplainIndexesModes
 mysql-capture	./internal/store	TestScaleCommitBeforeNotificationRecovery
 mysql-capture	./internal/store	TestScaleCommitPlan

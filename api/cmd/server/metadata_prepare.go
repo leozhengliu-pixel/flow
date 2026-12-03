@@ -52,8 +52,8 @@ func metadataPrepare(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "metadata-prepare: set FLOW_RECORD_JOURNAL=on (as on the replicas) first; the repair and the catalog need the record journal")
 		return 2
 	}
-	// This process prepares the flag; it never serves bounded, and it runs
-	// the catalog pass itself rather than in a background worker.
+	// Open without preparing or activating bounded metadata. The command
+	// does the preparation under its own startup lock.
 	_ = os.Setenv("FLOW_BOUNDED_METADATA", "off")
 	_ = os.Setenv("FLOW_METADATA_CATALOG", "off")
 	repository, err := store.OpenDatabase(configuration.Database)

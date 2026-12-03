@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
 	"sort"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,28 +24,21 @@ type mutationResultKey struct{}
 
 // ContextWithMutationResults identifies response values assigned by a callback.
 func ContextWithMutationResults(ctx context.Context, results ...any) context.Context {
-	if !narrowMutationInputs() || !verifyNarrowMutationInputs() {
+	if !testing.Testing() || !narrowMutationInputs() {
 		return ctx
 	}
 	return context.WithValue(ctx, mutationResultKey{}, results)
 }
 
-// NarrowMutationVerificationCounts reports completed runtime comparisons.
+// NarrowMutationVerificationCounts reports completed test oracle comparisons.
 func NarrowMutationVerificationCounts() (comparisons, differences uint64) {
 	return narrowMutationComparisons.Load(), narrowMutationDifferences.Load()
 }
 
-// verifyNarrowMutationInputs is on in production only when requested and on
-// in tests unless a test turns it off explicitly, for example to measure the
-// production allocation of a write.
-func verifyNarrowMutationInputs() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_NARROW_MUTATION_VERIFY"))) {
-	case "1", "true", "on":
-		return true
-	case "0", "false", "off":
-		return false
-	}
-	return testing.Testing()
+// Keep the test oracle for bounded callbacks that combine resident or COLD
+// metadata with transaction-owned inputs.
+func (s *SQLiteStore) verifyMixedSourceMutation() bool {
+	return testing.Testing() && (s.BoundedMetadataEnabled() || s.coldParent != nil)
 }
 
 type mutationCallbackResult struct {
@@ -146,10 +137,10 @@ func runVerifiedCallback(data *domain.Bootstrap, payload any, audit *auditCollec
 // Verification executes callbacks on independent owned inputs. Only the full
 // execution is allowed to reach persistence, response captures and publishers.
 func (s *SQLiteStore) verifyMutationCallback(ctx context.Context, tx *sqlTx, kind string, stored domain.Bootstrap, data *domain.Bootstrap, fields []string, payload any, mutate func(*domain.Bootstrap) (string, error)) (string, error) {
-	return s.compareMutationCallback(ctx, tx, kind, stored, data, fields, payload, mutate, testing.Testing(), true)
+	return s.compareMutationCallback(ctx, tx, kind, stored, data, fields, payload, mutate, true)
 }
 
-func (s *SQLiteStore) compareMutationCallback(ctx context.Context, tx *sqlTx, kind string, stored domain.Bootstrap, data *domain.Bootstrap, fields []string, payload any, mutate func(*domain.Bootstrap) (string, error), panicOnDifference, record bool) (string, error) {
+func (s *SQLiteStore) compareMutationCallback(ctx context.Context, tx *sqlTx, kind string, stored domain.Bootstrap, data *domain.Bootstrap, fields []string, payload any, mutate func(*domain.Bootstrap) (string, error), record bool) (string, error) {
 	lookups, err := mutationCallbackLookupsFor(ctx, s, tx, kind)
 	if err != nil {
 		return "", err
@@ -187,10 +178,8 @@ func (s *SQLiteStore) compareMutationCallback(ctx context.Context, tx *sqlTx, ki
 		if record {
 			narrowMutationDifferences.Add(1)
 		}
-		slog.Error("P04 mutation verification mismatch; using full callback result", "kind", kind, "field", path, "comparison", comparison)
-		if panicOnDifference {
-			panic("P04 mutation verification mismatch: " + kind + " at " + path)
-		}
+		slog.Error("P04 mutation verification mismatch", "kind", kind, "field", path, "comparison", comparison)
+		panic("P04 mutation verification mismatch: " + kind + " at " + path)
 	} else if record {
 		slog.Info("P04 mutation verified", "kind", kind, "comparison", comparison)
 	}
