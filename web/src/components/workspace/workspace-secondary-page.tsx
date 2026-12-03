@@ -124,7 +124,7 @@ export function WorkspaceSecondaryPage(props: Props) {
         <AutomationPage {...props} />
       )}
       {(kind === "team-updates" || kind === "team-update") && team && <TeamUpdates data={data} team={team} single={kind === "team-update"} onNavigate={props.onNavigate} />}
-      {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage key={team.id} team={team} linksOnly={kind === "team-links"} />}
+      {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage key={`${data.workspace.urlKey}:${team.id}`} workspaceKey={data.workspace.urlKey} team={team} linksOnly={kind === "team-links"} />}
       {kind === "release-note" && <ReleaseNotePage data={data} note={props.releaseNote} />}
       {kind === "label" && <LabelPage data={data} labelName={props.resourceName} resourceType={props.resourceType} onReload={props.onReload} />}
     </main>
@@ -473,7 +473,7 @@ function RunsList({ runs, workflowRunId, onRetry }: { runs: WorkflowRun[]; workf
 
 function TeamUpdates({ data, team, single, onNavigate: _onNavigate }: { data: BootstrapData; team: Team; single: boolean; onNavigate: (path: string) => void }) { const { t, formatDate } = useI18n(); const projects = data.projects.filter(project => project.teamIds.includes(team.id)); useRequestEntityUpdates('project', projects.map(project => project.id)); const updates = projects.flatMap(project => (data.projectUpdates[project.id] || []).map(update => ({ update, project }))).sort((a, b) => b.update.createdAt.localeCompare(a.update.createdAt)); const visible = single ? updates.slice(0, 1) : updates; return <section className="secondary-content"><div className="secondary-section-heading"><div><h2>{t("Team updates")}</h2><p>{t("Share progress, decisions, and risks with your team.")}</p></div></div><div className="secondary-list">{visible.map(({ update, project }) => { const author = update.user?.displayName || update.user?.name || t("Unknown"); return <article className="secondary-update-card" key={update.id}><div className="secondary-update-head"><strong>{project.name}</strong><span>{formatDate(update.createdAt, { dateStyle: "medium" })}</span></div><p>{update.body || t("No update text")}</p><div className="secondary-update-foot"><UserAvatar name={author} avatarUrl={update.user?.avatarUrl} userId={update.user?.id} /><span>{author}</span><span className="secondary-health">{update.health}</span><MessageSquare size={13} />{update.comments?.length ?? 0}</div></article>; })}</div>{!visible.length && <EmptyState title={t("No updates yet")} body={t("Project updates for this team will appear here.")} />}</section>; }
 
-function ResourcesPage({ team, linksOnly }: { team: Team; linksOnly: boolean }) {
+function ResourcesPage({ workspaceKey, team, linksOnly }: { workspaceKey: string; team: Team; linksOnly: boolean }) {
   const { t } = useI18n();
   const [resources, setResources] = useState<TeamPinnedResource[]>([]);
   const [sections, setSections] = useState<TeamResourceSection[]>([]);
@@ -481,14 +481,14 @@ function ResourcesPage({ team, linksOnly }: { team: Team; linksOnly: boolean }) 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    let active = true;
-    void fetchTeamResources(team.id).then(result => {
-      if (!active) return;
+    const controller = new AbortController();
+    void fetchTeamResources(workspaceKey, team.id, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
       setResources(result.resources);
       setSections(result.sections);
-    }).catch(() => undefined).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [team.id]);
+    }).catch(() => undefined).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [team.id, workspaceKey]);
 
   const filtered = linksOnly ? resources.filter(resource => resource.resourceType === "link") : resources;
   const add = async () => {

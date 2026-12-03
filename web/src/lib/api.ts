@@ -2601,11 +2601,11 @@ export function updateReleaseNote(
     jsonRequest("PATCH", input),
   );
 }
-export function fetchTeamResources(id: string): Promise<{
+export function fetchTeamResources(workspaceKey: string, id: string, signal?: AbortSignal): Promise<{
   sections: import("@/types/flow").TeamResourceSection[];
   resources: import("@/types/flow").TeamPinnedResource[];
 }> {
-  return request(`/api/teams/${id}/resources`);
+  return request(`/api/teams/${encodeURIComponent(id)}/resources`, { signal, headers: { 'X-Workspace-Key': workspaceKey } });
 }
 export function createTeamResourceSection(
   id: string,

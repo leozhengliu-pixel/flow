@@ -1924,7 +1924,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // The open overview renders the change itself; the workspace copy follows
   // as a transition so it never delays that.
   useEffect(() => onTeamResourcesChange(change => startTransition(() => setData(current => {
-    if (!current) return current;
+    if (!current?.teams.some(team => team.id === change.teamId)) return current;
     const state = { resources: current.teamPinnedResources ?? [], sections: current.teamResourceSections ?? [] };
     const next = applyTeamResourcesChange(state, change);
     return next === state ? current : { ...current, teamPinnedResources: next.resources, teamResourceSections: next.sections };

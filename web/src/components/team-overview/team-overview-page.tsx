@@ -33,6 +33,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
+import { useLatestRef } from '@/hooks/use-latest-ref';
 import { confirmAction } from '@/components/ui/action-dialog-service';
 import { LoadingContainer } from '@/components/ui/loading-caret';
 import { TeamSettingsIcon, TeamArchiveIcon as ArchiveIcon } from '@/components/layout/team-menu-icons';
@@ -188,14 +189,17 @@ export function TeamOverviewPage({
       item.resourceId === team.id &&
       item.userId === data.viewer.id,
   );
-  const load = useCallback(async () => {
+  const workspaceKey = data.workspace.urlKey;
+  const resourceScope = useLatestRef({ workspaceKey, teamId: team.id });
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const applies = () => !signal?.aborted && resourceScope.current.workspaceKey === workspaceKey && resourceScope.current.teamId === team.id;
     try {
-      const result = await fetchTeamResources(team.id);
-      setResourceState({ resources: result.resources, sections: result.sections });
+      const result = await fetchTeamResources(workspaceKey, team.id, signal);
+      if (applies()) setResourceState({ resources: result.resources, sections: result.sections });
     } finally {
-      setLoading(false);
+      if (applies()) setLoading(false);
     }
-  }, [team.id]);
+  }, [resourceScope, team.id, workspaceKey]);
   // Another team starts from an empty, loading resource list and its own stored collapsed sections.
   const [resourcesTeamId, setResourcesTeamId] = useState(team.id);
   if (resourcesTeamId !== team.id) {
@@ -204,7 +208,11 @@ export function TeamOverviewPage({
     setResourceState({ resources: [], sections: [] });
     try { setCollapsedSections(new Set(JSON.parse(localStorage.getItem(`flow:team:${team.id}:collapsed-sections`) ?? '[]'))); } catch { setCollapsedSections(new Set()); }
   }
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [load]);
   // Pins, moves and section edits apply here at once, before their request finishes.
   useEffect(() => onTeamResourcesChange(change => {
     if (change.teamId === team.id) setResourceState(current => applyTeamResourcesChange(current, change));

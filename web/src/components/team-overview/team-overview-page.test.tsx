@@ -306,7 +306,7 @@ describe('team overview', () => {
 
   it('renders the measured team header, tabs, resources, members, and shortcuts', async () => {
     renderOverview()
-    await waitFor(() => expect(api.fetchTeamResources).toHaveBeenCalledWith('team-1'))
+    await waitFor(() => expect(api.fetchTeamResources).toHaveBeenCalledWith(expect.any(String), 'team-1', expect.any(AbortSignal)))
 
     expect(screen.getByRole('heading', { level: 2, name: 'Test team' })).toBeVisible()
     expect(screen.getByRole('navigation', { name: 'Team views' })).toBeVisible()
@@ -325,7 +325,7 @@ describe('team overview', () => {
     renderOverview({
       workspaceSettings: { ...makeBootstrap().workspaceSettings, featureFlags: { loops: false } },
     })
-    await waitFor(() => expect(api.fetchTeamResources).toHaveBeenCalledWith('team-1'))
+    await waitFor(() => expect(api.fetchTeamResources).toHaveBeenCalledWith(expect.any(String), 'team-1', expect.any(AbortSignal)))
     expect(screen.queryByRole('link', { name: 'Loops' })).not.toBeInTheDocument()
   })
 

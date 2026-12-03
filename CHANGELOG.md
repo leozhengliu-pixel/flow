@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Return cancellation before checking membership for bounded issue writes that are cancelled before they start. Test session activity failures on the active authentication pool and compare agent-reply delivery rows after email dispatch completes.
 - Honor the requested workspace and route after sign-in.
+- Keep team resource reloads scoped to the workspace where they started.
 - Load issue details when reopening a saved split view. On phones, tapping a row opens the issue and Back returns to the view.
 - Keep document edits from scanning unrelated project records in bounded workspaces. The store indexes project IDs and reciprocal document links with the installed metadata, so saves and link changes can find just the relevant project rows. The budget tests check spool reads and use median request times to resist runner noise.
 - Speed up the document PATCH and store point-write budget tests by importing their project fixtures directly. Both tests cover workspaces with 1, 400 and 2,000 projects and enforce their SQL, decoded-byte and elapsed-time budgets.

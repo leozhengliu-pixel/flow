@@ -107,11 +107,11 @@ describe('team resource sync', () => {
 
   it('refetches one team’s list for another client’s change', async () => {
     api.fetchTeamResources.mockResolvedValue({ resources: [resource('remote')], sections: [] })
-    const data = { teams: [{ id: team }], teamPinnedResources: [resource('known')], teamResourceSections: [] } as never
+    const data = { workspace: { urlKey: 'source-workspace' }, teams: [{ id: team }], teamPinnedResources: [resource('known')], teamResourceSections: [] } as never
     expect(await refreshTeamResourcesForEvent(data, { type: 'team.resource_pinned', aggregateId: team })).toBe(true)
     expect(await refreshTeamResourcesForEvent(data, { type: 'team.resource_deleted', aggregateId: 'known' })).toBe(true)
     expect(api.fetchTeamResources).toHaveBeenCalledTimes(2)
-    expect(api.fetchTeamResources).toHaveBeenCalledWith(team)
+    expect(api.fetchTeamResources).toHaveBeenCalledWith('source-workspace', team)
     expect(state.resources.map(item => item.id)).toEqual(['remote'])
     expect(await refreshTeamResourcesForEvent(data, { type: 'team.resource_deleted', aggregateId: 'unknown' })).toBe(false)
     expect(await refreshTeamResourcesForEvent(data, { type: 'issue.updated', aggregateId: team })).toBe(false)

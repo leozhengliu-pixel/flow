@@ -75,12 +75,12 @@ export function teamResourceEventTeam(data: Pick<BootstrapData, 'teams' | 'teamP
  * Another client changed a team's overview resources: refetch that team's
  * small list instead of the workspace. False when the event's team is unknown.
  */
-export async function refreshTeamResourcesForEvent(data: Pick<BootstrapData, 'teams' | 'teamPinnedResources' | 'teamResourceSections'>, event: Pick<RealtimeEvent, 'type' | 'aggregateId' | 'payload'>): Promise<boolean> {
+export async function refreshTeamResourcesForEvent(data: Pick<BootstrapData, 'workspace' | 'teams' | 'teamPinnedResources' | 'teamResourceSections'>, event: Pick<RealtimeEvent, 'type' | 'aggregateId' | 'payload'>): Promise<boolean> {
   if (!/^team\.resource_/.test(event.type)) return false
   const teamId = teamResourceEventTeam(data, event)
   if (!teamId) return false
   try {
-    const result = await fetchTeamResources(teamId)
+    const result = await fetchTeamResources(data.workspace.urlKey, teamId)
     publishTeamResourcesChange({ teamId, replace: { resources: result.resources, sections: result.sections } })
   } catch {
     // A team the viewer cannot read has nothing to show.
