@@ -16,9 +16,9 @@ jobs:
   mysql:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      ACCEPTANCE_OUTPUT: ${{ runner.temp }}/browser-acceptance
     steps:
+      - name: Set acceptance output path
+        run: printf 'ACCEPTANCE_OUTPUT=%s/browser-acceptance\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

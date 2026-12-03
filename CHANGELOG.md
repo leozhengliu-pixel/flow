@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Update DOMPurify to 3.4.18 to fix GHSA-qm7q-q8h9-jg8q and drop the withdrawn picomatch advisory from OSV's ignore lists.
+- Fix validation of the scheduled and manually dispatched browser acceptance workflow by setting its artifact output path in a step.
 - Give compatibility bootstrap and export downloads independent admission. A busy route returns HTTP 503 with `Retry-After` immediately. Compatibility bootstraps have a 24-second work deadline. Traces and histograms report admission, time to first byte, and body duration (#291).
 - Bound paged bootstrap queue waits and return a service-time-based `Retry-After` when the read gate is busy (#289). Track gate wait and read service separately, include the wait in first-byte deadline diagnostics, and exclude streams from the rolling interactive latency percentiles.
 - Save collaborative document bodies over the WebSocket and keep unacknowledged edits on the device for retry. Leaving the editor no longer waits for a body save (#284).
