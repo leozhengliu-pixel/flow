@@ -618,6 +618,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: documentCheckpointSchemaVersion, name: "durable document checkpoints", apply: s.createDocumentCheckpointSchema},
 		{version: documentCheckpointRetrySchemaVersion, name: "document checkpoint retry deadlines", apply: s.addDocumentCheckpointRetryAt},
 		{version: documentBodyDeltaSchemaVersion, name: "document body delta receipts", apply: s.createDocumentBodyDeltaSchema},
+		{version: postCommitSchemaVersion, name: "durable post-commit work", apply: s.createPostCommitSchema},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}

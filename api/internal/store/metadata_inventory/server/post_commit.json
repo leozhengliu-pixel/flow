@@ -1,0 +1,19 @@
+{
+  "source": "server/post_commit.go",
+  "unmigrated": 0,
+  "consumers": {
+    "committedTriageActor": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "A queued request resolves its user and API key against live state. For jobs without a user, bounded mode reads the installed viewer under an owned scope. Off mode selects the viewer field from workspace metadata.",
+      "accessors": [
+        "WorkspaceMetadataFields"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "The durable post-commit worker resolves the actor before generating triage suggestions.",
+      "callers": [
+        "server/post_commit.go:runCommittedTriage"
+      ]
+    }
+  }
+}

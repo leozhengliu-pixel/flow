@@ -6,7 +6,6 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
-	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -486,7 +485,9 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 	var result domain.Document
 	var replacedCollaborationID string
 	workspace := workspaceKey(r)
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "document.draft_published", r.PathValue("draftId"), map[string]string{"documentId": r.PathValue("id")}, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "document.draft_published")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "document.draft_published", r.PathValue("draftId"), map[string]string{"documentId": r.PathValue("id")}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		document, docErr := documentByID(data, r.PathValue("id"))
 		if docErr != nil {
 			return docErr
@@ -526,13 +527,11 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		recordDocumentRevision(document, data.Viewer, now, true)
 		data.DocumentContentDrafts = slices.Delete(data.DocumentContentDrafts, index, index+1)
 		result = *document
+		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, "", nil)
 		return nil
 	})
 	if err == nil {
 		s.realtime.broadcastDocumentConflict(workspace, replacedCollaborationID)
-		if deleteErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), workspace, replacedCollaborationID); deleteErr != nil {
-			log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
-		}
 	}
 	respondMutation(w, err, http.StatusOK, result)
 }

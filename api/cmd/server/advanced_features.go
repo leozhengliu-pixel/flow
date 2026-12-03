@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -756,7 +755,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		// needs to identify the acknowledged checkpoint that installed it.
 		payload = publicapi.DocumentSnapshotReceipt{Receipt: checkpoint.head.Receipt}
 	}
+	scope, postCommit := store.WithPostCommitPlan(scope, eventType)
 	err := s.store.MutateWorkspace(scope, workspace, eventType, id, payload, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		replace = store.DocumentBodyReplacement{}
 		compactCollaborationID, replacedCollaborationID = "", ""
 		document, err := documentByID(data, id)
@@ -973,6 +974,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "updated", "document", document.ID, nil)
 		updated = *document
+		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, compactCollaborationID, input.DocumentUpdateIDs)
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
@@ -986,20 +988,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if mergedBody && !unchanged {
 			s.broadcastDocumentBodyPatch(workspace, updated)
 		}
-		if compactCollaborationID != "" {
-			// The new base state is stored first; replaying an already
-			// included Yjs update is idempotent, so pruning is crash-safe.
-			if deleteErr := s.store.DeleteDocumentCollaborationUpdates(r.Context(), workspace, compactCollaborationID, input.DocumentUpdateIDs); deleteErr != nil {
-				log.Printf("compact collaboration updates document=%s: %v", compactCollaborationID, deleteErr)
-			}
-			store.TraceMutationStage(r.Context(), "compact_updates")
-		}
 		if replacedCollaborationID != "" {
 			s.realtime.broadcastDocumentConflict(workspace, replacedCollaborationID)
-			if deleteErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), workspace, replacedCollaborationID); deleteErr != nil {
-				log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
-			}
-			store.TraceMutationStage(r.Context(), "replace_collaboration")
 		}
 		if !unchanged && (input.TeamIDs != nil || input.ProjectIDs != nil || input.IssueID != nil) {
 			s.realtime.invalidateDocumentAccess(workspace, updated.ID)
@@ -1057,7 +1047,9 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 			loaded = &revision[0]
 		}
 	}
-	err := s.store.MutateWorkspace(documentMutationScope(r.Context(), id), workspaceKey(r), "document.revision_restored", id, map[string]string{"revisionId": revisionID}, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(documentMutationScope(r.Context(), id), "document.revision_restored")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "document.revision_restored", id, map[string]string{"revisionId": revisionID}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
@@ -1088,13 +1080,11 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "revision_restored", "document", document.ID, map[string]any{"revisionId": revisionID})
 		updated = *document
+		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, "", nil)
 		return nil
 	})
 	if err == nil {
 		s.realtime.broadcastDocumentConflict(workspace, replacedCollaborationID)
-		if deleteErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), workspace, replacedCollaborationID); deleteErr != nil {
-			log.Printf("clear replaced collaboration document=%s: %v", replacedCollaborationID, deleteErr)
-		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -1635,8 +1625,9 @@ func (s *server) createCustomerRequestAttachment(w http.ResponseWriter, r *http.
 
 func (s *server) deleteCustomerRequestAttachment(w http.ResponseWriter, r *http.Request) {
 	requestID, attachmentID := r.PathValue("id"), r.PathValue("attachmentId")
-	var objectKey string
-	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "customer_request.attachment_deleted", requestID, map[string]string{"attachmentId": attachmentID}, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "customerRequests", ID: requestID}}}, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "customer_request.attachment_deleted")
+	err := s.store.MutateWorkspaceScoped(ctx, workspaceKey(r), "customer_request.attachment_deleted", requestID, map[string]string{"attachmentId": attachmentID}, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "customerRequests", ID: requestID}}}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.CustomerRequests, func(item domain.CustomerRequest) bool { return item.ID == requestID })
 		if index < 0 {
 			return errNotFound
@@ -1646,17 +1637,14 @@ func (s *server) deleteCustomerRequestAttachment(w http.ResponseWriter, r *http.
 		if attachmentIndex < 0 {
 			return errNotFound
 		}
-		objectKey = filepath.Base(request.Attachments[attachmentIndex].URL)
+		if key := uploadNameFromURL(request.Attachments[attachmentIndex].URL); key != "" {
+			stageFileCleanup(postCommit, data.Workspace.URLKey, []string{key})
+		}
 		request.Attachments = slices.Delete(request.Attachments, attachmentIndex, attachmentIndex+1)
 		request.UpdatedAt = time.Now().UTC()
 		appendAudit(data, "attachment_deleted", "customer_request", requestID, map[string]any{"attachmentId": attachmentID})
 		return nil
 	})
-	if err == nil && objectKey != "" {
-		if storage, storageErr := s.storage(); storageErr == nil {
-			_ = storage.Delete(r.Context(), objectKey)
-		}
-	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 
@@ -2049,8 +2037,9 @@ func (s *server) decideAsk(w http.ResponseWriter, r *http.Request) {
 		viewer, viewerErr = s.requestTemplateAccess(r)
 	}
 	var updated domain.Ask
-	createdIssueID := ""
-	err := s.store.MutateWorkspace(issueCreationScope(r.Context(), nil), workspaceKey(r), "ask.decided", id, input, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(issueCreationScope(r.Context(), nil), "ask.decided")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "ask.decided", id, input, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.Asks, func(item domain.Ask) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -2075,19 +2064,12 @@ func (s *server) decideAsk(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			ask.IssueID = issue.ID
-			createdIssueID = issue.ID
+			s.stageTriageWork(postCommit, r, data, []domain.Issue{issue})
 		}
 		updated = *ask
 		appendAudit(data, input.Decision, "ask", id, map[string]any{"note": approval.Note})
 		return nil
 	})
-	if err == nil && createdIssueID != "" && triageIntelligenceWorkspaceEnabled(s, workspaceKey(r)) {
-		if generated, generationErr := s.generateTriageIntelligenceForIssue(r.Context(), workspaceKey(r), createdIssueID); generationErr != nil && !errors.Is(generationErr, store.ErrNoMutation) {
-			log.Printf("generate triage intelligence issue=%s: %v", createdIssueID, generationErr)
-		} else if generationErr == nil && generated.ID != "" {
-			updated.IssueID = generated.ID
-		}
-	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -3636,20 +3618,19 @@ func trashedDocumentOwners(entries []domain.TrashEntry, keep func(domain.TrashEn
 
 func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var purgedCollaborationIDs, purgedLoopIDs, purgedUploads []string
-	workspace := workspaceKey(r)
+	inScope := func(entry domain.TrashEntry) bool { return entry.ID == id }
 	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		documentIDs, _ := trashedDocumentOwners(data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == id })
+		documentIDs, _ := trashedDocumentOwners(data.Trash, inScope)
 		return store.MutationScope{Resources: documentIDs}
 	}})
+	scope, postCommit := store.WithPostCommitPlan(scope, "trash.purged")
 	err := s.store.MutateWorkspace(scope, workspaceKey(r), "trash.purged", id, nil, func(data *domain.Bootstrap) error {
-		documentIDs, collaborationIDs := trashedDocumentOwners(data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == id })
+		postCommit.Reset()
+		documentIDs, collaborationIDs := trashedDocumentOwners(data.Trash, inScope)
 		for _, documentID := range documentIDs {
 			delete(data.Comments, documentID)
 		}
-		purgedCollaborationIDs, workspace = collaborationIDs, data.Workspace.URLKey
-		purgedLoopIDs = trashedLoopIDs(data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == id })
-		purgedUploads = trashedUploads(data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == id })
+		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
 		before := len(data.Trash)
 		if entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id }); entryIndex >= 0 && apiKeyTrashOutsideScope(r, *data, data.Trash[entryIndex]) {
 			return store.ErrAuthForbidden
@@ -3668,13 +3649,9 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		appendAudit(data, "purged", "trash", id, nil)
+		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads)
 		return nil
 	})
-	if err == nil {
-		s.purgeDocumentContent(r.Context(), workspace, purgedCollaborationIDs)
-		s.purgeLoopRuns(r.Context(), workspace, purgedLoopIDs)
-		s.releaseTrashedUploads(r.Context(), workspace, purgedUploads)
-	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 
@@ -4438,18 +4415,9 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 		scope.Resources = append(scope.Resources, expiredDocuments...)
 		return scope
 	}})
-	var purgedCollaborationIDs, purgedLoopIDs, purgedUploads []string
-	var mutationErr error
-	defer func() {
-		s.purgeDocumentContent(ctx, key, purgedCollaborationIDs)
-		s.purgeLoopRuns(ctx, key, purgedLoopIDs)
-		// Files go only with a purge that committed: a failed write leaves
-		// the entries restorable.
-		if mutationErr == nil {
-			s.releaseTrashedUploads(ctx, key, purgedUploads)
-		}
-	}()
-	mutationErr = s.store.MutateWorkspace(mutationCtx, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
+	mutationCtx, postCommit := store.WithPostCommitPlan(mutationCtx, "schedules.maintained")
+	_ = s.store.MutateWorkspace(mutationCtx, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
+		postCommit.Reset()
 		// The trigger above can stay true when a reminder cannot be
 		// delivered (for example the recipient's inbox is off). Skip the
 		// write and realtime event when nothing changed, so page loads do not
@@ -4508,7 +4476,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 		if bytes.Equal(before, fingerprint()) && len(expiredDocuments) == 0 {
 			return store.ErrNoMutation
 		}
-		purgedCollaborationIDs, purgedLoopIDs, purgedUploads = expiredCollaborationIDs, expiredLoops, expiredUploads
+		stageTrashCleanup(postCommit, key, expiredCollaborationIDs, expiredLoops, expiredUploads)
 		return nil
 	})
 }

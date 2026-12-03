@@ -123,11 +123,11 @@ func (s *server) saveDocumentLinkAttachment(ctx context.Context, workspace, docu
 	return saved, err
 }
 
-// deleteDocumentAttachment removes an attachment from a document the actor
-// can edit and returns it (the caller deletes an uploaded file's object).
-func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, documentID, attachmentID string) (domain.Attachment, error) {
-	var removed domain.Attachment
-	err := s.store.MutateWorkspace(ctx, workspace, "document.attachment_deleted", documentID, map[string]string{"attachmentId": attachmentID}, func(data *domain.Bootstrap) error {
+// deleteDocumentAttachment removes an attachment from a document the actor can edit.
+func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, documentID, attachmentID string) error {
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "document.attachment_deleted")
+	return s.store.MutateWorkspace(ctx, workspace, "document.attachment_deleted", documentID, map[string]string{"attachmentId": attachmentID}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		document, err := documentByID(data, documentID)
 		if err != nil {
 			return err
@@ -139,12 +139,11 @@ func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, docume
 		if index < 0 {
 			return errNotFound
 		}
-		removed = document.Attachments[index]
+		stageFileCleanup(postCommit, workspace, attachmentUploadNames(document.Attachments[index:index+1]))
 		document.Attachments = slices.Delete(document.Attachments, index, index+1)
 		document.MarkUpdated(data.Viewer, time.Now().UTC())
 		return nil
 	})
-	return removed, err
 }
 
 // documentAttachmentVisible reports whether an upload belongs to a document the viewer can see.

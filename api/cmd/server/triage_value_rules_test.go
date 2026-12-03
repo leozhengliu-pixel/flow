@@ -118,7 +118,7 @@ func TestTriageValueRulesAreValidatedAndStored(t *testing.T) {
 // A per-value rule decides whether a suggestion pointing at that value is shown, auto-applied or hidden, whatever the
 // row's default says.
 func TestTriageIntelligenceValueRulesDecideShowAutoHide(t *testing.T) {
-	setup := func(t *testing.T, projectAction string, rules func(project domain.ProjectSummary) []domain.TriageValueRule) (http.Handler, domain.Team, domain.ProjectSummary, string) {
+	setup := func(t *testing.T, projectAction string, rules func(project domain.ProjectSummary) []domain.TriageValueRule) (*server, domain.Team, domain.ProjectSummary, string) {
 		t.Helper()
 		repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 		if err != nil {
@@ -143,32 +143,40 @@ func TestTriageIntelligenceValueRulesDecideShowAutoHide(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true}), team, domain.ProjectSummary{ID: project.ID}, bootstrap.States[backlog].ID
+		return &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}, team, domain.ProjectSummary{ID: project.ID}, bootstrap.States[backlog].ID
 	}
-	create := func(t *testing.T, handler http.Handler, team domain.Team, project domain.ProjectSummary, stateID string) domain.Issue {
+	create := func(t *testing.T, service *server, handler http.Handler, team domain.Team, project domain.ProjectSummary, stateID string) domain.Issue {
 		t.Helper()
 		requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
 			"title": "Vehicle marketplace image preview", "teamId": team.ID, "stateId": stateID, "projectId": project.ID,
 		}, http.StatusCreated)
-		return requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
+		created := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
 			"title": "Vehicle marketplace image preview behavior", "teamId": team.ID, "stateId": stateID,
 		}, http.StatusCreated)
+		drainPostCommitJobs(t, service)
+		data := service.store.Bootstrap()
+		stored, err := issueByID(&data, created.ID)
+		if err != nil || stored.SuggestionsGeneratedAt == nil {
+			t.Fatalf("triage suggestions did not run: %v", err)
+		}
+		return *stored
 	}
 
 	t.Run("a value rule auto-applies while the row only shows", func(t *testing.T) {
-		handler, team, project, state := setup(t, "suggest", func(p domain.ProjectSummary) []domain.TriageValueRule {
+		service, team, project, state := setup(t, "suggest", func(p domain.ProjectSummary) []domain.TriageValueRule {
 			return []domain.TriageValueRule{{Kind: "project", Value: p.ID, Action: "auto"}}
 		})
-		created := create(t, handler, team, project, state)
+		created := create(t, service, newHandler(service), team, project, state)
 		if created.Project == nil || created.Project.ID != project.ID {
 			t.Fatalf("rule did not auto-apply the project: %#v", created.Project)
 		}
 	})
 	t.Run("a value rule hides while the row auto-applies", func(t *testing.T) {
-		handler, team, project, state := setup(t, "auto", func(p domain.ProjectSummary) []domain.TriageValueRule {
+		service, team, project, state := setup(t, "auto", func(p domain.ProjectSummary) []domain.TriageValueRule {
 			return []domain.TriageValueRule{{Kind: "project", Value: p.ID, Action: "hide"}}
 		})
-		created := create(t, handler, team, project, state)
+		handler := newHandler(service)
+		created := create(t, service, handler, team, project, state)
 		if created.Project != nil {
 			t.Fatalf("hidden value was applied: %#v", created.Project)
 		}
@@ -179,10 +187,11 @@ func TestTriageIntelligenceValueRulesDecideShowAutoHide(t *testing.T) {
 		}
 	})
 	t.Run("a value rule shows while the row auto-applies", func(t *testing.T) {
-		handler, team, project, state := setup(t, "auto", func(p domain.ProjectSummary) []domain.TriageValueRule {
+		service, team, project, state := setup(t, "auto", func(p domain.ProjectSummary) []domain.TriageValueRule {
 			return []domain.TriageValueRule{{Kind: "project", Value: p.ID, Action: "suggest"}}
 		})
-		created := create(t, handler, team, project, state)
+		handler := newHandler(service)
+		created := create(t, service, handler, team, project, state)
 		if created.Project != nil {
 			t.Fatalf("a shown value was auto-applied: %#v", created.Project)
 		}

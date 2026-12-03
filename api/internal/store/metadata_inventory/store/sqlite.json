@@ -449,7 +449,6 @@
         "server/server.submitReview",
         "server/server.commentOnReview",
         "server/server.resolveReviewThread",
-        "server/server.pruneProjectRecordSuggestions",
         "server/server.updateUserSettings",
         "server/server.updateAccountProfile",
         "server/server.updateWorkspacePreferences",

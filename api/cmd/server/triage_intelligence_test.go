@@ -99,7 +99,8 @@ func TestTriageIntelligenceSuggestionsAndActions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	existing := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
 		"title":       "Vehicle marketplace image preview component",
 		"description": "Build a reusable image preview component for vehicle marketplace listings.",
@@ -135,6 +136,7 @@ func TestTriageIntelligenceSuggestionsAndActions(t *testing.T) {
 		"teamId":      team.ID,
 		"stateId":     backlogStateID,
 	}, http.StatusCreated)
+	drainPostCommitJobs(t, service)
 	persisted := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	listed := requestJSON[struct {
 		IssueID     string                   `json:"issueId"`
@@ -157,8 +159,8 @@ func TestTriageIntelligenceSuggestionsAndActions(t *testing.T) {
 	createdSuggestions := slices.DeleteFunc(slices.Clone(persisted.IssueSuggestions), func(item domain.IssueSuggestion) bool {
 		return item.IssueID != created.ID || item.State != "active"
 	})
-	if created.SuggestionsGeneratedAt == nil || len(createdSuggestions) < 3 {
-		t.Fatalf("triage intelligence did not generate suggestions: issue=%#v state=%s triaged=%v triageEnabled=%v suggestions=%#v", created.SuggestionsGeneratedAt, created.State.Type, created.TriagedAt, persisted.TeamSettings[team.ID].TriageEnabled, createdSuggestions)
+	if created.SuggestionsGeneratedAt != nil || actualCreated.SuggestionsGeneratedAt == nil || len(createdSuggestions) < 3 {
+		t.Fatalf("expected suggestions after the create receipt: receipt=%v persisted=%v suggestions=%#v", created.SuggestionsGeneratedAt, actualCreated.SuggestionsGeneratedAt, createdSuggestions)
 	}
 	var related domain.IssueSuggestion
 	if !slices.ContainsFunc(createdSuggestions, func(item domain.IssueSuggestion) bool {
@@ -237,15 +239,18 @@ func TestTriageIntelligenceAutoAppliesSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
 		"title": "Vehicle marketplace image preview", "teamId": team.ID, "stateId": backlogStateID, "projectId": project.ID,
 	}, http.StatusCreated)
 	created := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
 		"title": "Vehicle marketplace image preview behavior", "teamId": team.ID, "stateId": backlogStateID,
 	}, http.StatusCreated)
-	if created.Project == nil || created.Project.ID != project.ID {
-		t.Fatalf("auto project suggestion was not applied: %#v", created.Project)
+	drainPostCommitJobs(t, service)
+	stored, err := repository.IssueRecord(t.Context(), bootstrap.Workspace.URLKey, created.ID)
+	if err != nil || stored.Project == nil || stored.Project.ID != project.ID {
+		t.Fatalf("auto project suggestion was not applied: %#v %v", stored.Project, err)
 	}
 }
 
@@ -293,9 +298,10 @@ func TestTriageIntelligenceRegeneratesWhenIssueReturnsToTriage(t *testing.T) {
 		"stateId":         backlogStateID,
 		"expectedVersion": created.Version,
 	}, http.StatusOK)
-	if updated.TriagedAt != nil || updated.SuggestionsGeneratedAt == nil {
-		t.Fatalf("returning to triage did not reset and regenerate suggestions: %#v", updated)
+	if updated.TriagedAt != nil || updated.SuggestionsGeneratedAt != nil {
+		t.Fatalf("returning to triage did not reset the suggestion state: %#v", updated)
 	}
+	drainPostCommitJobs(t, service)
 	listed := requestJSON[struct {
 		Suggestions []domain.IssueSuggestion `json:"suggestions"`
 	}](t, handler, http.MethodGet, "/api/issues/"+created.ID+"/suggestions", nil, http.StatusOK)

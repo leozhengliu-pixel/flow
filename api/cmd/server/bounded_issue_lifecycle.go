@@ -2,10 +2,10 @@ package main
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -28,7 +28,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	records := store.UsesIssueRecordMutations(ctx)
 	var trashed, documentIDs []string
 	payload := map[string]any{"id": id}
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.deleted")
 	mutate := func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		if issueIndexByID(data, id) < 0 {
 			return errNotFound
 		}
@@ -68,6 +70,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		trashed, documentIDs = append(trashed, id), append(documentIDs, documentID)
 		payload["issueIds"] = slices.Clone(trashed)
 		payload["issueAccess"] = access
+		// A later restore may reopen the same collaboration generation.
+		postCommit.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: documentIDs, Before: time.Now().UTC()})
+		stageSuggestionPrune(postCommit, workspace, "issue", trashed)
 		return nil
 	}
 	var err error
@@ -100,14 +105,6 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	for _, documentID := range documentIDs {
-		if err := s.store.DeleteDocumentCollaborationDocument(ctx, workspace, documentID); err != nil {
-			log.Print("could not delete issue collaboration document")
-		}
-	}
-	s.pruneIssueSuggestionTargets(ctx, workspace, func(item domain.IssueSuggestion) bool {
-		return (item.Type == "similarIssue" || item.Type == "relatedIssue") && slices.Contains(trashed, item.SuggestedIssueID)
-	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

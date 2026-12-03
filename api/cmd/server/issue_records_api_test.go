@@ -122,7 +122,8 @@ func TestIssueRecordSnapshotCompactsOnlyAcknowledgedCollaborationUpdates(t *test
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, authDisabled: true, uploadPath: t.TempDir()})
+	service := &server{store: repository, authDisabled: true, uploadPath: t.TempDir()}
+	handler := newHandler(service)
 	issue := requestJSON[domain.Issue](t, handler, "POST", "/api/issue-records", map[string]any{"title": "Collaboration snapshot"}, 201)
 	documentID := "document_content_" + issue.ID
 	for _, id := range []string{"collab-included", "collab-concurrent"} {
@@ -134,6 +135,7 @@ func TestIssueRecordSnapshotCompactsOnlyAcknowledgedCollaborationUpdates(t *test
 	requestJSON[domain.Issue](t, handler, "PATCH", "/api/issue-records/"+issue.ID, map[string]any{
 		"description": "Saved", "descriptionData": map[string]any{"type": "doc"}, "contentState": "AQID", "expectedDocumentVersion": 0, "documentUpdateIds": []string{"collab-included"},
 	}, 200)
+	drainPostCommitJobs(t, service)
 	updates, err := repository.DocumentCollaborationUpdates(context.Background(), "test-workspace", documentID)
 	if err != nil || len(updates) != 1 || updates[0].ID != "collab-concurrent" {
 		t.Fatalf("snapshot lost concurrent updates or retained acknowledged updates: %+v %v", updates, err)
@@ -141,6 +143,7 @@ func TestIssueRecordSnapshotCompactsOnlyAcknowledgedCollaborationUpdates(t *test
 	requestJSON[any](t, handler, "PATCH", "/api/issue-records/"+issue.ID, map[string]any{
 		"descriptionData": map[string]any{"type": "doc"}, "expectedDocumentVersion": 0, "documentUpdateIds": []string{"collab-concurrent"},
 	}, 409)
+	drainPostCommitJobs(t, service)
 	updates, err = repository.DocumentCollaborationUpdates(context.Background(), "test-workspace", documentID)
 	if err != nil || len(updates) != 1 {
 		t.Fatal("conflicting snapshot pruned uncommitted updates")

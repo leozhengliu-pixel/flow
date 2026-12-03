@@ -10,13 +10,10 @@
         "MutateWorkspace",
         "WorkspaceMetadata"
       ],
-      "temperature": "hot",
-      "temperatureReason": "Conditional dependency of successful issue creation/update (including the paged update handler).",
+      "temperature": "cold",
+      "temperatureReason": "The durable post-commit worker runs heuristic generation after issue writes.",
       "callers": [
-        "createIssue -> generateTriageIntelligenceForIssue",
-        "updateIssue -> generateTriageIntelligenceForIssue",
-        "updateIssueRecord -> generateTriageIntelligenceForIssue",
-        "batchUpdate -> generateTriageIntelligenceForIssues"
+        "server/post_commit.go:runCommittedTriage"
       ],
       "reason": "Off mode keeps the literal WorkspaceMetadata and MutateWorkspace path. Bounded mode (generateTriageIntelligenceForIssuesBounded) reproduces background-run starts and heuristic generation, including auto-applied project/label/relation suggestions, batches and mutual-candidate batches, through mutateBoundedIssueSuggestions with complete scoring inputs (TestScaleTriageGenerateWriterDifferential). Workspaces whose team suggestions auto-apply write with WithIssueRenumbering and declare the scoring candidates' teams; the writer's team-move closure (issueTeamMove: locked sequence, target workflow-state chains, same-named labels and their groups, attached documents and their projects) reproduces the literal moveIssueToTeam. TestScaleTeamMoveAutoApplyDifferential compares legacy, warm and SQL-reloaded single and batch auto-moves, auto without a team suggestion and suggest-only generation: issue rows and columns, sequence, aliases, label rows, document rows, suggestion order, activities, events with previous values, webhooks, realtime and the SQL-reloaded image, with zero full decodes. triage admission additionally proves dense 350/1000 generation, original accumulated/duplicate candidate ordering, first-2000 qualification and score ties, stale stored member snapshots on team moves, cancellation/release and persisted inline suggestions. Candidate search/reference transfer and scoring storage have operation-owned lifetimes; the private callback preimage is released at its last use. SQL 2513->3270/7104->9248 is bounded by per-query size preflights, canonical reference groups and fixed chunk reads, with no viewer fan-out."
     },
@@ -60,14 +57,10 @@
         "WorkspaceMetadata"
       ],
       "temperature": "cold",
-      "temperatureReason": "Callers are issue/project deletion and user/label deactivation/purge; no issue create/update/comment/reaction caller was found.",
+      "temperatureReason": "Pruning after issue or project deletion and target deactivation runs in the durable worker.",
       "callers": [
-        "deleteIssue",
-        "deleteProject",
-        "remove user",
-        "delete label/merge labels",
-        "personal-data cleanup",
-        "pruneRecordIssueSuggestionTargets"
+        "server/post_commit.go:runPostCommitJob",
+        "personal-data cleanup"
       ],
       "reason": "Off mode keeps the literal WorkspaceMetadata scan. Bounded mode finds stale issues with VisitIssueSuggestions over one installed generation (one decoded row at a time, contextless like WorkspaceMetadata) and runs the unchanged batched callback through mutateBoundedIssueSuggestions under an independent output owner. TestScaleTriagePruneWriterDifferential compares legacy, warm and SQL-reloaded bounded runs for multi-issue project, assignee, label/team, dismissed-only, empty and missing-workspace predicates: issue rows (version, order, data), activity/content rows, the complete issueSuggestions list in canonical order, project rows, domain events, webhook and realtime envelopes, normalizing only generated stamps and call clocks, with zero full decodes. A concurrent stale row added for an issue outside the scanned batch is left for the next prune, where the legacy full callback would also delete it."
     },

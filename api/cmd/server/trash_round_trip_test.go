@@ -293,6 +293,7 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 	}
 	// Like the reference app, deleting a loop is permanent: versions and runs go too.
 	requestJSON[any](t, handler, http.MethodDelete, "/api/loops/"+loop.ID, nil, http.StatusNoContent)
+	drainPostCommitJobs(t, &server{store: repository})
 	if runs, err := repository.ListLoopRuns(t.Context(), workspace, loop.ID, 10); err != nil || len(runs) != 0 {
 		t.Fatalf("deleted loop kept its runs: %v %d", err, len(runs))
 	}

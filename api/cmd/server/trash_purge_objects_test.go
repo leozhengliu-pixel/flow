@@ -126,6 +126,7 @@ func TestTrashPurgeDeletesTheAttachmentFilesOfPurgedIssues(t *testing.T) {
 	if _, err := s.purgeExpiredTrash(ctx, "test-workspace", time.Now().Add(trashRetention+time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	drainPostCommitJobs(t, s)
 	if data, _ := repository.WorkspaceMetadataFields("test-workspace", "trash"); len(data.Trash) != 0 {
 		t.Fatalf("trash after purge = %d entries", len(data.Trash))
 	}

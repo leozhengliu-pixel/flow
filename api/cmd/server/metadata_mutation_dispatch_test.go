@@ -7,7 +7,7 @@ import (
 
 // Dynamic events and branches here are intentionally reviewed at the
 // call site: the event name alone does not select a writer.
-var hotMutationDispatches = map[string]string{
+var reviewedMutationDispatches = map[string]string{
 	`store/SQLiteStore.MutateWorkspace eventType`:                                            "Forwards the caller's context and event with the aggregate ID set.",
 	`server/server.applyDocumentUpdate eventType with scope`:                                 "WithDocumentUpdateWrite selects the bounded writer for document.updated and favorite-only add/remove. A checkpoint fold keeps document.updated and adds the receipt and checkpoint write options.",
 	`server/server.maintainAdvancedSchedulesAt "schedules.maintained"`:                       "ContextWithAdvancedScheduleMaintenance selects the schedules writer.",
@@ -49,20 +49,20 @@ var hotMutationDispatches = map[string]string{
 	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with scope`:            "ChangeTeamMembership admits the COLD legacy writer before removing the member.",
 }
 
-// Direct HOT use of the generic callback API must select a reviewed writer
-// or carry a COLD context. The route and background guards check where those
-// contexts originate. Inspect both HOT handlers and their helpers, including
-// callers that do not use a bootstrap accessor of their own.
-func checkHotMutationDispatches(t *testing.T, graph *writeChainBoundaryGraph, inventory map[string]writeChainBoundaryReview) {
+// HOT routes and the post-commit worker must select a reviewed writer or
+// carry a COLD context when using the generic callback API. Follow their
+// helpers too, even when those helpers have no bootstrap accessor.
+func checkReviewedMutationDispatches(t *testing.T, graph *writeChainBoundaryGraph, inventory map[string]writeChainBoundaryReview) {
 	t.Helper()
-	hot := map[string]bool{}
+	reachable := map[string]bool{}
 	var queue []string
 	add := func(key string) {
-		if !hot[key] {
-			hot[key] = true
+		if !reachable[key] {
+			reachable[key] = true
 			queue = append(queue, key)
 		}
 	}
+	add("server/server.runPostCommitJob")
 	for key := range graph.funcs {
 		if inventory[graph.inventoryKey(key)].Temperature == "hot" {
 			add(key)
@@ -92,7 +92,7 @@ func checkHotMutationDispatches(t *testing.T, graph *writeChainBoundaryGraph, in
 	}
 	seen := map[string]bool{}
 	for _, ref := range graph.refs {
-		if ref.offOnly || !hot[ref.from] {
+		if ref.offOnly || !reachable[ref.from] {
 			continue
 		}
 		var eventArg int
@@ -105,7 +105,7 @@ func checkHotMutationDispatches(t *testing.T, graph *writeChainBoundaryGraph, in
 			continue
 		}
 		if ref.kind != "call" {
-			t.Errorf("HOT generic mutation method reference requires review: %s at %s:%d", ref.from, ref.file, ref.line)
+			t.Errorf("generic mutation method reference requires review: %s at %s:%d", ref.from, ref.file, ref.line)
 			continue
 		}
 		for _, path := range graph.refAncestors(ref) {
@@ -116,18 +116,18 @@ func checkHotMutationDispatches(t *testing.T, graph *writeChainBoundaryGraph, in
 			event := writeChainBoundarySource(graph.fset, call.Args[eventArg])
 			site := ref.from + " " + event
 			// Context distinguishes branches that dispatch the same event.
-			if hotMutationDispatches[site] == "" {
+			if reviewedMutationDispatches[site] == "" {
 				site += " with " + writeChainBoundarySource(graph.fset, call.Args[0])
 			}
-			if hotMutationDispatches[site] == "" || seen[site] {
-				t.Errorf("HOT generic mutation requires review: %s at %s:%d", site, ref.file, ref.line)
+			if reviewedMutationDispatches[site] == "" || seen[site] {
+				t.Errorf("generic mutation requires review: %s at %s:%d", site, ref.file, ref.line)
 			}
 			seen[site] = true
 		}
 	}
-	for site := range hotMutationDispatches {
+	for site := range reviewedMutationDispatches {
 		if !seen[site] {
-			t.Errorf("stale HOT generic mutation review: %s", site)
+			t.Errorf("stale generic mutation review: %s", site)
 		}
 	}
 }

@@ -42,19 +42,21 @@ func (s *server) mergeLabels(w http.ResponseWriter, r *http.Request) {
 	// Only issues carrying one of the labels change.
 	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: ids})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return from })
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.merged")
 	var merged domain.IssueLabel
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label.merged", input, func(data *domain.Bootstrap) (string, error) {
+		postCommit.Reset()
 		target, err := applyLabelMerge(data, input.ToLabelID, from)
 		merged = target
+		if err == nil {
+			stageSuggestionPrune(postCommit, data.Workspace.URLKey, "label", from)
+		}
 		return input.ToLabelID, err
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	s.pruneIssueSuggestionTargets(r.Context(), workspaceKey(r), func(item domain.IssueSuggestion) bool {
-		return item.Type == "label" && slices.Contains(from, item.SuggestedLabelID)
-	})
 	writeJSON(w, http.StatusOK, merged)
 }
 

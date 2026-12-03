@@ -711,7 +711,9 @@ func (s *server) deleteLoop(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "loop.deleted", id, nil, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "loop.deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "loop.deleted", id, nil, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.Loops, func(item domain.Loop) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -720,18 +722,13 @@ func (s *server) deleteLoop(w http.ResponseWriter, r *http.Request) {
 		if err := s.checkLoopEditor(s.loopMutationView(data, access), item); err != nil {
 			return err
 		}
-		// Like the reference app ("Delete this loop?"), deleting a loop is permanent:
-		// its versions go now and its run history right after the write.
+		// Run history is stored separately from the loop and its versions.
 		data.Loops = slices.Delete(data.Loops, index, index+1)
 		appendAudit(data, "deleted", "loop", item.ID, map[string]any{"title": item.Name, "permanent": true})
 		data.LoopVersions = slices.DeleteFunc(data.LoopVersions, func(version domain.LoopVersion) bool { return version.LoopID == id })
+		stageTrashCleanup(postCommit, data.Workspace.URLKey, nil, []string{id}, nil)
 		return nil
 	})
-	if err == nil {
-		if err := s.store.DeleteLoopRuns(r.Context(), s.workspaceURLKey(r), id); err != nil {
-			log.Printf("Loop run cleanup workspace=%s loop=%s: %v", s.workspaceURLKey(r), id, err)
-		}
-	}
 	respondLoopMutation(w, err, http.StatusNoContent, nil)
 }
 

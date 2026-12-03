@@ -172,6 +172,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,
 			store.ResidentImageStatsForTesting()["builds"]-images, repo.MetadataWorkUsedForTesting())
 	}
+	drainPostCommitJobs(t, &server{store: repo})
 	for _, id := range ids {
 		updates, err := repo.DocumentCollaborationUpdates(t.Context(), key, id)
 		if err != nil || len(updates) != 0 {

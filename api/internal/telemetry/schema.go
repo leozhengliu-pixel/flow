@@ -273,7 +273,7 @@ var mutationKinds = []string{
 	"triage.suggestion_created", "triage.suggestions_updated", "workspace.updated",
 }
 
-var jobKinds = []string{"webhook", "import", "triage", "recurring", "agent_run"}
+var jobKinds = []string{"webhook", "import", "triage", "recurring", "agent_run", "post_commit"}
 var messageKinds = []string{
 	"connected", "keepalive", "sync.delta", "workspace.resync_required", "workspace.updated", "workspace.settings_updated",
 	"issue.created", "issue.updated", "issue.deleted", "issue.restored", "issue.batch_updated",

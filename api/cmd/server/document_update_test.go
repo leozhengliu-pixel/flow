@@ -718,6 +718,7 @@ func documentUpdate(t *testing.T, group string) {
 				}
 			}
 			canonical, canonicalRaw := canonicalDocument(t, reader, repo, workspace, documentID)
+			drainPostCommitJobs(t, service)
 			updates, err := repo.DocumentCollaborationUpdates(t.Context(), workspace, collaborationID)
 			if err != nil {
 				t.Fatal(err)

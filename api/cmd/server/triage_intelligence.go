@@ -46,11 +46,6 @@ func triageIntelligenceEnabled(settings domain.WorkspaceSettings) bool {
 	return workspaceFeatureEnabled(settings, "triage-intelligence")
 }
 
-func triageIntelligenceWorkspaceEnabled(s *server, workspace string) bool {
-	metadata, ok := s.store.WorkspaceSettingsMetadata(workspace)
-	return ok && triageIntelligenceEnabled(metadata.WorkspaceSettings)
-}
-
 // storeTriageSuggestions replaces the issue's suggestions with generated ones.
 // Dismissed suggestions are retained and never re-suggested; "auto" actions
 // are applied immediately and recorded as accepted.
@@ -144,12 +139,12 @@ func syncIssueSuggestionTargets(data *domain.Bootstrap, issue *domain.Issue) boo
 // pruneIssueSuggestionTargets drops suggestions whose target was deleted,
 // archived or deactivated, and rewrites only the affected issues (found from
 // the in-memory suggestion records) through the scoped issue-record path.
-func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) {
+func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) error {
 	var ids []string
 	if s.store.BoundedMetadataEnabled() {
-		var ok bool
-		if ids, ok = s.staleIssueSuggestionIssues(ctx, workspace, stale); !ok {
-			return
+		var err error
+		if ids, err = s.staleIssueSuggestionIssues(ctx, workspace, stale); err != nil {
+			return err
 		}
 		owned, closeOwned := beginIndependentMetadataOutputReads(ctx)
 		defer closeOwned()
@@ -157,7 +152,7 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 	} else {
 		metadata, ok := s.store.WorkspaceMetadata(workspace)
 		if !ok {
-			return
+			return nil
 		}
 		ids = []string{}
 		for _, item := range metadata.IssueSuggestions {
@@ -168,11 +163,21 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 	}
 	for start := 0; start < len(ids); start += 500 {
 		batch := ids[start:min(start+500, len(ids))]
+		selected := make(map[string]bool, len(batch))
+		for _, id := range batch {
+			selected[id] = true
+		}
 		err := s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, batch...), workspace, "issue.suggestions_pruned", batch[0], nil, func(data *domain.Bootstrap) error {
-			data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, stale)
+			before := len(data.IssueSuggestions)
+			data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, func(item domain.IssueSuggestion) bool {
+				return selected[item.IssueID] && stale(item)
+			})
+			if len(data.IssueSuggestions) == before {
+				return store.ErrNoMutation
+			}
 			now := time.Now().UTC()
 			for index := range data.Issues {
-				if syncIssueSuggestionTargets(data, &data.Issues[index]) {
+				if selected[data.Issues[index].ID] && syncIssueSuggestionTargets(data, &data.Issues[index]) {
 					data.Issues[index].Version++
 					data.Issues[index].UpdatedAt = now
 				}
@@ -181,20 +186,14 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 		})
 		if err != nil && !errors.Is(err, store.ErrNoMutation) {
 			log.Printf("prune issue suggestions workspace=%s: %v", workspace, err)
+			return err
 		}
 	}
+	return nil
 }
 
 func issueSuggestionTargetKey(item domain.IssueSuggestion) string {
 	return item.Type + "\x00" + firstNonEmpty(item.SuggestedIssueID, item.SuggestedProjectID, item.SuggestedUserID, item.SuggestedLabelID, item.SuggestedTeamID)
-}
-
-func (s *server) generateTriageIntelligenceForIssue(ctx context.Context, workspace, issueID string) (domain.Issue, error) {
-	updated, err := s.generateTriageIntelligenceForIssues(ctx, workspace, []string{issueID})
-	if len(updated) == 0 {
-		return domain.Issue{}, err
-	}
-	return updated[0], err
 }
 
 func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, workspace string, issueIDs []string) ([]domain.Issue, error) {
@@ -230,7 +229,7 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 	if !ok || !triageIntelligenceEnabled(metadata.WorkspaceSettings) {
 		return nil, store.ErrNoMutation
 	}
-	if s.agent.Enabled {
+	if s.agent.Enabled && !store.CompletesPostCommitWork(ctx) {
 		// Like the reference app, model-backed suggestions are generated in the background:
 		// the issue stays pending (no suggestionsGeneratedAt) until the run
 		// writes its results, so the request never waits on the model. A single
@@ -249,9 +248,17 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 		return nil, store.ErrNoMutation
 	}
 	candidateSets := map[string][]domain.Issue{}
+	var visible []string
 	for _, issueID := range issueIDs {
 		issue, readErr := s.store.AuthorizedIssueRecord(ctx, query, issueID)
-		if readErr != nil || !isTriageIssue(&metadata, &issue) {
+		if readErr != nil {
+			if !postCommitTriageObsolete(readErr) {
+				return nil, readErr
+			}
+			continue
+		}
+		visible = append(visible, issueID)
+		if !isTriageIssue(&metadata, &issue) {
 			continue
 		}
 		candidates, candidateErr := s.triageCandidateIssues(ctx, &issue, query)
@@ -260,6 +267,10 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 		}
 		candidateSets[issueID] = candidates
 	}
+	if len(candidateSets) == 0 {
+		return nil, store.ErrNoMutation
+	}
+	issueIDs = visible
 	if triageTeamAutoMove(metadata.WorkspaceSettings.FeatureSettings.TriageIntelligence) {
 		ctx = store.WithIssueRenumbering(ctx)
 	}

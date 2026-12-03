@@ -21,7 +21,7 @@
     "staleIssueSuggestionIssues": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Literal prune scan of one installed generation: VisitIssueSuggestions decodes and admits one row at a time and keeps first-seen issue order; contextless like WorkspaceMetadata; missing workspaces skip the prune. Covered by TestScaleTriagePruneWriterDifferential.",
+      "reason": "VisitIssueSuggestions decodes and admits one row at a time from the installed generation and keeps first-seen issue order. The scan uses the worker deadline. Missing workspaces skip the prune. Covered by TestScaleTriagePruneWriterDifferential.",
       "accessors": [
         "BeginInstalledMetadataRead",
         "VisitIssueSuggestions"
@@ -59,8 +59,8 @@
         "BeginInstalledMetadataRead",
         "MutateWorkspace"
       ],
-      "temperature": "hot",
-      "temperatureReason": "Conditional dependency of issue creation/update in triage.",
+      "temperature": "cold",
+      "temperatureReason": "The durable post-commit worker runs the bounded heuristic generator.",
       "callers": [
         "server/triage_intelligence.go:generateTriageIntelligenceForIssues"
       ]

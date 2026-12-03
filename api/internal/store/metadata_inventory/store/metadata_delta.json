@@ -87,7 +87,6 @@
         "server/server.refuseSoleAdmin",
         "server/server.preparePulseSummaries",
         "server/server.importLinkedMembers",
-        "server/server.pruneProjectRecordSuggestions",
         "server/server.eraseMemberWorkspaceID",
         "server/server.purgeExpiredTrash",
         "server/server.purgeExpiredTeams",

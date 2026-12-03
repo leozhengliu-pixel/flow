@@ -226,7 +226,9 @@ func (s *server) scimDeprovisionAction(workspaceKey string) string {
 // dropped. The account and its work stay. It reports whether a membership
 // was removed.
 func (s *server) removeSCIMMember(r *http.Request, workspaceKey, workspaceID, userID string) (bool, error) {
-	changes, err := s.store.RemoveMemberWithChanges(r.Context(), workspaceID, userID)
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "workspace_member.removed")
+	stageSuggestionPrune(postCommit, workspaceKey, "assignee", []string{userID})
+	changes, err := s.store.RemoveMemberWithChanges(ctx, workspaceID, userID)
 	if errors.Is(err, store.ErrAuthForbidden) {
 		return false, nil // not a member (already removed)
 	}
@@ -237,7 +239,6 @@ func (s *server) removeSCIMMember(r *http.Request, workspaceKey, workspaceID, us
 		return true, err
 	}
 	s.recordTeamMemberAudit(r.Context(), workspaceKey, s.scimTeamMemberActor(r, "", ""), teamMemberReasonWorkspaceMemberRemoved, changes, nil)
-	s.pruneSuggestedAssignee(r, workspaceKey, userID)
 	return true, nil
 }
 

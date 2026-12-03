@@ -212,9 +212,10 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 			scope, closeOutputs = beginIndependentMetadataOutputReads(scope)
 			scope = store.ContextWithAdvancedScheduleMaintenance(scope, now, trashRetention)
 		}
-		var collaborationIDs, loopIDs, uploads []string
+		scope, postCommit := store.WithPostCommitPlan(scope, "schedules.maintained")
 		removed := 0
 		err := s.store.MutateWorkspace(scope, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
+			postCommit.Reset()
 			documentIDs, documentCollaborationIDs := trashedDocumentOwners(next.Trash, inBatch)
 			for _, documentID := range documentIDs {
 				delete(next.Comments, documentID)
@@ -226,7 +227,7 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 			if removed = before - len(next.Trash); removed == 0 {
 				return store.ErrNoMutation
 			}
-			collaborationIDs, loopIDs, uploads = documentCollaborationIDs, loops, files
+			stageTrashCleanup(postCommit, key, documentCollaborationIDs, loops, files)
 			return nil
 		})
 		if closeOutputs != nil {
@@ -238,9 +239,6 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 		if removed == 0 {
 			return purged, nil
 		}
-		s.purgeDocumentContent(ctx, key, collaborationIDs)
-		s.purgeLoopRuns(ctx, key, loopIDs)
-		s.releaseTrashedUploads(ctx, key, uploads)
 		purged += removed
 		if len(batch) < trashPurgeBatch {
 			return purged, nil

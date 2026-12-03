@@ -4,7 +4,6 @@ import (
 	"container/heap"
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -144,17 +143,11 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 }
 
 // staleIssueSuggestionIssues is the literal prune scan over one installed
-// generation, decoding one suggestion at a time; like WorkspaceMetadata it
-// ignores cancellation. A missing workspace reports false.
-func (s *server) staleIssueSuggestionIssues(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) ([]string, bool) {
-	ctx = context.WithoutCancel(ctx)
+// generation, decoding one suggestion at a time.
+func (s *server) staleIssueSuggestionIssues(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) ([]string, error) {
 	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, workspace)
-	if err != nil {
-		log.Printf("prune issue suggestions workspace=%s: %v", workspace, err)
-		return nil, false
-	}
-	if !found {
-		return nil, false
+	if err != nil || !found {
+		return nil, err
 	}
 	defer installed.Close()
 	ids := []string{}
@@ -164,10 +157,9 @@ func (s *server) staleIssueSuggestionIssues(ctx context.Context, workspace strin
 		}
 		return nil
 	}); err != nil {
-		log.Printf("prune issue suggestions workspace=%s: %v", workspace, err)
-		return nil, false
+		return nil, err
 	}
-	return ids, true
+	return ids, nil
 }
 
 // updateIssueSuggestionStateBounded is updateIssueSuggestionState over owned
@@ -319,7 +311,7 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 	if user, ok := ctx.Value(authUserContextKey{}).(domain.User); ok {
 		actor.User = user
 	}
-	reads := context.WithoutCancel(ctx)
+	reads := ctx
 	installed, found, err := s.store.BeginInstalledMetadataRead(reads, workspace)
 	if err != nil {
 		return nil, err
@@ -378,7 +370,7 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 		triage[issue.Team.ID] = isTriageIssue(&settings.Data, issue)
 		return triage[issue.Team.ID], nil
 	}
-	if s.agent.Enabled {
+	if s.agent.Enabled && !store.CompletesPostCommitWork(ctx) {
 		// See generateTriageIntelligenceForIssues: model runs start in the background.
 		actor.WorkspaceKey = firstNonEmpty(core.Data.Workspace.URLKey, actor.WorkspaceKey)
 		single := len(issueIDs) == 1
@@ -401,6 +393,8 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 		return nil, err
 	}
 	defer candidates.Close()
+	var visible []string
+	triageCount := 0
 	for _, issueID := range issueIDs {
 		// The authorization/detail row is needed only while scoring this
 		// issue's candidate query. Candidate summaries have their own values.
@@ -410,13 +404,18 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 			readCtx = candidates.Context(readCtx)
 			issue, readErr := s.store.AuthorizedIssueRecord(readCtx, query, issueID)
 			if readErr != nil {
-				return nil
+				if postCommitTriageObsolete(readErr) {
+					return nil
+				}
+				return readErr
 			}
+			visible = append(visible, issueID)
 			if ok, err := isTriage(&issue); err != nil {
 				return err
 			} else if !ok {
 				return nil
 			}
+			triageCount++
 			if err := candidates.Start(readCtx, issueID); err != nil {
 				return err
 			}
@@ -430,6 +429,10 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 			return nil, err
 		}
 	}
+	if triageCount == 0 {
+		return nil, store.ErrNoMutation
+	}
+	issueIDs = visible
 	autoMove := triageTeamAutoMove(core.Data.WorkspaceSettings.FeatureSettings.TriageIntelligence)
 	// The policy reads end before the write, which needs the work budget
 	// they hold for a scope of up to 1000 issues.

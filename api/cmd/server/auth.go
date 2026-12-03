@@ -3167,9 +3167,11 @@ func (s *server) suspendMember(w http.ResponseWriter, r *http.Request) {
 	if s.refuseSCIMManagedMember(w, r, data.Workspace.ID, r.PathValue("userId")) {
 		return
 	}
+	workspace, userID := r.PathValue("workspaceKey"), r.PathValue("userId")
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "workspace_member.suspended")
+	stageSuggestionPrune(postCommit, workspace, "assignee", []string{userID})
 	if s.authDisabled {
-		userID := r.PathValue("userId")
-		err := s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_member.suspended", userID, map[string]string{"userId": userID, "status": "suspended"}, func(workspace *domain.Bootstrap) error {
+		err := s.store.MutateWorkspace(ctx, workspace, "workspace_member.suspended", userID, map[string]string{"userId": userID, "status": "suspended"}, func(workspace *domain.Bootstrap) error {
 			materializeDevelopmentMembers(workspace)
 			index := slices.IndexFunc(workspace.Members, func(member domain.WorkspaceMember) bool { return member.User.ID == userID })
 			if index < 0 {
@@ -3186,14 +3188,12 @@ func (s *server) suspendMember(w http.ResponseWriter, r *http.Request) {
 			respondMutation(w, err, http.StatusNoContent, nil)
 			return
 		}
-		s.pruneSuggestedAssignee(r, r.PathValue("workspaceKey"), userID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	err := s.store.SuspendMember(r.Context(), data.Workspace.ID, r.PathValue("userId"))
+	err := s.store.SuspendMember(ctx, data.Workspace.ID, userID)
 	if err == nil {
 		s.recordMemberStatusAudit(r, "suspended")
-		s.pruneSuggestedAssignee(r, r.PathValue("workspaceKey"), r.PathValue("userId"))
 	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
@@ -3250,9 +3250,11 @@ func (s *server) removeMember(w http.ResponseWriter, r *http.Request) {
 	if s.refuseSCIMManagedMember(w, r, data.Workspace.ID, r.PathValue("userId")) {
 		return
 	}
+	workspace, userID := r.PathValue("workspaceKey"), r.PathValue("userId")
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "workspace_member.removed")
+	stageSuggestionPrune(postCommit, workspace, "assignee", []string{userID})
 	if s.authDisabled {
-		userID := r.PathValue("userId")
-		err := s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_member.removed", userID, map[string]string{"userId": userID, "status": "removed"}, func(workspace *domain.Bootstrap) error {
+		err := s.store.MutateWorkspace(ctx, workspace, "workspace_member.removed", userID, map[string]string{"userId": userID, "status": "removed"}, func(workspace *domain.Bootstrap) error {
 			materializeDevelopmentMembers(workspace)
 			index := slices.IndexFunc(workspace.Members, func(member domain.WorkspaceMember) bool { return member.User.ID == userID })
 			if index < 0 {
@@ -3272,15 +3274,13 @@ func (s *server) removeMember(w http.ResponseWriter, r *http.Request) {
 			respondMutation(w, err, http.StatusNoContent, nil)
 			return
 		}
-		s.pruneSuggestedAssignee(r, r.PathValue("workspaceKey"), userID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	removed, err := s.store.RemoveMemberWithChanges(r.Context(), data.Workspace.ID, r.PathValue("userId"))
+	removed, err := s.store.RemoveMemberWithChanges(ctx, data.Workspace.ID, userID)
 	if err == nil {
 		s.recordMemberStatusAudit(r, "removed")
-		s.recordTeamMemberAudit(r.Context(), r.PathValue("workspaceKey"), requestTeamMemberActor(r, ""), teamMemberReasonWorkspaceMemberRemoved, removed, nil)
-		s.pruneSuggestedAssignee(r, r.PathValue("workspaceKey"), r.PathValue("userId"))
+		s.recordTeamMemberAudit(r.Context(), workspace, requestTeamMemberActor(r, ""), teamMemberReasonWorkspaceMemberRemoved, removed, nil)
 	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
@@ -3410,12 +3410,4 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
-}
-
-// pruneSuggestedAssignee drops Triage Intelligence assignee suggestions for a
-// member who can no longer be assigned.
-func (s *server) pruneSuggestedAssignee(r *http.Request, workspace, userID string) {
-	s.pruneIssueSuggestionTargets(r.Context(), workspace, func(item domain.IssueSuggestion) bool {
-		return item.Type == "assignee" && item.SuggestedUserID == userID
-	})
 }

@@ -72,7 +72,8 @@ func TestCollaborationSocketBroadcastsAndPersistsDocumentUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
@@ -102,6 +103,7 @@ func TestCollaborationSocketBroadcastsAndPersistsDocumentUpdates(t *testing.T) {
 		"descriptionData": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph"}}},
 		"contentState":    "AQID", "documentUpdateIds": []string{"collab_test_update"},
 	}, http.StatusOK)
+	drainPostCommitJobs(t, service)
 	updates, err = repository.DocumentCollaborationUpdates(context.Background(), bootstrap.Workspace.URLKey, documentID)
 	if err != nil || len(updates) != 0 {
 		t.Fatalf("compacted updates=%#v err=%v", updates, err)
@@ -111,6 +113,7 @@ func TestCollaborationSocketBroadcastsAndPersistsDocumentUpdates(t *testing.T) {
 	assertUpdateFrame(t, first, documentID, "collab_delete_cleanup", []byte{9})
 	assertUpdateFrame(t, second, documentID, "collab_delete_cleanup", []byte{9})
 	requestJSON[any](t, handler, http.MethodDelete, "/api/issues/"+issue.ID, nil, http.StatusNoContent)
+	drainPostCommitJobs(t, service)
 	updates, err = repository.DocumentCollaborationUpdates(context.Background(), bootstrap.Workspace.URLKey, documentID)
 	if err != nil || len(updates) != 0 {
 		t.Fatalf("deleted issue left collaboration updates=%#v err=%v", updates, err)

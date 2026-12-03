@@ -1428,7 +1428,7 @@ func TestWriteChainHotBoundaries(t *testing.T) {
 	graph := writeChainBoundaryLoad(t)
 	inventory := writeChainBoundaryInventory(t)
 	graph.verifyPins(t)
-	checkHotMutationDispatches(t, graph, inventory)
+	checkReviewedMutationDispatches(t, graph, inventory)
 	stop := map[string]bool{}
 	for consumer, allowance := range writeChainBoundaryAllowed {
 		if graph.funcs[consumer] == nil {

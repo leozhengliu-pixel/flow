@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -671,8 +670,9 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if input.ParentID != nil {
 		mutationScope.NewParentID = *input.ParentID
 	}
-	previousDocumentID := ""
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.updated")
 	updated, err := s.store.UpdateIssueRecord(ctx, query.Workspace, id, input.ExpectedVersion, mutationScope, func(data *domain.Bootstrap, issue *domain.Issue) error {
+		postCommit.Reset()
 		accessData := metadata
 		accessData.Issues = data.Issues
 		if issuePermissionRank(issueRole(s, accessData, *issue)) < issuePermissionRank("editor") {
@@ -690,10 +690,9 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		if issueUpdateIsNoop(*issue, input) {
 			return store.ErrNoMutation
 		}
+		previousDocumentID := "document_content_" + issue.ID
 		if issue.DocumentContent != nil {
-			previousDocumentID = issue.DocumentContent.ID
-		} else {
-			previousDocumentID = "document_content_" + issue.ID
+			previousDocumentID = firstNonEmpty(issue.DocumentContent.ID, previousDocumentID)
 		}
 		if err := refuseNewFormerMemberDescriptionMentions(data, issue, input); err != nil {
 			return err
@@ -709,6 +708,8 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		applySLARules(data, issue, issue.UpdatedAt)
 		activity := appendIssueUpdateActivity(data, id, changes)
 		appendIssueNotifications(data, *issue, activity, nil)
+		s.stageTriageWork(postCommit, r, data, []domain.Issue{*issue})
+		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
 	if errors.Is(err, store.ErrIssueVersion) {
@@ -722,24 +723,6 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrAuthForbidden) {
 		issueRecordsErrorFor(w, r, err)
 		return
-	}
-	if err == nil && triageIntelligenceWorkspaceEnabled(s, query.Workspace) {
-		if generated, generationErr := s.generateTriageIntelligenceForIssue(store.WithoutIssueRecordMutations(r.Context()), query.Workspace, id); generationErr == nil {
-			generated.AffectedIssues = updated.AffectedIssues
-			updated = generated
-		} else if !errors.Is(generationErr, store.ErrNoMutation) {
-			log.Printf("generate triage intelligence issue=%s: %v", id, generationErr)
-		}
-	}
-	if err == nil && updated.DocumentContent != nil && previousDocumentID != "" && previousDocumentID != updated.DocumentContent.ID {
-		if cleanupErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), query.Workspace, previousDocumentID); cleanupErr != nil {
-			log.Printf("discard replaced collaboration document=%s: %v", previousDocumentID, cleanupErr)
-		}
-	}
-	if err == nil && updated.DocumentContent != nil && len(input.DocumentUpdateIDs) > 0 {
-		if deleteErr := s.store.DeleteDocumentCollaborationUpdates(r.Context(), query.Workspace, updated.DocumentContent.ID, input.DocumentUpdateIDs); deleteErr != nil {
-			log.Printf("compact collaboration updates document=%s: %v", updated.DocumentContent.ID, deleteErr)
-		}
 	}
 	if err == nil && rebaseVersion > 0 {
 		w.Header().Set("X-Flow-Local-Rebase-Version", strconv.FormatInt(rebaseVersion, 10))

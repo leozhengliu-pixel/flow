@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -207,8 +208,15 @@ func newTriageAIFixture(t *testing.T, reply func() string) *triageAIFixture {
 	upstream := httptest.NewServer(provider)
 	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true, agent: appconfig.AgentConfig{Enabled: true, BaseURL: upstream.URL, Model: "model", MaxOutputTokens: 800, Timeout: 5 * time.Second}, agentClient: upstream.Client()}
 	fixture := &triageAIFixture{repository: repository, service: service, handler: newHandler(service), provider: provider, bootstrap: bootstrap, team: team, backlogID: bootstrap.States[backlog].ID}
+	service.goWorker(func(ctx context.Context) {
+		service.runPostCommitWork(ctx, service.runPostCommitJob)
+	})
 	t.Cleanup(func() {
-		fixture.waitIdle(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		if err := service.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
 		upstream.Close()
 		repository.Close()
 	})
@@ -232,10 +240,15 @@ func (f *triageAIFixture) waitIdle(t *testing.T) {
 
 func (f *triageAIFixture) waitGenerated(t *testing.T, issueID string) domain.Issue {
 	t.Helper()
+	return f.waitGeneratedAfter(t, issueID, time.Time{})
+}
+
+func (f *triageAIFixture) waitGeneratedAfter(t *testing.T, issueID string, previous time.Time) domain.Issue {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		data := requestJSON[domain.Bootstrap](t, f.handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
-		if issue, err := issueByID(&data, issueID); err == nil && issue.SuggestionsGeneratedAt != nil {
+		if issue, err := issueByID(&data, issueID); err == nil && issue.SuggestionsGeneratedAt != nil && issue.SuggestionsGeneratedAt.After(previous) {
 			return *issue
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -465,8 +478,9 @@ func TestTriageIntelligenceUpgradesHeuristicSuggestionsWhenViewed(t *testing.T) 
 	created := requestJSON[domain.Issue](t, fixture.handler, http.MethodPost, "/api/issues", map[string]any{
 		"title": "Uploading a 60MB CSV hangs the importer", "teamId": fixture.team.ID, "stateId": fixture.backlogID,
 	}, http.StatusCreated)
-	if created.SuggestionsGeneratedAt == nil || created.SuggestionsSource != triageSourceHeuristic {
-		t.Fatalf("expected heuristic suggestions while the model is off: %#v", created)
+	generated := fixture.waitGenerated(t, created.ID)
+	if generated.SuggestionsSource != triageSourceHeuristic {
+		t.Fatalf("expected heuristic suggestions while the model is off: %#v", generated)
 	}
 	fixture.service.agent.Enabled = true
 	viewed := fixture.list(t, created.ID)
@@ -495,12 +509,12 @@ func TestTriageIntelligenceRegeneratesAfterMaterialEdits(t *testing.T) {
 	// The debounce restarts when the next edit's request schedules the run,
 	// so it must outlast one PATCH round trip (around 100ms under the race
 	// detector with bounded metadata on); otherwise two quick edits settle
-	// into two runs. waitIdle waits for the pending debounce, not a sleep.
+	// into two runs.
 	fixture.service.triageEditDebounce = 2 * time.Second
 	created := requestJSON[domain.Issue](t, fixture.handler, http.MethodPost, "/api/issues", map[string]any{
 		"title": "Export to PDF cuts off long tables", "teamId": fixture.team.ID, "stateId": fixture.backlogID,
 	}, http.StatusCreated)
-	fixture.waitGenerated(t, created.ID)
+	generated := fixture.waitGenerated(t, created.ID)
 	fixture.waitIdle(t)
 	if fixture.provider.calls.Load() != 1 {
 		t.Fatalf("calls=%d", fixture.provider.calls.Load())
@@ -515,7 +529,7 @@ func TestTriageIntelligenceRegeneratesAfterMaterialEdits(t *testing.T) {
 	// Two quick material edits settle into one run.
 	requestJSON[domain.Issue](t, fixture.handler, http.MethodPatch, "/api/issues/"+created.ID, map[string]any{"description": "When I export an issue list to PDF, tables longer than one page are cut off after the first page."}, http.StatusOK)
 	requestJSON[domain.Issue](t, fixture.handler, http.MethodPatch, "/api/issues/"+created.ID, map[string]any{"title": "PDF export truncates multi-page tables"}, http.StatusOK)
-	time.Sleep(100 * time.Millisecond)
+	fixture.waitGeneratedAfter(t, created.ID, *generated.SuggestionsGeneratedAt)
 	fixture.waitIdle(t)
 	if calls := fixture.provider.calls.Load(); calls != 2 {
 		t.Fatalf("material edits should regenerate once, calls=%d", calls)

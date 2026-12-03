@@ -38,6 +38,7 @@ func (s *server) startBackgroundWorkers() {
 	s.startLoopContractMigration()
 	s.startAgentRunReconciler()
 	s.startAgentLiveReplySweeper()
+	s.goWorker(func(ctx context.Context) { s.runPostCommitWork(ctx, s.runPostCommitJob) })
 	s.goWorker(func(ctx context.Context) { s.runDocumentBodyFolds(s.coldWorkerContext(ctx)) })
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		s.goWorker(s.runDocumentCheckpoints)

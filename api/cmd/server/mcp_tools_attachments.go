@@ -410,14 +410,8 @@ func (s *server) deleteMCPAttachment(ctx context.Context, actor mcpActor, data d
 		return nil, fmt.Errorf("attachment not found")
 	}
 	target := mcpAttachmentTarget{document: data.Documents[index]}
-	removed, err := s.deleteDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, id)
-	if err != nil {
+	if err := s.deleteDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, id); err != nil {
 		return nil, target.writeError(err)
-	}
-	if name := uploadNameFromURL(removed.URL); name != "" {
-		if storage, err := s.storage(); err == nil {
-			_ = storage.Delete(context.WithoutCancel(ctx), name)
-		}
 	}
 	return map[string]any{"deleted": true, "id": id}, nil
 }

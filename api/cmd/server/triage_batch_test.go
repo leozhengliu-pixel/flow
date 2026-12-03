@@ -241,6 +241,7 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 					log.SetFlags(flags)
 				}()
 				w := f.batch(service, owner, nil, ids, test.update, false)
+				drainPostCommitJobs(t, service)
 				logged = append(logged, buffer.String())
 				if strings.Contains(buffer.String(), "triage") {
 					t.Logf("bounded=%t logged: %s", service.store.BoundedMetadataEnabled(), buffer.String())
@@ -263,13 +264,30 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 			if len(issues) != len(ids) {
 				t.Fatalf("legacy returned %d issues", len(issues))
 			}
-			generated, eligible, accepted := 0, 0, 0
+			generated, eligible, accepted, moved := 0, 0, 0, 0
+			idsInBatch := make(map[string]bool, len(ids))
 			for _, issue := range issues {
+				idsInBatch[issue.ID] = true
 				if issue.TriagedAt == nil && issue.State.Type == "backlog" {
 					eligible++
 				}
 				if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
+					t.Fatal("receipt included post-commit suggestions")
+				}
+			}
+			for _, row := range legacy.State.Issues {
+				var issue domain.Issue
+				if err := json.Unmarshal([]byte(row[3].(string)), &issue); err != nil {
+					t.Fatal(err)
+				}
+				if !idsInBatch[issue.ID] {
+					continue
+				}
+				if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
 					generated++
+				}
+				if len(issue.PreviousIdentifiers) > 0 {
+					moved++
 				}
 			}
 			for _, row := range legacy.State.Suggestions {
@@ -288,16 +306,8 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 			if strings.Contains(test.name, "auto") && accepted == 0 {
 				t.Fatal("legacy auto actions accepted nothing")
 			}
-			if test.moved > 0 {
-				count := 0
-				for _, issue := range issues {
-					if len(issue.PreviousIdentifiers) > 0 {
-						count++
-					}
-				}
-				if count < test.moved {
-					t.Fatalf("legacy triage moved %d issues, want at least %d", count, test.moved)
-				}
+			if moved < test.moved {
+				t.Fatalf("legacy triage moved %d issues, want at least %d", moved, test.moved)
 			}
 		})
 		return

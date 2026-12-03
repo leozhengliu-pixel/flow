@@ -140,6 +140,7 @@ func TestDocumentDeleteRestoreAndPurge(t *testing.T) {
 	}
 	requestJSON[any](t, handler, http.MethodDelete, "/api/trash/"+bootstrap.Trash[index].ID, nil, http.StatusNoContent)
 	requestJSON[any](t, handler, http.MethodGet, "/api/documents/"+document.ID, nil, http.StatusNotFound)
+	drainPostCommitJobs(t, &server{store: repository})
 	if updates, _ := repository.DocumentCollaborationUpdates(ctx, "test-workspace", document.ID); len(updates) != 0 {
 		t.Fatalf("purging left the collaboration log: %#v", updates)
 	}
@@ -150,6 +151,7 @@ func TestDocumentDeleteRestoreAndPurge(t *testing.T) {
 
 func TestDocumentCollaborationCompactionAndRestoreGeneration(t *testing.T) {
 	repository, handler := newDocumentLifecycleServer(t)
+	worker := &server{store: repository, authDisabled: true}
 	ctx := context.Background()
 	document := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Shared notes", "content": "v1"}, http.StatusCreated)
 	for _, id := range []string{"collab_a", "collab_b", "collab_c"} {
@@ -161,6 +163,7 @@ func TestDocumentCollaborationCompactionAndRestoreGeneration(t *testing.T) {
 	if saved.ContentState != "AQID" || saved.ContentVersion != 1 {
 		t.Fatalf("compacting save = state %q version %d", saved.ContentState, saved.ContentVersion)
 	}
+	drainPostCommitJobs(t, worker)
 	updates, _ := repository.DocumentCollaborationUpdates(ctx, "test-workspace", document.ID)
 	if len(updates) != 1 || updates[0].ID != "collab_c" {
 		t.Fatalf("compaction left %#v", updates)
@@ -171,6 +174,7 @@ func TestDocumentCollaborationCompactionAndRestoreGeneration(t *testing.T) {
 	if stale.Content != "v3" || stale.ContentState != "AQID" || stale.ContentVersion != 1 {
 		t.Fatalf("stale save = %#v", stale)
 	}
+	drainPostCommitJobs(t, worker)
 	if updates, _ := repository.DocumentCollaborationUpdates(ctx, "test-workspace", document.ID); len(updates) != 1 {
 		t.Fatalf("a stale save pruned updates: %#v", updates)
 	}
@@ -187,6 +191,7 @@ func TestDocumentCollaborationCompactionAndRestoreGeneration(t *testing.T) {
 	if restored.CollaborationID == "" || restored.CollaborationID == document.ID || restored.ContentState != "" || restored.Content != revision.Content || restored.Revisions[0].Content != revision.Content {
 		t.Fatalf("restored = collab %q state %q content %q newest %q", restored.CollaborationID, restored.ContentState, restored.Content, restored.Revisions[0].Content)
 	}
+	drainPostCommitJobs(t, worker)
 	if updates, _ := repository.DocumentCollaborationUpdates(ctx, "test-workspace", document.ID); len(updates) != 0 {
 		t.Fatalf("restoring left the replaced update log: %#v", updates)
 	}

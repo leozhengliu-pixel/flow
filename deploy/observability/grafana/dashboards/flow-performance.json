@@ -46,6 +46,26 @@
       "gridPos": {"x": 12, "y": 9, "w": 12, "h": 8},
       "datasource": {"uid": "flow-events", "type": "loki"},
       "targets": [{"refId": "A", "expr": "{service_name=\"flow-api\"} |= \"flow.request.slow\""}]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Slow-event coverage",
+      "gridPos": {"x": 0, "y": 17, "w": 14, "h": 8},
+      "datasource": {"uid": "flow-metrics", "type": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum(increase(flow_telemetry_slow_request_selected_total[5m]))", "legendFormat": "Selected"},
+        {"refId": "B", "expr": "sum(increase(flow_telemetry_slow_request_accepted_total[5m]))", "legendFormat": "Receiver acknowledged"},
+        {"refId": "C", "expr": "sum by (flow_kind) (increase(flow_telemetry_slow_request_dropped_total[5m]))", "legendFormat": "{{flow_kind}}"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Slow events retained",
+      "gridPos": {"x": 14, "y": 17, "w": 10, "h": 8},
+      "datasource": {"uid": "flow-events", "type": "loki"},
+      "targets": [{"refId": "A", "expr": "sum(count_over_time({service_name=\"flow-api\"} |= \"flow.request.slow\" != \"flow.request.slow_summary\" [5m]))", "legendFormat": "Loki events"}]
     }
   ]
 }

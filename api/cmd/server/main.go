@@ -2455,10 +2455,15 @@ func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
 // purgeTeam permanently deletes a team and everything it owns.
 func (s *server) purgeTeam(ctx context.Context, workspaceKey, teamID string) error {
 	ctx = store.WithColdWork(ctx, "purge team")
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "team.deleted")
 	err := s.store.MutateWorkspace(ctx, workspaceKey, "team.deleted", teamID, nil, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		err := store.ApplyTeamDeletion(data, teamID)
 		if errors.Is(err, store.ErrTeamNotFound) {
 			return errNotFound
+		}
+		if err == nil {
+			stageSuggestionPrune(postCommit, data.Workspace.URLKey, "team", []string{teamID})
 		}
 		return err
 	})
@@ -2466,9 +2471,6 @@ func (s *server) purgeTeam(ctx context.Context, workspaceKey, teamID string) err
 		// Only the workspace id is needed; BootstrapFor would load every issue.
 		data, _ := s.store.WorkspaceSettingsMetadata(workspaceKey)
 		err = s.store.DeleteTeamMemberships(ctx, data.Workspace.ID, teamID)
-		s.pruneIssueSuggestionTargets(ctx, workspaceKey, func(item domain.IssueSuggestion) bool {
-			return item.Type == "team" && item.SuggestedTeamID == teamID
-		})
 	}
 	return err
 }
@@ -2578,8 +2580,9 @@ func (s *server) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	var uploads []string
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "customer.deleted", id, nil, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "customer.deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "customer.deleted", id, nil, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
 			return err
 		}
@@ -2593,7 +2596,7 @@ func (s *server) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 		data.Customers = slices.Delete(data.Customers, index, index+1)
 		appendAudit(data, "deleted", "customer", removed.ID, map[string]any{"title": removed.Name, "permanent": true})
 		removeResourcePreferences(data, "customer", removed.ID)
-		uploads = nil
+		var uploads []string
 		for _, request := range data.CustomerRequests {
 			if request.CustomerID == id {
 				raw, _ := json.Marshal(request.Attachments)
@@ -2612,12 +2615,9 @@ func (s *server) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 		for projectIndex := range data.Projects {
 			data.Projects[projectIndex].Customers = slices.DeleteFunc(data.Projects[projectIndex].Customers, func(value string) bool { return value == id })
 		}
+		stageTrashCleanup(postCommit, data.Workspace.URLKey, nil, nil, uploads)
 		return nil
 	})
-	if err == nil {
-		// The deleted requests' attachment files.
-		s.releaseTrashedUploads(r.Context(), workspaceKey(r), uploads)
-	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 
@@ -3508,19 +3508,18 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		templateViewer = viewer
 	}
-	err := s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "issue.created")
+	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+		postCommit.Reset()
 		if err := issueCreateTemplateUsable(data, templateViewer, input); err != nil {
 			return "", err
 		}
-		return createIssueInWorkspace(data, input, store.IssueCreationKey(r.Context()), &created)
-	})
-	if err == nil && triageIntelligenceWorkspaceEnabled(s, workspaceKey(r)) {
-		if generated, generationErr := s.generateTriageIntelligenceForIssue(r.Context(), workspaceKey(r), created.ID); generationErr == nil {
-			created = generated
-		} else if !errors.Is(generationErr, store.ErrNoMutation) {
-			log.Printf("generate triage intelligence issue=%s: %v", created.ID, generationErr)
+		id, err := createIssueInWorkspace(data, input, store.IssueCreationKey(ctx), &created)
+		if err == nil {
+			s.stageTriageWork(postCommit, r, data, []domain.Issue{created})
 		}
-	}
+		return id, err
+	})
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
@@ -3704,8 +3703,8 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var updated domain.Project
-	mutate := projectEditCallback(id, input, &updated)
-	ctx := r.Context()
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
 	var err error
 	if projectRecordMutationsEnabled(ctx, "project") {
 		if input.UpdateSchedule != nil || input.StartDate != nil {
@@ -3716,16 +3715,14 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	}
-	if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
-		s.queueProjectSuggestionPrune(workspaceKey(r), id, *updated.ArchivedAt)
-	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var deletedAt time.Time
-	err := s.store.MutateWorkspace(projectRecordScope(projectIssueScope(r.Context(), id), "project", "delete", id, nil), workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(projectIssueScope(r.Context(), id), "project", "delete", id, nil), "project.deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -3737,7 +3734,7 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		if err := appendTrashWithLinks(data, "project", removed.ID, removed.Name, deletedProjectPayload{Project: removed, Updates: data.ProjectUpdates[id]}, captureProjectLinks(data, id)); err != nil {
 			return err
 		}
-		deletedAt = data.Trash[0].DeletedAt
+		postCommit.Add(store.PostCommitJob{Kind: store.PostCommitPrune, Workspace: data.Workspace.URLKey, Subject: "project", IDs: []string{id}, Before: data.Trash[0].DeletedAt})
 		captureTrashExpiry(r.Context(), data.Trash[0])
 		data.Projects = slices.Delete(data.Projects, index, index+1)
 		for projectIndex := range data.Projects {
@@ -3767,7 +3764,6 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	s.queueProjectSuggestionPrune(workspaceKey(r), id, deletedAt)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -4308,9 +4304,10 @@ func (s *server) updateInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 
 func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) {
 	id, updateID := r.PathValue("id"), r.PathValue("updateId")
-	var objectKeys []string
 	payload := childEventPayload{ID: &updateID, Child: &webhookChild{ID: updateID}}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "update", id, nil, &objectKeys, &payload), workspaceKey(r), "initiative.update_deleted", id, &payload, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "initiative", "update", id, nil, &payload), "initiative.update_deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "initiative.update_deleted", id, &payload, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4323,9 +4320,7 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
-		for _, attachment := range updates[index].Attachments {
-			objectKeys = append(objectKeys, filepath.Base(attachment.URL))
-		}
+		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil
 		payload.Child.Entity = removed
@@ -4341,11 +4336,6 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
-	}
-	if storage, storageErr := s.storage(); storageErr == nil {
-		for _, key := range objectKeys {
-			_ = storage.Delete(r.Context(), key)
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -4973,9 +4963,10 @@ func (s *server) createProjectUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	projectID, updateID := r.PathValue("id"), r.PathValue("updateId")
-	var objectKeys []string
 	payload := childEventPayload{ID: &updateID, Child: &webhookChild{ID: updateID}}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "update", projectID, nil, &objectKeys, &payload), workspaceKey(r), "project.update_deleted", projectID, &payload, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "project", "update", projectID, nil, &payload), "project.update_deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.update_deleted", projectID, &payload, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4988,9 +4979,7 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
-		for _, attachment := range updates[index].Attachments {
-			objectKeys = append(objectKeys, filepath.Base(attachment.URL))
-		}
+		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil // stored for diffs only
 		payload.Child.Entity = removed
@@ -5010,11 +4999,6 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
-	}
-	if storage, storageErr := s.storage(); storageErr == nil {
-		for _, key := range objectKeys {
-			_ = storage.Delete(r.Context(), key)
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -5187,8 +5171,6 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var updated, current domain.Issue
-	var previousDocumentID string
-	noop := false
 	payload := struct {
 		Changes domain.IssueUpdateInput `json:"changes"`
 		Issue   domain.Issue            `json:"issue"`
@@ -5197,12 +5179,14 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 	if input.TeamID != nil {
 		ctx = store.WithIssueRenumbering(ctx)
 	}
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.updated")
 	err := s.store.MutateWorkspace(ctx, workspace, "issue.updated", id, &payload, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
 		}
-		previousDocumentID = "document_content_" + issue.ID
+		previousDocumentID := "document_content_" + issue.ID
 		if issue.DocumentContent != nil && issue.DocumentContent.ID != "" {
 			previousDocumentID = issue.DocumentContent.ID
 		}
@@ -5226,7 +5210,6 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		if len(changes) == 0 && len(input.DocumentUpdateIDs) == 0 {
 			updated = *issue
 			payload.Issue = updated
-			noop = true
 			return store.ErrNoMutation
 		}
 		issue.UpdatedAt = time.Now().UTC()
@@ -5236,35 +5219,18 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		payload.Issue = updated
 		activity := appendIssueUpdateActivity(data, id, changes)
 		appendIssueNotifications(data, *issue, activity, nil)
+		s.stageTriageWork(postCommit, r, data, []domain.Issue{updated})
+		stageIssueCollaborationWork(postCommit, workspace, updated, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
 	if errors.Is(err, errConflict) {
 		writeVersionConflict(w, current)
 		return
 	}
-	if err == nil && !noop {
-		if triageIntelligenceWorkspaceEnabled(s, workspace) {
-			if generated, generationErr := s.generateTriageIntelligenceForIssue(r.Context(), workspace, id); generationErr == nil {
-				updated = generated
-			} else if !errors.Is(generationErr, store.ErrNoMutation) {
-				log.Printf("generate triage intelligence issue=%s: %v", id, generationErr)
-			}
-		}
-		if updated.DocumentContent != nil && previousDocumentID != updated.DocumentContent.ID {
-			if deleteErr := s.store.DeleteDocumentCollaborationDocument(r.Context(), workspace, previousDocumentID); deleteErr != nil {
-				log.Printf("clear replaced collaboration document=%s: %v", previousDocumentID, deleteErr)
-			}
-		}
-		if updated.DocumentContent != nil && len(input.DocumentUpdateIDs) > 0 {
-			// Persisting the new base before pruning is crash-safe: replaying an
-			// already included Yjs update is idempotent.
-			if deleteErr := s.store.DeleteDocumentCollaborationUpdates(r.Context(), workspace, updated.DocumentContent.ID, input.DocumentUpdateIDs); deleteErr != nil {
-				log.Printf("compact collaboration updates document=%s: %v", updated.DocumentContent.ID, deleteErr)
-			}
-		}
+	respondMutation(w, err, http.StatusOK, updated)
+	if err == nil {
 		s.queueNotificationEmails(workspace)
 	}
-	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
@@ -5328,7 +5294,6 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = store.WithIssueRenumbering(ctx)
 	}
-	releaseBatch := func() {}
 	releaseResults := func() {}
 	var err error
 	defer func() { releaseResults() }()
@@ -5342,7 +5307,6 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		// until the write is published.
 		owned, closeOwned := beginIndependentMetadataOutputReads(ctx)
 		defer closeOwned()
-		releaseBatch = closeOwned
 		ctx = store.ContextWithIssueBatchUpdate(owned, input.Update)
 	}
 	var affected []domain.IssueVersion
@@ -5355,7 +5319,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		releaseResults = closeKept
 		return nil
 	}
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.batch_updated")
 	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), input, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		changed := false
 		updated, affected = nil, nil
 		if bounded {
@@ -5413,37 +5379,13 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				affected = append(affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
 			}
 		}
+		s.stageTriageWork(postCommit, r, data, updated)
 		if bounded {
 			return keepResults()
 		}
 		return nil
 	})
 	if err == nil {
-		if bounded {
-			// Response admission already succeeded before commit. Release
-			// attempt-only inputs before triage reads or writes these rows.
-			releaseBatch()
-		}
-		if triageIntelligenceWorkspaceEnabled(s, workspaceKey(r)) {
-			issueIDs := make([]string, len(updated))
-			for index := range updated {
-				issueIDs[index] = updated[index].ID
-			}
-			if generated, generationErr := s.generateTriageIntelligenceForIssues(r.Context(), workspaceKey(r), issueIDs); generationErr == nil {
-				byID := make(map[string]domain.Issue, len(generated))
-				for _, issue := range generated {
-					byID[issue.ID] = issue
-				}
-				for index := range updated {
-					if issue, ok := byID[updated[index].ID]; ok {
-						updated[index] = issue
-					}
-				}
-			} else if !errors.Is(generationErr, store.ErrNoMutation) {
-				log.Printf("generate triage intelligence batch: %v", generationErr)
-			}
-		}
-		s.queueNotificationEmails(workspaceKey(r))
 		// The response is the list of the batch's issues; the other issues the
 		// batch changed ride on its first one.
 		if len(updated) > 0 {
@@ -5451,6 +5393,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
+	if err == nil {
+		s.queueNotificationEmails(workspaceKey(r))
+	}
 }
 
 func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
@@ -5915,8 +5860,9 @@ func (s *server) createIssueLoopRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	id, attachmentID := r.PathValue("id"), r.PathValue("attachmentId")
-	var path string
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "attachment.deleted", id, map[string]string{"attachmentId": attachmentID}, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "attachment.deleted")
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "attachment.deleted", id, map[string]string{"attachmentId": attachmentID}, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5925,7 +5871,7 @@ func (s *server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		path = issue.Attachments[index].URL
+		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(issue.Attachments[index:index+1]))
 		metadata := issueLinkActivityMetadata(issue.Attachments[index])
 		issue.Attachments = slices.Delete(issue.Attachments, index, index+1)
 		appendActivity(data, id, "attachment.deleted", data.Viewer, metadata)
@@ -5934,11 +5880,6 @@ func (s *server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
-	}
-	if strings.HasPrefix(path, "/uploads/") {
-		if storage, storageErr := s.storage(); storageErr == nil {
-			_ = storage.Delete(r.Context(), filepath.Base(path))
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

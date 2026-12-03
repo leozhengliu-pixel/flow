@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -960,7 +959,9 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 		}
 		return scope
 	})
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "email_intake.received")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, key, "email_intake.received", input, func(data *domain.Bootstrap) (string, error) {
+		postCommit.Reset()
 		if existing := slices.IndexFunc(data.EmailIntakeMessages, func(item domain.EmailIntakeMessage) bool { return item.MessageID == input.MessageID }); existing >= 0 {
 			if issue, e := issueByID(data, data.EmailIntakeMessages[existing].IssueID); e == nil {
 				created = *issue
@@ -1061,17 +1062,12 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 				data.CustomerRequests = append([]domain.CustomerRequest{{ID: idgen.New("customer_request_email_"), CustomerID: customer.ID, Body: created.Description, Source: "email", Creator: requester, IssueID: created.ID, Attachments: []domain.Attachment{}, CreatedAt: now, UpdatedAt: now}}, data.CustomerRequests...)
 			}
 		}
+		s.stageTriageWork(postCommit, r, data, []domain.Issue{created})
 		return created.ID, nil
 	})
 	status := http.StatusCreated
 	if duplicate {
 		status = http.StatusOK
-	} else if err == nil && triageIntelligenceWorkspaceEnabled(s, key) {
-		if generated, generationErr := s.generateTriageIntelligenceForIssue(r.Context(), key, created.ID); generationErr == nil {
-			created = generated
-		} else if !errors.Is(generationErr, store.ErrNoMutation) {
-			log.Printf("generate triage intelligence issue=%s: %v", created.ID, generationErr)
-		}
 	}
 	respondMutation(w, err, status, created)
 }

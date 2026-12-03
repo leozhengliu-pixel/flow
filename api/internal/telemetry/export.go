@@ -110,6 +110,7 @@ type Recorder struct {
 	eventQueue  chan event
 	urgentTrace chan struct{}
 	urgentLogs  chan struct{}
+	slowLogs    slowLogStats
 	recordDrops [signalCount]atomic.Int64
 	batchDrops  [signalCount]atomic.Int64
 	stop        context.CancelFunc
@@ -314,6 +315,9 @@ func (r *Recorder) runExporter(ctx context.Context, s signal) {
 	if interval <= 0 {
 		interval = r.options.Interval
 	}
+	if s == logs {
+		interval = min(interval, slowLogFlushInterval)
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -322,6 +326,9 @@ func (r *Recorder) runExporter(ctx context.Context, s signal) {
 			final, cancel := context.WithTimeout(context.Background(), time.Second)
 			r.flushSignal(final, s, time.Now())
 			cancel()
+			if s == logs {
+				r.slowLogs.warn(time.Now(), true)
+			}
 			return
 		case <-urgent:
 			now := time.Now()
@@ -355,7 +362,7 @@ func (r *Recorder) flushSignal(ctx context.Context, s signal, at time.Time) {
 		}
 	case logs:
 		r.flushPrevious(ctx, at)
-		flushQueue(ctx, &r.targets[s], s, at, r.eventQueue, &r.batchDrops[s], &r.recordDrops[s], r.logData)
+		r.flushLogs(ctx, at)
 	case traces:
 		flushQueue(ctx, &r.targets[s], s, at, r.traceQueue, &r.batchDrops[s], &r.recordDrops[s], r.traceData)
 	}
@@ -377,7 +384,7 @@ func (r *Recorder) flushPrevious(ctx context.Context, at time.Time) {
 			w.acknowledge(pending)
 		case exportRetry:
 			return
-		case exportRejected:
+		case exportRejected, exportPartial:
 			// Keep the file for the next startup. OTLP forbids retrying a partial success.
 			slog.Warn("telemetry collector rejected a crash snapshot")
 		}
@@ -424,6 +431,7 @@ const (
 	exportAccepted exportOutcome = iota
 	exportRetry
 	exportRejected
+	exportPartial
 )
 
 func (t *target) send(ctx context.Context, s signal, at time.Time, batchDrops *atomic.Int64, build func() proto.Message) exportOutcome {
@@ -505,7 +513,13 @@ func (t *target) post(ctx context.Context, s signal, message proto.Message) expo
 		accepted = proto.Unmarshal(raw, reply) == nil && reply.GetPartialSuccess().GetRejectedSpans() == 0
 	default:
 		reply := &logservice.ExportLogsServiceResponse{}
-		accepted = proto.Unmarshal(raw, reply) == nil && reply.GetPartialSuccess().GetRejectedLogRecords() == 0
+		if err := proto.Unmarshal(raw, reply); err != nil {
+			return exportRejected
+		}
+		if reply.GetPartialSuccess().GetRejectedLogRecords() != 0 {
+			return exportPartial
+		}
+		accepted = true
 	}
 	if accepted {
 		return exportAccepted
@@ -531,6 +545,9 @@ func (r *Recorder) queueEvent(e event) {
 	if r.targets[logs].url == "" {
 		return
 	}
+	if e.kind == slowRequest {
+		r.slowLogs.selected.Add(1)
+	}
 	select {
 	case r.eventQueue <- e:
 		if e.kind == highWater {
@@ -541,6 +558,9 @@ func (r *Recorder) queueEvent(e event) {
 		}
 	default:
 		r.dropRecords(logs, 1)
+		if e.kind == slowRequest {
+			r.slowLogs.dropped[slowQueueFull].Add(1)
+		}
 	}
 }
 
@@ -635,15 +655,17 @@ const (
 	highWater
 	previousProcess
 	browserError
+	slowRequestSummary
 )
 
-var eventNames = [...]string{"flow.request.slow", "flow.memory.high_water", "flow.memory.previous_process_unclean", "flow.browser.js_error"}
+var eventNames = [...]string{"flow.request.slow", "flow.memory.high_water", "flow.memory.previous_process_unclean", "flow.browser.js_error", "flow.request.slow_summary"}
 
 type event struct {
 	kind       eventKind
 	trace      traceRecord
 	diagnostic *diagnosticEvent
 	browser    *browserErrorRecord
+	slowLoss   *slowLogCounts
 }
 
 func (r *Recorder) logData(events []event) proto.Message {
@@ -685,6 +707,12 @@ func (r *Recorder) logData(events []event) proto.Message {
 			record.Attributes = e.diagnostic.attributes(r)
 		case browserError:
 			record.Attributes = r.browserErrorAttributes(e.browser)
+		case slowRequestSummary:
+			for reason, count := range *e.slowLoss {
+				if count != 0 {
+					record.Attributes = append(record.Attributes, intAttr("flow.slow_request."+slowLogReasons[reason], count))
+				}
+			}
 		}
 		out = append(out, record)
 	}

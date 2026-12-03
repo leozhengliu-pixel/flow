@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
 	"os"
 	"slices"
 
@@ -29,16 +28,14 @@ func trashedUploads(entries []domain.TrashEntry, keep func(domain.TrashEntry) bo
 // releaseTrashedUploads deletes the files of purged trash entries that
 // nothing else uses: no issue of the workspace attaches them, no remaining
 // trash entry does, and no other workspace owns or attaches them.
-func (s *server) releaseTrashedUploads(ctx context.Context, workspace string, names []string) {
+func (s *server) releaseTrashedUploads(ctx context.Context, workspace string, names []string) error {
 	if len(names) == 0 {
-		return
+		return nil
 	}
-	ctx = context.WithoutCancel(ctx)
 	if s.store.BoundedMetadataEnabled() {
 		read, err := s.store.BeginRetainedUploadRead(ctx, workspace, names)
 		if err != nil {
-			log.Printf("Trash purge workspace=%s: check retained attachment files: %v", workspace, err)
-			return
+			return err
 		}
 		defer read.Close()
 		names = read.Names
@@ -51,29 +48,22 @@ func (s *server) releaseTrashedUploads(ctx context.Context, workspace string, na
 	}
 	releasable, err := s.store.ReleasableUploads(ctx, workspace, names)
 	if err != nil || len(releasable) == 0 {
-		if err != nil {
-			log.Printf("Trash purge workspace=%s: check attachment files: %v", workspace, err)
-		}
-		return
+		return err
 	}
 	storage, err := s.storage()
 	if err != nil {
-		log.Printf("Trash purge workspace=%s: object storage: %v", workspace, err)
-		return
+		return err
 	}
 	deleted := make([]string, 0, len(releasable))
-	failed := 0
+	var deleteErr error
 	for _, name := range releasable {
 		if err := storage.Delete(ctx, name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			failed++
+			if deleteErr == nil {
+				deleteErr = err
+			}
 			continue
 		}
 		deleted = append(deleted, name)
 	}
-	if failed > 0 {
-		log.Printf("Trash purge workspace=%s: %d attachment files could not be deleted", workspace, failed)
-	}
-	if err := s.store.DeleteWorkspaceFileUploads(ctx, workspace, deleted); err != nil {
-		log.Printf("Trash purge workspace=%s: upload records: %v", workspace, err)
-	}
+	return errors.Join(deleteErr, s.store.DeleteWorkspaceFileUploads(ctx, workspace, deleted))
 }

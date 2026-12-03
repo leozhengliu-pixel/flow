@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,7 +35,6 @@ const (
 func (s *server) moveWorkspaceLabelGroupToTeams(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var moved []domain.LabelGroup
-	var movedLabels map[string]struct{}
 	// The mutation loads the issues carrying one of the group's labels, read
 	// from the locked snapshot so a label added meanwhile is rewritten too.
 	ctx := store.WithMutationScope(r.Context(), store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
@@ -55,7 +55,9 @@ func (s *server) moveWorkspaceLabelGroupToTeams(w http.ResponseWriter, r *http.R
 		}
 		return ids
 	})
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "label_group.moved_to_teams")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label_group.moved_to_teams", id, func(data *domain.Bootstrap) (string, error) {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.LabelGroups, func(group domain.LabelGroup) bool {
 			return group.ID == id && labelScopeIsWorkspace(group.Scope)
 		})
@@ -78,27 +80,15 @@ func (s *server) moveWorkspaceLabelGroupToTeams(w http.ResponseWriter, r *http.R
 		}
 		data.LabelGroups = slices.DeleteFunc(data.LabelGroups, func(group domain.LabelGroup) bool { return group.ID == id })
 		appendAudit(data, "moved_to_teams", "label_group", id, map[string]any{"name": source.Name, "teamIds": move.receiving, "labels": len(members)})
-		moved, movedLabels = move.holders(), move.moving
+		moved = move.holders()
+		stageSuggestionPrune(postCommit, data.Workspace.URLKey, "label", slices.Sorted(maps.Keys(move.moving)))
 		return id, nil
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	s.pruneMovedLabelSuggestions(r, movedLabels)
 	writeJSON(w, http.StatusOK, moved)
-}
-
-// pruneMovedLabelSuggestions drops label suggestions for moved labels, as a
-// label deletion does: suggestions are recomputed, never re-pointed.
-func (s *server) pruneMovedLabelSuggestions(r *http.Request, moved map[string]struct{}) {
-	if len(moved) == 0 {
-		return
-	}
-	s.pruneIssueSuggestionTargets(r.Context(), workspaceKey(r), func(item domain.IssueSuggestion) bool {
-		_, stale := moved[item.SuggestedLabelID]
-		return item.Type == "label" && stale
-	})
 }
 
 // labelTeamMove is a workspace label (or workspace label group) being moved

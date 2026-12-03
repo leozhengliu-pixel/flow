@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"log"
 	"slices"
 	"time"
 
@@ -645,14 +643,4 @@ func trashedLoopIDs(entries []domain.TrashEntry, keep func(domain.TrashEntry) bo
 		}
 	}
 	return ids
-}
-
-// purgeLoopRuns deletes the run history of loops whose trash entries were
-// purged or expired.
-func (s *server) purgeLoopRuns(ctx context.Context, workspace string, loopIDs []string) {
-	for _, id := range loopIDs {
-		if err := s.store.DeleteLoopRuns(ctx, workspace, id); err != nil {
-			log.Printf("Loop run cleanup workspace=%s loop=%s: %v", workspace, id, err)
-		}
-	}
 }

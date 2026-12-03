@@ -1,0 +1,232 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"flow/api/internal/idgen"
+)
+
+const (
+	PostCommitTriage         = "triage"
+	PostCommitCompact        = "compact_collaboration"
+	PostCommitDiscard        = "discard_collaboration"
+	PostCommitPrune          = "prune_suggestions"
+	PostCommitDeleteFiles    = "delete_files"
+	PostCommitPurgeLoopRuns  = "purge_loop_runs"
+	PostCommitReleaseUploads = "release_uploads"
+	postCommitSchemaVersion  = 42
+)
+
+var ErrPostCommitLeaseLost = errors.New("post-commit work lease lost")
+
+type PostCommitJob struct {
+	ID, Workspace, Kind string    `json:"-"`
+	Token               string    `json:"-"`
+	Attempts            int       `json:"-"`
+	AvailableAt         time.Time `json:"-"`
+
+	Subject      string    `json:"subject,omitempty"`
+	IDs          []string  `json:"ids,omitempty"`
+	UserID       string    `json:"userId,omitempty"`
+	CredentialID string    `json:"credentialId,omitempty"`
+	UseModel     bool      `json:"useModel,omitempty"`
+	FirstOnly    bool      `json:"firstOnly,omitempty"`
+	Before       time.Time `json:"before,omitzero"`
+}
+
+type postCommitPlanKey struct{}
+type postCommitCompletionKey struct{}
+
+// PostCommitPlan is owned by one mutation. Its callback stages the work of
+// its current attempt; only the transaction inserting that event can save it.
+type PostCommitPlan struct {
+	event string
+	jobs  []PostCommitJob
+}
+
+func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *PostCommitPlan) {
+	plan := &PostCommitPlan{event: event}
+	return context.WithValue(ctx, postCommitPlanKey{}, plan), plan
+}
+
+func (p *PostCommitPlan) Reset() { p.jobs = p.jobs[:0] }
+
+func (p *PostCommitPlan) Add(job PostCommitJob) { p.jobs = append(p.jobs, job) }
+
+type postCommitCompletion struct {
+	event string
+	job   PostCommitJob
+}
+
+// WithPostCommitCompletion fences a worker's mutation and removes its job
+// in the same transaction as the effect. A stale worker cannot publish it.
+func WithPostCommitCompletion(ctx context.Context, event string, job PostCommitJob) context.Context {
+	return context.WithValue(ctx, postCommitCompletionKey{}, postCommitCompletion{event, job})
+}
+
+func CompletesPostCommitWork(ctx context.Context) bool {
+	_, ok := ctx.Value(postCommitCompletionKey{}).(postCommitCompletion)
+	return ok
+}
+
+func (s *SQLiteStore) createPostCommitSchema(ctx context.Context) error {
+	blob := "BLOB"
+	prefix := "CREATE INDEX IF NOT EXISTS "
+	switch s.dialect {
+	case "mysql":
+		blob = "LONGBLOB"
+		prefix = "CREATE INDEX "
+	case "postgres":
+		blob = "BYTEA"
+	}
+	return s.applyMigrationStatements(ctx, []string{
+		`CREATE TABLE IF NOT EXISTS post_commit_jobs (
+			id VARCHAR(191) PRIMARY KEY, workspace_key VARCHAR(191) NOT NULL, kind VARCHAR(32) NOT NULL,
+			due_at BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+			claim_token VARCHAR(191) NOT NULL DEFAULT '', data ` + blob + ` NOT NULL
+		)`,
+		prefix + `post_commit_due_idx ON post_commit_jobs(due_at,id)`,
+		prefix + `post_commit_workspace_idx ON post_commit_jobs(workspace_key)`,
+	})
+}
+
+func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) error {
+	if completion, ok := ctx.Value(postCommitCompletionKey{}).(postCommitCompletion); ok && completion.event == row.Type {
+		if err := deletePostCommitJob(ctx, tx, completion.job); err != nil {
+			return err
+		}
+	}
+	plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan)
+	if plan == nil || plan.event != row.Type {
+		return nil
+	}
+	for offset := 0; offset < len(plan.jobs); offset += 100 {
+		batch := plan.jobs[offset:min(offset+100, len(plan.jobs))]
+		values := make([]string, 0, len(batch))
+		args := make([]any, 0, len(batch)*5)
+		for i, job := range batch {
+			payload, err := json.Marshal(job)
+			if err != nil {
+				return err
+			}
+			due := job.AvailableAt
+			if due.IsZero() {
+				due = time.Now()
+			}
+			values = append(values, "(?,?,?,?,?)")
+			workspace := job.Workspace
+			if row.WorkspaceKey != "" {
+				workspace = row.WorkspaceKey
+			}
+			if workspace == "" {
+				return errors.New("post-commit work has no workspace")
+			}
+			args = append(args, fmt.Sprintf("%s_%04d", row.ID, offset+i), workspace, job.Kind, due.UnixMilli(), payload)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,data) VALUES `+strings.Join(values, ","), args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClaimPostCommitJob takes one due row. The conditional update admits just
+// one replica. A crash leaves the row claimable again after the lease expires.
+func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lease time.Duration) (PostCommitJob, error) {
+	var job PostCommitJob
+	var payload []byte
+	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_key,kind,attempts,data FROM post_commit_jobs
+		WHERE due_at<=? ORDER BY due_at,id LIMIT 1`, now.UnixMilli()).Scan(&job.ID, &job.Workspace, &job.Kind, &job.Attempts, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PostCommitJob{}, nil
+	}
+	if err != nil {
+		return PostCommitJob{}, err
+	}
+	job.Token = idgen.New("job_")
+	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token=?,due_at=?,attempts=attempts+1
+		WHERE id=? AND workspace_key=? AND due_at<=?`, job.Token, now.Add(lease).UnixMilli(), job.ID, job.Workspace, now.UnixMilli())
+	if err != nil {
+		return PostCommitJob{}, err
+	}
+	count, err := result.RowsAffected()
+	if count != 1 || err != nil {
+		return PostCommitJob{}, err
+	}
+	job.Attempts++
+	// Claim the row before decoding it so a damaged payload can back off
+	// without preventing the rest of the queue from running.
+	if err := json.Unmarshal(payload, &job); err != nil {
+		return job, fmt.Errorf("decode post-commit work: %w", err)
+	}
+	return job, nil
+}
+
+func (s *SQLiteStore) RetryPostCommitJob(ctx context.Context, job PostCommitJob, due time.Time) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token='',due_at=? WHERE id=? AND claim_token=?`, due.UnixMilli(), job.ID, job.Token)
+	return confirmPostCommitClaim(result, err)
+}
+
+func (s *SQLiteStore) FinishPostCommitJob(ctx context.Context, job PostCommitJob) error {
+	return deletePostCommitJob(ctx, s.db, job)
+}
+
+func deletePostCommitJob(ctx context.Context, exec domainEventExecer, job PostCommitJob) error {
+	result, err := exec.ExecContext(ctx, `DELETE FROM post_commit_jobs WHERE id=? AND workspace_key=? AND claim_token=?`, job.ID, job.Workspace, job.Token)
+	return confirmPostCommitClaim(result, err)
+}
+
+func confirmPostCommitClaim(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count != 1 {
+		return ErrPostCommitLeaseLost
+	}
+	return nil
+}
+
+func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommitJob) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := deletePostCommitJob(ctx, tx, job); err != nil {
+		return err
+	}
+	switch job.Kind {
+	case PostCommitCompact:
+		for start := 0; start < len(job.IDs); start += 250 {
+			clause, args := bindList("update_id", job.IDs[start:min(start+250, len(job.IDs))])
+			// The receipt pins updates acknowledged by the WebSocket writer.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM document_collaboration_updates WHERE workspace_key=? AND document_id=? AND `+clause+`
+				AND NOT EXISTS (SELECT 1 FROM document_body_delta_receipts r WHERE r.update_id=document_collaboration_updates.update_id)`, append([]any{job.Workspace, job.Subject}, args...)...); err != nil {
+				return err
+			}
+		}
+	case PostCommitDiscard:
+		for _, id := range job.IDs {
+			query := `DELETE FROM document_collaboration_updates WHERE workspace_key=? AND document_id=?`
+			args := []any{job.Workspace, id}
+			if !job.Before.IsZero() {
+				query += ` AND created_at<=?`
+				args = append(args, formatStoredTime(job.Before))
+			}
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("not a collaboration cleanup job")
+	}
+	return tx.Commit()
+}

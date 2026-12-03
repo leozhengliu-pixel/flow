@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Fix validation of the scheduled and manually dispatched browser acceptance workflow by setting its artifact output path in a step.
 - Give compatibility bootstrap and export downloads independent admission. A busy route returns HTTP 503 with `Retry-After` immediately. Compatibility bootstraps have a 24-second work deadline. Traces and histograms report admission, time to first byte, and body duration (#291).
 - Bound paged bootstrap queue waits and return a service-time-based `Retry-After` when the read gate is busy (#289). Track gate wait and read service separately, include the wait in first-byte deadline diagnostics, and exclude streams from the rolling interactive latency percentiles.
+- Flush slow-request warnings promptly and report queue and export losses in warning summaries, counters, and the performance dashboard (#304).
+- Return committed issue records before triage and collaboration cleanup. A durable worker retries follow-up work after a restart and also handles cleanup for other writes (#305).
 - Save collaborative document bodies over the WebSocket and keep unacknowledged edits on the device for retry. Leaving the editor no longer waits for a body save (#284).
 - Authorize project detail, updates, and history using the named project's teams. Issue label lists use the viewer's own team memberships to compute visibility and counts (#289).
 - Keep agent task polling responsive with live credential lookups and background session activity recording (#295).

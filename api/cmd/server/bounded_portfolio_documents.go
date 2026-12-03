@@ -21,21 +21,19 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	}
 	id, workspace := r.PathValue("id"), workspaceKey(r)
 	var updated domain.Project
-	mutate := projectEditCallback(id, input, &updated)
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
 	var err error
 	if simple {
-		ctx := store.WithScopedSelectionWrite(r.Context())
+		ctx := store.WithScopedSelectionWrite(ctx)
 		err = s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
 	} else {
-		ctx, closeOutputs := beginMetadataOutputReads(r.Context())
+		ctx, closeOutputs := beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 		err = s.store.UpdatePortfolioProject(ctx, workspace, id, input, mutate)
-	}
-	if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
-		s.queueProjectSuggestionPrune(workspace, id, *updated.ArchivedAt)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }

@@ -50,6 +50,10 @@ const (
 	metadataReadDuration
 	documentBodyAckDuration
 	downloadStageDuration
+	slowLogsSelected
+	slowLogsAccepted
+	slowLogsDropped
+	postCommitAttempts
 )
 
 type aggregation uint8
@@ -105,9 +109,19 @@ var measurements = [...]metricSpec{
 	metadataReadDuration:       {"flow.metadata.read.duration", "s", timeHistogram},
 	documentBodyAckDuration:    {"flow.document.collaboration.ack.duration", "s", timeHistogram},
 	downloadStageDuration:      {"flow.http.server.download.stage.duration", "s", timeHistogram},
+	slowLogsSelected:           {"flow.telemetry.slow_request.selected", "{record}", counter},
+	slowLogsAccepted:           {"flow.telemetry.slow_request.accepted", "{record}", counter},
+	slowLogsDropped:            {"flow.telemetry.slow_request.dropped", "{record}", counter},
+	postCommitAttempts:         {"flow.background.post_commit.attempts", "{attempt}", counter},
 }
 
 const bucketCount = 15
+
+func (r *Recorder) RecordPostCommit(kind, status string) {
+	if r != nil {
+		r.add(postCommitAttempts, labels{kind: kind, status: status}, 1)
+	}
+}
 
 var durationBounds = [bucketCount - 1]float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 15, 60}
 var sizeBounds = [bucketCount - 1]float64{0, 256, 1024, 4096, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 32 << 20, 64 << 20, 128 << 20, 512 << 20}
@@ -353,6 +367,13 @@ func (r *Recorder) metricsBatch(now time.Time, window extrema) *metricBatch {
 		l := labels{kind: signal(s).String()}
 		b.number(measurements[droppedBatches], l, r.batchDrops[s].Load())
 		b.number(measurements[droppedRecords], l, r.recordDrops[s].Load())
+	}
+	if r.targets[logs].url != "" {
+		b.number(measurements[slowLogsSelected], labels{}, r.slowLogs.selected.Load())
+		b.number(measurements[slowLogsAccepted], labels{}, r.slowLogs.accepted.Load())
+		for reason, count := range r.slowLogs.counts() {
+			b.number(measurements[slowLogsDropped], labels{kind: slowLogReasons[reason]}, count)
+		}
 	}
 	r.activeMu.Lock()
 	stats := r.workKinds

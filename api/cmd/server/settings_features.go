@@ -622,7 +622,9 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 	// Only issues carrying the label change.
 	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return []string{id} })
+	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.moved_to_teams")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label.moved_to_teams", id, func(data *domain.Bootstrap) (string, error) {
+		postCommit.Reset()
 		index := slices.IndexFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == id && labelScopeIsWorkspace(label.Scope) })
 		if index < 0 {
 			return "", errNotFound
@@ -641,19 +643,21 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 			moved = append(moved, move.copies[teamID][id])
 		}
 		appendAudit(data, "moved_to_teams", "label", id, map[string]any{"name": source.Name, "teamIds": move.receiving})
+		stageSuggestionPrune(postCommit, data.Workspace.URLKey, "label", []string{id})
 		return id, nil
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	s.pruneMovedLabelSuggestions(r, map[string]struct{}{id: {}})
 	writeJSON(w, http.StatusOK, moved)
 }
 
 func (s *server) deleteWorkspaceLabel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.store.MutateLabelDeletion(r.Context(), workspaceKey(r), "label.deleted", id, false, func(data *domain.Bootstrap) error {
+	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "label.deleted")
+	err := s.store.MutateLabelDeletion(ctx, workspaceKey(r), "label.deleted", id, false, func(data *domain.Bootstrap) error {
+		postCommit.Reset()
 		before := len(data.Labels)
 		data.Labels = slices.DeleteFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == id && labelScopeIsWorkspace(label.Scope) })
 		if before == len(data.Labels) {
@@ -661,15 +665,13 @@ func (s *server) deleteWorkspaceLabel(w http.ResponseWriter, r *http.Request) {
 		}
 		removeLabelReferences(data, map[string]struct{}{id: {}})
 		removeResourcePreferences(data, "label", id)
+		stageSuggestionPrune(postCommit, data.Workspace.URLKey, "label", []string{id})
 		return nil
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusNoContent, nil)
 		return
 	}
-	s.pruneIssueSuggestionTargets(r.Context(), workspaceKey(r), func(item domain.IssueSuggestion) bool {
-		return item.Type == "label" && item.SuggestedLabelID == id
-	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

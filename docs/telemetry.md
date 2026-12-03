@@ -85,6 +85,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.db.statement.duration`, `flow.db.transaction.{retries,failures}` | SQL dispatch duration and query count by route and statement kind. Retry and failure counters identify route, database family, and classified conflict reason. |
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
 | `flow.mcp.tool.duration`, `flow.background.job.duration`, `flow.external.call.duration` | Tool, job, and external call duration and count. Job kinds cover webhook, import, triage, recurring, and agent runs. |
+| `flow.background.post_commit.attempts` | Durable work attempts by job kind and outcome (`completed`, `deferred`, `retry`, `lease_lost`). `flow.background.job.duration` times these attempts with `flow.kind=post_commit`. |
 | `flow.realtime.frame.size`, `flow.document.save.size`, `flow.document.request.limit_bytes` | Frame count and size by transport and safe message kind, save size by route, and document body limit. |
 | `flow.document.point_write.fallbacks` | Point-write attempts by fixed reason (`flow.kind`) and disposition (`flow.status`), such as `retry`, `scoped`, or `refused`. The last reason also appears as `point_fallback_reason` in slow mutation logs. |
 | `flow.document.save.workspace_lock_held` | Workspace write lock hold time for document mutations, by write path (`flow.kind`). Point saves report zero. |
@@ -97,6 +98,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.browser.{lcp,inp,cls,ttfb,navigation.duration,long_task.duration,heap.size}` | Web vitals, page-load and router-paint timings, long tasks, and estimated JS heap by page family where supported. |
 | `flow.browser.{api.requests,realtime.reconnects,local_store.failures,dropped}` | HTTP outcomes by server route pattern, reconnects by transport, storage failures by operation, and dropped browser records. Network failures use `unmatched`. |
 | `flow.telemetry.{dropped_records,dropped_batches,dropped_series}` | Queue and export loss by signal, including `browser_logs` and `browser_metrics`. Rejected browser series carry kind `browser`. |
+| `flow.telemetry.slow_request.{selected,accepted,dropped}` | Slow events selected for export, fully acknowledged by the OTLP receiver, or lost by `flow.kind` (`queue_full`, `backoff`, `export_failed`, `export_rejected`, `partial_unconfirmed`). |
 
 Frequently sampled gauges also emit `_min` and `_max` for the export window.
 The set includes Go heap live/in-use, Go total/managed/headroom, goroutines,
@@ -109,6 +111,7 @@ threshold and restart events are sent as soon as the logs exporter is available.
 | OTLP event | Contents |
 | --- | --- |
 | `flow.request.slow` | Route pattern, method, status class, duration, summed stage durations, and a trace link when retained. |
+| `flow.request.slow_summary` | Counts by loss reason since the last acknowledged summary. The API also reports losses in its local warning log while the receiver is unavailable. |
 | `flow.memory.high_water` | Threshold name, sampled memory and work peaks, up to eight work holders by kind and route, up to eight active charged HTTP requests with method, body bytes, work bytes and elapsed time, and up to eight compiled goroutine frame counts. The request census tracks up to 512 charged requests at once. |
 | `flow.memory.previous_process_unclean` | Timestamp and numeric snapshot from an unclean stop. Temporary collector failures trigger a retry. An explicit rejection leaves the file for the next startup. Confirm the cause with your runtime or orchestrator. |
 | `flow.browser.js_error` | Server-keyed error fingerprint and up to five allowlisted built-asset basenames with line numbers. |
@@ -376,6 +379,19 @@ aggregation holds up to 8,192 request and operation series. Browser data has
 its own limits of 32 queued errors and 1,024 series, and separate export
 connections and backoff. Exports have a 4 MiB payload cap. When the
 collector recovers, check the `flow.telemetry.dropped_*` counters for gaps.
+
+The API flushes slow-request events at least every 250 ms when the exporter
+is idle. Requests do not wait for export. The **Slow-event coverage** panel
+shows API selection, receiver acknowledgements, and loss by reason. Compare
+those counts with the **Slow events retained** panel over the same window.
+Receiver acknowledgements measure ingestion at the OTLP endpoint. To locate
+loss after acknowledgement, compare the receiver's `otelcol_receiver_accepted_log_records`
+and `otelcol_receiver_refused_log_records` with its log exporter's
+`otelcol_exporter_sent_log_records`, `otelcol_exporter_send_failed_log_records`,
+and `otelcol_exporter_enqueue_failed_log_records`, then check Loki. An OTLP
+partial success reports how many records were rejected without identifying
+them. `partial_unconfirmed` counts the slow records in the affected batch,
+so some can still appear in Loki.
 
 The request benchmark uses a scratch SQLite database, an Apple M4, a local
 OTLP receiver, and three rounds with the modes rotated. Each run times 300

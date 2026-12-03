@@ -352,18 +352,6 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 	respondMutation(w, err, http.StatusOK, restored)
 }
 
-// purgeDocumentContent drops what a permanently deleted document left
-// outside the workspace metadata: its collaboration update log. (Its
-// comments are content records owned by the document id and are removed in
-// the purging mutation.)
-func (s *server) purgeDocumentContent(ctx context.Context, workspace string, documentIDs []string) {
-	for _, id := range documentIDs {
-		if err := s.store.DeleteDocumentCollaborationDocument(ctx, workspace, id); err != nil {
-			log.Printf("purge collaboration log document=%s: %v", id, err)
-		}
-	}
-}
-
 // ---------------------------------------------------------------- subscribers
 
 type documentSubscriberInput struct {

@@ -422,6 +422,9 @@ func TestProjectArchiveReceiptDoesNotWaitForSuggestionCleanup(t *testing.T) {
 			<-release
 		}
 	})
+	f.service.goWorker(func(ctx context.Context) {
+		f.service.runPostCommitWork(ctx, f.service.runPostCommitJob)
+	})
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/projects/"+project, bytes.NewBufferString(`{"archived":true}`))
 	request.Header.Set("X-Workspace-Key", workspace)
 	request.Header.Set("Content-Type", "application/json")

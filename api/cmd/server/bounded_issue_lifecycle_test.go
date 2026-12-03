@@ -392,6 +392,7 @@ func checkIssueDeleteCollaboration(t *testing.T, x *routeSweepSweep, owner *rout
 		if got[source].Status != http.StatusNoContent {
 			t.Errorf("%s collaboration fixture status %d", source, got[source].Status)
 		}
+		drainPostCommitJobs(t, &server{store: x.legacy.store})
 		for i, id := range documents {
 			updates, err := x.legacy.store.DocumentCollaborationUpdates(t.Context(), x.workspace, id)
 			if err != nil || len(updates) != i/3 {

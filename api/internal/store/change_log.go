@@ -68,6 +68,9 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 		if collector := auditCollectorFrom(ctx); collector != nil {
 			tx.audit = collector
 		}
+		if err := persistPostCommitWork(ctx, tx, row); err != nil {
+			return nil, err
+		}
 	}
 	var workspace any = row.WorkspaceID
 	if row.WorkspaceID == "" && row.WorkspaceKey != "" {
