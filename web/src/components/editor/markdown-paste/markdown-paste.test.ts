@@ -201,6 +201,15 @@ describe('pasting Markdown', () => {
     expect(textOf(inner)).toContain('deep')
   })
 
+  it('extracts safe text from an HTML summary in Markdown', () => {
+    const editor = makeEditor()
+    paste(editor, { text: '<details open>\n<summary><b>Logs</b> &amp; &lt;notes&gt;<script>Discarded script text</script></summary>\n\nBody\n\n</details>' })
+    const [details] = blocks(editor)
+    expect(details.type).toBe('details')
+    expect(textOf(details.content![0])).toBe('Logs & <notes>')
+    expect(textOf(details.content![1])).toBe('Body')
+  })
+
   it('does not split +++ inside fenced code', () => {
     const editor = makeEditor()
     paste(editor, { text: '```\n+++ not a section\n+++\n```\n\n# After' })
@@ -325,6 +334,20 @@ describe('GitHub html', () => {
     expect(table.querySelectorAll('tr')[1].querySelectorAll('th')).toHaveLength(0)
     const untouched = '<p>hello <b>world</b></p>'
     expect(normalizeGithubHtml(untouched)).toBe(untouched)
+  })
+
+  it('sanitizes pasted GitHub HTML while keeping its document structure', () => {
+    const html = normalizeGithubHtml(`<div class="markdown-body">
+      <h2>Title <g-emoji>&#x1f44b;</g-emoji></h2>
+      <script>Discarded script text</script>
+      <p onclick="void 0">Body</p>
+      <img src="https://cdn.example.com/shot.png" onerror="void 0">
+    </div>`)
+    const body = new DOMParser().parseFromString(html, 'text/html').body
+    expect(body.querySelector('h2')?.textContent).toBe('Title \u{1f44b}')
+    expect(body.querySelector('p')?.textContent).toBe('Body')
+    expect(body.querySelector('g-emoji, script, [onclick], [onerror]')).toBeNull()
+    expect(body.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/shot.png')
   })
 
   it('pastes rendered GitHub html as task items, a language code block, a callout and a table', () => {

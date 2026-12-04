@@ -52,6 +52,14 @@ describe('RichComment markdown rendering', () => {
     expect(await screen.findByRole('heading', { name: 'Fallback heading' })).toBeVisible()
   })
 
+  it('renders comment text and images without active HTML', async () => {
+    const { container } = render(<RichComment body={'<script>Discarded script text</script><p>Visible comment</p><img src="/uploads/comment.png" alt="Comment attachment" onerror="void 0">'}/>)
+    expect(await screen.findByText('Visible comment')).toBeVisible()
+    expect(screen.getByRole('img', { name: 'Comment attachment' })).toHaveAttribute('src', '/uploads/comment.png')
+    expect(container.querySelector('script, [onerror]')).toBeNull()
+    expect(container).not.toHaveTextContent('Discarded script text')
+  })
+
   it('renders inline images from comment bodyData', async () => {
     render(<RichComment body="![shot](/uploads/shot.png)" data={{ type: 'doc', content: [{ type: 'image', attrs: { src: '/uploads/shot.png', alt: 'shot' } }] }}/>)
     const image = await screen.findByRole('img', { name: 'shot' })

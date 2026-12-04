@@ -77,6 +77,14 @@ describe('pasting rich text into the Agent composer', () => {
     expect(value()).toBe('**Title**\n\nbody bad')
   })
 
+  it('preserves styled text and links without event handlers from pasted HTML', () => {
+    const { box, paste, value } = setup()
+    paste({ html: '<p><span style="font-weight: 700" onclick="void 0">Keep</span> <a href="https://example.com/docs" onclick="void 0">link</a></p>', text: 'Keep link' })
+    expect(box.querySelector('strong')).toHaveTextContent('Keep')
+    expect(box.querySelector('[onclick]')).toBeNull()
+    expect(value()).toBe('**Keep** [link](https://example.com/docs)')
+  })
+
   it('does not treat the html of a plain text editor as rich text', () => {
     const insertText = vi.fn(() => true)
     document.execCommand = insertText
