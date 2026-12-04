@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 )
 
@@ -13,11 +14,38 @@ func metadataLogicalInstalledCandidate(ctx context.Context, source *metadataLogi
 		case "issues", "comments", "activities", "notifications", "notificationDeliveries":
 			return metadataAggregateNativeNode{reflect.Zero(node.typ)}, true, nil
 		case "importJobs", "migrationJobs":
-			return metadataLogicalCompactCollection{base: metadataAggregateStoredNode{node}, field: name}, true, nil
+			return metadataLogicalCompactJobs(ctx, node, name)
 		default:
 			return metadataAggregateStoredNode{node}, false, nil
 		}
 	})
+}
+
+// Inspect only the input headers so an already compact collection retains
+// its frame, even when another field in the candidate changes.
+func metadataLogicalCompactJobs(ctx context.Context, node metadataLogicalNode, field string) (metadataAggregateNode, bool, error) {
+	base := metadataAggregateStoredNode{node}
+	compact := metadataLogicalCompactCollection{base: base, field: field}
+	excluded := compact.inputField()
+	err := node.children(ctx, false, func(_ reflect.Value, record metadataLogicalNode) error {
+		return record.children(ctx, false, func(key reflect.Value, child metadataLogicalNode) error {
+			if key.String() != excluded {
+				return nil
+			}
+			if child.unavailable || child.blocked {
+				return errMetadataAggregateStop
+			}
+			nilValue, err := child.isNil(ctx)
+			if err != nil || nilValue {
+				return err
+			}
+			return errMetadataAggregateStop
+		})
+	})
+	if errors.Is(err, errMetadataAggregateStop) {
+		return compact, true, nil
+	}
+	return base, false, err
 }
 
 type metadataLogicalCompactCollection struct {
@@ -32,12 +60,15 @@ func (n metadataLogicalCompactCollection) logicalBase() metadataLogicalNode {
 func (n metadataLogicalCompactCollection) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
 	return metadataAggregateMaterializeChildren(ctx, n, limit)
 }
+func (n metadataLogicalCompactCollection) inputField() string {
+	if n.field == "migrationJobs" {
+		return "Bundle"
+	}
+	return "Rows"
+}
 func (n metadataLogicalCompactCollection) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
+	excluded := n.inputField()
 	return n.base.nodeChildren(ctx, func(key reflect.Value, child metadataAggregateNode) error {
-		excluded := "Rows"
-		if n.field == "migrationJobs" {
-			excluded = "Bundle"
-		}
 		return visit(key, metadataLogicalCompactRecord{base: child, excluded: excluded})
 	})
 }

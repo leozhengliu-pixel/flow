@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,8 +32,8 @@ type IssueBootstrapRead struct {
 	borrowed  bool
 	output    *issueBootstrapOutput
 	once      sync.Once
-	// resident: Data came from the shared resident image of the pinned
-	// generation (beginResident) instead of a body projection. It holds
+	// resident: Data came from a shared image that matches the pinned
+	// source's projected fields (beginResident). It holds
 	// every value itself (no body tokens); the caller encodes it as flag-off
 	// does, and WriteJSON refuses it.
 	resident            bool
@@ -40,6 +41,36 @@ type IssueBootstrapRead struct {
 }
 
 type residentBootstrapKey struct{}
+
+var issueBootstrapOmissions = []string{
+	"ProjectUpdates", "InitiativeUpdates", "ProviderJobs", "CommentActions",
+	"LoopRuns", "LoopVersions", "LoopAttachments",
+}
+
+var installedIssueBootstrapOmissions = slices.Concat(issueBootstrapOmissions, []string{
+	"Issues", "Comments", "Activities", "Notifications", "NotificationDeliveries", "NextIssueNumber",
+})
+
+// Both resident reuse and its view use the bounded projection's omissions.
+// The allocation sequence (NextIssueNumber) is needed only by writers.
+var residentBootstrapFields, residentAuthenticatedBootstrapFields, residentBootstrapZeroFields = func() ([]string, []string, []int) {
+	var fields, authenticated []string
+	var zero []int
+	typ := reflect.TypeFor[domain.Bootstrap]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		name := jsonFieldName(field)
+		if name == "-" || slices.Contains(installedIssueBootstrapOmissions, field.Name) {
+			zero = append(zero, i)
+		} else {
+			fields = append(fields, name)
+			if name != "issueSuggestions" {
+				authenticated = append(authenticated, name)
+			}
+		}
+	}
+	return fields, authenticated, zero
+}()
 
 // WithResidentBootstrap lets BeginIssueBootstrapRead serve a read whose
 // caller encodes Data itself (IssueBootstrapRead.Resident) from the resident
@@ -58,18 +89,33 @@ func residentBootstrapRequested(ctx context.Context) bool {
 // WriteJSON is not available.
 func (r *IssueBootstrapRead) Resident() bool { return r != nil && r.resident }
 
-// beginResident takes Data from the resident image of the pinned generation
-// (read.owner.source) when the image is available, and admits the paged
-// projection's copy of it. Without an image the read stays on the body
-// projection.
+// beginResident uses the pinned source to find and admit a resident view.
+// Without an image the read stays on the body projection.
 func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string) error {
-	image, ok, err := r.owner.store.metadataResidency.residentImage(ctx, workspace, r.owner.source)
+	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap}
+	if r.principal != "" {
+		request.scope = residentImageAuthenticatedBootstrap
+	}
+	image, ok, err := r.owner.store.metadataResidency.readResidentImage(ctx, workspace, request)
 	if err != nil || !ok {
 		return err
 	}
 	view := residentBootstrapView(image)
 	if err := image.admitBootstrapView(ctx, r.owner, view); err != nil {
 		return err
+	}
+	if r.principal != "" {
+		// The team filter drops all suggestions when there are no inline
+		// issues. Preserve the pinned slice's nil/empty JSON shape.
+		index, _, _ := metadataLogicalField("issueSuggestions")
+		nilValue, err := request.source.fields[index].isNil(ctx)
+		if err != nil {
+			return err
+		}
+		view.IssueSuggestions = nil
+		if !nilValue {
+			view.IssueSuggestions = []domain.IssueSuggestion{}
+		}
 	}
 	r.Data, r.resident = view, true
 	r.setEncodingGenerations(image)
@@ -252,12 +298,9 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) { s.Served, s.Projection = served, elapsed })
 	}()
 	if !read.resident {
-		omitted := []string{
-			"projectUpdates", "initiativeUpdates", "providerJobs", "commentActions",
-			"loopRuns", "loopVersions", "loopAttachments",
-		}
+		omitted := issueBootstrapOmissions
 		if !handed {
-			omitted = append(omitted, "issues", "comments", "activities", "notifications", "notificationDeliveries")
+			omitted = installedIssueBootstrapOmissions
 		}
 		read.body, err = s.beginBootstrapBodyProjection(ctx, read.owner.source, omitted...)
 		if err != nil {

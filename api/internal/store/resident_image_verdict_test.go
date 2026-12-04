@@ -152,9 +152,16 @@ func TestResidentImageOversizeVerdict(t *testing.T) {
 		t.Fatalf("fitting build telemetry: %+v", s)
 	}
 
-	// Oversize again, then a budget large enough: the verdict of the
-	// smaller budget does not apply; the image is built, cached and hit.
+	// The larger omitted collection leaves an admitted bootstrap usable.
 	residentVerdictWrite(t, view, workspace, residentVerdictUpdates)
+	if got, delta = read("larger omitted updates"); !got.resident || delta["builds"] != 0 || got.sample.Lookup != "hit" {
+		t.Fatalf("larger omitted updates: resident=%v %v, want cached bootstrap", got.resident, delta)
+	}
+	if cached, err := view.ResidentImageCheckForTesting(t.Context(), workspace); err != nil || cached {
+		t.Fatalf("whole workspace unexpectedly matched the older image: cached=%v err=%v", cached, err)
+	}
+	// After eviction a full build can exceed the budget again.
+	view.ForgetResidentImageForTesting(workspace)
 	if got, delta = read("oversize again"); got.resident || delta["builds"] != 1 || delta["refusals"] != 1 {
 		t.Fatalf("oversize again: resident=%v %v", got.resident, delta)
 	}

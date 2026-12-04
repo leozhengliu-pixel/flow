@@ -24,9 +24,9 @@ import (
 // keeps, per workspace, the decoded image of the installed generation and
 // builds the image of a later generation incrementally (only frames whose
 // origin changed are decoded again). COLD facades receive deep copies of it.
-// HOT readers that only read take the image itself: residentImage hands out
-// the cached image of exactly the generation the caller pinned, shared by
-// every reader of that generation and never copied.
+// HOT readers that only read take the image itself. Whole-image readers
+// require every frame to match the pinned source. Bootstrap can reuse an
+// image from another generation when every projected frame still matches.
 //
 // A shared image is immutable. Nothing writes into image.data or anything it
 // reaches: a reader that needs to change a value works on a copy (the paged
@@ -48,8 +48,8 @@ import (
 // decoding it.
 //
 // Shared readers (residentImage) never build in their own request. One
-// background build per generation (a flight) serves every reader of that
-// generation; a reader waits for it only within its bound
+// background build per generation (a flight) serves readers with the same
+// field requirements; a reader waits for it only within its bound
 // (residentImageWaitUntil) and otherwise reads its source, which answers the
 // same bytes. A build whose image does not fit the budget stops as soon as
 // the fields decoded so far exceed it and leaves a verdict for the workspace:
@@ -60,13 +60,26 @@ import (
 type residentImageBuilds struct {
 	mu       sync.Mutex
 	locks    map[string]*residentImageBuild
-	flights  map[*metadataLogicalSource]*residentImageFlight
+	flights  map[residentImageRequest]*residentImageFlight
 	verdicts map[string]*residentImageVerdict
 	// base is the flights' context, cancelled when the cache closes.
 	base   context.Context
 	cancel context.CancelFunc
 	closed bool
 }
+
+type residentImageRequest struct {
+	source *metadataLogicalSource
+	scope  residentImageScope
+}
+
+type residentImageScope uint8
+
+const (
+	residentImageWhole residentImageScope = iota
+	residentImageBootstrap
+	residentImageAuthenticatedBootstrap
+)
 
 type residentImageBuild struct {
 	// slot holds one token while a build runs.
@@ -322,23 +335,27 @@ func traceResidentImage(ctx context.Context, update func(*telemetry.BootstrapIma
 	telemetry.BootstrapImageFrom(ctx).Set(update)
 }
 
-// residentImage returns the shared decoded image of workspace's generation
-// source, which the caller has retained and keeps retained while it uses the
-// image. ok is false when the cache is off, the image does not fit its
-// budget, or its build did not finish within the caller's wait; the caller
-// then reads source itself. The image is read-only.
+// residentImage returns a read-only image matching the whole pinned source.
 func (r *metadataResidency) residentImage(ctx context.Context, workspace string, source *metadataLogicalSource) (_ *coldDecodedImage, ok bool, err error) {
+	return r.readResidentImage(ctx, workspace, residentImageRequest{source: source})
+}
+
+// readResidentImage finds an image matching the caller's required fields.
+// The caller retains request.source while using the image. If the cache is
+// disabled, oversize, or still building at the wait limit, ok is false and
+// the caller reads from the source directly.
+func (r *metadataResidency) readResidentImage(ctx context.Context, workspace string, request residentImageRequest) (_ *coldDecodedImage, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	budget := coldDecodeCacheBudget()
-	if budget <= 0 || source == nil {
+	if budget <= 0 || request.source == nil {
 		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
 			s.Lookup, s.Build, s.Refusal, s.BudgetBytes = "disabled", "skipped", "disabled", max(budget, 0)
 		})
 		return nil, false, nil
 	}
-	image, err := r.currentResidentImage(ctx, workspace, source)
+	image, err := r.currentResidentImage(ctx, workspace, request)
 	if err != nil {
 		return nil, false, err
 	}
@@ -348,7 +365,7 @@ func (r *metadataResidency) residentImage(ctx context.Context, workspace string,
 		})
 		return image, true, nil
 	}
-	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, workspace, source, budget)
+	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, workspace, request.source, budget)
 	if err != nil {
 		return nil, false, err
 	}
@@ -359,7 +376,7 @@ func (r *metadataResidency) residentImage(ctx context.Context, workspace string,
 		})
 		return nil, false, nil
 	}
-	flight, started := r.residentFlight(workspace, source)
+	flight, started := r.residentFlight(workspace, request)
 	if flight == nil {
 		// The cache is closing or the source was released.
 		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
@@ -426,36 +443,36 @@ func (r *metadataResidency) residentImage(ctx context.Context, workspace string,
 	return nil, false, ctx.Err()
 }
 
-// residentFlight returns source's in-flight build, starting one (started)
-// when none runs. It is nil when the cache is closed or source released.
-func (r *metadataResidency) residentFlight(workspace string, source *metadataLogicalSource) (_ *residentImageFlight, started bool) {
+// Flights share outcomes only with readers that require the same fields.
+func (r *metadataResidency) residentFlight(workspace string, request residentImageRequest) (_ *residentImageFlight, started bool) {
 	b := &r.residentBuilds
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil, false
 	}
-	if flight := b.flights[source]; flight != nil {
+	if flight := b.flights[request]; flight != nil {
 		return flight, false
 	}
-	if err := source.Retain(); err != nil {
+	if err := request.source.Retain(); err != nil {
 		return nil, false
 	}
 	if b.base == nil {
 		b.base, b.cancel = context.WithCancel(context.Background())
 	}
 	if b.flights == nil {
-		b.flights = map[*metadataLogicalSource]*residentImageFlight{}
+		b.flights = map[residentImageRequest]*residentImageFlight{}
 	}
 	flight := &residentImageFlight{done: make(chan struct{})}
-	b.flights[source] = flight
-	go r.runResidentFlight(b.base, workspace, source, flight)
+	b.flights[request] = flight
+	go r.runResidentFlight(b.base, workspace, request, flight)
 	return flight, true
 }
 
 // runResidentFlight builds source's image once for every reader of it. It
 // owns a reference to source.
-func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace string, source *metadataLogicalSource, flight *residentImageFlight) {
+func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace string, request residentImageRequest, flight *residentImageFlight) {
+	source := request.source
 	b := &r.residentBuilds
 	out := &flight.outcome
 	defer func() {
@@ -464,8 +481,8 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		}
 		source.Release()
 		b.mu.Lock()
-		if b.flights[source] == flight {
-			delete(b.flights, source)
+		if b.flights[request] == flight {
+			delete(b.flights, request)
 		}
 		b.mu.Unlock()
 		close(flight.done)
@@ -481,7 +498,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		return
 	}
 	// Another build may have finished while this one waited.
-	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
+	if image, err := r.currentResidentImage(ctx, workspace, request); err != nil || image != nil {
 		out.err = err
 		if image != nil {
 			out.image, out.bytes = image, image.bytes
@@ -548,7 +565,8 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	if budget <= 0 || source == nil {
 		return nil, false, nil
 	}
-	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
+	request := residentImageRequest{source: source}
+	if image, err := r.currentResidentImage(ctx, workspace, request); err != nil || image != nil {
 		return image, image != nil, err
 	}
 	unlock, err := r.residentBuilds.lockContext(ctx, workspace)
@@ -557,7 +575,7 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	}
 	defer unlock()
 	// Another reader may have built it while this one waited.
-	if image, err := r.currentResidentImage(ctx, workspace, source); err != nil || image != nil {
+	if image, err := r.currentResidentImage(ctx, workspace, request); err != nil || image != nil {
 		return image, image != nil, err
 	}
 	cache := &r.coldImages
@@ -582,14 +600,19 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	return image, true, ctx.Err()
 }
 
-// currentResidentImage is the cached image of workspace when it decodes
-// source exactly, else nil.
-func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace string, source *metadataLogicalSource) (*coldDecodedImage, error) {
+func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace string, request residentImageRequest) (*coldDecodedImage, error) {
 	image := r.cachedResidentImage(workspace)
 	if image == nil {
 		return nil, nil
 	}
-	current, err := coldImageCurrent(ctx, image, source, nil)
+	var fields []string
+	switch request.scope {
+	case residentImageBootstrap:
+		fields = residentBootstrapFields
+	case residentImageAuthenticatedBootstrap:
+		fields = residentAuthenticatedBootstrapFields
+	}
+	current, err := coldImageCurrent(ctx, image, request.source, fields)
 	if err != nil || !current {
 		return nil, err
 	}
@@ -683,20 +706,13 @@ func (work *residentBootstrapWork) releaseReader() {
 
 // residentBootstrapView is the paged bootstrap's input from a shared image:
 // a struct copy whose omitted fields are zero and whose heavy collections are
-// empty, sharing every other container with the image (read-only). Like the
-// body projection it replaces (beginBootstrapBodyProjection), it leaves every
-// json:"-" field but NextIssueNumber zero.
+// empty, sharing every other container with the image (read-only).
 func residentBootstrapView(image *coldDecodedImage) domain.Bootstrap {
 	data := image.data
 	value := reflect.ValueOf(&data).Elem()
-	for index, field := range metadataStructFields(value.Type()) {
-		if field.jsonOmitted && field.name != "NextIssueNumber" {
-			value.Field(index).SetZero()
-		}
+	for _, index := range residentBootstrapZeroFields {
+		value.Field(index).SetZero()
 	}
-	data.ProjectUpdates, data.InitiativeUpdates = nil, nil
-	data.ProviderJobs, data.CommentActions = nil, nil
-	data.LoopRuns, data.LoopVersions, data.LoopAttachments = nil, nil, nil
 	data.Issues = []domain.Issue{}
 	data.Comments = map[string][]domain.Comment{}
 	data.Activities = map[string][]domain.ActivityEvent{}
@@ -717,7 +733,7 @@ func (s *SQLiteStore) ResidentImageCheckForTesting(ctx context.Context, workspac
 		return false, err
 	}
 	defer source.Release()
-	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, source)
+	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, residentImageRequest{source: source})
 	if err != nil || image == nil {
 		return false, err
 	}
@@ -762,7 +778,7 @@ func (s *SQLiteStore) ResidentImageForTesting(ctx context.Context, workspace str
 		return nil, err
 	}
 	defer source.Release()
-	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, source)
+	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, residentImageRequest{source: source})
 	if err != nil || image == nil {
 		return nil, err
 	}

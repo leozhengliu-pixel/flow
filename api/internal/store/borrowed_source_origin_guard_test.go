@@ -72,6 +72,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// fields for a principal-free directory, with no SQL snapshot.
 	// metadata_decode.go and metadata_record_scope.go retain packed-body work
 	// reservations through hydration without retaining the SQL reader.
+	// Bootstrap image reuse compares projected fields against the owned source.
+	// Each read still opens its policy snapshot and validates live authority.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
@@ -133,7 +135,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
-		"bootstrap_projection_read.go":                        "d919fc9f1cbe29048f5da38862dc70f0e9cc95f19387ee0c31b3ae9dc056a46d",
+		"bootstrap_projection_read.go":                        "b5b22a9ccff770a450e92ebab42294b8ad0ccfba78b110476befa308bd939dd9",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
 		"cycle_schedule_write.go":                             "7cd7ef6d47ca9bf2a1fa4606e6fd70355f54918c13031219da78fcff5b0a1483",

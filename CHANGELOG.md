@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reuse the paged issue bootstrap's resident image when a workspace write changes only fields the response omits, such as reactions on project updates.
 - Reuse caller-supplied idempotency keys on TypeScript SDK POST retries. The SDK and web client can retry POSTs on HTTP 429 with or without a key and require a key to retry 5xx responses and network failures.
 - Remove `FLOW_INTERNAL_CONVERSATION_RECORDS` from deployment environments. Flow ignores it and uses the retained conversation readers for agent reply recovery and session tools.
 - Remove `FLOW_INTERNAL_CHAT_RECORDS` from deployment environments. Flow ignores it and checks chat consent through workspace policy without copying metadata.
