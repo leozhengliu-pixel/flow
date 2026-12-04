@@ -130,20 +130,31 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
 
 test.describe('query windows with an unready journal', () => {
   test.use({ journalReady: false })
-  test('loads the compatibility directories after a real 501', async ({ page, request, workspaceKey }) => {
+  test('loads the compatibility directories without requesting query windows', async ({ page, request, workspaceKey }) => {
     const headers = { 'X-Workspace-Key': workspaceKey }
     const core = await (await request.get('/api/bootstrap', { headers })).json()
     expect((await request.post('/api/projects', { headers, data: { name: 'Compatibility project', teamIds: [core.teams[0].id] } })).status()).toBe(201)
     expect((await request.post('/api/initiatives', { headers, data: { name: 'Compatibility initiative', status: 'active' } })).status()).toBe(201)
+    const windowReads: string[] = []
+    page.on('request', read => {
+      const url = new URL(read.url())
+      if (url.pathname === '/api/sync/records' && url.searchParams.has('window')) windowReads.push(url.searchParams.get('kind') ?? '')
+    })
     for (const [route, surface, name] of [
       ['projects/all', 'projects-page', 'Compatibility project'],
       ['initiatives/active', 'initiatives-page', 'Compatibility initiative'],
     ]) {
-      const unavailable = page.waitForResponse(response => new URL(response.url()).searchParams.get('surface') === surface)
+      const manifest = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === surface
+      })
       await page.goto(`/${workspaceKey}/${route}`)
-      expect((await unavailable).status()).toBe(501)
+      const reply = await manifest
+      expect(reply.status()).toBe(200)
+      expect(await reply.json()).toMatchObject({ schema: 2, capabilities: [] })
       await expect(page.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 30_000 })
       await expect(page.locator('.scale-p19-project-pager')).toHaveCount(0)
     }
+    expect(windowReads).toEqual([])
   })
 })

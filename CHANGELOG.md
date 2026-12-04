@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check that Projects and Initiatives use compatibility reads when the sync manifest advertises no query windows.
 - Load sidebar triage counts in one grouped request so they do not delay issue, document, project, or chat writes in large workspaces.
 - Start attachment uploads before rendering the pending file card so editor work does not hold up the request.
 - Open newly created team and project documents from their save response without reloading workspace metadata.
