@@ -9,14 +9,23 @@ import (
 	"flow/api/internal/store"
 )
 
+func (s *server) queryWindowUnavailable() string {
+	if _, ready := s.syncV2Journal(); !ready {
+		return "journal_unavailable"
+	}
+	if !store.RecordCursorReady() {
+		return "cursor_key_unavailable"
+	}
+	return ""
+}
+
 func (s *server) manifestScaleManifest(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("surface") != "projects-page" && r.URL.Query().Get("surface") != "initiatives-page" {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
 	}
-	_, ready := s.syncV2Journal()
-	if !ready {
-		writeError(w, http.StatusNotImplemented, "Query windows are not ready")
+	if cause := s.queryWindowUnavailable(); cause != "" {
+		s.writeSyncFallbackManifest(w, r, cause)
 		return
 	}
 	head, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
@@ -29,15 +38,11 @@ func (s *server) manifestScaleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	journalHead, err := s.store.RecordJournalHead(r.Context(), access.WorkspaceID)
-	if err != nil || journalHead == "" {
-		writeError(w, http.StatusNotImplemented, "Query windows are not ready")
+	if err != nil {
+		writeSyncError(w, err)
 		return
 	}
-	if _, err := s.store.OpenScaleCursor(r.Context(), access, "projects", "manifest", ""); err != nil {
-		writeError(w, http.StatusNotImplemented, "Query windows are not ready")
-		return
-	}
-	snapshot, ok := s.queryWindowMetadataScaleMetadata(w, r)
+	snapshot, ok := s.queryWindowMetadataScaleMetadata(w, r, true)
 	if !ok {
 		return
 	}
@@ -95,7 +100,7 @@ func (s *server) manifestScaleManifest(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{"schema": 2, "workspaceId": access.WorkspaceID, "viewerId": access.PrincipalID, "authzEpoch": access.AuthzEpoch, "head": journalHead, "capabilities": []string{"sync-v2", scaleCapability}, "core": core, "collections": collections}
 	encoded, _ := json.Marshal(result)
 	if len(encoded)+1 > store.MetadataRecordPageMaxBytes {
-		writeError(w, http.StatusNotImplemented, "Query window core exceeds its budget")
+		s.writeSyncFallbackManifest(w, r, "manifest_budget")
 		return
 	}
 	s.writeSyncJSON(w, r, result, store.MetadataRecordPageMaxBytes)

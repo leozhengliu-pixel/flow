@@ -48,7 +48,15 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	}
 	data, revision, err := s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
 	if err != nil {
-		scaleReadError(w, err)
+		if errors.Is(err, store.ErrMetadataPageBudget) {
+			if kind == "core" {
+				s.writeSyncFallbackManifest(w, r, "manifest_budget")
+			} else {
+				writeSyncWindowUnavailable(w, "page_budget")
+			}
+		} else {
+			writeSyncError(w, err)
+		}
 		return domain.Bootstrap{}, "", access, false
 	}
 	filterBootstrapForAPIKey(&data, r)
@@ -69,20 +77,22 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	return data, revision, access, true
 }
 
-func scaleReadError(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrMetadataPageBudget) {
-		writeError(w, http.StatusNotImplemented, "Resource window exceeds the bounded adapter; use the legacy read endpoint")
-		return
+func resourceWindowUnavailable(r *http.Request) string {
+	if !store.RecordHydrationEnabled(r.Context()) {
+		return "record_hydration_unavailable"
 	}
-	writeSyncError(w, err)
+	if !store.RecordCursorReady() {
+		return "cursor_key_unavailable"
+	}
+	return ""
 }
 
 func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Request) bool {
 	if !scaleSyncRequest(r) {
 		return false
 	}
-	if !store.RecordHydrationEnabled(r.Context()) {
-		writeError(w, http.StatusNotFound, "not found")
+	if cause := resourceWindowUnavailable(r); cause != "" {
+		s.writeSyncFallbackManifest(w, r, cause)
 		return true
 	}
 	// This conservative adapter fixes H0 before reading any directory. Until
@@ -117,7 +127,7 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
 	result := map[string]any{"schema": 2, "workspaceId": data.Workspace.ID, "viewerId": data.Viewer.ID, "authzEpoch": access.AuthzEpoch, "head": strconv.FormatInt(head, 10), "capabilities": []string{"resource-windows"}, "core": core, "collections": collections}
 	encoded, _ := json.Marshal(result)
 	if len(encoded)+1 > store.MetadataRecordPageMaxBytes {
-		scaleReadError(w, store.ErrMetadataPageBudget)
+		s.writeSyncFallbackManifest(w, r, "manifest_budget")
 		return true
 	}
 	s.writeSyncJSON(w, r, result, store.MetadataRecordPageMaxBytes)
@@ -142,6 +152,10 @@ func scaleNodes(data domain.Bootstrap, kind string) ([]any, error) {
 }
 
 func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) {
+	if cause := resourceWindowUnavailable(r); cause != "" {
+		writeSyncWindowUnavailable(w, cause)
+		return
+	}
 	data, revision, access, ok := s.resourceReadsScaleMetadata(w, r, kind)
 	if !ok {
 		return
@@ -203,7 +217,7 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 			break
 		}
 		if len(encoded)+1 > remaining {
-			scaleReadError(w, store.ErrMetadataPageBudget)
+			writeSyncWindowUnavailable(w, "page_budget")
 			return
 		}
 		page.Items = append(page.Items, item)

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Return a compatibility sync manifest when query or resource windows cannot be served, including on deployments without a shared cursor key. Rebuild from a fresh cursor after conflicts and use authorized compatibility reads if conflicts persist.
 - Reauthorize issue edits when concurrent workspace writes invalidate their permission check, and retry an edit the server turned away before saving it.
 - Keep CI coverage for project write outages, classic realtime project visibility, and field-scoped metadata writes aligned with the current server paths.
 - Bind the API listener before journal repair and metadata preparation. Use `/api/live` for liveness and `/api/health` for readiness. Readiness and application requests return `503` with `Retry-After` during startup. Repair and catalog preparation resume from committed checkpoints. Tune the 4 GiB metadata spool cap with `server.database.metadataSpoolBytes` in YAML or `database.metadataSpoolBytes` in Helm, and leave room on the spool filesystem for reloads. Startup phase durations are available in logs and telemetry.

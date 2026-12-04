@@ -136,11 +136,15 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 		writeSyncError(w, err)
 		return
 	}
+	if cause := s.queryWindowUnavailable(); cause != "" {
+		writeSyncWindowUnavailable(w, cause)
+		return
+	}
 	access, ok := s.syncAccess(w, r)
 	if !ok {
 		return
 	}
-	snapshot, ok := s.queryWindowMetadataScaleMetadata(w, r)
+	snapshot, ok := s.queryWindowMetadataScaleMetadata(w, r, false)
 	if !ok {
 		return
 	}

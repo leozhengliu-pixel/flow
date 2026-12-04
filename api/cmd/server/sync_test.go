@@ -17,6 +17,7 @@ import (
 )
 
 func TestSyncManifestWithUncoveredWriter(t *testing.T) {
+	scaleOptions(t)
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -29,6 +30,10 @@ func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 			}
 			if slices.Contains(manifest.Capabilities, "sync-v2") || manifest.Collections["projects"].Ready {
 				t.Fatal("uncovered writer or incomplete sync protocol was advertised")
+			}
+			response = resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest?surface=projects-page", workspace)
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &manifest) != nil || manifest.Capabilities == nil || len(manifest.Capabilities) != 0 {
+				t.Fatalf("uncovered query manifest: %d %.500s", response.Code, response.Body.String())
 			}
 			for path, want := range map[string]int{
 				"/api/sync/changes?after=0":        http.StatusNotFound,

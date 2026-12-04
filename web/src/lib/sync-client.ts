@@ -422,7 +422,7 @@ export class SyncClient {
     }
     if (error instanceof ApiError && [401, 403].includes(error.status)) {
       this.requestReset()
-      throw new SyncResetRequired('Sync access revoked')
+      throw new SyncResetRequired('Sync access revoked', { cause: error })
     }
     throw error
   }

@@ -143,6 +143,29 @@ func (s *server) syncManifest(w http.ResponseWriter, r *http.Request) {
 	s.writeSyncJSON(w, r, result, store.MetadataRecordPageMaxBytes)
 }
 
+func (s *server) writeSyncFallbackManifest(w http.ResponseWriter, r *http.Request, cause string) {
+	head, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	access, ok := s.syncAccess(w, r)
+	if !ok {
+		return
+	}
+	core, err := s.store.ReadRecordCore(r.Context(), access)
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	requestLoggerFrom(r.Context()).InfoContext(r.Context(), "sync manifest using compatibility reads", "surface", r.URL.Query().Get("surface"), "cause", cause)
+	s.writeSyncJSON(w, r, syncManifestResponse{
+		Schema: 2, WorkspaceID: access.WorkspaceID, ViewerID: access.PrincipalID,
+		AuthzEpoch: access.AuthzEpoch, Head: strconv.FormatInt(head, 10),
+		Capabilities: []string{}, Core: core, Collections: map[string]syncManifestCollection{},
+	}, store.MetadataRecordPageMaxBytes)
+}
+
 func (s *server) marshalSyncJSON(ctx context.Context, value any) ([]byte, func(), error) {
 	if s.store == nil || !s.store.BoundedMetadataEnabled() {
 		raw, err := json.Marshal(value)
@@ -181,20 +204,38 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
 	}
 }
 
+func syncReadLogger(w http.ResponseWriter) *slog.Logger {
+	if r := apiErrorRequest(w); r != nil {
+		return requestLoggerFrom(r.Context()).With("route", r.URL.Path)
+	}
+	return slog.Default()
+}
+
+func writeSyncWindowUnavailable(w http.ResponseWriter, cause string) {
+	syncReadLogger(w).Info("sync window unavailable", "cause", cause)
+	writeError(w, http.StatusNotFound, "Sync window unavailable; use the legacy read endpoint")
+}
+
 func writeSyncError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale):
+		cause := "access_forbidden"
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			cause = "resource_access_changed"
+		}
+		syncReadLogger(w).Info("sync read refused", "cause", cause)
 		writeError(w, http.StatusForbidden, "Sync access changed; reload the manifest")
 	case errors.Is(err, store.ErrMetadataRecordQuery), errors.Is(err, store.ErrMetadataPageBudget):
 		writeError(w, http.StatusBadRequest, "invalid sync query")
 	case errors.Is(err, store.ErrMetadataCursor):
+		syncReadLogger(w).Info("sync read refused", "cause", "cursor_changed")
 		writeError(w, http.StatusConflict, "Sync cursor changed; reload the manifest")
 	case isRetryableBusy(err):
 		retryAfter, _ := retryableBusy(err)
-		slog.Warn("sync records busy", "cause", requestErrorCode(err))
+		syncReadLogger(w).Warn("sync records busy", "cause", requestErrorCode(err))
 		(&metadataReadGate{}).busy(w, retryAfter)
 	default:
-		slog.Warn("sync records unavailable", "cause", requestErrorCode(err))
+		syncReadLogger(w).Warn("sync records unavailable", "cause", requestErrorCode(err))
 		writeError(w, http.StatusServiceUnavailable, "Sync records are not ready; use the legacy read endpoint")
 	}
 }

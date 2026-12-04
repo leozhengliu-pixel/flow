@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { makeBootstrap } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
+import { ApiError } from '@/lib/api-client'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { useRemoteInitiativeWindow } from './remote-initiative-window'
 import type { Initiative, SyncManifest } from '@/types/flow'
@@ -57,6 +58,17 @@ describe('remote initiative windows', () => {
     const hook = renderHook(() => useRemoteInitiativeWindow({ schema: 1 }, new Set()), { wrapper })
     expect(hook.result.current.enabled).toBe(false)
     expect(api.readQueryWindow).not.toHaveBeenCalled()
+  })
+
+  it('restarts a conflicted continuation once and falls back if the first page also conflicts', async () => {
+    const { wrapper, client } = scope()
+    api.readQueryWindow.mockResolvedValueOnce(result('first')).mockRejectedValue(new ApiError('cursor changed', 409))
+    const hook = renderHook(() => useRemoteInitiativeWindow({ schema: 1 }, new Set()), { wrapper })
+    await waitFor(() => expect(hook.result.current.page?.items[0].id).toBe('first'))
+    await act(() => hook.result.current.load(1))
+    expect(api.readQueryWindow.mock.calls.map(([, , , cursor]) => cursor)).toEqual([undefined, 'cursor-1', undefined])
+    expect(client.legacyRequired).toBe(true)
+    expect(hook.result.current.error).toBeUndefined()
   })
 
   it('drops both the page and selected rows on epoch revocation', async () => {

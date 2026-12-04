@@ -50,6 +50,27 @@ describe('resource windows', () => {
     expect(legacy).not.toHaveBeenCalled()
   })
 
+  it.each([401, 403, 409])('bounds recovery after a record read returns %s', async status => {
+    const { manifest } = fixture()
+    let manifests = 0
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/sync/manifest')) return { ...manifest, authzEpoch: `epoch-${++manifests}`, capabilities: ['resource-windows'] }
+      if (path.startsWith('/api/sync/records')) throw new ApiError('Read refused', status)
+      return { items: [], next: '', hasMore: false, revision: '1', authzEpoch: `epoch-${manifests}` }
+    })
+    const legacy = vi.fn().mockResolvedValue(manifest.core)
+    const request = fetchResourceSurfaceBootstrap('workspace', 'people-directory', legacy)
+    if (status === 409) {
+      expect(await request).toBe(manifest.core)
+      expect(legacy).toHaveBeenCalledOnce()
+    } else {
+      await expect(request).rejects.toMatchObject({ status })
+      expect(legacy).not.toHaveBeenCalled()
+    }
+    expect(manifests).toBe(status === 401 ? 1 : 3)
+    expect(api.request.mock.calls.filter(([path]) => path.startsWith('/api/sync/records'))).toHaveLength(manifests)
+  })
+
   it('negotiates people windows independently of the document and trash switches', () => {
     for (const surface of ['documents', 'trash'] as const) expect(resourceWindowEnabled(surface)).toBe(false)
     vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')

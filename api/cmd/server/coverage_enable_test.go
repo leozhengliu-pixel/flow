@@ -129,8 +129,18 @@ func TestScaleEnableWindowsAndCursorContract(t *testing.T) {
 				t.Fatalf("surface manifest %d %.500s", manifest.Code, manifest.Body.String())
 			}
 			t.Setenv("FLOW_CONNECTOR_SECRET_KEY", "")
-			if got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest?surface=projects-page", workspace); got.Code != http.StatusNotImplemented {
-				t.Fatal("manifest advertised cursors without a shared key", got.Code)
+			t.Setenv("FLOW_CONNECTOR_SECRET_KEY_FILE", "")
+			for _, surface := range []string{"projects-page", "initiatives-page", "resource-window"} {
+				got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest?surface="+surface, workspace)
+				var manifest syncManifestResponse
+				if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &manifest) != nil || manifest.Capabilities == nil || len(manifest.Capabilities) != 0 || manifest.WorkspaceID != f.data.Workspace.ID || manifest.AuthzEpoch == "" {
+					t.Fatalf("%s advertised cursors without a shared key: %d %.500s", surface, got.Code, got.Body.String())
+				}
+			}
+			for _, path := range []string{scalePath("projects", scaleProjectQuery(), "", 100), "/api/sync/records?surface=resource-window&kind=users", "/api/resource-windows/members"} {
+				if got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace); got.Code != http.StatusNotFound {
+					t.Fatalf("unavailable window %s: %d %.500s", path, got.Code, got.Body.String())
+				}
 			}
 		})
 	}

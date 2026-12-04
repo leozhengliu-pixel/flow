@@ -64,6 +64,16 @@ describe('scope and authorization barriers', () => {
     const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
     await waitFor(() => expect(client.disposed).toBe(true))
     expect(hook.result.current.page).toBeUndefined()
+    expect(client.legacyRequired).toBe(false)
+  })
+
+  it('tries a fresh first page once before falling back on another cursor conflict', async () => {
+    const { wrapper, client } = scope()
+    api.listProjectRecords.mockRejectedValue(new ApiError('cursor changed', 409))
+    const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
+    await waitFor(() => expect(client.legacyRequired).toBe(true))
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+    expect(hook.result.current.error).toBeUndefined()
   })
 
   it('cancels pages on unmount and never promotes their cursors', async () => {

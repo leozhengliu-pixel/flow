@@ -46,6 +46,12 @@ func recordReadKind(kind string) bool {
 	return kind == "projects" || kind == "initiatives"
 }
 
+// RecordCursorReady reports whether the replica can issue encrypted record cursors.
+func RecordCursorReady() bool {
+	_, err := connectorCipher()
+	return err == nil
+}
+
 // ReadRecordStatus combines writer coverage with the shared cursor-key
 // prerequisite. It is safe to expose as a capability, never as a row count.
 func (s *SQLiteStore) ReadRecordStatus(ctx context.Context, access AccessContext, kind string) (MetadataCatalogStatus, error) {
@@ -56,11 +62,7 @@ func (s *SQLiteStore) ReadRecordStatus(ctx context.Context, access AccessContext
 		return MetadataCatalogStatus{}, ErrMetadataRecordQuery
 	}
 	status, err := s.MetadataCatalogStatus(ctx, access.policy.workspace, kind)
-	if status.Ready {
-		if _, keyErr := connectorCipher(); keyErr != nil {
-			status.Ready = false
-		}
-	}
+	status.Ready = status.Ready && RecordCursorReady()
 	return status, err
 }
 

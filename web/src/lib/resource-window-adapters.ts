@@ -93,11 +93,15 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
         return client.adapt(data)
       } catch (error) {
         client?.dispose()
-        if (signal?.aborted || error instanceof ApiError && error.status === 401) throw error
+        if (signal?.aborted) throw error
+        const response = error instanceof SyncResetRequired ? error.cause : error
+        const status = response instanceof ApiError ? response.status : undefined
+        if (status === 401) throw response
         // Compatibility epochs also change on ordinary metadata writes.
-        // Restart with fresh authority; a denied read never uses legacy data.
-        if (attempt < 2 && (error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable) || error instanceof ApiError && [403, 409].includes(error.status))) continue
-        if (!(error instanceof SyncProtocolUnavailable) && !resourceEndpointUnavailable(error)) throw error
+        // Retry from a new manifest without publishing a partial directory.
+        if (attempt < 2 && (status === 403 || status === 409 || error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable))) continue
+        if (status === 403) throw response
+        if (status !== 409 && !(error instanceof SyncProtocolUnavailable) && !resourceEndpointUnavailable(error)) throw error
         return legacy()
       }
     }

@@ -108,8 +108,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
       if (error instanceof SyncResetRequired) { client?.requestReset(true); return }
       if (error instanceof ApiError && error.status === 409 && !retried) { window.invalidate(); position.current = 0; await readPage(0, true); return }
-      if (error instanceof ApiError && [400, 404, 405, 501].includes(error.status)) { client?.requestReset(true); return }
-      if (error instanceof ApiError && [401, 403, 409].includes(error.status)) { client?.requestReset(); return }
+      if (error instanceof ApiError && [400, 404, 405, 409, 501].includes(error.status)) { client?.requestReset(true); return }
+      if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }
   }, [client, key, stableQuery, window, workspace])

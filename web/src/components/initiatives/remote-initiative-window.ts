@@ -52,8 +52,8 @@ export function useRemoteInitiativeWindow(query: ServerWindowQuery, selected: Se
     } catch (error) {
       if (controller.signal.aborted || !mounted.current || client.disposed) return
       if (error instanceof ApiError && error.status === 409 && !retried) { trail.current = { key, cursors: new Map([[0, undefined]]) }; await readPage(0, true); return }
-      if (error instanceof ApiError && [401, 403, 409].includes(error.status)) { client.requestReset(); return }
-      if (error instanceof ApiError && [400, 404, 405, 501].includes(error.status)) { client.requestReset(true); return }
+      if (error instanceof ApiError && [401, 403].includes(error.status)) { client.requestReset(); return }
+      if (error instanceof ApiError && [400, 404, 405, 409, 501].includes(error.status)) { client.requestReset(true); return }
       setState({ key, index, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }
   }, [client, enabled, key, stableQuery])
