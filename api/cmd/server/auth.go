@@ -85,7 +85,7 @@ type apiKeyContextKey struct{}
 type workspaceKeyContextKey struct{}
 
 func (s *server) authenticate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.retryIssuePointPatch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil && s.store.BoundedMetadataEnabled() {
 			var release func()
 			r, release = beginRequestResourceReads(r)
@@ -176,7 +176,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		releaseColdWriteProjection(r)
 		recordFileSigningPrincipal(r.Context(), user, apiKey, apiWorkspace)
 		next.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (domain.User, bool) {

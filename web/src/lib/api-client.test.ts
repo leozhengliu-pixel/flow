@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, isConnectivityError, request, requestRetryingBusy } from './api-client'
+import { clearSessionCaches } from './session-cache-registry'
 import { SnapshotUnconfirmedError } from './snapshot-write-gate'
 import { startupRetryDelay } from './startup'
 
@@ -90,6 +91,79 @@ describe('requestRetryingBusy', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await assertion
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('issue PATCH authorization retries', () => {
+  const path = '/api/issue-records/issue-1'
+  const init = { method: 'PATCH', body: '{"priority":2,"expectedVersion":3}' }
+  const refused = (code: string) => new Response(JSON.stringify({ code, error: 'Try again' }), {
+    status: 503, headers: { 'Retry-After': '2' },
+  })
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it.each(['access_changed', 'authorization_busy'])('retries %s with the original body and workspace', async code => {
+    window.history.replaceState(null, '', '/work-a/issue/issue-1')
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(refused(code)).mockResolvedValueOnce(ok({ version: 4 }))
+    const result = request(path, init)
+    window.history.replaceState(null, '', '/work-b')
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toEqual({ version: 4 })
+    expect(fetchMock.mock.calls.map(([, options]) => options?.body)).toEqual([init.body, init.body])
+    expect(fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('X-Workspace-Key'))).toEqual(['work-a', 'work-a'])
+  })
+
+  it('surfaces a real denial from the fresh authorization check', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(refused('access_changed'))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    const assertion = expect(request(path, init)).rejects.toMatchObject({ status: 403 })
+    await vi.runAllTimersAsync()
+    await assertion
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up after three preflight refusals', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => refused('authorization_busy'))
+    const assertion = expect(request(path, init)).rejects.toMatchObject({ status: 503, code: 'authorization_busy' })
+    await vi.runAllTimersAsync()
+    await assertion
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not replay an ambiguous failure', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy('2')).mockRejectedValueOnce(new TypeError('Lost response'))
+    await expect(request(path, init)).rejects.toMatchObject({ status: 503 })
+    await expect(request(path, init)).rejects.toMatchObject({ name: 'TypeError' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops retrying when the session ends', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(refused('access_changed'))
+    const assertion = expect(request(path, init)).rejects.toMatchObject({ status: 401 })
+    await vi.advanceTimersByTimeAsync(10)
+    clearSessionCaches()
+    await assertion
+    await vi.runAllTimersAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops retrying when the caller aborts', async () => {
+    const controller = new AbortController()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(refused('access_changed'))
+    const assertion = expect(request(path, { ...init, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.advanceTimersByTimeAsync(10)
+    controller.abort()
+    await assertion
+    await vi.runAllTimersAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

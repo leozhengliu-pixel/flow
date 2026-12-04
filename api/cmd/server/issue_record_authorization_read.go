@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 type boundedIssueRecordAuthorizationQueryContext struct{}
@@ -15,6 +18,52 @@ type boundedIssueRecordAuthorizationQueryContext struct{}
 func boundedIssuePointPatchRequest(r *http.Request) bool {
 	_, ref, rest, ok := issuePathReference(r.URL.Path)
 	return ok && !completeIssueWriteReads.Load() && isIssueRecordsRequest(r) && r.Method == http.MethodPatch && rest == "" && ref != "batch" && r.URL.RawQuery == ""
+}
+
+type issuePointPatchRetryKey struct{}
+
+// The workspace stamp and epoch also move on writes unrelated to this issue.
+// A stale preflight must run again with fresh credentials and policy. Only
+// checks before entering the mutation can ask to restart the request.
+func (s *server) retryIssuePointPatch(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !boundedIssuePointPatchRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		prepareAuthorizationBody(r)
+		header := w.Header().Clone()
+		for range 3 {
+			retry := false
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), issuePointPatchRetryKey{}, &retry)))
+			if !retry {
+				return
+			}
+			clear(w.Header())
+			maps.Copy(w.Header(), header)
+			if err := r.Context().Err(); err != nil {
+				writeAuthorizationReadFailure(w, r, err)
+				return
+			}
+		}
+		logResourceReadFailure(r, telemetry.Authorization.String(), "authorization_busy")
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeAPIError(w, http.StatusServiceUnavailable, "authorization_busy", "The workspace is busy loading for other people; retry in a moment")
+	})
+}
+
+func deferIssuePointPatchRetry(r *http.Request, err error) bool {
+	retry, _ := r.Context().Value(issuePointPatchRetryKey{}).(*bool)
+	if retry == nil || !errors.Is(err, store.ErrResourceAccessChanged) {
+		return false
+	}
+	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold != nil {
+		hold.mu.Lock()
+		hold.authorizationErr = nil
+		hold.mu.Unlock()
+	}
+	*retry = true
+	return true
 }
 
 // The general alias authorization reads the same issue headers as child writes.

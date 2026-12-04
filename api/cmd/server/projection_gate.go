@@ -337,6 +337,9 @@ func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) b
 			return true
 		}
 		if err != nil {
+			if deferIssuePointPatchRetry(r, err) {
+				return true
+			}
 			return writeAuthorizationReadFailure(w, r, err)
 		}
 	}

@@ -1,10 +1,12 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
 import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
+import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
 import { createRoutes } from './api-create-routes.generated'
 const pageRealtimeClientId = crypto.randomUUID()
 const createPath = new RegExp(`^(?:${createRoutes.map(route => route.split('/').map(segment => segment.startsWith('{') ? '[^/]+' : segment).join('/')).join('|')})$`)
+const issuePatchPath = /^\/api\/(?:issue-records|issues)\/[^/]+$/
 
 export class ApiError<T = unknown> extends Error {
   status: number
@@ -49,6 +51,9 @@ export async function request<T>(url: string, init?: ApiRequestInit): Promise<T>
   const method = (init?.method ?? 'GET').toUpperCase()
   if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
   if (method === 'POST' && init) return retryPost<T>(url, init)
+  if (method === 'PATCH' && typeof init?.body === 'string' && issuePatchPath.test(url.split(/[?#]/, 1)[0])) {
+    return retryIssuePatch<T>(url, init)
+  }
   return parseResponse<T>(await apiFetch(url, init))
 }
 
@@ -58,6 +63,35 @@ function isCreateRequest(url: string, method?: string) {
 
 function setCreateKey(headers: Headers) {
   if (!headers.get('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID())
+}
+
+let issuePatchSession = new AbortController()
+registerSessionCacheClearer((_viewerId, workspaceKey) => {
+  if (!endsSession(workspaceKey)) return
+  issuePatchSession.abort(new ApiError('The session ended before the change was sent', 401))
+  issuePatchSession = new AbortController()
+})
+
+async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T> {
+  const signal = init.signal ? AbortSignal.any([init.signal, issuePatchSession.signal]) : issuePatchSession.signal
+  const headers = new Headers(init.headers)
+  if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted()
+    const response = await apiFetch(url, { ...init, headers, signal })
+    try {
+      return await parseResponse<T>(response)
+    } catch (error) {
+      // These codes are preflight refusals. A gateway or connection failure
+      // can happen after commit, so the original version cannot be replayed.
+      const retryable = error instanceof ApiError && error.status === 503 &&
+        (error.code === 'access_changed' || error.code === 'authorization_busy')
+      if (attempt >= 2 || !retryable) throw error
+      const retryAfter = Number(response.headers?.get('Retry-After')) * 1000
+      if (retryAfter > 30_000) throw error
+      await abortableDelay(retryAfter > 0 ? retryAfter : 250 * 2 ** attempt, signal)
+    }
+  }
 }
 
 async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
