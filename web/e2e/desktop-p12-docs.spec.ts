@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
 import type { BootstrapData, FlowDocument } from '../src/types/flow'
+import type { SyncWireRecord } from '../src/lib/sync-wire'
 
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', timezoneId: 'America/Los_Angeles' })
 test.skip(({ isMobile }) => isMobile, 'Desktop document audit')
@@ -37,8 +38,19 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
     const data = await response.json() as BootstrapData
     data.viewer = { ...data.viewer, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }
     data.users = data.users.map(user => user.id === data.viewer.id ? data.viewer : user)
-    data.users.push({ ...data.viewer, id: 'audit-other', name: 'zheng liu', displayName: 'zheng liu', app: true })
     data.documents = data.documents.map(item => item.id === doc.id ? { ...item, creator: { ...item.creator, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }, updatedAt: '2026-10-29T06:26:00Z', revisions: [] } : item)
+    await route.fulfill({ response, json: data })
+  })
+  await page.route(url => url.pathname === '/api/resource-windows/members' && url.searchParams.get('collection') === 'users', async route => {
+    if (route.request().headers()['x-workspace-key'] !== workspaceKey) return route.continue()
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const data = await response.json() as { items: SyncWireRecord[]; hasMore: boolean }
+    if (!data.hasMore) data.items.push({
+      key: { kind: 'users', id: 'audit-other' },
+      version: '1',
+      data: { ...boot.viewer, id: 'audit-other', name: 'zheng liu', displayName: 'zheng liu', app: true, active: true },
+    })
     await route.fulfill({ response, json: data })
   })
   await page.route(/\/api\/documents\/[^/?]+(?:\?.*)?$/, async route => {

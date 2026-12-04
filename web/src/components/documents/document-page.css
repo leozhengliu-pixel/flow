@@ -619,7 +619,7 @@ button.document-icon.is-empty:hover,
     transform: none !important;
     min-width: 0 !important;
   }
-  .document-page-options {
+  .flow-menu.document-page-options {
     display: flex;
     flex-direction: column;
     width: calc(100vw - 32px);

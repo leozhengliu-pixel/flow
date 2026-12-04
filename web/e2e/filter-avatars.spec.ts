@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { test } from './workspace-fixture'
+import type { BootstrapData, SyncManifest } from '../src/types/flow'
 
 const sizes = [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 375, height: 667 }]
 const longName = 'Alexandria Catherine Montgomery Wellington'
@@ -38,10 +39,18 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       expect(created.status()).toBe(201)
       const issue = await created.json()
       await page.route('**/test-avatars/uploaded.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#167d93"/><circle cx="16" cy="12" r="6" fill="#fff"/><path d="M5 32v-4a11 11 0 0 1 22 0v4" fill="#fff"/></svg>' }))
-      await page.route(/\/api\/(?:bootstrap|issue-records\/bootstrap|sync\/records)(?:\?|$)/, async route => {
+      await page.route(url => url.pathname === '/api/bootstrap' || url.pathname === '/api/issue-records/bootstrap' ||
+        url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'projects-page', async route => {
         if (route.request().headers()['x-workspace-key'] !== workspaceKey) return route.continue()
-        const response = await route.fetch(), data = await response.json()
-        if (data.users) data.users.push({ ...data.viewer, id: 'avatar-person-a', name: longName, displayName: longName, avatarUrl: '' }, { ...data.viewer, id: 'avatar-person-b', name: 'Photo Person', displayName: 'Photo Person', avatarUrl: photo }, { ...data.viewer, id: 'avatar-person-c', name: 'Q', displayName: 'Q', avatarUrl: '' })
+        const response = await route.fetch()
+        if (!response.ok()) return route.fulfill({ response })
+        const data = await response.json() as BootstrapData | SyncManifest
+        const catalog = 'core' in data ? data.core : data
+        catalog.users?.push(
+          { ...catalog.viewer, id: 'avatar-person-a', name: longName, displayName: longName, avatarUrl: '' },
+          { ...catalog.viewer, id: 'avatar-person-b', name: 'Photo Person', displayName: 'Photo Person', avatarUrl: photo },
+          { ...catalog.viewer, id: 'avatar-person-c', name: 'Q', displayName: 'Q', avatarUrl: '' },
+        )
         await route.fulfill({ response, json: data })
       })
       await page.addInitScript(value => localStorage.setItem('flow:locale', value), locale)

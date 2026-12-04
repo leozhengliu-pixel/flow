@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Restore the 16px side gutters on the phone document options sheet.
 - Let team-scoped MCP credentials list and save inherited issue statuses by exact name or ID (#307). When setting a status by alias or type, use the first non-reserved status by workflow position, then by name and ID.
 
 - Exercise the negotiated Projects startup and cursor pager in browser CI.
