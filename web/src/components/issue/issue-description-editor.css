@@ -567,28 +567,36 @@ html:where([data-theme="light"]) .description-editor:focus {
 
 /* ---- Placeholders ---- */
 .description-empty-hint {
-  float: left;
+  position: relative;
+  display: block;
   height: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   color: var(--theme-text-tertiary);
   pointer-events: none;
   user-select: none;
+}
+.description-empty-hint > span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
   white-space: nowrap;
 }
 .description-empty-hint kbd {
-  min-width: 18px;
-  height: 18px;
-  display: inline-grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   box-sizing: border-box;
-  padding: 0 4px;
-  border: .5px solid var(--theme-border-strong);
-  border-radius: 4px;
-  background: var(--theme-surface-1);
-  color: var(--theme-text-secondary);
-  font: 450 12px / 1 var(--font);
+  width: 19.2px;
+  height: 19.2px;
+  margin: 0 2px;
+  padding: 0;
+  border: 1px solid var(--theme-border-strong);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .description-slash-trigger {
   padding: 0 2px;

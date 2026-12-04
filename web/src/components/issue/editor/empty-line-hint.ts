@@ -31,15 +31,19 @@ export const EmptyLineHint = Extension.create<{ getText: () => string }>({
           if ($from.parent.type.name !== 'paragraph' || $from.parent.content.size > 0) return null
           const [before, after] = splitSlashHint(options.getText())
           const widget = Decoration.widget($from.pos, () => {
+            // Like the reference: a zero-height relative box whose text child is absolutely placed at the paragraph's top-left, so the
+            // hint's line box is the paragraph's own line and shares the caret's baseline.
             const hint = document.createElement('span')
             hint.className = 'description-empty-hint'
             hint.contentEditable = 'false'
             hint.setAttribute('data-i18n-ignore', '')
-            if (before) hint.append(document.createTextNode(before), ' ')
+            const text = document.createElement('span')
+            if (before) text.append(document.createTextNode(before), ' ')
             const key = document.createElement('kbd')
             key.textContent = '/'
-            hint.append(key)
-            if (after) hint.append(' ', document.createTextNode(after))
+            text.append(key)
+            if (after) text.append(' ', document.createTextNode(after))
+            hint.append(text)
             return hint
           }, { side: -1, key: `hint:${before}:${after}`, ignoreSelection: true })
           return DecorationSet.create(state.doc, [widget])
