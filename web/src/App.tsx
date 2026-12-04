@@ -3263,15 +3263,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not create project",
     );
     if (data) toastProjectCreated(project, projectPath(data.workspace.urlKey, project), translateTitle);
-    setData((current) =>
-      current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
-        ? {
-            ...current,
-            projects: [project, ...current.projects.filter(item => item.id !== project.id)],
-          }
-        : current,
-    );
-    if (input.templateId !== undefined || input.dependencyIds !== undefined || input.dependencyRelations !== undefined) {
+    startTransition(() => setData((current) => {
+      if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id) return current;
+      if (current.projects.some(item => item.id === project.id)) return current;
+      return { ...current, projects: [project, ...current.projects] };
+    }));
+    if (input.templateId || input.dependencyIds?.length || input.dependencyRelations?.length) {
       refreshProjectRelations(project.id);
     }
     return project;
@@ -4029,15 +4026,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           workspaceKey: workspace.urlKey,
           untitled: translateTitle("Untitled"),
           create: (document) => run(() => createDocument(document), "Could not create document"),
-          apply: (document, resource) => setData(current => current?.workspace.id === workspace.id && current.viewer.id === viewer.id
-            ? withCreatedDocument(current, document, resource) : current),
-          navigate: path => {
+          commit: (document, path) => startTransition(() => {
+            setData(current => current?.workspace.id === workspace.id && current.viewer.id === viewer.id
+              ? withCreatedDocument(current, document) : current);
             if (!dismissed && locationKey.current === sourceKey && window.location.pathname === location.pathname && sessionViewerRef.current === viewer.id) navigateTo(path);
-          },
-          refresh: () => reloadWorkspaceMetadata(workspace.urlKey),
+            clearDraft();
+          }),
         });
-      } finally {
+      } catch (error) {
         startTransition(clearDraft);
+        throw error;
       }
     }
     if (!input.url) throw new Error("A link URL is required");
@@ -7673,6 +7671,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   new URLSearchParams(location.search).get("template") ??
                   undefined
                 }
+                onCloseCreate={() => {
+                  if (locationKey.current !== location.key) return;
+                  const params = new URLSearchParams(location.search);
+                  if (params.get("create") !== "1") return;
+                  params.delete("create");
+                  params.delete("template");
+                  const search = params.toString();
+                  navigateTo(
+                    { pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash },
+                    { replace: true, state: location.state },
+                  );
+                }}
                 projects={data.projects}
                 projectUpdates={data.projectUpdates}
                 projectStatuses={data.projectStatuses}

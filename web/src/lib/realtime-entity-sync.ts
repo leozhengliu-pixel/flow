@@ -1,4 +1,5 @@
 import { ApiError } from '@/lib/api-client'
+import { withCreatedDocumentLinks } from '@/lib/confirmed-write'
 import { deriveResourceCounts } from '@/lib/resource-counts'
 import { archiveProjectUpdateReminders, syncIssueProjectSummaries } from '@/lib/workspace-metadata-refresh'
 import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument, Initiative, InitiativeUpdate, Project, ProjectUpdate, RealtimeEvent, Team } from '@/types/flow'
@@ -30,7 +31,7 @@ import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument,
  * one.
  */
 export type EntityRealtimePlan =
-  | { op: 'upsert-document'; document: FlowDocument; draftId?: string }
+  | { op: 'upsert-document'; document: FlowDocument; draftId?: string; linkProjectResources?: boolean }
   | { op: 'remove-document'; id: string }
   | { op: 'document-comments'; documentId: string; comments?: Comment[] }
   | { op: 'upsert-draft'; draft: DocumentContentDraft }
@@ -97,7 +98,11 @@ function documentPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePla
     return removed ? { op: 'remove-document', id: removed } : undefined
   }
   const document = entityOf(event)
-  if (event.type !== 'document.deleted' && document && typeof document.slugId === 'string') return { op: 'upsert-document', document: document as unknown as FlowDocument }
+  if (event.type !== 'document.deleted' && document && typeof document.slugId === 'string') {
+    const linkProjectResources = (event.type === 'document.created' || event.type === 'document.restored') &&
+      Array.isArray(document.projectIds) && document.projectIds.length > 0
+    return { op: 'upsert-document', document: document as unknown as FlowDocument, ...(linkProjectResources && { linkProjectResources }) }
+  }
   // document.deleted, or the bare signal of a document that is gone.
   return id ? { op: 'remove-document', id } : undefined
 }
@@ -166,7 +171,7 @@ export function entityRealtimePlan(event: RealtimeEvent): EntityRealtimePlan | u
 export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   if (!event.aggregateId || !/^(?:document|project|initiative)\./.test(event.type)) return undefined
   const plan = entityRealtimePlan(event)
-  if (plan?.op === 'upsert-document' && !plan.draftId) return `document:${plan.document.id}`
+  if (plan?.op === 'upsert-document' && !plan.draftId && !plan.linkProjectResources) return `document:${plan.document.id}`
   if (plan?.op === 'upsert-project' && !plan.archiveReminders && !plan.updates) return `project:${plan.project.id}`
   if (plan?.op === 'upsert-initiative' && !plan.updates) return `initiative:${plan.initiative.id}`
   return undefined
@@ -233,6 +238,9 @@ export function removeDocument(current: BootstrapData, id: string): BootstrapDat
   return {
     ...current,
     documents: documents.filter(item => item.id !== document.id),
+    projects: document.projectIds?.length ? current.projects.map(project => (project.resources ?? []).some(resource => resource.id === document.id)
+      ? { ...project, resources: (project.resources ?? []).filter(resource => resource.id !== document.id) }
+      : project) : current.projects,
     documentContentDrafts: (current.documentContentDrafts ?? []).filter(draft => draft.documentId !== document.id),
     comments,
   }
@@ -339,7 +347,10 @@ export function applyTeamCosmetic(current: BootstrapData, team: Pick<Team, 'id'>
 /** Applies a plan that needs no request; fetch and reload plans return the snapshot unchanged. */
 export function applyEntityPlan(current: BootstrapData, plan: EntityRealtimePlan, event?: Pick<RealtimeEvent, 'createdAt'>): BootstrapData {
   switch (plan.op) {
-    case 'upsert-document': return upsertDocument(current, plan.document, plan.draftId)
+    case 'upsert-document': {
+      const next = upsertDocument(current, plan.document, plan.draftId)
+      return plan.linkProjectResources && next !== current ? withCreatedDocumentLinks(next, plan.document) : next
+    }
     case 'remove-document': return removeDocument(current, plan.id)
     case 'document-comments': return plan.comments ? mergeDocumentComments(current, plan.documentId, plan.comments, event?.createdAt) : current
     case 'upsert-draft': return upsertDraft(current, plan.draft)

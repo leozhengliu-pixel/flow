@@ -48,12 +48,13 @@ function makeTeamBootstrap(overrides: Partial<BootstrapData> = {}): BootstrapDat
   })
 }
 
-function renderPage(view: "overview" | "documents" | "loops" | "members", overrides: Partial<BootstrapData> = {}, onReload = vi.fn().mockResolvedValue(undefined), onNavigate = vi.fn()) {
+function renderPage(view: "overview" | "documents" | "loops" | "members", overrides: Partial<BootstrapData> = {}, onReload = vi.fn().mockResolvedValue(undefined), onNavigate = vi.fn(), onDocumentCreated?: (document: FlowDocument) => void) {
   const data = makeTeamBootstrap(overrides)
   return render(
     <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 48 }}>
       <TeamOverviewPage
         data={data}
+        onDocumentCreated={onDocumentCreated}
         onNavigate={onNavigate}
         onOpenSidebar={vi.fn()}
         onReload={onReload}
@@ -106,6 +107,15 @@ describe('team overview', () => {
     await user.click(screen.getByRole('button', { name: 'Create document' }));
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(expect.stringContaining('untitled-1')));
     expect(onReload).toHaveBeenCalled();
+  });
+
+  it('applies the create response without reloading the workspace when the caller owns the document list', async () => {
+    const user = userEvent.setup(), onReload = vi.fn(), onNavigate = vi.fn(), onDocumentCreated = vi.fn();
+    api.createDocument.mockResolvedValue(document);
+    renderPage('documents', {}, onReload, onNavigate, onDocumentCreated);
+    await user.click(screen.getByRole('button', { name: 'Create document' }));
+    await waitFor(() => expect(onDocumentCreated).toHaveBeenCalledWith(document));
+    expect(onReload).not.toHaveBeenCalled();
   });
 
   it('searches documents without replacing a filtered-empty state with onboarding', async () => {

@@ -154,6 +154,7 @@ export type ProjectsPageProps = {
   onCreateProjectReminder?: (projectId: string, remindAt: string) => Promise<unknown>
   createOnMount?: boolean
   initialTemplateId?: string
+  onCloseCreate?: () => void
 }
 
 export function ProjectsPage({
@@ -222,6 +223,7 @@ export function ProjectsPage({
   onReactProjectUpdate,
   createOnMount = false,
   initialTemplateId,
+  onCloseCreate,
 }: ProjectsPageProps) {
   const sourceView = savedView ?? duplicateFrom
   const handoffScope = `${workspaceKey}:${viewerId ?? viewer?.id ?? ''}:${scopeTeamId ?? 'workspace'}:${sourceView?.id ?? 'all'}`
@@ -498,10 +500,15 @@ export function ProjectsPage({
     if (action === 'initiatives' || action === 'dependencies' || action === 'customerRequest') onOpenProject?.(project)
   }
 
+  const closeCreate = () => {
+    setCreateOpen(false)
+    onCloseCreate?.()
+  }
+
   const create = async (draft: NewProjectDraft) => {
     if (!onCreateProject) throw new Error('Project creation is not connected.')
     await onCreateProject(draftMutation(projects, draft, availableProjectStatuses))
-    setCreateOpen(false)
+    closeCreate()
   }
 
   const savedViewSnapshot = (): SavedViewMutationInput => ({
@@ -802,7 +809,7 @@ export function ProjectsPage({
       members={peopleChoices}
       statuses={availableProjectStatuses.map(status=>({id:status.name,label:status.name,color:status.color,icon:<ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(projectTemplates, { projectStatuses: availableProjectStatuses, projectLabels, projects: creationProjects })}
-      onClose={() => setCreateOpen(false)}
+      onClose={closeCreate}
       onCreate={create}
       open={createOpen}
       defaultTeamId={scopeTeamId}

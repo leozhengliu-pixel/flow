@@ -1,15 +1,17 @@
-import { render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ApiError } from '@/lib/api-client'
 import { backlog, makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { TriageResponsibilityDialog } from './triage-responsibility-dialog'
-import { useTriageCount } from './use-triage-count'
+import { useTriageCounts } from './use-triage-count'
 import { TRIAGE_CHANGED_EVENT } from './triage-model'
 
-const api = vi.hoisted(() => ({ listIssueRecords: vi.fn(), updateStructuredTeamSettings: vi.fn() }))
+const api = vi.hoisted(() => ({ listIssueRecordGroups: vi.fn(), updateStructuredTeamSettings: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<object>()), ...api }))
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -48,36 +50,87 @@ describe('triage responsibility', () => {
   })
 })
 
-describe('useTriageCount', () => {
-  beforeEach(() => vi.clearAllMocks())
+describe('useTriageCounts', () => {
+  const teams = [{ id: 'team-1' }, { id: 'team-2' }, { id: 'team-3' }]
+  beforeEach(() => api.listIssueRecordGroups.mockReset())
 
   it('counts unsnoozed triage issues locally when every issue is loaded', () => {
-    const { result } = renderHook(() => useTriageCount(data(), { id: 'team-1' }))
-    expect(result.current).toBe(1)
-    expect(api.listIssueRecords).not.toHaveBeenCalled()
+    const workspace = data()
+    const { result } = renderHook(() => useTriageCounts(workspace, teams))
+    expect([...result.current]).toEqual([['team-1', 1]])
+    expect(api.listIssueRecordGroups).not.toHaveBeenCalled()
   })
 
-  it('is undefined for teams without triage', () => {
-    const { result } = renderHook(() => useTriageCount(data({ teamSettings: { 'team-1': { triageEnabled: false } } as never }), { id: 'team-1' }))
-    expect(result.current).toBeUndefined()
+  it('keeps no badges for teams without triage', () => {
+    const workspace = data({ issueCollectionPaged: true, teamSettings: { 'team-1': { triageEnabled: false } } as never })
+    const { result } = renderHook(() => useTriageCounts(workspace, teams))
+    expect(result.current.size).toBe(0)
+    expect(api.listIssueRecordGroups).not.toHaveBeenCalled()
   })
 
-  it('asks the server for the total in paged workspaces, refreshing on triage changes', async () => {
-    api.listIssueRecords.mockResolvedValue({ items: [], hasMore: false, total: 12 })
-    const { result } = renderHook(() => useTriageCount(data({ issueCollectionPaged: true } as never), { id: 'team-1' }))
-    await waitFor(() => expect(result.current).toBe(12))
-    const query = api.listIssueRecords.mock.calls[0][0]
-    expect(query).toMatchObject({ teamId: 'team-1', archived: 'false', limit: 1, includeTotal: true })
+  it('fetches every enabled sidebar team in one request and coalesces triage refreshes', async () => {
+    const workspace = data({ issueCollectionPaged: true, teamSettings: {
+      'team-1': { triageEnabled: true }, 'team-2': { triageEnabled: true }, 'team-3': { triageEnabled: false },
+    } as never })
+    api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'team-1', count: 12 }, { value: 'team-2', count: 3 }] })
+    const { result } = renderHook(() => useTriageCounts(workspace, teams))
+    await waitFor(() => expect([...result.current]).toEqual([['team-1', 12], ['team-2', 3]]))
+    expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(1)
+    const query = api.listIssueRecordGroups.mock.calls[0][0]
+    expect(query).toMatchObject({ teamId: 'team-1,team-2', archived: 'false', groupBy: 'team' })
     expect(JSON.stringify(query.filter)).toContain('snoozedUntil')
-    api.listIssueRecords.mockResolvedValue({ items: [], hasMore: false, total: 11 })
-    window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
-    await waitFor(() => expect(result.current).toBe(11))
+    api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'team-1', count: 11 }] })
+    act(() => {
+      window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+      window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    })
+    await waitFor(() => expect([...result.current]).toEqual([['team-1', 11]]))
+    expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
   })
 
   it('falls back to counting without the snooze filter on servers that reject it', async () => {
-    api.listIssueRecords.mockRejectedValueOnce(new Error('unsupported field snoozedUntil')).mockResolvedValue({ items: [], hasMore: false, total: 4 })
-    const { result } = renderHook(() => useTriageCount(data({ issueCollectionPaged: true } as never), { id: 'team-1' }))
-    await waitFor(() => expect(result.current).toBe(4))
-    expect(JSON.stringify(api.listIssueRecords.mock.calls[1][0].filter)).not.toContain('snoozedUntil')
+    const workspace = data({ issueCollectionPaged: true })
+    api.listIssueRecordGroups.mockRejectedValueOnce(new ApiError('unsupported field snoozedUntil', 400))
+      .mockResolvedValue({ groups: [{ value: 'team-1', count: 4 }] })
+    const { result } = renderHook(() => useTriageCounts(workspace, teams))
+    await waitFor(() => expect(result.current.get('team-1')).toBe(4))
+    expect(JSON.stringify(api.listIssueRecordGroups.mock.calls[1][0].filter)).not.toContain('snoozedUntil')
+  })
+
+  it('reconciles counts when a remote issue leaves triage outside the loaded page', async () => {
+    const workspace = data({ issueCollectionPaged: true, issues: [] })
+    api.listIssueRecordGroups.mockResolvedValueOnce({ groups: [{ value: 'team-1', count: 1 }] })
+      .mockResolvedValue({ groups: [] })
+    const { result, rerender } = renderHook(current => useTriageCounts(current, teams), { initialProps: workspace })
+    await waitFor(() => expect(result.current.get('team-1')).toBe(1))
+    rerender({ ...workspace, issues: [makeIssue({ id: 'off-screen', state: backlog, triagedAt: new Date().toISOString() })] })
+    await waitFor(() => expect(result.current.size).toBe(0))
+    expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes after a same-workspace query invalidation with no loaded issue', async () => {
+    const workspace = data({ issueCollectionPaged: true, issues: [] })
+    api.listIssueRecordGroups.mockResolvedValueOnce({ groups: [{ value: 'team-1', count: 1 }] })
+      .mockResolvedValue({ groups: [] })
+    const { result } = renderHook(() => useTriageCounts(workspace, teams))
+    await waitFor(() => expect(result.current.get('team-1')).toBe(1))
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace.workspace.urlKey } })))
+    await waitFor(() => expect(result.current.size).toBe(0))
+    expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops an in-flight count from a previous viewer', async () => {
+    const workspace = data({ issueCollectionPaged: true })
+    let finish!: (response: { groups: { value: string; count: number }[] }) => void
+    api.listIssueRecordGroups.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue({ groups: [{ value: 'team-1', count: 2 }] })
+    const { result, rerender } = renderHook(current => useTriageCounts(current, teams), { initialProps: workspace })
+    await waitFor(() => expect(api.listIssueRecordGroups).toHaveBeenCalledOnce())
+    const signal = api.listIssueRecordGroups.mock.calls[0][1] as AbortSignal
+    rerender({ ...workspace, viewer: teammate })
+    expect(signal.aborted).toBe(true)
+    await waitFor(() => expect(result.current.get('team-1')).toBe(2))
+    await act(async () => finish({ groups: [{ value: 'team-1', count: 12 }] }))
+    expect(result.current.get('team-1')).toBe(2)
   })
 })

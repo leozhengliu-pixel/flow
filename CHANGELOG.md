@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Load sidebar triage counts in one grouped request so they do not delay issue, document, project, or chat writes in large workspaces.
+- Start attachment uploads before rendering the pending file card so editor work does not hold up the request.
+- Open newly created team and project documents from their save response without reloading workspace metadata.
+- Confirm project creation before updating project lists, and read back dependencies only when the create may have added them.
+- Preserve project draft edits while workspace defaults and templates load.
+- Clear the project creation shortcut from the URL when the dialog closes.
 - Restore the 16px side gutters on the phone document options sheet.
 - Let team-scoped MCP credentials list and save inherited issue statuses by exact name or ID (#307). When setting a status by alias or type, use the first non-reserved status by workflow position, then by name and ID.
 

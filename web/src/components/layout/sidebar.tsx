@@ -114,7 +114,7 @@ import {
   loopsPath,
   teamTriagePath,
 } from "@/lib/app-routes";
-import { useTriageCount } from "@/components/triage/use-triage-count";
+import { useTriageCounts } from "@/components/triage/use-triage-count";
 import { useIssuesById } from "@/components/issue/use-issues-by-id";
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
 import { useI18n } from "@/i18n/i18n";
@@ -258,6 +258,8 @@ export function Sidebar({
     return teamHierarchy(data.teams, data.teamSettings, data.teamParents).rows(data.teams.filter(team => !team.retiredAt && viewerTeamIds.has(team.id)), undefined, 'sidebar');
   }, [data.teamMembers, data.teamParents, data.teams, data.teamSettings, data.viewer.id]);
   const sidebarTeamTree = useMemo(() => teamRowTree(sidebarTeams), [sidebarTeams]);
+  const visibleTeams = useMemo(() => sidebarTeams.map(row => row.team), [sidebarTeams]);
+  const triageCounts = useTriageCounts(data, visibleTeams);
   const canCreateTeam = roleAllowed(data.viewerRole, data.workspaceSettings?.teamCreatePermission);
   const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open'));
   const emptyTeamsLabel = canCreateTeam && canJoinTeam ? 'Join or create a team' : canCreateTeam ? 'Create a team' : canJoinTeam ? 'Join a team' : undefined;
@@ -827,6 +829,7 @@ export function Sidebar({
                       featureEnabled("initiatives") && data.teamSettings[team.id]?.showInitiatives === true
                     }
                     team={team}
+                    triageCount={data.teamSettings[team.id]?.triageEnabled ? triageCounts.get(team.id) ?? 0 : undefined}
                     activeIssues={navigationRoute.kind === 'team-issues' && navigationRoute.teamKey.toLowerCase() === team.key.toLowerCase()}
                     workspaceSlug={workspaceSlug}
                     page={page}
@@ -1613,6 +1616,7 @@ function TeamNavigation({
   current,
   upcoming,
   initiativesEnabled,
+  triageCount,
   onNavigate,
   depth = 0,
   subTeams,
@@ -1631,6 +1635,7 @@ function TeamNavigation({
   current: boolean;
   upcoming: boolean;
   initiativesEnabled: boolean;
+  triageCount?: number;
   onNavigate: () => void;
 }) {
   const phone = usePhoneLayout();
@@ -1640,7 +1645,6 @@ function TeamNavigation({
   const [expanded, setExpanded] = useState(() =>
     readExpandedSection(`team.${team.id}`),
   );
-  const triageCount = useTriageCount(data, team);
   useEffect(() => persistPreference(`flow.sidebar.section.team.${team.id}`, expanded), [expanded, team.id]);
   const overviewPath = teamHomePath(workspaceSlug, team.key);
   const onOverview =

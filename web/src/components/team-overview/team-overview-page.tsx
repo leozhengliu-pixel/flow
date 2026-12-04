@@ -79,7 +79,6 @@ import { personUsername } from "@/lib/people";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { ProjectIcon, SlackIcon } from "@/components/issue/issue-icons";
 import { TriageIcon } from "@/components/layout/sidebar";
-import { useTriageCount } from "@/components/triage/use-triage-count";
 import { ViewGlyph, ViewIconPicker } from "@/components/views/view-icon-picker";
 import { DocumentGlyph } from "@/components/documents/document-icon";
 import { TabsOverflowIcon } from "@/components/my-issues/my-issues-icons";
@@ -153,7 +152,6 @@ export function TeamOverviewPage({
     "loops",
   );
   const canManageMembers = canManageTeamSettings(data, team.id, "members");
-  const triageCount = useTriageCount(data, team);
   const hierarchy = useMemo(() => teamHierarchy(data.teams, data.teamSettings), [data.teams, data.teamSettings]);
   const parentTeam = hierarchy.byId.get(data.teamSettings[team.id]?.parentTeamId ?? '');
   const childTeams = (hierarchy.children.get(team.id) ?? []).filter(item => !item.retiredAt);
@@ -280,12 +278,12 @@ export function TeamOverviewPage({
           title: document.title || t('Untitled'),
         }).catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('Could not update resource')));
       }
-      onDocumentCreated?.(document);
       startTransition(() => {
+        onDocumentCreated?.(document);
         if (!creation.stayOnTeam && window.location.pathname === source) onNavigate(documentPath(data.workspace.urlKey, document));
         setPendingDocument(undefined);
       });
-      refreshAfterConfirmedWrite(onReload);
+      if (!onDocumentCreated) refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setPendingDocument(undefined);
       toast.error(
@@ -733,7 +731,7 @@ export function TeamOverviewPage({
                   label={t("Team settings")}
                   onNavigate={onNavigate}
                 />
-                {triageCount !== undefined && <TeamShortcut
+                {data.teamSettings[team.id]?.triageEnabled && <TeamShortcut
                   href={teamTriagePath(data.workspace.urlKey, team.key)}
                   icon={<TriageIcon />}
                   label={t("Triage")}

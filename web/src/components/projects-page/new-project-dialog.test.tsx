@@ -10,7 +10,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof i
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
-import { NewProjectDialog } from './new-project-dialog'
+import { NewProjectDialog, type NewProjectDialogProps } from './new-project-dialog'
 
 beforeEach(() => {
   for (const mock of [api.fetchIssueRecord, api.listProjectRecords, api.listIssueRecords]) mock.mockReset()
@@ -40,6 +40,36 @@ describe('NewProjectDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Create project' }))
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamIds: ['team-design'] })))
   })
+
+  it('keeps draft edits when project defaults arrive during startup', async () => {
+    const user = userEvent.setup()
+    const onCreate = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    const dialog = (props: Partial<NewProjectDialogProps>) => (
+      <I18nProvider>
+        <NewProjectDialog open initialTemplateId="brief" onClose={onClose} onCreate={onCreate} {...props} />
+      </I18nProvider>
+    )
+    const { rerender } = render(dialog({ defaultStatus: 'Planned' }))
+
+    await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'My launch')
+    const summary = screen.getByRole('textbox', { name: 'Project summary' })
+    await user.type(summary, 'My summary')
+    rerender(dialog({
+      defaultStatus: 'Backlog',
+      teams: [{ id: 'team-1', label: 'Engineering' }],
+      labels: [{ id: 'label-1', label: 'Launch' }],
+      templates: [{ id: 'brief', label: 'Launch brief', labelIds: ['label-1'] }],
+    }))
+
+    expect(summary).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Create project' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'My launch', summary: 'My summary', templateId: 'brief',
+      status: 'Backlog', teamIds: ['team-1'], labelIds: ['label-1'],
+    }))
+  })
+
   it('uses the provided project status dictionary without English fallback states', async () => {
     const user = userEvent.setup()
     const onCreate = vi.fn()

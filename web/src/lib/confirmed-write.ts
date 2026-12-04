@@ -32,24 +32,41 @@ export function projectDocumentResource(projectId: string, document: Pick<FlowDo
   }
 }
 
-/** Adds a created document (and its project link) to the loaded workspace, as the create response describes it. */
-export function withCreatedDocument(data: BootstrapData, document: FlowDocument, projectResource?: ProjectResource): BootstrapData {
-  if (typeof document.content === 'string') createdDocumentBodies.add(document)
-  const documents = data.documents.some(item => item.id === document.id) ? data.documents : [document, ...data.documents]
-  if (!projectResource) return documents === data.documents ? data : { ...data, documents }
-  return {
-    ...data,
-    documents,
-    projects: data.projects.map(project => project.id !== projectResource.projectId || (project.resources ?? []).some(item => item.id === projectResource.id)
-      ? project
-      : { ...project, resources: [...(project.resources ?? []), projectResource] }),
+/** Mirror the links the server adds on document creation or restoration. */
+export function withCreatedDocumentLinks(data: BootstrapData, document: FlowDocument): BootstrapData {
+  if (!document.projectIds?.length) return data
+  const linked = new Set(document.projectIds)
+  const changedAt = Date.parse(document.updatedAt)
+  let projects = data.projects
+  data.projects.forEach((project, index) => {
+    if (!linked.has(project.id) || project.resources?.some(resource => resource.id === document.id)) return
+    // A newer project snapshot may already reflect removal of this link.
+    if (Date.parse(project.updatedAt ?? '') > changedAt) return
+    if (projects === data.projects) projects = projects.slice()
+    const resource = projectDocumentResource(project.id, document, data.workspace.urlKey, 'Untitled')
+    projects[index] = { ...project, resources: [...(project.resources ?? []), resource] }
+  })
+  return projects === data.projects ? data : { ...data, projects }
+}
+
+/** Adds the committed document and its project links to the loaded workspace. */
+export function withCreatedDocument(data: BootstrapData, document: FlowDocument): BootstrapData {
+  const index = data.documents.findIndex(item => item.id === document.id)
+  const held = data.documents[index]
+  if (held && ((held.version ?? 0) > (document.version ?? 0) || Date.parse(held.updatedAt) > Date.parse(document.updatedAt))) return data
+  if (held && held.version === document.version && held.updatedAt === document.updatedAt && hasCreatedDocumentBody(held)) {
+    return withCreatedDocumentLinks(data, held)
   }
+  const committed = held ? { ...document, favorite: held.favorite } : document
+  if (typeof committed.content === 'string') createdDocumentBodies.add(committed)
+  const documents = index < 0 ? [committed, ...data.documents] : data.documents.slice()
+  if (index >= 0) documents[index] = committed
+  return withCreatedDocumentLinks({ ...data, documents }, committed)
 }
 
 /**
  * Project Overview → Create new document: creates the document linked to the project, records it locally from the
- * create response, opens it at once and refreshes the workspace behind it. Resolves with the project resource once
- * the create is confirmed; rejects only when the create itself fails.
+ * create response and opens it once the create is confirmed.
  */
 export async function createProjectDocument(deps: {
   projectId: string
@@ -57,14 +74,10 @@ export async function createProjectDocument(deps: {
   workspaceKey: string
   untitled: string
   create: (input: { title: string; projectIds: string[] }) => Promise<FlowDocument>
-  apply: (document: FlowDocument, resource: ProjectResource) => void
-  navigate: (path: string) => void
-  refresh: () => Promise<unknown>
+  commit: (document: FlowDocument, path: string) => void
 }): Promise<ProjectResource> {
   const document = await deps.create({ title: deps.title ?? '', projectIds: [deps.projectId] })
   const resource = projectDocumentResource(deps.projectId, document, deps.workspaceKey, deps.untitled)
-  deps.apply(document, resource)
-  deps.navigate(resource.url)
-  refreshAfterConfirmedWrite(deps.refresh)
+  deps.commit(document, resource.url)
   return resource
 }

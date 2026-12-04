@@ -119,6 +119,26 @@ describe('entity patches', () => {
     expect(next.documents[0]).toMatchObject({ favorite: true, projectIds: [] })
   })
 
+  it('adds and removes the project resource alongside a linked document', () => {
+    const unrelated = project({ id: 'project-elsewhere' })
+    const current = snapshot({ documents: [], projects: [project({ resources: [] }), unrelated] })
+    const document = doc({ projectIds: [current.projects[0].id, 'hidden-project'] })
+    const created = apply(current, event('document.created', document.id, { entity: document }))
+    expect(created.projects[0].resources).toEqual([expect.objectContaining({ id: document.id, type: 'document', title: 'Spec' })])
+    expect(created.projects[1]).toBe(unrelated)
+    const deleted = apply(created, event('document.deleted', document.id))
+    expect(deleted.projects[0].resources).toEqual([])
+    expect(deleted.documents).toEqual([])
+  })
+
+  it('keeps a project resource removed when a create event arrives late', () => {
+    const current = snapshot({ documents: [], projects: [project({ resources: [], updatedAt: '2026-11-12T00:00:00Z' })] })
+    const document = doc({ projectIds: [current.projects[0].id] })
+    const created = apply(current, event('document.created', document.id, { entity: document }))
+    expect(created.documents[0].id).toBe(document.id)
+    expect(created.projects).toBe(current.projects)
+  })
+
   it('drops a deleted document, the bare signal of a gone one, and one moved out of reach', () => {
     const current = snapshot({ comments: { 'doc-1': [comment('c1')] } })
     for (const realtime of [event('document.deleted', 'doc-1', { deleted: true }), event('document.updated', 'doc-1'), event('document.updated', 'doc-1', { documentId: 'doc-1', removed: true })]) {

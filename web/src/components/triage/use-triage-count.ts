@@ -1,47 +1,67 @@
 import { useEffect, useMemo, useState } from 'react'
-import { listIssueRecords } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ApiError, listIssueRecordGroups } from '@/lib/api'
 import type { BootstrapData, Team } from '@/types/flow'
 import { isIssueInTriage, isSnoozed, TRIAGE_CHANGED_EVENT as CHANGED, triageIssueFilter } from './triage-model'
 
+const emptyCounts: ReadonlyMap<string, number> = new Map()
 
-/**
- * Sidebar Triage count: unsnoozed issues waiting in the team's triage. With every issue in the bootstrap it is counted
- * locally; paged workspaces ask the server for the total instead of scanning a partial collection.
- */
-export function useTriageCount(data: BootstrapData, team: Pick<Team, 'id'>): number | undefined {
-  const enabled = Boolean(data.teamSettings?.[team.id]?.triageEnabled)
+/** Count all sidebar badges together. One request per team can fill the browser's connection pool. */
+export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 'id'>[]): ReadonlyMap<string, number> {
+  const { issues, states, teamSettings, issueCollectionRevision } = data
+  const workspaceKey = data.workspace.urlKey
   const paged = Boolean(data.issueCollectionPaged)
-  const local = useMemo(() => {
-    if (!enabled || paged) return 0
-    let count = 0
-    for (const issue of data.issues) if (issue.team.id === team.id && !issue.archivedAt && isIssueInTriage(issue, data.teamSettings) && !isSnoozed(issue)) count++
-    return count
-  }, [data.issues, data.teamSettings, enabled, paged, team.id])
-  // Local edits that may move issues in or out of triage refresh the server count.
-  const signature = useMemo(() => {
-    if (!enabled || !paged) return ''
-    return data.issues.filter(issue => issue.team.id === team.id).map(issue => `${issue.id}:${issue.state.type}:${issue.triagedAt ?? ''}:${issue.snoozedUntil ?? ''}:${issue.archivedAt ?? ''}`).join('|')
-  }, [data.issues, enabled, paged, team.id])
-  const [remote, setRemote] = useState<number>()
+  const teamKey = useMemo(() => teams.filter(team => teamSettings?.[team.id]?.triageEnabled).map(team => team.id).sort().join(','), [teams, teamSettings])
+  const scope = JSON.stringify([workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
+  const { local, signature } = useMemo(() => {
+    const local = new Map<string, number>()
+    const candidates: string[] = []
+    const enabled = new Set(teamKey.split(','))
+    if (teamKey) for (const issue of issues) {
+      const teamId = issue.team.id
+      if (!enabled.has(teamId)) continue
+      // A first-seen update can leave triage even if the old row was off-screen.
+      if (paged) candidates.push(`${teamId}:${issue.id}:${issue.state.type}:${issue.triagedAt ?? ''}:${issue.snoozedUntil ?? ''}:${issue.archivedAt ?? ''}`)
+      else if (!issue.archivedAt && isIssueInTriage(issue, teamSettings) && !isSnoozed(issue)) local.set(teamId, (local.get(teamId) ?? 0) + 1)
+    }
+    return { local, signature: candidates.sort().join('|') }
+  }, [issues, teamSettings, teamKey, paged])
+  const backlogStates = useMemo(() => paged ? states.filter(state => state.type === 'backlog').map(state => state.id).sort().join(',') : '', [paged, states])
+  const [remote, setRemote] = useState<{ scope: string; teamKey: string; counts: ReadonlyMap<string, number> }>()
   const [tick, setTick] = useState(0)
   useEffect(() => {
-    if (!enabled || !paged) return
+    if (!teamKey || !paged) return
     const refresh = () => setTick(value => value + 1)
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== workspaceKey || (!detail.force && detail.labelIds)) return
+      if (detail.force) setRemote(undefined)
+      refresh()
+    }
     window.addEventListener(CHANGED, refresh)
-    return () => window.removeEventListener(CHANGED, refresh)
-  }, [enabled, paged])
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    return () => {
+      window.removeEventListener(CHANGED, refresh)
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    }
+  }, [paged, teamKey, workspaceKey])
   useEffect(() => {
-    if (!enabled || !paged) return
+    if (!teamKey || !paged) return
     const controller = new AbortController()
-    const timer = setTimeout(() => {
-      const count = (excludeSnoozed: boolean) => listIssueRecords({ teamId: team.id, archived: 'false', filter: triageIssueFilter({ excludeSnoozed }), limit: 1, includeTotal: true }, controller.signal, data.workspace.urlKey)
-      // A server without the snooze index rejects the snooze filter: count every triage issue instead.
-      void count(true).catch(error => { if (controller.signal.aborted) throw error; return count(false) })
-        .then(page => { if (!controller.signal.aborted) setRemote(page.total ?? page.items.length) })
-        .catch(() => undefined)
+    const timer = setTimeout(async () => {
+      // A large roster can exceed proxy URL limits. The unrestricted grouping is still viewer-scoped.
+      const teamId = teamKey.length <= 2000 ? teamKey : undefined
+      const count = (excludeSnoozed: boolean) => listIssueRecordGroups({ teamId, groupBy: 'team', archived: 'false', filter: triageIssueFilter({ excludeSnoozed }) }, controller.signal, workspaceKey)
+      try {
+        const result = await count(true).catch(error => {
+          if (controller.signal.aborted || !(error instanceof ApiError) || error.status !== 400) throw error
+          return count(false)
+        })
+        if (!controller.signal.aborted) setRemote({ scope, teamKey, counts: new Map(result.groups.map(group => [group.value, group.count])) })
+      } catch { /* Keep the last count on a transient read failure. */ }
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [data.workspace.urlKey, enabled, paged, signature, team.id, tick])
-  if (!enabled) return undefined
-  return paged ? remote ?? 0 : local
+  }, [workspaceKey, scope, paged, signature, teamKey, backlogStates, issueCollectionRevision, tick])
+  if (!paged) return local
+  return remote?.scope === scope && remote.teamKey === teamKey ? remote.counts : emptyCounts
 }

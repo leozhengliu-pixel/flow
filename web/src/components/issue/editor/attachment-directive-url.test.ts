@@ -69,9 +69,13 @@ describe('attachment directive URLs in the description', () => {
     const original = URL.createObjectURL
     URL.createObjectURL = () => 'blob:test/0'
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-    const upload = vi.fn(async () => spaced.url)
+    const upload = vi.fn(async () => {
+      expect(files(target)).toEqual([])
+      return spaced.url
+    })
     try {
       insertEmbedFiles(target.view, [new File(['x'], spaced.title, { type: DOCX })], upload)
+      expect(files(target)[0]?.src).toBe('blob:test/0')
       await vi.waitFor(() => expect(files(target)[0]?.src).toBe('/uploads/attachment_a_测试%20report.docx'))
     } finally {
       URL.createObjectURL = original

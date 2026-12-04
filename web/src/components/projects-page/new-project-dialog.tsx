@@ -151,8 +151,7 @@ export function NewProjectDialog({
     else onClose()
   }, [dirty, onClose, submitting])
 
-  // Each time the dialog opens (or its defaults/templates change while open) it starts from a fresh draft.
-  // The draft is rebuilt while rendering, from the current lists, as soon as that key changes.
+  // Defaults and templates can arrive after the person starts editing the draft.
   const resetKey = open ? [defaultTeamId, initialTemplateId, labelSignature, resolvedDefaultStatus, templateSignature].join('\u0000') : undefined
   const [resetFor, setResetFor] = useState<string>()
   if (resetKey !== resetFor) {
@@ -161,24 +160,28 @@ export function NewProjectDialog({
       const baseDraft = emptyDraft(resolvedDefaultStatus, defaultTeamId)
       const nextDraft = applyProjectTemplateDraft(baseDraft, initialTemplateId, templates, { labels, leads, members, dependencies }, baseDraft)
       setInitialDraft(nextDraft)
-      setDraft(nextDraft)
-      setError(null)
-      setNameError(false)
-      setAgentOpen(false)
-      setDiscardOpen(false)
+      if (resetFor !== undefined && initialDraft) {
+        setDraft(mergeDraftDefaults(draft, initialDraft, nextDraft))
+      } else {
+        setDraft(nextDraft)
+        setError(null)
+        setNameError(false)
+        setAgentOpen(false)
+        setDiscardOpen(false)
+      }
     }
   }
   useEffect(() => {
-    if (resetKey === undefined) return
+    if (!open) return
     // The name takes focus once the dialog shows, unless the person already
-    // moved into another of its fields: a late frame (or a reset while the
-    // dialog is open) never takes the keys typed there.
+    // moved into another of its fields.
     const from = document.activeElement
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       const active = document.activeElement
       if (!active || active === document.body || active === from || !panelRef.current?.contains(active)) nameRef.current?.focus()
     })
-  }, [resetKey])
+    return () => cancelAnimationFrame(frame)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -472,6 +475,12 @@ function projectTemplateDraftValues(template: NewProjectTemplateChoice, choices:
 
 function sameDraftValue(left: unknown, right: unknown) {
   return JSON.stringify(left) === JSON.stringify(right)
+}
+
+function mergeDraftDefaults(draft: NewProjectDraft, previous: NewProjectDraft, defaults: NewProjectDraft): NewProjectDraft {
+  const fields = Object.keys({ ...previous, ...draft }) as (keyof NewProjectDraft)[]
+  const edited = fields.filter(field => !sameDraftValue(draft[field], previous[field]))
+  return { ...defaults, ...Object.fromEntries(edited.map(field => [field, draft[field]])) }
 }
 
 /**

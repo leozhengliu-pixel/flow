@@ -261,8 +261,9 @@ function insertAtom(view: EditorView, type: 'file' | 'video', attrs: Record<stri
   const node = nodeType.create(attrs)
   if (upload) markUploadStarted(String(attrs.src))
   const tr = pos == null ? view.state.tr.replaceSelectionWith(node) : view.state.tr.insert(pos, node)
-  view.dispatch(tr.scrollIntoView())
+  // Let the transfer run during the synchronous editor update. The upload promise settles after dispatch.
   void persistSrc(view, type, String(attrs.src), file, upload)
+  view.dispatch(tr.scrollIntoView())
   let end = pos == null ? view.state.selection.to : pos + node.nodeSize
   view.state.doc.descendants((child, childPos) => {
     if (child.type === nodeType && child.attrs.src === attrs.src) end = childPos + child.nodeSize
