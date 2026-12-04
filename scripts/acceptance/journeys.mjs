@@ -5,9 +5,9 @@ import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-bo
 
 export const editor = page => page.locator('.document-editor .ProseMirror[contenteditable=true]').first()
 export const issueRows = page => page.locator('[data-issue-row-id]').first()
-export function teamDocumentFeedback(page) {
+export function documentCanvasFeedback(page, title) {
   const selector = '.document-page .document-title'
-  return { feedback: visible(page.locator(selector)), frameFeedback: { selector } }
+  return { feedback: visible(page.locator(selector)), frameFeedback: { selector, text: title } }
 }
 const issueTitle = page => page.locator('[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]').filter({ visible: true }).first()
 const documentButton = /^(New document|新建文档)$/
@@ -99,7 +99,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const create = parent === 'team' ? trigger : menu(/Create new document|创建新文档|新建文档/)
     const created = await click('Create document and open the editor', create, visible(editor(page)), {
       write: post('/api/documents'),
-      ...(parent === 'team' ? teamDocumentFeedback(page) : { feedback: visible(promisedNotice) }),
+      ...documentCanvasFeedback(page),
     })
     const documentPath = new URL(page.url()).pathname
     assert.match(documentPath, /\/document\//)
@@ -392,7 +392,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const hit = page.getByText(seed.documentTitle, { exact: true }).filter({ visible: true }).first()
     await search.fill(seed.documentTitle)
     await act('Press Enter to search for a seeded document', () => search.press('Enter'), visible(hit))
-    await click('Open matching document', hit, visible(editor(page)))
+    await click('Open matching document', hit, visible(editor(page)), documentCanvasFeedback(page, seed.documentTitle))
     await open('Open My issues', `${root}/my-issues/assigned`, page.locator('[data-my-issues-surface]').first())
   })
 

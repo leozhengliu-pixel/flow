@@ -105,6 +105,7 @@ const (
 	PresenceIssueTeams
 	PresenceIssueVisibility
 	PresenceAPIKey
+	WorkspaceImageDecode
 	stageCount
 )
 
@@ -126,7 +127,7 @@ var stageNames = [stageCount]string{
 	"presence.db.connection", "presence.identity.session", "presence.identity.user",
 	"presence.policy.session_duration", "presence.policy.session_security", "presence.policy.workspace_role",
 	"presence.policy.membership", "presence.policy.access_stamp", "presence.policy.issue_teams", "presence.policy.issue_visibility",
-	"presence.identity.api_key",
+	"presence.identity.api_key", "workspace.image.decode",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

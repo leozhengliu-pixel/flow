@@ -22,7 +22,7 @@ func TestBootstrapImageAttributes(t *testing.T) {
 	t.Cleanup(func() { startedRecorders.Add(-1) })
 	outcomes := map[string]BootstrapImageSample{
 		"hit":       {Lookup: "hit", Build: "skipped", Served: "resident", ImageBytes: 1 << 20, BudgetBytes: 32 << 20, Projection: time.Millisecond},
-		"build":     {Lookup: "miss", Build: "built", Served: "resident", ImageBytes: 1 << 20, BudgetBytes: 32 << 20, Wait: 3 * time.Millisecond, Decode: 2 * time.Millisecond, Collections: "projects=1048576B/2ms"},
+		"build":     {Lookup: "miss", Build: "built", BuildScope: "bootstrap", BuildCause: "cold", Served: "resident", ImageBytes: 1 << 20, BudgetBytes: 32 << 20, Wait: 3 * time.Millisecond, Decode: 2 * time.Millisecond, Collections: "projects=1048576B/2ms"},
 		"oversize":  {Lookup: "miss", Build: "built", Refusal: "oversize", Served: "bounded", ImageBytes: 800 << 20, BudgetBytes: 358 << 20, Decode: time.Second, Collections: "projects=838860800B/1000ms,documents=1024B/1ms"},
 		"skip":      {Lookup: "known_oversize", Build: "skipped", Refusal: "oversize", Served: "bounded", ImageBytes: 800 << 20, BudgetBytes: 358 << 20},
 		"deadline":  {Lookup: "miss", Build: "shared", Refusal: "deadline", Served: "bounded", BudgetBytes: 358 << 20, Wait: 2 * time.Second},
@@ -55,6 +55,7 @@ func TestBootstrapImageAttributes(t *testing.T) {
 		}
 		for key, want := range map[string]string{
 			"flow.bootstrap.image.lookup": sample.Lookup, "flow.bootstrap.image.build": sample.Build,
+			"flow.bootstrap.image.scope": sample.BuildScope, "flow.bootstrap.image.cause": sample.BuildCause,
 			"flow.bootstrap.image.refusal": sample.Refusal, "flow.bootstrap.served": sample.Served,
 		} {
 			got, present := attributes[key]

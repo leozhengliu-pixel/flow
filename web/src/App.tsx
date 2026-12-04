@@ -186,6 +186,7 @@ import {
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
+import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
 import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authority';
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
@@ -484,6 +485,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   sessionViewerRef.current=session?.user.id;
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
+  const locationKey = useLatestRef(location.key);
+  const [projectDocumentDraft, setProjectDocumentDraft] = useState<{
+    locationKey: string; workspaceId: string; viewerId: string; document: DocumentBreadcrumbRecord; dismiss: () => void;
+  }>();
+  const [searchDocument, setSearchDocument] = useState<{
+    slug: string; workspaceId: string; viewerId: string; document: DocumentBreadcrumbRecord;
+  }>();
+  const searchDocumentRoute = route.kind === 'document' && route.documentSlugId === searchDocument?.slug &&
+    searchDocument.workspaceId === data?.workspace.id && searchDocument.viewerId === session?.user.id &&
+    route.workspaceSlug === data?.workspace.urlKey ? searchDocument : undefined;
   // In-app workspace navigation can show cached metadata while its bootstrap is pending.
   // Hold writes and realtime until that bootstrap confirms the workspace.
   const [unconfirmed, setUnconfirmedState] = useState<{ viewerId: string; workspaceKey: string } | null>(null);
@@ -848,7 +859,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [requestedWorkspaceKey, localStartup]);
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
-  const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
+  // Search already has the workspace directory. On the compatibility path the point read supplies the document.
+  const reuseSearchDirectory = searchDocumentRoute && !snapshotUnconfirmed && !data?.resourceDetailsOmitted && !data?.sync &&
+    !resourceWindowEnabled('documents') && !resourceWindowEnabled('trash');
+  const syncSurface = reuseSearchDirectory ? undefined : resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
   const localIssueRoute = localStoreRoute(route);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
@@ -1804,6 +1818,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const pageDocument = selectedDocument ?? (trashBodyLoaded ? trashedDocument?.document : undefined) ?? null;
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
   const routeDocument = useRouteDocument({ data, slugId: route.kind === "document" ? route.documentSlugId : undefined, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
+  const openingSearchDocument = !snapshotUnconfirmed && routeDocument !== 'missing' ? searchDocumentRoute?.document : undefined;
+  useEffect(() => {
+    if (searchDocument && !searchDocumentRoute) setSearchDocument(undefined);
+  }, [searchDocument, searchDocumentRoute]);
   const selectedCustomer =
     route.kind === "customer"
       ? data?.customers.find((customer) =>
@@ -3992,21 +4010,35 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     projectId: string,
     input: { type?: "link" | "document"; title?: string; url?: string },
   ) => {
-    if (input.type === "document") {
-      // The create response is the confirmation: record the document and its project link from it and open the
-      // editor at once. The workspace refresh runs behind it (a full metadata bootstrap on a large workspace can be
-      // slow or answer 503), and its failure never reports the created document as a failed create.
-      const workspaceKey = data!.workspace.urlKey;
-      return createProjectDocument({
-        projectId,
-        title: input.title,
-        workspaceKey,
-        untitled: translateTitle("Untitled"),
-        create: (document) => run(() => createDocument(document), "Could not create document"),
-        apply: (document, resource) => setData((current) => current?.workspace.urlKey === workspaceKey ? withCreatedDocument(current, document, resource) : current),
-        navigate: navigateTo,
-        refresh: () => reloadWorkspaceMetadata(workspaceKey),
-      });
+    if (input.type === "document" && data) {
+      const { workspace, viewer } = data;
+      const sourceKey = location.key;
+      let dismissed = false;
+      const clearDraft = () => setProjectDocumentDraft(current => current === draft ? undefined : current);
+      const draft = {
+        locationKey: sourceKey, workspaceId: workspace.id, viewerId: viewer.id,
+        document: { title: input.title ?? '', teamIds: [], projectIds: [projectId] },
+        dismiss: () => { dismissed = true; clearDraft(); },
+      };
+      setProjectDocumentDraft(draft);
+      void DocumentPage.preload().catch(() => undefined);
+      try {
+        return await createProjectDocument({
+          projectId,
+          title: input.title,
+          workspaceKey: workspace.urlKey,
+          untitled: translateTitle("Untitled"),
+          create: (document) => run(() => createDocument(document), "Could not create document"),
+          apply: (document, resource) => setData(current => current?.workspace.id === workspace.id && current.viewer.id === viewer.id
+            ? withCreatedDocument(current, document, resource) : current),
+          navigate: path => {
+            if (!dismissed && locationKey.current === sourceKey && window.location.pathname === location.pathname && sessionViewerRef.current === viewer.id) navigateTo(path);
+          },
+          refresh: () => reloadWorkspaceMetadata(workspace.urlKey),
+        });
+      } finally {
+        startTransition(clearDraft);
+      }
     }
     if (!input.url) throw new Error("A link URL is required");
     const resource = await run(
@@ -5954,8 +5986,34 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const openSearchResult = (result: SearchResult) => {
     rememberResult(result.type, result.id);
-    navigateTo(searchResultLink(data,result),{state:{returnTo:location.pathname+location.search,originPath:location.pathname+location.search}});
+    const target = searchResultLink(data, result);
+    const originPath = location.pathname + location.search;
+    startTransition(() => {
+      if (result.type === 'document') {
+        const url = new URL(target, window.location.origin);
+        const destination = parseAppRoute(url.pathname, url.search);
+        if (destination.kind === 'document' && destination.workspaceSlug === data.workspace.urlKey) {
+          const known = data.documents.find(document => document.id === result.id);
+          setSearchDocument({ slug: destination.documentSlugId, workspaceId: data.workspace.id, viewerId: data.viewer.id, document: {
+            id: result.id, title: result.title, icon: result.icon, color: result.color,
+            issueId: known?.issueId, teamIds: known?.teamIds ?? [],
+            projectIds: known?.projectIds ?? (result.parentType === 'project' && result.parentId ? [result.parentId] : []),
+          } });
+        }
+      }
+      navigateTo(target, { state: { returnTo: originPath, originPath } });
+    });
   };
+  const pendingProjectDocument = projectDocumentDraft?.locationKey === location.key && projectDocumentDraft.workspaceId === data.workspace.id &&
+    projectDocumentDraft.viewerId === data.viewer.id && selectedProject && projectDocumentDraft.document.projectIds.includes(selectedProject.id)
+    ? projectDocumentDraft : undefined;
+  const documentReturnPath = page === 'document-detail' ? navigationReturnPath(location.state, data.workspace.urlKey, '') : '';
+  const documentOrigin = page === 'document-detail' ? navigationLabel(documentReturnPath, data) : undefined;
+  const documentPlaceholder = (document: DocumentBreadcrumbRecord) => (
+    <DocumentPagePlaceholder data={data} document={document} origin={documentOrigin}
+      onOpenSidebar={() => setMobileSidebarOpen(true)}
+      onBack={() => navigateTo(documentReturnPath || documentsRedirectPath(data))}/>
+  );
   const cycleTeam =
     "teamKey" in route &&
     (route.kind === "team-cycles" ||
@@ -6447,21 +6505,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             />
           )}
         {page === "document-detail" && pageDocument && (
-          <Suspense key={pageDocument.id} fallback={hasCreatedDocumentBody(pageDocument) ? (
-            <DocumentPagePlaceholder
-              data={data}
-              document={pageDocument}
-              onOpenSidebar={() => setMobileSidebarOpen(true)}
-              onBack={() => navigateTo(navigationReturnPath(location.state, data.workspace.urlKey, documentsRedirectPath(data)))}
-            />
-          ) : <main className="main-panel" aria-busy="true"><LoadingContainer loading label="Loading document"/></main>}>
+          <Suspense key={pageDocument.id} fallback={hasCreatedDocumentBody(pageDocument) || openingSearchDocument
+            ? documentPlaceholder(pageDocument)
+            : <main className="main-panel" aria-busy="true"><LoadingContainer loading label="Loading document"/></main>}>
           <DocumentPage
             data={data}
             deletedEntry={trashedDocument?.entry}
             bodyPending={snapshotUnconfirmed}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onNavigate={(path) => navigateTo(path)}
-            origin={navigationLabel(navigationReturnPath(location.state, data.workspace.urlKey, ''), data)}
+            origin={documentOrigin}
             document={pageDocument}
             openHistoryRequest={new URLSearchParams(location.search).has("history")}
             onHistoryRequestHandled={() => navigateTo({ pathname: location.pathname, search: "" }, { replace: true, state: location.state })}
@@ -6499,8 +6552,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               });
             }}
             onBack={async () => {
-              const source = navigationReturnPath(location.state, data.workspace.urlKey, '');
-              if (source) { navigateTo(source); return; }
+              if (documentReturnPath) { navigateTo(documentReturnPath); return; }
               const origin = window.location.pathname;
               const issue = data.issues.find(item => item.id === pageDocument.issueId) ??
                 (data.issueCollectionPaged && pageDocument.issueId ? await fetchIssueRecord(pageDocument.issueId, undefined, data.workspace.urlKey).catch(() => undefined) : undefined);
@@ -6524,7 +6576,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           />
           </Suspense>
         )}
-        {page === "document-detail" && !pageDocument && routeDocument === "loading" && (
+        {page === "document-detail" && !pageDocument && openingSearchDocument && documentPlaceholder(openingSearchDocument)}
+        {page === "document-detail" && !pageDocument && !openingSearchDocument && routeDocument === "loading" && (
           <main className="main-panel" aria-busy="true"><LoadingContainer loading label="Loading document"/></main>
         )}
         {page === "document-detail" && !pageDocument && routeDocument === "missing" && (
@@ -7770,6 +7823,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           selectedProject && (
             <ProjectDetailPage
               issueData={data}
+              documentPreview={pendingProjectDocument && <DocumentPagePlaceholder data={data} document={pendingProjectDocument.document}
+                onOpenSidebar={() => setMobileSidebarOpen(true)} onBack={pendingProjectDocument.dismiss} onProjectClick={pendingProjectDocument.dismiss}/>}
               onCreateLabel={addProjectLabel}
               key={`${selectedProject.id}:${selectedProjectFacetView?.id ?? "base"}`}
               project={selectedProject}
@@ -8108,7 +8163,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           />
         )}
       </Suspense>
-      {data.resourceDetailsOmitted && (page === 'project-detail' || page === 'document-detail' && !pageDocument) && <main className="main-panel" aria-busy="true"><div role="status">Loading…</div></main>}
+      {data.resourceDetailsOmitted && (page === 'project-detail' || page === 'document-detail' && !pageDocument && !openingSearchDocument) && <main className="main-panel" aria-busy="true"><div role="status">Loading…</div></main>}
       <Suspense fallback={null}>
       {toolbarAgentSession && (
         <AgentChatPanel

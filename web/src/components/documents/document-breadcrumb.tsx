@@ -33,12 +33,13 @@ function documentCrumbColor(document: Pick<FlowDocument, 'color'>) {
   return !color || color === DEFAULT_DOCUMENT_COLOR ? 'var(--issue-header-icon)' : document.color
 }
 
-export function DocumentBreadcrumb({ data, document, origin, onBack, onDocumentsClick }: {
+export function DocumentBreadcrumb({ data, document, origin, onBack, onDocumentsClick, onProjectClick }: {
   data: BootstrapData
   document: DocumentBreadcrumbRecord
   origin?: DocumentOrigin
   onBack: () => void
   onDocumentsClick?: () => void
+  onProjectClick?: () => void
 }) {
   const { t } = useI18n()
   const workspace = data.workspace.urlKey
@@ -58,7 +59,11 @@ export function DocumentBreadcrumb({ data, document, origin, onBack, onDocuments
       }}><span>{documentsLabel}</span></AppLink>)}
     </>
   } else if (parent?.type === 'project') {
-    crumbs = ancestor(hover(<AppLink className="document-breadcrumb-link document-breadcrumb-parent" href={projectPath(workspace, parent.project)}><ParentGlyph color={parent.project.color}/><span data-i18n-ignore>{parent.project.name}</span></AppLink>, { kind: 'project', project: parent.project }))
+    crumbs = ancestor(hover(<AppLink className="document-breadcrumb-link document-breadcrumb-parent" href={projectPath(workspace, parent.project)} onClick={event => {
+      if (!onProjectClick || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      onProjectClick()
+    }}><ParentGlyph color={parent.project.color}/><span data-i18n-ignore>{parent.project.name}</span></AppLink>, { kind: 'project', project: parent.project }))
   } else if (parent?.type === 'initiative') {
     crumbs = ancestor(hover(<AppLink className="document-breadcrumb-link document-breadcrumb-parent" href={initiativePath(workspace, parent.initiative)}><ParentGlyph color={parent.initiative.color}/><span data-i18n-ignore>{parent.initiative.name}</span></AppLink>, { kind: 'initiative', initiative: parent.initiative }))
   } else if (issue) {

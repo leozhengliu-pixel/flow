@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Reauthorize issue edits when concurrent workspace writes invalidate their permission check, and retry an edit the server turned away before saving it.
 - Keep CI coverage for project write outages, classic realtime project visibility, and field-scoped metadata writes aligned with the current server paths.
 - Bind the API listener before journal repair and metadata preparation. Use `/api/live` for liveness and `/api/health` for readiness. Readiness and application requests return `503` with `Retry-After` during startup. Repair and catalog preparation resume from committed checkpoints. Tune the 4 GiB metadata spool cap with `server.database.metadataSpoolBytes` in YAML or `database.metadataSpoolBytes` in Helm, and leave room on the spool filesystem for reloads. Startup phase durations are available in logs and telemetry.
+- Decode only the paged issue bootstrap projection when its resident image needs rebuilding. Scoped writes reuse cached record indexes without decoding unrelated collections.
+- Load only the workspace metadata used by team workflow reads, team display edits, team resource pins, and project update writes.
+- Show the document canvas immediately when creating a project document or opening a document from search. Editing starts once the server confirms the document.
 - Open newly created team documents and the issue composer sooner, dismiss the composer while an issue saves, and update issue breadcrumbs on title commit. Project link pins, filter and workspace menus, and saved views give earlier feedback.
 - Hide stored triage suggestions that point to their own issue and remove them when those suggestions are regenerated (#285).
 - Keep model-backed triage available in large project directories by reading only the fields needed for routing and permission checks (#301).

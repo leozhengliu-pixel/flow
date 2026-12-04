@@ -413,10 +413,41 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 }
 
 func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
 	teamID := r.PathValue("id")
-	states := statesForTeam(&data, teamID)
-	writeJSON(w, http.StatusOK, states)
+	if !s.store.BoundedMetadataEnabled() {
+		data := s.workspaceData(r)
+		writeJSON(w, http.StatusOK, statesForTeam(&data, teamID))
+		return
+	}
+	if !acquireProjectionWaiting(r) {
+		return
+	}
+	ctx := r.Context()
+	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, workspaceKey(r))
+	if err != nil {
+		publicDirectoryError(w, r, err)
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusOK, []domain.WorkflowState{})
+		return
+	}
+	defer installed.Close()
+	var projected *store.ProjectedWorkspaceRead
+	if s.authDisabled {
+		projected, err = installed.TrustedWorkspace(ctx, "teamSettings", "states")
+	} else {
+		projected, err = installed.ProjectedWorkspace(ctx, authUser(r).ID, "states")
+	}
+	if err != nil {
+		publicDirectoryError(w, r, err)
+		return
+	}
+	defer projected.Close()
+	if !s.authDisabled {
+		filterBootstrapForAPIKey(&projected.Data, r)
+	}
+	writeJSON(w, http.StatusOK, statesForTeam(&projected.Data, teamID))
 }
 
 func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {

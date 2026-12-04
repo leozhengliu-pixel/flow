@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // The decoded-image cache of the COLD path (bounded metadata on).
@@ -245,6 +246,12 @@ func buildColdDecodedImage(ctx context.Context, source *metadataLogicalSource, p
 // fields decoded so far exceed it: their sum only grows, so the finished
 // image could not fit either, and the decode stops holding more memory.
 func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalSource, previous *coldDecodedImage, fields []string, memo bool, observe *coldImageBuildObserver) (*coldDecodedImage, error) {
+	if fields == nil {
+		started := time.Now()
+		defer func() {
+			telemetry.RecordKind(ctx, telemetry.WorkspaceImageDecode, residentImageBuildCause(previous), started, time.Since(started))
+		}()
+	}
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{"": source})
 	ctx = withoutProjectProgress(ctx)
 	image := &coldDecodedImage{source: source, used: time.Now(), bootstrapWork: &residentBootstrapWork{}}

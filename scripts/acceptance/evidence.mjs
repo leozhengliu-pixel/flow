@@ -169,15 +169,18 @@ if (mode === 'seed') {
   const rss = records.filter(row => row.kind === 'rss' && row.bytes > 0).sort((a, b) => a.at - b.at)
   const nearestRSS = at => rss.findLast(row => row.at <= at) ?? null
   const stage = row => ({ ...row, durationMs: row.end - row.at, rssSample: nearestRSS(row.end), stages: spans.get(row.id) ?? [] })
+  const workspaceDecode = row => spans.get(row.id)?.find(({ name }) => name === 'workspace.image.decode')
+  const builtImage = row => row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0
+  const fullWorkspaceDecode = row => workspaceDecode(row) || (builtImage(row) && row.fields['flow.bootstrap.image.scope'] !== 'bootstrap')
   const routes = new Map()
   const images = []
-  const fullWorkspaceDecodes = []
+  const fullWorkspaceDecodes = traces.filter(fullWorkspaceDecode)
+  const bootstrapImageBuilds = traces.filter(row => builtImage(row) && row.fields['flow.bootstrap.image.scope'] === 'bootstrap')
   for (const row of traces) {
     const route = row.fields['http.route']
     if (!routes.has(route)) routes.set(route, [])
     routes.get(route).push(row)
     if (row.fields['flow.bootstrap.image.lookup']) images.push(row)
-    if (row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0) fullWorkspaceDecodes.push(row)
   }
 
   const access = jsonLines(accessText)
@@ -271,7 +274,7 @@ if (mode === 'seed') {
       loggedFallbackRequests: slowDocumentSaves.filter(save => save.reasons.length).length,
       loggedFallbackAttempts,
       loggedScopedRequests: slowDocumentSaves.filter(save => save.path === 'scoped').length,
-      observedWorkspaceDecodes: saveTraces.filter(row => row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0).length,
+      observedWorkspaceDecodes: saveTraces.filter(fullWorkspaceDecode).length,
       maxLoggedWorkspaceLockMs: slowDocumentSaves.length ? Math.max(...slowDocumentSaves.map(save => save.lockHeldMs)) : null,
       lockSamples: slowDocumentSaves, metrics: [...latestDocumentMetrics.values()],
     },
@@ -285,13 +288,17 @@ if (mode === 'seed') {
       imageBuild: fields['flow.bootstrap.image.build'] ?? null,
       estimatedImageBytes: fields['flow.bootstrap.image.bytes'] ?? null,
       imageDecodeUs: fields['flow.bootstrap.image.decode_us'] ?? null,
+      imageBuildScope: fields['flow.bootstrap.image.scope'] ?? null,
+      imageBuildCause: fields['flow.bootstrap.image.cause'] ?? null,
+      workspaceImageDecode: workspaceDecode({ id }) ?? null,
       ...(mode === 'summarize-budget' && fields['http.route'] === '/api/issue-records/bootstrap' && {
         readStages: spans.get(id)?.filter(({ name }) => bootstrapReadStages.has(name)) ?? [],
       }),
     })),
     bootstrapSamples: images.length,
+    bootstrapImageBuildCount: bootstrapImageBuilds.length,
     fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
-    fullWorkspaceDecodes: fullWorkspaceDecodes.sort((a, b) => b.fields['flow.bootstrap.image.bytes'] - a.fields['flow.bootstrap.image.bytes']).slice(0, 20).map(stage),
+    fullWorkspaceDecodes: fullWorkspaceDecodes.slice(0, 20).map(stage),
     journeyWrites,
     authorization,
     triageJobs,

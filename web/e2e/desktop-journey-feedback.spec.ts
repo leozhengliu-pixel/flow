@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type Locator, type Page } from '@playwright/test'
-import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
+import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders, workspaceRead } from './acceptance-fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
 
 type Feedback = { selector: string; text?: string; hidden?: boolean }
@@ -12,7 +12,8 @@ async function withinBudget(page: Page, label: string, trigger: Locator, event: 
       const start = input.timeStamp
       const observeFrame = () => {
         const shown = Array.from(document.querySelectorAll(feedback.selector)).some(target => {
-          if (feedback.text && !target.textContent?.includes(feedback.text)) return false
+          const text = target instanceof HTMLInputElement ? target.value : target.textContent
+          if (feedback.text && !text?.includes(feedback.text)) return false
           const rect = target.getBoundingClientRect()
           return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
             rect.right > 0 && rect.left < innerWidth && target.checkVisibility({ opacityProperty: true, visibilityProperty: true })
@@ -30,14 +31,14 @@ async function withinBudget(page: Page, label: string, trigger: Locator, event: 
   expect(ms, label).toBeLessThan(300)
 }
 
-async function holdWrite(page: Page, path: RegExp, method: string, reject = false) {
+async function holdRequest(page: Page, path: RegExp, method: string, reject: boolean | number = false) {
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
   const matchesPath = (url: URL) => path.test(url.pathname)
   await page.route(matchesPath, async route => {
     if (route.request().method() !== method) return route.continue()
     await held
-    if (reject) await route.fulfill({ status: 422, json: { error: 'Fixture rejected the write' } })
+    if (reject) await route.fulfill({ status: typeof reject === 'number' ? reject : 422, json: { error: 'Fixture rejected the write' } })
     else await route.continue()
   })
   const response = page.waitForResponse(reply => matchesPath(new URL(reply.url())) && reply.request().method() === method)
@@ -80,7 +81,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await page.goto(path)
     const create = page.getByRole('button', { name: /^(New document|新建文档)$/ }).first()
     const title = page.locator('.document-page .document-title')
-    const accepted = await holdWrite(page, /^\/api\/documents$/, 'POST')
+    const accepted = await holdRequest(page, /^\/api\/documents$/, 'POST')
     try {
       await withinBudget(page, 'Create team document', create, 'click', () => activate(create), { selector: '.document-page .document-title' })
       await expect(title).not.toBeEditable()
@@ -97,7 +98,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     } finally { accepted.release() }
 
     await page.goto(path)
-    const refused = await holdWrite(page, /^\/api\/documents$/, 'POST', true)
+    const refused = await holdRequest(page, /^\/api\/documents$/, 'POST', true)
     try {
       await activate(create)
       await expect(title).toBeVisible()
@@ -106,6 +107,128 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await expect(create).toBeEnabled()
       await expect(page).toHaveURL(new RegExp(`${path}$`))
     } finally { refused.release() }
+  })
+
+  test('shows the project document canvas before create settles', async ({ page, request, workspaceKey }) => {
+    const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
+    const projectName = profile.locale === 'zh-CN' ? '\u89c4\u5212' : 'International product launch and operations readiness'
+    const created = await request.post('/api/projects', { headers: workspaceHeaders(workspaceKey), data: { name: projectName, teamIds: [team.id] } })
+    expect(created.status()).toBe(201)
+    const project = await created.json() as { id: string; slugId: string }
+    await setAcceptanceAppearance(page, profile, workspaceKey)
+    const path = `/${workspaceKey}/project/${encodeURIComponent(project.slugId)}/overview`
+    const add = page.getByRole('button', { name: /Add document or link|添加文档或链接/ })
+    const create = page.getByRole('menuitem', { name: /Create new document|创建新文档|新建文档/ })
+    const selector = '.document-page .document-title'
+    const title = page.locator(selector)
+    const breadcrumb = page.locator('.document-breadcrumbs').getByRole('link', { name: projectName })
+    await page.goto(path)
+    const details = page.getByRole('button', { name: /Close project details|关闭项目详情/ })
+    await expect(page.locator('.project-overview__resources')).toBeVisible()
+    if (profile.phone && await details.isVisible()) await details.tap()
+
+    const refused = await holdRequest(page, /^\/api\/documents$/, 'POST', true)
+    try {
+      await activate(add)
+      await withinBudget(page, 'Create project document (rejected)', create, 'click', () => activate(create), { selector })
+      await expect(title).not.toBeEditable()
+      await expect(breadcrumb).toBeVisible()
+      await expect(page.locator('[data-flow-toast]')).toHaveCount(0)
+      await shot(page, 'feedback-project-document-pending')
+      await crop(page.locator('.document-header'), 'feedback-project-document-breadcrumb')
+      expect((await refused.finish()).status()).toBe(422)
+      await expect(title).toBeHidden()
+      await expect(add).toBeEnabled()
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+      await dismissWriteError(page)
+    } finally { refused.release() }
+
+    const accepted = await holdRequest(page, /^\/api\/documents$/, 'POST')
+    try {
+      await activate(add)
+      await withinBudget(page, 'Create project document', create, 'click', () => activate(create), { selector })
+      await expect(title).not.toBeEditable()
+      const response = await accepted.finish()
+      expect(response.status()).toBe(201)
+      const document = await response.json() as { id: string; projectIds: string[] }
+      expect(document.projectIds).toEqual([project.id])
+      await expect(page).toHaveURL(/\/document\//)
+      await expect(title).toBeEditable()
+      await expect(page.locator(`.collaborative-editor[data-document-id="${document.id}"] .ProseMirror`)).toBeEditable()
+      await expectAcceptanceAppearance(page, profile)
+      await shot(page, 'feedback-project-document-editor')
+      await activate(breadcrumb)
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+    } finally { accepted.release() }
+
+    const left = await holdRequest(page, /^\/api\/documents$/, 'POST')
+    try {
+      await activate(add)
+      await activate(create)
+      await activate(breadcrumb)
+      await expect(title).toBeHidden()
+      await activate(add)
+      await expect(create).toBeDisabled()
+      expect((await left.finish()).status()).toBe(201)
+      await expect(create).toBeEnabled()
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+    } finally { left.release() }
+  })
+
+  test('opens a search result canvas while its document is read', async ({ page, request, workspaceKey }) => {
+    const name = profile.locale === 'zh-CN' ? '\u624b\u518c' : 'International operations readiness and launch checklist'
+    const content = 'This body came from the document detail response.'
+    const created = await request.post('/api/documents', { headers: workspaceHeaders(workspaceKey), data: { title: name, content } })
+    expect(created.status()).toBe(201)
+    const document = await created.json() as { id: string; slugId: string }
+    // Exercise a search hit outside the loaded directory. Search and the point read still use the fixture API.
+    await page.route(workspaceRead, async route => {
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const payload = await response.json()
+      const snapshot = payload.bootstrap ?? payload
+      if (Array.isArray(snapshot.documents)) snapshot.documents = snapshot.documents.filter((item: { id: string }) => item.id !== document.id)
+      await route.fulfill({ response, json: payload })
+    })
+    await setAcceptanceAppearance(page, profile, workspaceKey)
+    const path = `/${workspaceKey}/search`
+    const readPath = new RegExp(`^/api/documents/(?:${document.id}|${encodeURIComponent(document.slugId)})$`)
+    const search = page.locator('.workspace-search-field input')
+    const result = page.locator('.workspace-search-results a').filter({ has: page.getByText(name, { exact: true }) })
+    const selector = '.document-page .document-title'
+    const title = page.locator(selector)
+    async function findDocument() {
+      await page.goto(path)
+      await search.fill(name)
+      await search.press('Enter')
+      await expect(result).toBeVisible()
+    }
+
+    await findDocument()
+    const refused = await holdRequest(page, readPath, 'GET', 404)
+    try {
+      await withinBudget(page, 'Open document from search (rejected)', result, 'click', () => activate(result), { selector, text: name })
+      await expect(title).toHaveValue(name)
+      await expect(title).not.toBeEditable()
+      await expect(page.locator('.document-editor .ProseMirror')).toHaveCount(0)
+      await expect(page.locator('[data-flow-toast]')).toHaveCount(0)
+      await shot(page, 'feedback-search-document-pending')
+      expect((await refused.finish()).status()).toBe(404)
+      await expect(title).toBeHidden()
+      await expect(page.getByText(/Document not found|找不到文档|未找到文档/)).toBeVisible()
+    } finally { refused.release() }
+
+    await findDocument()
+    const accepted = await holdRequest(page, readPath, 'GET')
+    try {
+      await withinBudget(page, 'Open document from search', result, 'click', () => activate(result), { selector, text: name })
+      await expect(title).not.toBeEditable()
+      expect((await accepted.finish()).status()).toBe(200)
+      await expect(title).toBeEditable()
+      await expect(page.locator(`.collaborative-editor[data-document-id="${document.id}"] .ProseMirror`)).toHaveText(content)
+      await expectAcceptanceAppearance(page, profile)
+      await shot(page, 'feedback-search-document-editor')
+    } finally { accepted.release() }
   })
 
   test('opens and submits the composer, then commits the title on Enter and blur', async ({ page, request, workspaceKey }) => {
@@ -130,7 +253,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await body.fill(description)
     await shot(page, 'feedback-issue-composer')
     const issueCollection = /^\/api\/(issue-records|issues)$/
-    const refused = await holdWrite(page, issueCollection, 'POST', true)
+    const refused = await holdRequest(page, issueCollection, 'POST', true)
     try {
       await withinBudget(page, 'Submit issue composer (rejected)', submit, 'click', () => activate(submit), { selector: composer, hidden: true })
       expect((await refused.finish()).status()).toBe(422)
@@ -139,7 +262,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await expect(page).toHaveURL(new RegExp(`${path}$`))
     } finally { refused.release() }
 
-    const created = await holdWrite(page, issueCollection, 'POST')
+    const created = await holdRequest(page, issueCollection, 'POST')
     const issue = await (async () => {
       try {
         await withinBudget(page, 'Submit issue composer', submit, 'click', () => activate(submit), { selector: composer, hidden: true })
@@ -156,7 +279,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const renamed = 'Launch readiness follow-up and review with the extended team'
     await issueTitle.fill(renamed)
     const editPath = new RegExp(`^/api/(issue-records|issues)/${issue.id}$`)
-    const accepted = await holdWrite(page, editPath, 'PATCH')
+    const accepted = await holdRequest(page, editPath, 'PATCH')
     try {
       await withinBudget(page, 'Commit title with Enter', issueTitle, 'keydown', () => issueTitle.press('Enter'), { selector: '.issue-breadcrumb', text: renamed })
       expect((await accepted.finish()).ok()).toBe(true)
@@ -166,7 +289,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
 
     const attempted = 'Title that fails to save'
     await issueTitle.fill(attempted)
-    const rejected = await holdWrite(page, editPath, 'PATCH', true)
+    const rejected = await holdRequest(page, editPath, 'PATCH', true)
     try {
       await withinBudget(page, 'Commit title on blur', issueTitle, 'blur', () => issueTitle.press('Tab'), { selector: '.issue-breadcrumb', text: attempted })
       expect((await rejected.finish()).status()).toBe(422)
@@ -200,7 +323,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       { checked: false, reject: false, label: 'Unpin project link' },
     ]) {
       await expect(pin).toHaveAttribute('aria-checked', String(!checked))
-      const write = await holdWrite(page, resourcePath, 'PATCH', reject)
+      const write = await holdRequest(page, resourcePath, 'PATCH', reject)
       try {
         await withinBudget(page, label, pin, 'click', () => activate(pin), { selector: `[role="menuitemcheckbox"][aria-checked="${checked}"]`, text: team.name })
         await expect(pin).toHaveAttribute('aria-disabled', 'true')
@@ -258,7 +381,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const submit = page.getByRole('button', { name: /^(Save|保存|Create view|创建视图)$/ })
     const feedback = { selector: '[data-new-content-view-header-title] [data-i18n-ignore]', text: draft }
     const writePath = /^\/api\/views$/
-    const refused = await holdWrite(page, writePath, 'POST', true)
+    const refused = await holdRequest(page, writePath, 'POST', true)
     try {
       await withinBudget(page, 'Save view (rejected)', submit, 'click', () => activate(submit), feedback)
       await expect(name).toBeHidden()
@@ -268,7 +391,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     } finally { refused.release() }
     await dismissWriteError(page)
 
-    const accepted = await holdWrite(page, writePath, 'POST')
+    const accepted = await holdRequest(page, writePath, 'POST')
     try {
       await withinBudget(page, 'Save view', submit, 'click', () => activate(submit), feedback)
       expect((await accepted.finish()).status()).toBe(201)

@@ -2368,7 +2368,8 @@ func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var updated domain.Team
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey, "team.updated", teamID, input, func(data *domain.Bootstrap) error {
+	ctx := store.WithMetadataFields(r.Context(), "teams", "teamSettings", "teamMembers", "users")
+	err := s.store.MutateWorkspace(ctx, workspaceKey, "team.updated", teamID, input, func(data *domain.Bootstrap) error {
 		if len(data.TeamMembers) == 0 && len(persistedTeamMembers) > 0 {
 			data.TeamMembers = slices.Clone(persistedTeamMembers)
 		}

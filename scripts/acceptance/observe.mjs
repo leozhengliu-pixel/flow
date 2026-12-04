@@ -125,7 +125,8 @@ function armVisibleFeedback(trigger, { selector, text, limit }) {
     clickAt = Date.now()
     const observe = () => {
       const visible = Array.from(document.querySelectorAll(selector)).some(element => {
-        if (text && !element.textContent?.includes(text)) return false
+        const content = element instanceof HTMLInputElement ? element.value : element.textContent
+        if (text && !content?.includes(text)) return false
         const rect = element.getBoundingClientRect()
         return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
           rect.right > 0 && rect.left < innerWidth && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })

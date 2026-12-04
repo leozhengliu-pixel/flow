@@ -57,7 +57,9 @@ func (s *SQLiteStore) prepareResidentScopedProject(ctx context.Context, workspac
 	if source.behind.Load() || source.Stamp().revision < 0 {
 		return nil, nil
 	}
-	image, ok, err := s.metadataResidency.residentImage(ctx, workspace, source)
+	// The bootstrap image supplies the project directory. The scoped read
+	// selects any omitted fields directly from the pinned source.
+	image, ok, err := s.metadataResidency.readResidentImage(ctx, workspace, residentImageRequest{source: source, scope: residentImageBootstrap})
 	if err != nil || !ok {
 		return nil, nil
 	}

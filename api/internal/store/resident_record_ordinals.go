@@ -98,21 +98,11 @@ func residentSelectedOrdinals(ctx context.Context, name string, node metadataLog
 	return selected, true
 }
 
-// withInstalledRecordOrdinals adds the resident image of workspace's
-// installed generation to ctx when one is (or can be) resident. The image
-// applies only to frames it decoded, so a later generation simply walks.
+// withInstalledRecordOrdinals borrows existing indexes. Each lookup checks
+// its own frame, so a missing or stale index uses the regular selection path.
 func (s *SQLiteStore) withInstalledRecordOrdinals(ctx context.Context, workspace string) context.Context {
 	if s.metadataResidency == nil || coldDecodeCacheBudget() <= 0 {
 		return ctx
 	}
-	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
-	if err != nil {
-		return ctx
-	}
-	defer source.Release()
-	image, ok, err := s.metadataResidency.residentImage(ctx, workspace, source)
-	if err != nil || !ok {
-		return ctx
-	}
-	return withResidentRecordOrdinals(ctx, image)
+	return withResidentRecordOrdinals(ctx, s.metadataResidency.cachedResidentImage(workspace))
 }

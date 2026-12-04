@@ -61,7 +61,7 @@ type residentImageBuilds struct {
 	mu       sync.Mutex
 	locks    map[string]*residentImageBuild
 	flights  map[residentImageRequest]*residentImageFlight
-	verdicts map[string]*residentImageVerdict
+	verdicts map[residentImageBudgetKey]*residentImageVerdict
 	// base is the flights' context, cancelled when the cache closes.
 	base   context.Context
 	cancel context.CancelFunc
@@ -73,6 +73,15 @@ type residentImageRequest struct {
 	scope  residentImageScope
 }
 
+// Build the common bootstrap projection for both principals. Development
+// requests can return issue suggestions, so include them in the shared build.
+func (r residentImageRequest) buildFields() []string {
+	if r.scope != residentImageWhole {
+		return residentBootstrapFields
+	}
+	return nil
+}
+
 type residentImageScope uint8
 
 const (
@@ -80,6 +89,11 @@ const (
 	residentImageBootstrap
 	residentImageAuthenticatedBootstrap
 )
+
+type residentImageBudgetKey struct {
+	workspace string
+	bootstrap bool
+}
 
 type residentImageBuild struct {
 	// slot holds one token while a build runs.
@@ -153,22 +167,22 @@ type residentFieldCost struct {
 	bytes    int64
 }
 
-func (b *residentImageBuilds) recordVerdict(workspace string, budget, bytes int64, fields []residentFieldCost) {
+func (b *residentImageBuilds) recordVerdict(key residentImageBudgetKey, budget, bytes int64, fields []residentFieldCost) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return
 	}
 	if b.verdicts == nil {
-		b.verdicts = map[string]*residentImageVerdict{}
+		b.verdicts = map[residentImageBudgetKey]*residentImageVerdict{}
 	}
-	b.verdicts[workspace] = &residentImageVerdict{budget: budget, bytes: bytes, fields: fields}
+	b.verdicts[key] = &residentImageVerdict{budget: budget, bytes: bytes, fields: fields}
 }
 
-func (b *residentImageBuilds) clearVerdict(workspace string) {
+func (b *residentImageBuilds) clearVerdict(key residentImageBudgetKey) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.verdicts, workspace)
+	delete(b.verdicts, key)
 }
 
 // knownOversize reports whether workspace's verdict says the image of source
@@ -177,9 +191,9 @@ func (b *residentImageBuilds) clearVerdict(workspace string) {
 // costs what it cost; a changed field is scaled by its new frame size, and a
 // generation with a changed field counts as oversize only beyond a 10%
 // margin. Anything else builds again and records a new verdict, or fits.
-func (b *residentImageBuilds) knownOversize(ctx context.Context, workspace string, source *metadataLogicalSource, budget int64) (bool, int64, error) {
+func (b *residentImageBuilds) knownOversize(ctx context.Context, key residentImageBudgetKey, source *metadataLogicalSource, budget int64) (bool, int64, error) {
 	b.mu.Lock()
-	verdict := b.verdicts[workspace]
+	verdict := b.verdicts[key]
 	b.mu.Unlock()
 	if verdict == nil || verdict.budget != budget || source == nil {
 		return false, 0, nil
@@ -276,6 +290,7 @@ type residentImageOutcome struct {
 	oversize    bool
 	bytes       int64
 	decode      time.Duration
+	cause       string
 	collections string
 	dominant    string
 	err         error
@@ -365,7 +380,8 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		})
 		return image, true, nil
 	}
-	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, workspace, request.source, budget)
+	key := residentImageBudgetKey{workspace: workspace, bootstrap: request.scope != residentImageWhole}
+	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, key, request.source, budget)
 	if err != nil {
 		return nil, false, err
 	}
@@ -419,10 +435,17 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 	out := flight.outcome
 	if out.decode > 0 {
 		telemetry.RecordKind(ctx, telemetry.BootstrapImageDecode, out.dominant, waitStarted, out.decode)
+		if started && request.scope == residentImageWhole {
+			telemetry.RecordKind(ctx, telemetry.WorkspaceImageDecode, out.cause, waitStarted, out.decode)
+		}
 	}
 	traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
 		s.Lookup, s.Build, s.BudgetBytes, s.Wait = "miss", role, budget, waited
 		s.ImageBytes, s.Decode, s.Collections = out.bytes, out.decode, out.collections
+		s.BuildCause, s.BuildScope = out.cause, "workspace"
+		if request.scope != residentImageWhole {
+			s.BuildScope = "bootstrap"
+		}
 		switch {
 		case out.image != nil:
 			s.Refusal = ""
@@ -505,7 +528,9 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		}
 		return
 	}
-	if oversize, estimate, err := b.knownOversize(ctx, workspace, source, budget); err != nil || oversize {
+	fields := request.buildFields()
+	key := residentImageBudgetKey{workspace: workspace, bootstrap: fields != nil}
+	if oversize, estimate, err := b.knownOversize(ctx, key, source, budget); err != nil || oversize {
 		out.oversize, out.bytes, out.err = oversize, estimate, err
 		return
 	}
@@ -513,9 +538,10 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 	cache.mu.Lock()
 	previous := cache.images[workspace]
 	cache.mu.Unlock()
+	out.cause = residentImageBuildCause(previous)
 	observe := &coldImageBuildObserver{limit: budget}
 	started := time.Now()
-	image, err := buildColdDecodedImageObserved(ctx, source, previous, nil, true, observe)
+	image, err := buildColdDecodedImageObserved(ctx, source, previous, fields, true, observe)
 	out.decode = time.Since(started)
 	out.collections, out.dominant = observe.collections(3)
 	recordResidentImageDecode(out.decode)
@@ -528,7 +554,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		}
 		residentImageBuilt.Add(1)
 		residentImageRefusals.Add(1)
-		b.recordVerdict(workspace, budget, bytes, observe.fields)
+		b.recordVerdict(key, budget, bytes, observe.fields)
 		out.oversize, out.bytes = true, bytes
 		return
 	}
@@ -538,7 +564,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 	}
 	residentImageBuilt.Add(1)
 	r.storeColdImage(workspace, image, budget)
-	b.clearVerdict(workspace)
+	b.clearVerdict(key)
 	out.image, out.bytes = image, image.bytes
 }
 
@@ -550,6 +576,13 @@ func recordResidentImageDecode(elapsed time.Duration) {
 			return
 		}
 	}
+}
+
+func residentImageBuildCause(previous *coldDecodedImage) string {
+	if previous == nil {
+		return "cold"
+	}
+	return "stale"
 }
 
 // residentImageBuild builds the whole image of source in the caller (a COLD
@@ -590,13 +623,14 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 		return nil, false, err
 	}
 	residentImageBuilt.Add(1)
+	key := residentImageBudgetKey{workspace: workspace}
 	if image.bytes > budget {
 		residentImageRefusals.Add(1)
-		r.residentBuilds.recordVerdict(workspace, budget, image.bytes, observe.fields)
+		r.residentBuilds.recordVerdict(key, budget, image.bytes, observe.fields)
 		return image, false, ctx.Err()
 	}
 	r.storeColdImage(workspace, image, budget)
-	r.residentBuilds.clearVerdict(workspace)
+	r.residentBuilds.clearVerdict(key)
 	return image, true, ctx.Err()
 }
 
@@ -723,7 +757,8 @@ func residentBootstrapView(image *coldDecodedImage) domain.Bootstrap {
 
 // ResidentImageCheckForTesting compares workspace's cached image with a fresh
 // decode of the installed generation. cached is false when no image of that
-// generation is cached; err names the first field that differs.
+// generation is cached; err names the first field that differs. WithResidentBootstrap
+// checks the bootstrap projection of the image.
 func (s *SQLiteStore) ResidentImageCheckForTesting(ctx context.Context, workspace string) (cached bool, err error) {
 	if !testing.Testing() || s.metadataResidency == nil {
 		return false, ErrBoundedMetadataCoverage
@@ -733,16 +768,21 @@ func (s *SQLiteStore) ResidentImageCheckForTesting(ctx context.Context, workspac
 		return false, err
 	}
 	defer source.Release()
-	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, residentImageRequest{source: source})
+	request := residentImageTestRequest(ctx, source)
+	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, request)
 	if err != nil || image == nil {
 		return false, err
 	}
-	fresh, err := buildColdDecodedImage(ctx, source, nil, nil, false)
+	fields := request.buildFields()
+	fresh, err := buildColdDecodedImage(ctx, source, nil, fields, false)
 	if err != nil {
 		return true, err
 	}
 	cachedValue, freshValue := reflect.ValueOf(image.data), reflect.ValueOf(fresh.data)
 	for index, field := range metadataStructFields(cachedValue.Type()) {
+		if fields != nil && !slices.Contains(fields, field.name) {
+			continue
+		}
 		if !reflect.DeepEqual(cachedValue.Field(index).Interface(), freshValue.Field(index).Interface()) {
 			return true, fmt.Errorf("resident image field %s differs from a fresh decode of its generation", field.name)
 		}
@@ -778,9 +818,17 @@ func (s *SQLiteStore) ResidentImageForTesting(ctx context.Context, workspace str
 		return nil, err
 	}
 	defer source.Release()
-	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, residentImageRequest{source: source})
+	image, err := s.metadataResidency.currentResidentImage(ctx, workspace, residentImageTestRequest(ctx, source))
 	if err != nil || image == nil {
 		return nil, err
 	}
 	return &image.data, nil
+}
+
+func residentImageTestRequest(ctx context.Context, source *metadataLogicalSource) residentImageRequest {
+	request := residentImageRequest{source: source}
+	if residentBootstrapRequested(ctx) {
+		request.scope = residentImageBootstrap
+	}
+	return request
 }

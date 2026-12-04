@@ -50,13 +50,6 @@ func teamSettingsPatchFromContext(ctx context.Context, event string, payload any
 	return patch, input, scoped && typed && event == "team.settings_updated"
 }
 
-type coldTeamSettingsPatchKey struct{}
-
-type coldTeamSettingsPatch struct {
-	workspace string
-	fields    []string
-}
-
 func teamSettingsPatchFields(input domain.TeamSettingsMutationInput, development, webhooks bool) []string {
 	fields := []string{"viewer", "viewerRole", "teams", "teamSettings", "states"}
 	// Cascades resolve the affected issue records using the usual references.

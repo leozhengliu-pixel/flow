@@ -188,7 +188,7 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			if after["hits"] <= before["hits"] {
 				t.Fatal("later bootstraps did not share the resident image", after)
 			}
-			if cached, err := view.ResidentImageCheckForTesting(t.Context(), workspace); err != nil || !cached {
+			if cached, err := view.ResidentImageCheckForTesting(store.WithResidentBootstrap(t.Context()), workspace); err != nil || !cached {
 				t.Fatal("serving changed the shared image or dropped it", cached, err)
 			}
 
@@ -217,14 +217,14 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			if store.ResidentImageStatsForTesting()["builds"] != built+1 {
 				t.Fatal("the written generation was not built once")
 			}
-			image, err := view.ResidentImageForTesting(t.Context(), workspace)
+			image, err := view.ResidentImageForTesting(store.WithResidentBootstrap(t.Context()), workspace)
 			if err != nil || image == nil {
 				t.Fatal("no image of the written generation", err)
 			}
 			if !strings.Contains(fmt.Sprint(projectNames(image.Projects)), "Renamed resident project") {
 				t.Fatal("the image of the written generation lacks the write")
 			}
-			if cached, err := view.ResidentImageCheckForTesting(t.Context(), workspace); err != nil || !cached {
+			if cached, err := view.ResidentImageCheckForTesting(store.WithResidentBootstrap(t.Context()), workspace); err != nil || !cached {
 				t.Fatal("the written generation's image differs from a fresh decode", cached, err)
 			}
 
@@ -266,7 +266,7 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			compare(t, "after concurrent writes", spool)
-			if cached, err := view.ResidentImageCheckForTesting(ctx, workspace); err != nil || !cached {
+			if cached, err := view.ResidentImageCheckForTesting(store.WithResidentBootstrap(ctx), workspace); err != nil || !cached {
 				t.Fatal("the image after concurrent writes differs from a fresh decode", cached, err)
 			}
 		})

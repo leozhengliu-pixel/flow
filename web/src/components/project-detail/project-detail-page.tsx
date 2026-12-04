@@ -458,7 +458,8 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
   return (
     // An issue made from a comment's selection goes to this project (and its first team).
     <SelectionIssueProvider value={{ teamId: project.teamIds?.[0], projectId: project.id }}>
-    <main className="project-detail-page">
+    {props.documentPreview}
+    <main className="project-detail-page" style={props.documentPreview ? { display: 'none' } : undefined}>
       <div className="project-detail-page__top">
       <header className="project-detail-page__header">
         <button

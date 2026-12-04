@@ -563,6 +563,12 @@ func (s *SQLiteStore) decodeColdWorkspace(ctx context.Context, workspace string,
 
 type coldLegacyWriteKey struct{}
 type coldLoopContractReadKey struct{}
+type coldMutationFieldsKey struct{}
+
+type coldMutationFields struct {
+	workspace string
+	fields    []string
+}
 
 // A COLD legacy write can hold a decoded facade while its first attempt waits
 // for another replica's workspace lock. That lock attempt is side-effect free
@@ -610,20 +616,49 @@ func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventTy
 		!projectRecordSelectionEnabled(ctx) && ctx.Value(coldMetadataReadKey{}) == nil {
 		ctx = context.WithValue(ctx, coldLoopContractReadKey{}, true)
 	}
-	if patch, input, ok := teamSettingsPatchFromContext(ctx, eventType, payload); ok && ctx.Value(coldMetadataReadKey{}) == nil {
-		if workspace == "" {
-			s.mu.RLock()
-			workspace = s.lastWorkspaceKey
-			s.mu.RUnlock()
+	if ctx.Value(coldMetadataReadKey{}) == nil {
+		if fields := s.coldLegacyMutationFields(ctx, eventType, payload); len(fields) > 0 {
+			if workspace == "" {
+				s.mu.RLock()
+				workspace = s.lastWorkspaceKey
+				s.mu.RUnlock()
+			}
+			ctx = context.WithValue(ctx, coldMutationFieldsKey{}, coldMutationFields{workspace, fields})
 		}
-		ctx = context.WithValue(ctx, coldTeamSettingsPatchKey{}, coldTeamSettingsPatch{
-			workspace: workspace,
-			fields:    teamSettingsPatchFields(input, patch.development(), s.webhookConfigured()),
-		})
 	}
 	return s.coldLegacyWrite(ctx, workspace, func(ctx context.Context, facade *SQLiteStore) error {
 		return facade.dispatchMutation(ctx, workspace, eventType, payload, mutate)
 	})
+}
+
+func (s *SQLiteStore) coldLegacyMutationFields(ctx context.Context, event string, payload any) []string {
+	if patch, input, ok := teamSettingsPatchFromContext(ctx, event, payload); ok {
+		return teamSettingsPatchFields(input, patch.development(), s.webhookConfigured())
+	}
+	if fullMutationsForced.Load() || metadataRecordVerificationEnabled(ctx) {
+		return nil
+	}
+	var fields []string
+	switch event {
+	case "team.updated", "team.resource_pinned":
+		if metadataOnlyMutation(event, payload) {
+			fields, _ = metadataFieldsFromContext(ctx)
+		}
+	case "project.update_created", "project.update_updated":
+		// The project and its update history are metadata. Creation's
+		// resource scope loads reminder rows separately in the transaction.
+		if scope, ok := metadataRecordScopeFromContext(ctx); ok {
+			fields = append(metadataRecordFields(scope), "members")
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	fields = append(slices.Clone(fields), "viewer", "viewerRole")
+	if s.webhookConfigured() {
+		fields = append(fields, "webhooks", "loops", "integrationConnections")
+	}
+	return fields
 }
 
 // coldLegacyWrite runs one literal legacy writer (run, on the facade) as

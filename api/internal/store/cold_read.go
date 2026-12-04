@@ -46,7 +46,7 @@ func (s *SQLiteStore) decodeColdMetadataRead(ctx context.Context, sources map[st
 			// facade needs workspace identity, the locally installed rows it
 			// updates, and the inputs to webhookNeeded.
 			fields = []string{"loops", "loopVersions", "webhooks", "integrationConnections"}
-		} else if scoped, ok := ctx.Value(coldTeamSettingsPatchKey{}).(coldTeamSettingsPatch); ok {
+		} else if scoped, ok := ctx.Value(coldMutationFieldsKey{}).(coldMutationFields); ok {
 			fields = scoped.fields
 		} else if labelAutomationScope(ctx) != nil {
 			// Label mutations load only referencing automations inside their
@@ -174,7 +174,7 @@ func (s *SQLiteStore) pinColdMetadataRead(ctx context.Context) (*SQLiteStore, ma
 	r := s.metadataResidency
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	selected, scoped := ctx.Value(coldTeamSettingsPatchKey{}).(coldTeamSettingsPatch)
+	selected, scoped := ctx.Value(coldMutationFieldsKey{}).(coldMutationFields)
 	count := len(s.workspaces)
 	if scoped {
 		count = 1

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type {
   BootstrapData,
   ActivityEvent,
@@ -110,6 +111,7 @@ export type ProjectDetailProps = {
   onProjectCommentThreadSubscription: (projectId: string, commentId: string, state: ThreadSubscriptionState | null) => Promise<void>;
   /** The viewer's explicit comment-thread choices; thread participants follow implicitly. */
   threadSubscriptions?: ThreadSubscription[];
+  documentPreview?: ReactNode;
   onCreateResource: (
     projectId: string,
     input: { type?: "link" | "document"; title?: string; url?: string },
