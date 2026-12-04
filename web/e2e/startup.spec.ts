@@ -9,15 +9,20 @@ for (const theme of ['light', 'dark'] as const) {
     }, theme)
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
-    const gates = ['/src/local-store-entry.ts', '/api/auth/session', '/api/account/bootstrap', '/api/issue-records/bootstrap'].map(path => {
+    const gates = [
+      { path: '/src/local-store-entry.ts' },
+      { path: '/api/auth/session' },
+      { path: '/api/account/bootstrap' },
+      { path: '/api/sync/manifest', surface: 'projects-page' },
+    ].map(({ path, surface }) => {
       let release!: () => void
       let arrived!: () => void
       const wait = new Promise<void>(resolve => { release = resolve })
       const reached = new Promise<void>(resolve => { arrived = resolve })
-      return { path, wait, release, arrived, reached }
+      return { path, surface, wait, release, arrived, reached }
     })
     for (const gate of gates) {
-      await page.route(url => url.pathname === gate.path, async route => {
+      await page.route(url => url.pathname === gate.path && (!gate.surface || url.searchParams.get('surface') === gate.surface), async route => {
         gate.arrived()
         await gate.wait
         await route.continue()
@@ -26,7 +31,7 @@ for (const theme of ['light', 'dark'] as const) {
     try {
       await page.goto(`/${workspaceKey}/projects/all`, { waitUntil: 'commit' })
       for (const gate of gates) {
-        await gate.reached
+        await test.step(`Wait for ${gate.path}`, () => gate.reached)
         const loader = page.locator('.flow-startup')
         await expect(loader).toBeVisible()
         await expect(loader).toHaveAttribute('role', 'status')
@@ -52,7 +57,7 @@ for (const theme of ['light', 'dark'] as const) {
         expect(geometry.dy).toBeCloseTo(0, 0)
         expect(geometry.overflow).toBe(false)
         await expect(page.locator('.flow-startup__pulse')).toHaveCount(0)
-        if (process.env.FLOW_CI_SHOTS && gate.path === '/api/issue-records/bootstrap') await loader.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/startup-${phone ? 'phone' : 'desktop'}-${theme}.png`, animations: 'disabled' })
+        if (process.env.FLOW_CI_SHOTS && gate.surface) await loader.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/startup-${phone ? 'phone' : 'desktop'}-${theme}.png`, animations: 'disabled' })
         gate.release()
       }
       await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
