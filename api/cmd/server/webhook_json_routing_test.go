@@ -121,8 +121,8 @@ func TestScaleWebhookJSONRoutingDifferential(t *testing.T) {
 				slices.SortFunc(got, func(a, b queued) int { return strings.Compare(a.ID, b.ID) })
 				if !bounded {
 					want = got
-					if len(got) < 2 {
-						t.Fatal("literal fixture did not queue unrestricted hooks", len(got))
+					if slices.ContainsFunc(got, func(row queued) bool { return row.Hook == prefix+"all" }) {
+						t.Fatal("an all-public webhook queued an event without known team scope")
 					}
 				} else if !reflect.DeepEqual(got, want) || source.WorkspaceMetadataDecodes() != 0 || source.MetadataWorkUsedForTesting() != 0 {
 					t.Fatal("actual queue/envelope output differs or leaked admission", len(got), len(want), source.MetadataWorkUsedForTesting())

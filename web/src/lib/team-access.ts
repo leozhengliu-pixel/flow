@@ -6,12 +6,18 @@ export function isWorkspaceAdmin(data: Pick<BootstrapData, "viewerRole">) {
   return data.viewerRole === "admin" || data.viewerRole === "owner";
 }
 
+export const LAST_TEAM_OWNER_LEAVE_WARNING = "You're the last team owner. Workspace admins can still manage this team and appoint a new owner.";
+
+export function isLastTeamOwner(data: Pick<BootstrapData, "teamMembers" | "viewer">, teamId: string) {
+  const owners = data.teamMembers.filter(member => member.teamId === teamId && member.role === "owner");
+  return owners.length === 1 && owners[0].userId === data.viewer.id;
+}
+
 /** Why the viewer cannot leave the team (the reference app's copy), or undefined when they can. */
 export function teamLeaveDisabledReason(data: BootstrapData, team: Team) {
   const membership = data.teamMembers.find(item => item.teamId === team.id && item.userId === data.viewer.id)
   if (!membership) return 'You are not a member of this team'
-  if (membership.managedSource) return 'Managed by SCIM'
-  if (membership.role === 'owner' && !data.teamMembers.some(item => item.teamId === team.id && item.userId !== data.viewer.id && item.role === 'owner')) return 'A team needs at least one owner'
+  if (membership.managed || membership.managedSource) return 'Managed by SCIM'
   const active = new Set(data.teams.filter(item => !item.retiredAt).map(item => item.id))
   const memberships = data.teamMembers.filter(item => item.userId === data.viewer.id && active.has(item.teamId))
   if (memberships.length <= 1) return 'You should be a member of at least one active team'
@@ -34,8 +40,8 @@ export function isPrivateTeamBoundary(data: Pick<BootstrapData, "teamSettings">,
 
 /**
  * Whether the viewer may read a team's content (issues, projects, documents,
- * views). As in the reference app, a workspace admin sees every team and can manage its
- * settings, but a private team's content needs membership — of the team, or of
+ * views). Workspace admins can manage team settings, but a private team's
+ * content needs membership — of the team, or of
  * the private parent team it sits in. Non-admins only receive teams they can read.
  * Mirrors the server's store.TeamContentVisible.
  */
@@ -51,4 +57,17 @@ export function teamContentAccessible(data: TeamAccessData, team: Team) {
     if (parent && isPrivateTeamBoundary(data, parent)) return memberOf(parentId);
   }
   return true;
+}
+
+export function teamIsPublic(data: Pick<BootstrapData, "teamSettings" | "teamParents" | "teams">, team: Team) {
+  const seen = new Set<string>();
+  for (let current = team; ; ) {
+    if (seen.has(current.id) || isPrivateTeamBoundary(data, current)) return false;
+    seen.add(current.id);
+    const parentId = data.teamSettings?.[current.id]?.parentTeamId ?? data.teamParents?.[current.id];
+    if (!parentId) return true;
+    const parent = data.teams.find(item => item.id === parentId);
+    if (!parent) return false;
+    current = parent;
+  }
 }

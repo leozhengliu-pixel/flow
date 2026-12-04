@@ -506,6 +506,15 @@ can remove themselves from their last active team (`409 LAST_ACTIVE_TEAM`,
 "You should be a member of at least one active team"), by this endpoint or by
 leaving the team in Flow; an admin may still remove someone else.
 
+The last owner can leave their team if they belong to another active team.
+Flow warns before they confirm. Workspace admins can manage an ownerless team
+and appoint an owner. Removing another person who is the last owner, demoting the last
+owner, and removing SCIM-managed members are still blocked.
+
+Private teams disappear from team directories and bootstrap responses when the
+viewer leaves, including for workspace admins. Workspace admins can open a
+team's settings URL directly or use its ID or key with the team endpoints.
+
 `POST /api/teams/{id}/members/sync` makes a team match a directory list
 (`members`: user ids or emails). It adds missing users with `origin` (default
 `sync`) and removes unlisted members only when their origin is in

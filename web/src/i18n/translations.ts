@@ -4688,6 +4688,7 @@ Object.assign(zhCN, {
   "SCIM managed": "由 SCIM 管理",
   "Managed by SCIM": "由 SCIM 管理",
   "A team needs at least one owner": "团队至少需要一名负责人",
+  "You're the last team owner. Workspace admins can still manage this team and appoint a new owner.": "你是此团队的最后一位负责人。工作区管理员仍可管理此团队并任命新的负责人。",
   "Make team member": "设为团队成员",
   "Make team owner": "设为团队负责人",
   "Team role updated": "团队角色已更新",

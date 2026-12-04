@@ -402,7 +402,7 @@ func TestWebhookAutoDisablesAfterSustainedFailuresAndNotifies(t *testing.T) {
 	longAgo := time.Now().Add(-25 * time.Hour)
 	s.updateWebhookHealth("test-workspace", webhookID, func(item *domain.Webhook) bool { item.FailingSince = &longAgo; return true })
 	ctx := context.Background()
-	delivery := domain.WebhookDelivery{ID: "whd_manual", Kind: domain.WebhookDeliveryKindEvent, EventID: "evt_manual", EventType: "Issue", Action: "create", Payload: json.RawMessage(`{"type":"Issue"}`), MaxAttempts: 1}
+	delivery := domain.WebhookDelivery{ID: "whd_manual", Kind: domain.WebhookDeliveryKindEvent, EventID: "evt_manual", EventType: "Issue", Action: "create", Payload: json.RawMessage(`{"type":"Issue"}`), PublicTeamIDs: []string{seed.Teams[0].ID}, MaxAttempts: 1}
 	hooks, _ := s.store.WorkspaceMetadataFields("test-workspace", "webhooks")
 	hook := hooks.Webhooks[slices.IndexFunc(hooks.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })]
 	s.queueWebhookDelivery(ctx, "test-workspace", hook, delivery)

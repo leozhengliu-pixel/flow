@@ -20,8 +20,9 @@ the production menu component with isolated HTTP fixtures, not production data.
 
 Favorite state comes from shared resource preferences. Subscriptions use a
 pending guard, rollback and visible failure feedback. Leave requires a
-confirmation, checks the actual membership, managed membership, last owner,
-active team count and child membership, and refreshes workspace data afterward.
+confirmation, checks membership, managed membership, active team count and
+child membership, and refreshes workspace data afterward. The last owner gets
+a warning in the confirmation and can proceed if the other checks pass.
 Backend membership protections remain authoritative. Parent-team departure is
 blocked until children are left, matching the current backend contract; this
 change does not add cascading membership deletion.

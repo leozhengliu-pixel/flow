@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -125,6 +126,42 @@ func adminTeamContentVisible(teams map[string]domain.Team, settings map[string]d
 // restricted to its members.
 func privateTeamBoundary(team domain.Team, settings domain.TeamSettings) bool {
 	return team.Private || strings.EqualFold(settings.Access, "private") || strings.EqualFold(settings.Access, "restricted") && settings.ParentTeamID == ""
+}
+
+// OmitAdminPrivateTeamsFromDirectory hides private teams outside the viewer's
+// membership. Point settings and membership operations keep their own policy.
+func OmitAdminPrivateTeamsFromDirectory(data *domain.Bootstrap) {
+	if !isWorkspaceAdminRole(data.ViewerRole) {
+		return
+	}
+	teams := make(map[string]domain.Team, len(data.Teams))
+	for _, team := range data.Teams {
+		teams[team.ID] = team
+	}
+	roles := make(map[string]string)
+	for _, member := range data.TeamMembers {
+		if member.UserID == data.Viewer.ID {
+			roles[member.TeamID] = member.Role
+		}
+	}
+	hidden := make(map[string]bool)
+	for _, team := range data.Teams {
+		if roles[team.ID] == "" && !adminTeamContentVisible(teams, data.TeamSettings, roles, team) {
+			hidden[team.ID] = true
+		}
+	}
+	if len(hidden) == 0 {
+		return
+	}
+	data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return hidden[team.ID] })
+	data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), func(member domain.TeamMember) bool { return hidden[member.TeamID] })
+	data.States = slices.DeleteFunc(slices.Clone(data.States), func(state domain.WorkflowState) bool { return hidden[state.TeamID] })
+	data.TeamSettings = maps.Clone(data.TeamSettings)
+	for id := range hidden {
+		delete(data.TeamSettings, id)
+	}
+	data.TeamParents = maps.Clone(data.TeamParents)
+	maps.DeleteFunc(data.TeamParents, func(id, parent string) bool { return hidden[id] || hidden[parent] })
 }
 
 // TeamContentVisible reports whether the user may read a team's issues,

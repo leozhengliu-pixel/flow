@@ -34,16 +34,19 @@ const WebhookPayloadVersion = 2
 // webhook endpoint. Payload is the request body without webhookTimestamp,
 // which is added (and signed) when each attempt is sent.
 type WebhookDelivery struct {
-	ID             string                   `json:"id"`
-	WorkspaceKey   string                   `json:"-"`
-	WebhookID      string                   `json:"webhookId"`
-	SecretRef      string                   `json:"-"`
-	Kind           string                   `json:"kind" enum:"event,test,lifecycle"`
-	EventID        string                   `json:"eventId"`
-	EventType      string                   `json:"eventType"`
-	Action         string                   `json:"action"`
-	URL            string                   `json:"url"`
-	Payload        json.RawMessage          `json:"payload,omitempty"`
+	ID           string          `json:"id"`
+	WorkspaceKey string          `json:"-"`
+	WebhookID    string          `json:"webhookId"`
+	SecretRef    string          `json:"-"`
+	Kind         string          `json:"kind" enum:"event,test,lifecycle"`
+	EventID      string          `json:"eventId"`
+	EventType    string          `json:"eventType"`
+	Action       string          `json:"action"`
+	URL          string          `json:"url"`
+	Payload      json.RawMessage `json:"payload,omitempty"`
+	// PublicTeamIDs records which teams were checked when this event was
+	// queued for an all-public webhook. Nil means there is no routing proof.
+	PublicTeamIDs  []string                 `json:"-"`
 	Status         string                   `json:"status" enum:"pending,delivering,retrying,succeeded,failed,canceled"`
 	Attempt        int                      `json:"attempt"`
 	MaxAttempts    int                      `json:"maxAttempts"`

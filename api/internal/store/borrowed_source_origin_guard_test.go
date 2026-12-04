@@ -98,15 +98,15 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
 		"../../cmd/server/advanced_features.go":  "1a07d4133aaf5c8723ea2e91337422916bf11efe7a9e3ac4566fdb641dfc182d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "f68c79c5302cd1390a3e7e57b6c8373b5ea6e08038eb78592707100fc9aa837a",
+		"../../cmd/server/main.go":               "38531676fd45fa53b6922d86d70e5936b60e651152c79b6c4420449747fbe06e",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go":           "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
-		"../../cmd/server/general_bootstrap.go":               "4858b2193e987f36e41c56e47f217b707a73a1f7cd8844bfe387ebe67cea340a",
-		"../../cmd/server/issue_bootstrap_stream.go":          "bd520cf4350156e914b2db7f88399b7e24a84ea8144fa4ba1dd383ab834fa5a1",
+		"../../cmd/server/general_bootstrap.go":               "6df156a414b5247f60abdfa68191a2d3edb284ea0cb3ea075896404c4bb653c2",
+		"../../cmd/server/issue_bootstrap_stream.go":          "b5ddd7cee44a31784594823be9f0e910b5e537269cf0dacf3fec412bb034da2b",
 		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		"../../cmd/server/issue_record_authorization_read.go": "6ff419a4c958f6e7b3560627d587e83e461ae86cf3db69ce8f975f6ec429f4db",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
@@ -115,7 +115,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"authz_epoch.go":                                      "a104b6fbe41339b7e4c7d41a629920b1968032e9f5ce7417a9206524bb263b43",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		"database.go":                                         "e3010bbef33d550542346f4347984c21b26df2ca249f29f8e819e285bd06fc57",
-		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
+		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
 		"metadata_copy_revision.go":                           "5fddd73dd428f5928515ea97c126b29a28f874a9aff433786087efc13aab201e",
@@ -174,7 +174,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_member_request.go":         "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory owns the installed source and uses a matching SQL
 		// snapshot for grants and user page rows. Only owned output survives it.
-		"public_directory_read.go": "35be18b7bcfdecd959e90be060dc826f77b0994926479646c47a80babb981a3d",
+		"public_directory_read.go": "7686863897b2f7ce2b736d0c024b9943840e449eaa61d9c3e2bd29ed85a220a5",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",

@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +12,98 @@ import (
 
 	"flow/api/internal/domain"
 )
+
+// WebhookTeamsArePublic checks canonical team and ancestor privacy in one
+// snapshot. A retry can run on a server that has not seen a privacy change yet.
+func (s *SQLiteStore) WebhookTeamsArePublic(ctx context.Context, workspace string, ids []string) (bool, error) {
+	if ids == nil {
+		return false, nil
+	}
+	if len(ids) == 0 {
+		return true, nil
+	}
+	if workspace == "" {
+		s.mu.RLock()
+		workspace = s.lastWorkspaceKey
+		s.mu.RUnlock()
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	query := `SELECT ` + s.jsonText("t.data", "private") + `,` + s.jsonText("p.data", "access") + `,` + s.jsonText("p.data", "parentTeamId") + `
+		FROM workspace_metadata_records t LEFT JOIN workspace_metadata_records p
+		ON p.workspace_key=t.workspace_key AND p.field='teamSettings' AND p.record_key=t.record_key
+		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
+	for _, id := range ids {
+		if id == "" {
+			return false, nil
+		}
+		seen := map[string]bool{}
+		for id != "" {
+			if seen[id] {
+				return false, nil
+			}
+			seen[id] = true
+			var private, access, parent sql.NullString
+			err := tx.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			team := domain.Team{Private: private.String == "1" || private.String == "true"}
+			if privateTeamBoundary(team, domain.TeamSettings{Access: access.String, ParentTeamID: parent.String}) {
+				return false, nil
+			}
+			id = parent.String
+		}
+	}
+	return true, nil
+}
+
+// WebhookForDelivery reads current routing and enablement for a queued attempt.
+func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id string) (domain.Webhook, error) {
+	var hook domain.Webhook
+	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return hook, err
+	}
+	defer release()
+	var raw []byte
+	err = s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+`
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
+	if err != nil {
+		return hook, err
+	}
+	if err := s.validateResidentRecordBody(raw); err != nil {
+		return hook, err
+	}
+	if err := json.Unmarshal(raw, &hook); err != nil {
+		return hook, err
+	}
+	if hook.ID != id {
+		return hook, ErrMetadataRecordQuery
+	}
+	return hook, nil
+}
+
+func TeamIsPublic(data *domain.Bootstrap, id string) bool {
+	if id == "" {
+		return false
+	}
+	seen := map[string]bool{}
+	for ; id != ""; id = data.TeamSettings[id].ParentTeamID {
+		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+		if index < 0 || seen[id] || privateTeamBoundary(data.Teams[index], data.TeamSettings[id]) {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
 
 // WebhookDeliveryRead owns the installed identity, routing and actor values
 // used by one original accessor. Keep actor/routing reads open through enqueue.

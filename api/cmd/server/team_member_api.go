@@ -25,6 +25,7 @@ import (
 // Removal policy, the same on every path:
 //   - A person removing someone in team settings (or the REST API without an
 //     origin) may remove anyone except the last owner and SCIM-managed members.
+//     The last owner can leave of their own accord.
 //   - SCIM removes only memberships it added itself, and never an owner.
 //   - Origin-scoped removals (DELETE ...?origin=sync, POST .../members/sync)
 //     remove only memberships with a listed origin and never an owner; the
@@ -322,6 +323,7 @@ func writeTeamMemberError(w http.ResponseWriter, err error, kept *domain.TeamMem
 // REST, MCP), enforcing the owner-role rule, and audits it.
 func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string, request store.TeamMembershipChangeRequest) (store.TeamMembershipChangeResult, error) {
 	actorID := authUser(r).ID
+	request.SelfLeave = !request.Member && actorID != "" && request.UserID == actorID
 	workspaceRole, status, err := s.store.WorkspaceRole(r.Context(), workspaceID, actorID)
 	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
 		return store.TeamMembershipChangeResult{}, store.PreWriteDatabaseError(err)
@@ -349,7 +351,7 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 	// themselves out of their last active team; admins may still remove someone
 	// else, as the reference app's team member list allows. The dry run keeps the store's
 	// own refusals (origin mismatch, protected owners) first.
-	if !request.Member && isMember && request.UserID == actorID {
+	if request.SelfLeave && isMember {
 		preview := request
 		preview.DryRun = true
 		planned, err := s.store.ChangeTeamMembership(r.Context(), preview)

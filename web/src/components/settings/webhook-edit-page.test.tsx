@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
-import { makeBootstrap } from "@/test/fixtures";
+import { makeBootstrap, viewer } from "@/test/fixtures";
 
 const api = vi.hoisted(() => ({
   createWebhook: vi.fn(),
@@ -96,6 +96,36 @@ const existing = {
   updatedAt: "2026-09-22T00:00:00Z",
 };
 
+it("offers all public teams or one team, with private choices limited to memberships", async () => {
+  const user = userEvent.setup();
+  const teams = [
+    { id: "public", key: "PUB", name: "Public", color: "" },
+    { id: "joined", key: "JOIN", name: "Joined private", color: "", private: true },
+    { id: "outside", key: "OUT", name: "Outside private", color: "", private: true },
+    { id: "child", key: "CHILD", name: "Private sub-team", color: "" },
+  ];
+  render(<WebhookEditPage data={makeBootstrap({
+    viewerRole: "admin",
+    teams,
+    teamParents: { child: "joined" },
+    teamMembers: [{ teamId: "joined", userId: viewer.id, role: "owner", joinedAt: "" }],
+  })} webhook={null} onClose={vi.fn()} onSaved={vi.fn()} />);
+
+  const all = screen.getByRole("radio", { name: "All public teams" });
+  const publicTeam = screen.getByRole("radio", { name: "Public" });
+  const privateTeam = screen.getByRole("radio", { name: "Joined private" });
+  expect(all).toBeChecked();
+  expect(screen.getAllByRole("radio")).toEqual([all, publicTeam, privateTeam]);
+  await user.click(publicTeam);
+  expect(publicTeam).toBeChecked();
+  await user.click(privateTeam);
+  expect(publicTeam).not.toBeChecked();
+  expect(privateTeam).toBeChecked();
+  await user.click(all);
+  expect(all).toBeChecked();
+  expect(privateTeam).not.toBeChecked();
+});
+
 it("asks legacy webhooks to rotate for signing and to switch payload format", async () => {
   const user = userEvent.setup();
   api.updateWebhook.mockResolvedValue({ ...existing, payloadVersion: 2 });
@@ -170,6 +200,7 @@ it("locks application-managed webhooks and offers re-enabling after failures", a
   );
   expect(screen.getByText(/managed by an installed application/)).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Endpoint URL" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "All public teams" })).toBeDisabled();
   expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Rotate" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Enable webhook" }));

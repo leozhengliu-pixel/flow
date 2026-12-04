@@ -8,6 +8,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { useOptionalTranslate } from "@/i18n/i18n";
 
 import { ViewGlyph } from "@/components/views/view-icon-picker";
 import {
@@ -23,6 +24,7 @@ import {
   isAllowedWebhookUrl,
   webhookSigningStatus,
 } from "@/lib/webhook-resources";
+import { teamIsPublic } from "@/lib/team-access";
 import type { BootstrapData, Webhook, WebhookDelivery } from "@/types/flow";
 import { WebhookDeliveries } from "./webhook-deliveries";
 
@@ -80,6 +82,7 @@ export function WebhookEditPage({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const t = useOptionalTranslate();
   const [name, setName] = useState(webhook?.name ?? "");
   const [url, setUrl] = useState(webhook?.url ?? "");
   const [resourceTypes, setResourceTypes] = useState<string[]>(
@@ -96,6 +99,10 @@ export function WebhookEditPage({
 
   const isCreate = !current;
   const managed = current?.managedBy === "application";
+  const multiTeam = (current?.teamIds?.length ?? 0) > 1;
+  const teamOptions = data.teams.filter(team =>
+    teamIsPublic(data, team) || data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id),
+  );
   const pageTitle = isCreate ? "Create webhook" : "Edit webhook";
   const primaryLabel = isCreate ? "Create webhook" : "Save";
 
@@ -432,26 +439,28 @@ export function WebhookEditPage({
 
         <fieldset
           className="webhook-edit-fieldset webhook-edit-teams"
-          disabled={managed}
+          disabled={managed || busy}
         >
           <legend>Team</legend>
           <div className="webhook-edit-team-list">
             <label className="webhook-edit-check">
               <input
-                type="checkbox"
+                type={multiTeam ? "checkbox" : "radio"}
+                name="webhook-team"
                 checked={!teamIds.length}
                 onChange={() => setTeamIds([])}
               />
-              <span>All teams</span>
+              <span>{t("All public teams")}</span>
             </label>
-            {data.teams.map((team) => (
+            {teamOptions.map((team) => (
               <label key={team.id} className="webhook-edit-check">
                 <input
-                  type="checkbox"
+                  type={multiTeam ? "checkbox" : "radio"}
+                  name="webhook-team"
                   checked={teamIds.includes(team.id)}
                   onChange={(event) =>
                     setTeamIds((currentIds) =>
-                      event.target.checked
+                      !multiTeam ? [team.id] : event.target.checked
                         ? [...currentIds, team.id]
                         : currentIds.filter((id) => id !== team.id),
                     )

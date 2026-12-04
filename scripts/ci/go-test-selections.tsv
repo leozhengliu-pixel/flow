@@ -385,6 +385,9 @@ dialect	./cmd/server	TestRecurringOccurrenceDifferential
 dialect	./cmd/server	TestRecurringOccurrenceFullFallback
 dialect	./cmd/server	TestReferenceAuthorizationDifferential
 dialect	./cmd/server	TestReferenceAuthorizationDifferentialPart2
+dialect	./cmd/server	TestReferenceLastOwnerCanLeaveAndWorkspaceAdminCanManageTeam
+dialect	./cmd/server	TestReferencePrivateTeamDisappearsFromDirectoriesWhenAdminLeaves
+dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
 dialect	./cmd/server	TestReleaseSlugNormalization

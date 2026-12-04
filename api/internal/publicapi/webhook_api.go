@@ -35,13 +35,13 @@ type WebhookCreateInput struct {
 	URL string `json:"url"`
 	// ResourceTypes are payload type names (Issue, Comment) or Flow ids (issues, comments).
 	ResourceTypes []string `json:"resourceTypes"`
-	// TeamID restricts the webhook to one team.
+	// TeamID restricts the webhook to one team. Private teams require membership.
 	TeamID *string `json:"teamId,omitempty"`
-	// TeamIDs restricts the webhook to several teams. Omit both for every team you can access.
+	// TeamIDs restricts the webhook to several teams. Omit both team fields for all public teams.
 	TeamIDs *[]string `json:"teamIds,omitempty"`
 	// TeamRestriction is all or selected; it follows teamIds when omitted.
 	TeamRestriction *string `json:"teamRestriction,omitempty" enum:"all,selected"`
-	// AllPublicTeams selects every team.
+	// AllPublicTeams selects all public teams, including newly created public teams.
 	AllPublicTeams *bool `json:"allPublicTeams,omitempty"`
 	Enabled        *bool `json:"enabled,omitempty"`
 	// PayloadVersion selects the delivery envelope; new webhooks use 2.

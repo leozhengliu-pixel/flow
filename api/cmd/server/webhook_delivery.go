@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -160,20 +161,21 @@ type flowWebhookEnvelope struct {
 
 // webhookEvent is a classified domain event ready to be delivered.
 type webhookEvent struct {
-	resource  string // Flow resource type ("issues")
-	legacy    string // version 1 resource type
-	action    string // create | update | remove, or an event-specific action
-	eventType string // Flow domain event ("issue.updated")
-	eventID   string
-	createdAt time.Time
-	actor     *webhookActor
-	data      json.RawMessage
-	url       string
-	updated   json.RawMessage
-	teamIDs   []string
-	extra     map[string]any
-	payload   json.RawMessage // raw mutation input (version 1 data)
-	previous  json.RawMessage
+	resource      string // Flow resource type ("issues")
+	legacy        string // version 1 resource type
+	action        string // create | update | remove, or an event-specific action
+	eventType     string // Flow domain event ("issue.updated")
+	eventID       string
+	createdAt     time.Time
+	actor         *webhookActor
+	data          json.RawMessage
+	url           string
+	updated       json.RawMessage
+	teamIDs       []string
+	publicTeamIDs []string
+	extra         map[string]any
+	payload       json.RawMessage // raw mutation input (version 1 data)
+	previous      json.RawMessage
 	// version1Only marks an event whose subject cannot be described by the
 	// current envelope (a reordering of milestones); only legacy webhooks get it.
 	version1Only bool
@@ -574,7 +576,7 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 		}
 		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
-			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body,
+			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: event.publicTeamIDs,
 		})
 	}
 }
@@ -608,6 +610,20 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
 // starts its first attempt.
 func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) bool {
+	if delivery.Kind == domain.WebhookDeliveryKindEvent {
+		if webhook.PublicTeamsOnly() {
+			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
+			if err != nil {
+				log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
+				return false
+			}
+			if !public {
+				return false
+			}
+		} else {
+			delivery.PublicTeamIDs = nil
+		}
+	}
 	delivery.WorkspaceKey, delivery.WebhookID, delivery.URL = workspace, webhook.ID, webhook.URL
 	if delivery.SecretRef == "" {
 		delivery.SecretRef = webhookSecretRef(webhook)
@@ -938,6 +954,7 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	if deleted && result.action == "update" {
 		result.action = "remove"
 	}
+	result.publicTeamIDs = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity)
 	return result
 }
 
@@ -1138,15 +1155,25 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 	defer timing.End()
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
-		hooks, _, err := s.store.WorkspaceMetadataFieldsScoped(ctx, delivery.WorkspaceKey, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "webhooks", ID: delivery.WebhookID}}}, "webhooks")
+		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+		}
 		if err != nil {
 			return delivery, err
 		}
-		index := slices.IndexFunc(hooks.Webhooks, func(item domain.Webhook) bool { return item.ID == delivery.WebhookID })
-		if index < 0 || !hooks.Webhooks[index].Enabled && delivery.Kind != domain.WebhookDeliveryKindTest {
+		if !item.Enabled && delivery.Kind != domain.WebhookDeliveryKindTest {
 			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
-		item := hooks.Webhooks[index]
+		if delivery.Kind == domain.WebhookDeliveryKindEvent && item.PublicTeamsOnly() {
+			public, err := s.store.WebhookTeamsArePublic(ctx, delivery.WorkspaceKey, delivery.PublicTeamIDs)
+			if err != nil {
+				return delivery, err
+			}
+			if !public {
+				return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+			}
+		}
 		webhook = &item
 		// A webhook's URL can change while a retry waits.
 		delivery.URL = item.URL

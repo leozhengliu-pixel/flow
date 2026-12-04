@@ -61,7 +61,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { LoadingContainer } from "@/components/ui/loading-caret";
 import { ViewGlyph } from "@/components/views/view-icon-picker";
+import { ApiError, request } from "@/lib/api-client";
 import {
   connectIntegration,
   createIdentityProvider,
@@ -108,6 +110,9 @@ import type {
   IssueTemplate,
   ProjectTemplate,
   ReleasePipeline,
+  Team,
+  TeamMember,
+  TeamSettings,
   UserSettings,
   WorkspaceMutationInput,
   WorkspaceSettings,
@@ -1011,6 +1016,63 @@ function TeamOverviewRedirect({ teamKey, onNavigate }: { teamKey: string; onNavi
   return null;
 }
 
+type DirectTeamSettings = { team: Team; settings: TeamSettings; members: TeamMember[] };
+
+function TeamSettingsRoute({ data, teamKey, teamSection, teamSubPath, onNavigate, onReload }: Pick<SettingsPageProps, "data" | "teamKey" | "teamSection" | "teamSubPath" | "onNavigate" | "onReload">) {
+  const { t } = useI18n();
+  const listed = data.teams.find(team => team.key.toLowerCase() === teamKey?.toLowerCase());
+  const ref = !listed && isWorkspaceAdmin(data) ? teamKey : undefined;
+  const workspace = data.workspace.urlKey;
+  const [direct, setDirect] = useState<DirectTeamSettings | null>();
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    if (!ref) return;
+    const controller = new AbortController();
+    const options = { headers: { "X-Workspace-Key": workspace }, signal: controller.signal };
+    // A team can be absent from the directory and still have addressable settings.
+    void request<Team>(`/api/teams/${encodeURIComponent(ref)}`, options).then(async team => {
+      const path = `/api/teams/${encodeURIComponent(team.id)}`;
+      const [settings, members] = await Promise.all([
+        request<TeamSettings>(`${path}/settings`, options),
+        request<TeamMember[]>(`${path}/members`, options),
+      ]);
+      if (!controller.signal.aborted) setDirect({ team, settings, members });
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      setDirect(null);
+      if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 403)) {
+        toast.error(error instanceof Error ? error.message : t("Could not load team settings"));
+      }
+    });
+    return () => controller.abort();
+  }, [ref, workspace, reload, t]);
+  const point = ref ? direct : undefined;
+  const team = listed ?? point?.team;
+  if (!team) return ref && point === undefined
+    ? <LoadingContainer loading />
+    : <div className="settings-empty"><h3>{t("Team not found")}</h3></div>;
+  const settingsData = point ? {
+    ...data,
+    teams: [...data.teams, team],
+    teamSettings: { ...data.teamSettings, [team.id]: point.settings },
+    teamMembers: [...data.teamMembers, ...point.members],
+  } : data;
+  return (
+    <TeamWorkflowSettings
+      data={settingsData}
+      team={team}
+      section={teamSection ?? "overview"}
+      subPath={teamSubPath}
+      onNavigate={(section, subPath) => onNavigate("team", team.key, section, subPath)}
+      onOpenTeams={() => onNavigate("teams")}
+      onReload={async () => {
+        await onReload();
+        if (point) setReload(value => value + 1);
+      }}
+    />
+  );
+}
+
 type SettingsBodyAccess = { kind: "hidden"; team: boolean } | { kind: "read"; notice: string } | { kind: "edit" };
 
 function settingsBodyAccess(props: SettingsPageProps): SettingsBodyAccess {
@@ -1367,26 +1429,7 @@ function SettingsBodyContent(
         onReload={props.onReload}
       />
     );
-  if (page === "team") {
-    const team = props.data.teams.find(
-      (team) => team.key.toLowerCase() === props.teamKey?.toLowerCase(),
-    );
-    return team ? (
-      <TeamWorkflowSettings
-        data={props.data}
-        team={team}
-        section={props.teamSection ?? "overview"}
-        onNavigate={(section, subPath) => props.onNavigate("team", team.key, section, subPath)}
-        subPath={props.teamSubPath}
-        onOpenTeams={() => props.onNavigate("teams")}
-        onReload={props.onReload}
-      />
-    ) : (
-      <div className="settings-empty">
-        <h3>{t("Team not found")}</h3>
-      </div>
-    );
-  }
+  if (page === "team") return <TeamSettingsRoute key={`${props.data.workspace.urlKey}:${props.teamKey}`} {...props} />;
   if (page === "security" && props.identityProviderId)
     return (
       <IdentityProviderSettingsPage

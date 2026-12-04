@@ -145,6 +145,7 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 			}
 			read.Data = policy.Data
 		}
+		OmitAdminPrivateTeamsFromDirectory(&read.Data)
 		allowed := visibleTeamSet(&read.Data, userID, read.Data.ViewerRole)
 		read.Data.Teams = slices.DeleteFunc(read.Data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 		for id := range read.Data.TeamSettings {

@@ -798,7 +798,7 @@ func (s *server) sweepIssueSLAWebhooks(ctx context.Context, workspace string, no
 			})
 			s.queueWebhookDelivery(ctx, workspace, hook, domain.WebhookDelivery{
 				ID: webhookDeliveryID(hook.ID, "sla:"+event.Key), Kind: domain.WebhookDeliveryKindEvent, EventID: "sla:" + event.Key,
-				EventType: "IssueSLA", Action: event.Action, Payload: body,
+				EventType: "IssueSLA", Action: event.Action, Payload: body, PublicTeamIDs: []string{issue.Team.ID},
 			})
 		}
 	}

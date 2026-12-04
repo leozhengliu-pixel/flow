@@ -258,6 +258,7 @@ func (s *server) issueRecordsBootstrapData(w http.ResponseWriter, r *http.Reques
 			issueRecordsErrorFor(w, r, err)
 			return data, false
 		}
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
 		filterBootstrapForAPIKey(&data, r)
 	}
 	data.IssueCollectionPaged = true

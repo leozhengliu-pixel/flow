@@ -52,10 +52,22 @@ curl --fail-with-body "$FLOW_BASE_URL/api/webhooks" \
 ```
 
 `resourceTypes` accepts payload type names (`Issue`, `IssueLabel`) or Flow ids
-(`issues`, `labels`). `teamId` restricts the webhook to one team, `teamIds` to
-several; omit both (or send `"allPublicTeams": true`) for every team you can
-access. `label` is an alias of `name`. The response includes `secret`, the
-signing secret, which is never returned again.
+(`issues`, `labels`). The form offers **All public teams** or one team. Selecting
+a private team requires direct membership, including for workspace admins. The
+API accepts `teamId` for one team and `teamIds` for several. The form still
+supports editing existing multi-team subscriptions. Omit both team fields (or
+send `"allPublicTeams": true`) to subscribe to all public teams and workspace-wide
+events. Events involving any private team, including a public team's private
+ancestor, are skipped by this scope. `label` is an alias of `name`. The response
+includes `secret`, the signing secret, which is shown only once.
+
+On upgrade, existing user-created webhooks with `teamRestriction: "all"` or no
+team restriction switch to **All public teams** automatically. Queued events
+and retries for these webhooks created before the upgrade lack team-scope
+information and are canceled when next attempted, including queued public
+events. Existing delivery history remains available, but those historical event
+bodies cannot be redelivered through an all-public webhook. Retries and
+redeliveries also check the current privacy of the recorded teams.
 
 ## Events
 

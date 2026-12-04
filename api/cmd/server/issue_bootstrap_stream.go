@@ -138,6 +138,7 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 	}()
 	data := read.Data
 	if !s.authDisabled {
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
 		filterBootstrapForAPIKey(&data, r)
 	}
 	data.IssueCollectionPaged = true

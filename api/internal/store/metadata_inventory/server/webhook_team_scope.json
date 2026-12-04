@@ -1,0 +1,14 @@
+{
+  "source": "server/webhook_team_scope.go",
+  "unmigrated": 0,
+  "consumers": {
+    "webhookEventTeamScope": {
+      "owner": "P21",
+      "status": "reviewed",
+      "accessors": ["WorkspaceMetadataFields"],
+      "temperature": "hot",
+      "temperatureReason": "Ordinary mutation publication checks the scope of webhook events.",
+      "reason": "The bounded branch selects only the project or release pipeline named by the event. An unresolved reference makes the event ineligible for all-public delivery. Unbounded mode limits reads to the referenced resource family."
+    }
+  }
+}

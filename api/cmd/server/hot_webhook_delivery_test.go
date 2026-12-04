@@ -80,6 +80,8 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 	}
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	cases := []domain.DomainEvent{
+		{ID: prefix + "public-event", Type: "issue.created", AggregateID: prefix + "public-issue", ActorID: f.data.Viewer.ID, CreatedAt: now,
+			Payload: raw(map[string]any{"title": "Public issue"}), Snapshot: raw(map[string]any{"entity": map[string]any{"id": prefix + "public-issue", "identifier": "HWR-3", "title": "Public issue", "team": map[string]any{"id": public}}})},
 		{ID: prefix + "issue-event", Type: "issue.created", AggregateID: prefix + "issue", ActorID: f.data.Viewer.ID, CreatedAt: now,
 			Payload: raw(map[string]any{"title": "Private issue"}), Snapshot: raw(map[string]any{"entity": map[string]any{"id": prefix + "issue", "identifier": "HWR-1", "title": "Private issue", "team": map[string]any{"id": private}}})},
 		{ID: prefix + "deleted-event", Type: "issue.deleted", AggregateID: prefix + "deleted", ActorID: "missing-actor", CreatedAt: now,
@@ -132,7 +134,7 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 						t.Fatal(err)
 					}
 					got = append(got, queued{delivery.ID, delivery.WebhookID, delivery.URL, delivery.SecretRef, delivery.EventID, delivery.EventType, delivery.Action, delivery.Status, delivery.Kind, delivery.MaxAttempts, delivery.Attempt, delivery.Payload})
-					if hook.ID == prefix+"audit" || hook.ID == prefix+"disabled" || hook.ID == prefix+"denied" {
+					if hook.ID == prefix+"audit" || hook.ID == prefix+"disabled" || hook.ID == prefix+"denied" && item.EventID != prefix+"public-event" {
 						t.Fatal("ineligible or private-denied webhook queued", hook.ID)
 					}
 				}
@@ -140,8 +142,13 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 			slices.SortFunc(got, func(a, b queued) int { return strings.Compare(a.ID, b.ID) })
 			if !bounded {
 				expected = got
-				if len(got) < 16 {
+				if len(got) < 10 {
 					t.Fatal("literal routing fixture did not queue enough envelopes", len(got))
+				}
+				for _, row := range got {
+					if row.Hook == prefix+"legacy" && row.EventID != prefix+"member-event" && row.EventID != prefix+"public-event" {
+						t.Fatal("legacy all-public webhook queued a private event", row.EventID)
+					}
 				}
 			} else if !reflect.DeepEqual(got, expected) || source.WorkspaceMetadataDecodes() != 0 || source.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("actual routing/envelope/actor output differs or leaked ownership", reload, len(expected), len(got), source.MetadataWorkUsedForTesting())

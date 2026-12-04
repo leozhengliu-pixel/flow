@@ -270,7 +270,7 @@ func (s *server) createWebhook(w http.ResponseWriter, r *http.Request) {
 	var created domain.Webhook
 	err = s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), "webhook.created", input, func(data *domain.Bootstrap) (string, error) {
 		now := time.Now().UTC()
-		if input.TeamIDs != nil && !webhookTeamsManageable(data, actor.ID, *input.TeamIDs) {
+		if input.TeamIDs != nil && !webhookTeamsManageable(data, actor.ID, *input.TeamIDs, s.authDisabled) {
 			return "", store.ErrAuthForbidden
 		}
 		created = domain.Webhook{ID: idgen.New("webhook_"), CreatorID: actor.ID, ResourceTypes: []string{}, TeamIDs: []string{}, TeamRestriction: "all", SecretHash: secretHash(secret), SecretPrefix: secret[:min(len(secret), 17)], Enabled: true, PayloadVersion: domain.WebhookPayloadVersion, SigningEnabled: true, CreatedAt: now, UpdatedAt: now}
@@ -321,7 +321,7 @@ func (s *server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 			// can only pause or resume the webhook.
 			return fmt.Errorf("%w: this webhook is managed by its application", errInvalid)
 		}
-		if input.TeamIDs != nil && !webhookTeamsManageable(data, actor.ID, *input.TeamIDs) {
+		if input.TeamIDs != nil && !webhookTeamsManageable(data, actor.ID, *input.TeamIDs, s.authDisabled) {
 			return store.ErrAuthForbidden
 		}
 		before := data.Webhooks[index]
@@ -330,6 +330,10 @@ func (s *server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		item := &data.Webhooks[index]
+		if item.ManagedBy != "application" && item.TeamScoped() && (before.URL != item.URL || item.Enabled && !wasEnabled || before.TeamRestriction != item.TeamRestriction) &&
+			!webhookTeamsManageable(data, actor.ID, item.TeamIDs, s.authDisabled) {
+			return store.ErrAuthForbidden
+		}
 		if item.Enabled && !wasEnabled {
 			// Re-enabling starts a fresh failure window.
 			item.DisabledReason, item.DisabledAt, item.FailingSince = "", nil, nil
@@ -407,22 +411,15 @@ func webhookNeedsVisibleTeam(item domain.Webhook) bool {
 	return item.TeamRestriction != "" && item.TeamRestriction != "all"
 }
 
-func webhookTeamsManageable(data *domain.Bootstrap, actorID string, teamIDs []string) bool {
-	admin := strings.EqualFold(data.ViewerRole, "admin") || strings.EqualFold(data.ViewerRole, "owner")
+func webhookTeamsManageable(data *domain.Bootstrap, actorID string, teamIDs []string, development bool) bool {
 	for _, teamID := range teamIDs {
-		teamIndex := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
-		if teamIndex < 0 {
+		if !teamExists(data, teamID) {
 			return false
 		}
-		team := data.Teams[teamIndex]
-		// Webhooks are workspace settings. Admins manage every team's settings,
-		// private ones included, without joining (the reference app: "As an admin you have
-		// access to the team's settings"); reading the team's issues in Flow
-		// still needs membership. Other members need to belong to the team.
-		if !team.Private || admin {
+		if store.TeamIsPublic(data, teamID) || slices.Contains(data.ViewerTeamIDs, teamID) {
 			continue
 		}
-		if !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool { return member.TeamID == teamID && member.UserID == actorID }) {
+		if !development || !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool { return member.TeamID == teamID && member.UserID == actorID }) {
 			return false
 		}
 	}
@@ -661,11 +658,22 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "Enable the webhook before redelivering")
 		return
 	}
+	if original.Kind == domain.WebhookDeliveryKindEvent && webhook.PublicTeamsOnly() {
+		public, err := s.store.WebhookTeamsArePublic(r.Context(), original.WorkspaceKey, original.PublicTeamIDs)
+		if err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+			return
+		}
+		if !public {
+			writeError(w, http.StatusConflict, "This delivery cannot be verified as an all-public teams event")
+			return
+		}
+	}
 	now := time.Now().UTC()
 	delivery := domain.WebhookDelivery{
 		ID: webhookDeliveryID(webhook.ID, fmt.Sprintf("redeliver:%s:%s", original.ID, idgen.Stamp())), WorkspaceKey: workspaceKey(r), WebhookID: webhook.ID,
 		SecretRef: webhookSecretRef(webhook), Kind: original.Kind, EventID: original.EventID, EventType: original.EventType, Action: original.Action,
-		URL: webhook.URL, Payload: original.Payload, MaxAttempts: webhookMaxAttempts(), RedeliveryOf: original.ID, CreatedAt: now, NextAttemptAt: &now,
+		URL: webhook.URL, Payload: original.Payload, PublicTeamIDs: original.PublicTeamIDs, MaxAttempts: webhookMaxAttempts(), RedeliveryOf: original.ID, CreatedAt: now, NextAttemptAt: &now,
 	}
 	if delivery.Kind == domain.WebhookDeliveryKindTest {
 		delivery.MaxAttempts = 1

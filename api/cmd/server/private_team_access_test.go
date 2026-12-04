@@ -56,13 +56,13 @@ func TestPrivateTeamAccessSplitsAdminSettingsFromContent(t *testing.T) {
 		return len(authRequest[store.IssueRecordPage](t, client, http.MethodGet, host.URL+"/api/issue-records?teamId="+team.ID, nil, workspace, http.StatusOK).Items)
 	}
 
-	// Admin outside the team: the team row and its settings, none of its content.
+	// Admin outside the team: settings stay available through point requests.
 	data := authRequest[domain.Bootstrap](t, admin, http.MethodGet, host.URL+"/api/bootstrap", nil, workspace, http.StatusOK)
-	if !hasTeam(data) || hasIssue(data) || hasProject(data) {
-		t.Fatalf("admin bootstrap: team=%v issue=%v project=%v, want only the team row", hasTeam(data), hasIssue(data), hasProject(data))
+	if hasTeam(data) || hasIssue(data) || hasProject(data) {
+		t.Fatalf("admin bootstrap: team=%v issue=%v project=%v, want none", hasTeam(data), hasIssue(data), hasProject(data))
 	}
-	if _, ok := data.TeamSettings[team.ID]; !ok {
-		t.Fatal("admin lost the private team's settings")
+	if _, ok := data.TeamSettings[team.ID]; ok {
+		t.Fatal("admin bootstrap included settings for a hidden team")
 	}
 	authRequest[domain.Team](t, admin, http.MethodGet, host.URL+"/api/teams/"+team.ID, nil, workspace, http.StatusOK)
 	authRequest[any](t, admin, http.MethodGet, host.URL+"/api/issue-records/"+issue.ID, nil, workspace, http.StatusNotFound)

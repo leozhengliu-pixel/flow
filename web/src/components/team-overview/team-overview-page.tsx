@@ -36,6 +36,7 @@ import {
 import { toast } from "@/lib/toast";
 import { useLatestRef } from '@/hooks/use-latest-ref';
 import { confirmAction } from '@/components/ui/action-dialog-service';
+import { isLastTeamOwner, LAST_TEAM_OWNER_LEAVE_WARNING, teamLeaveDisabledReason } from '@/lib/team-access';
 import { LoadingContainer } from '@/components/ui/loading-caret';
 import { TeamSettingsIcon, TeamArchiveIcon as ArchiveIcon } from '@/components/layout/team-menu-icons';
 import { isToday, isYesterday, isThisWeek, isSameWeek, subWeeks, isThisMonth, isSameMonth, subMonths, format } from 'date-fns';
@@ -1686,7 +1687,8 @@ function TeamMembersDirectory({
       const result = leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: "base" }) || left.user.displayName.localeCompare(right.user.displayName, undefined, { sensitivity: "base" });
       return descending ? -result : result;
     });
-  const ownerCount = allMembers.filter((entry) => entry.membership.role === "owner").length;
+  const ownerCount = data.teamMembers.filter((membership) => membership.teamId === team.id && membership.role === "owner").length;
+  const leaveReason = teamLeaveDisabledReason(data, team);
   const gridStyle = { gridTemplateColumns: `minmax(260px,1fr) ${columns.has("email") ? "minmax(190px,220px) " : ""}${columns.has("role") ? "150px " : ""}${hasSubteams && columns.has("subteams") ? "82px " : ""}28px` } as CSSProperties;
   useEffect(() => persistTeamMemberDirectoryState(team.id, { ordering, descending, columns, visibility }), [columns, descending, ordering, team.id, visibility]);
   const changeOrder = (next: typeof ordering) => {
@@ -1710,6 +1712,7 @@ function TeamMembersDirectory({
     const self = entry.user.id === data.viewer.id;
     if (entry.membership.managed === true) return;
     const confirmed = await confirmAction(self ? t("Leave this team?") : t(`Remove ${entry.user.displayName} from this team?`), {
+      description: self && isLastTeamOwner(data, team.id) ? t(LAST_TEAM_OWNER_LEAVE_WARNING) : undefined,
       confirmLabel: self ? t("Leave team") : t("Remove member"),
       danger: true,
     });
@@ -1765,7 +1768,7 @@ function TeamMembersDirectory({
           {menuVisible ? <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild><button aria-label={t("Open menu")} onClick={event => { event.preventDefault(); event.stopPropagation() }}><TeamMoreIcon/></button></DropdownMenu.Trigger>
             <DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="team-home-menu" sideOffset={4}>
-              {self ? <DropdownMenu.Item className="danger" disabled={Boolean(blockedReason) || busyUserId === value.user.id} title={blockedReason} onSelect={() => void removeMember(value)}>{t("Leave team…")}</DropdownMenu.Item> : <>
+              {self ? <DropdownMenu.Item className="danger" disabled={Boolean(managedReason || leaveReason) || busyUserId === value.user.id} title={managedReason ?? (leaveReason ? t(leaveReason) : undefined)} onSelect={() => void removeMember(value)}>{t("Leave team…")}</DropdownMenu.Item> : <>
                 {canChangeOwners && <><DropdownMenu.Item disabled={managed || busyUserId === value.user.id || lastOwner} title={blockedReason} onSelect={() => void changeMembership(value.user.id, true, value.membership.role === "owner" ? "member" : "owner")}>{t(value.membership.role === "owner" ? "Remove team owner" : "Make team owner")}</DropdownMenu.Item><DropdownMenu.Separator/></>}
                 <DropdownMenu.Item className="danger" disabled={Boolean(blockedReason) || busyUserId === value.user.id} title={blockedReason} onSelect={() => void removeMember(value)}>{t("Remove from team…")}</DropdownMenu.Item>
               </>}

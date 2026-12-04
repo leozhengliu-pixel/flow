@@ -14,11 +14,10 @@ import (
 
 // Single-record reads of the public REST API: GET /api/<resource>/{id} for
 // teams, users, workflow states, labels, cycles, projects, initiatives and
-// customers. They apply the visibility of the matching list endpoint (the
-// caller's projected workspace metadata narrowed by API key team
-// restrictions and application scopes); a record the caller cannot see is a
-// 404. Archived records are returned, unlike the lists, which hide them
-// unless includeArchived is set.
+// customers. They apply the caller's workspace visibility, API key team
+// restrictions, and application scopes. Workspace admins can address private
+// team records by ID or key for settings even when teams are omitted from
+// the directory. Archived records remain addressable.
 
 func writePublicRecordNotFound(w http.ResponseWriter, name string) {
 	writeAPIError(w, http.StatusNotFound, apiErrorNotFound, name+" not found")

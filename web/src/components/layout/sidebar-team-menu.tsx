@@ -14,7 +14,7 @@ import { PULSE_EVENT, sessionPulseChoice, teamPulseSubscribed, usePulseSubscript
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { SlackIcon } from '@/components/issue/issue-icons'
 import { TeamArchiveIcon } from './team-menu-icons'
-import { teamLeaveDisabledReason } from '@/lib/team-access'
+import { isLastTeamOwner, LAST_TEAM_OWNER_LEAVE_WARNING, teamLeaveDisabledReason } from '@/lib/team-access'
 import type { BootstrapData, Team } from '@/types/flow'
 import { IntegrationBrandIcon } from '@/components/settings/integration-brand-icon'
 import { chatTeamNotificationsCopy, useChatPlatform } from '@/lib/chat-platform'
@@ -94,7 +94,9 @@ export function SidebarTeamMenu({ data, team, onReload, children }: { data: Boot
   }
   const leave = async () => {
     if (leaving || leaveReason) return
-    const confirmed = await confirmAction(t('Leave this team?'), { description: `${team.name}. ${t(team.private ? 'You will need an invitation to rejoin this private team.' : 'You can rejoin from the Teams page.')}`, confirmLabel: t('Leave team'), danger: true })
+    const rejoin = t(team.private ? 'You will need an invitation to rejoin this private team.' : 'You can rejoin from the Teams page.')
+    const warning = isLastTeamOwner(data, team.id) ? ` ${t(LAST_TEAM_OWNER_LEAVE_WARNING)}` : ''
+    const confirmed = await confirmAction(t('Leave this team?'), { description: `${team.name}. ${rejoin}${warning}`, confirmLabel: t('Leave team'), danger: true })
     if (!confirmed) return
     setLeaving(true)
     try { await setTeamMembership(data.workspace.urlKey, team.id, data.viewer.id, false); refreshAfterConfirmedWrite(async () => onReload?.(team.id)); toast.success(t('You left the team')) }

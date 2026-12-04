@@ -54,6 +54,20 @@ func (s *SQLiteStore) ensureWebhookDeliveries(ctx context.Context) error {
 	return nil
 }
 
+func (s *SQLiteStore) addWebhookPublicTeamRouting(ctx context.Context) error {
+	if err := s.ensureWebhookDeliveries(ctx); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `ALTER TABLE webhook_deliveries ADD COLUMN public_team_ids TEXT`)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "duplicate column") || strings.Contains(message, "already exists") {
+			return nil
+		}
+	}
+	return err
+}
+
 // webhookEvent attaches the transient actor and the enriched realtime payload
 // (input, post-mutation entity) to an event handed to the webhook sink.
 func webhookEvent(ctx context.Context, event domain.DomainEvent, snapshot json.RawMessage) domain.DomainEvent {
@@ -147,10 +161,18 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	if delivery.Status == "" {
 		delivery.Status = domain.WebhookDeliveryPending
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+	var publicTeamIDs any
+	if delivery.PublicTeamIDs != nil {
+		encoded, err := json.Marshal(delivery.PublicTeamIDs)
+		if err != nil {
+			return false, err
+		}
+		publicTeamIDs = string(encoded)
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
 		delivery.Status, 0, delivery.MaxAttempts, millis(next), int64(0), 0, "", "", int64(0), []byte("[]"), delivery.RedeliveryOf,
-		millis(delivery.CreatedAt), millis(now), int64(0), []byte(delivery.Payload))
+		millis(delivery.CreatedAt), millis(now), int64(0), []byte(delivery.Payload), publicTeamIDs)
 	if err != nil {
 		return false, err
 	}
@@ -166,11 +188,11 @@ func truncateText(value string, limit int) string { return storableText(value, l
 func scanWebhookDelivery(scan func(...any) error, withPayload bool) (domain.WebhookDelivery, error) {
 	var d domain.WebhookDelivery
 	var next, lease, created, updated, completed int64
-	var responseBody, errorText sql.NullString
+	var responseBody, errorText, publicTeamIDs sql.NullString
 	var attempts, payload []byte
 	targets := []any{&d.ID, &d.WorkspaceKey, &d.WebhookID, &d.SecretRef, &d.Kind, &d.EventID, &d.EventType, &d.Action, &d.URL, &d.Status, &d.Attempt, &d.MaxAttempts, &next, &lease, &d.ResponseStatus, &responseBody, &errorText, &d.DurationMS, &attempts, &d.RedeliveryOf, &created, &updated, &completed}
 	if withPayload {
-		targets = append(targets, &payload)
+		targets = append(targets, &payload, &publicTeamIDs)
 	}
 	if err := scan(targets...); err != nil {
 		return d, err
@@ -192,6 +214,11 @@ func scanWebhookDelivery(scan func(...any) error, withPayload bool) (domain.Webh
 	}
 	if withPayload {
 		d.Payload = json.RawMessage(payload)
+		if publicTeamIDs.Valid {
+			if err := json.Unmarshal([]byte(publicTeamIDs.String), &d.PublicTeamIDs); err != nil {
+				d.PublicTeamIDs = nil
+			}
+		}
 	}
 	return d, nil
 }
@@ -230,7 +257,7 @@ func (s *SQLiteStore) ClaimWebhookDelivery(ctx context.Context, id string, now t
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return domain.WebhookDelivery{}, false, err
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload FROM webhook_deliveries WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload,public_team_ids FROM webhook_deliveries WHERE id=?`, id)
 	delivery, err := scanWebhookDelivery(row.Scan, true)
 	return delivery, err == nil, err
 }
@@ -364,7 +391,7 @@ func (s *SQLiteStore) WebhookDeliveries(ctx context.Context, q WebhookDeliveryQu
 
 // WebhookDelivery returns one delivery with its request payload.
 func (s *SQLiteStore) WebhookDelivery(ctx context.Context, workspace, id string) (domain.WebhookDelivery, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload FROM webhook_deliveries WHERE workspace_key=? AND id=?`, workspace, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload,public_team_ids FROM webhook_deliveries WHERE workspace_key=? AND id=?`, workspace, id)
 	return scanWebhookDelivery(row.Scan, true)
 }
 

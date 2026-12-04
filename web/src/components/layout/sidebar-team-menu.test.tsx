@@ -94,15 +94,29 @@ it('requires leave confirmation, refreshes on success and reports server rejecti
   await waitFor(() => expect(reload).toHaveBeenCalledOnce())
   // The left team is named so only its issues are refetched, not the workspace.
   expect(reload).toHaveBeenCalledWith('team-1')
-  mocks.membership.mockRejectedValue(new Error('The last owner cannot leave'))
+  mocks.membership.mockRejectedValue(new Error('You should be a member of at least one active team'))
   await user.click(screen.getByRole('button', { name: 'Team menu' }))
   await user.click(screen.getByRole('menuitem', { name: 'Leave team…' }))
-  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Could not update team membership', expect.objectContaining({ description: 'The last owner cannot leave' })))
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Could not update team membership', expect.objectContaining({ description: 'You should be a member of at least one active team' })))
 })
 
-it.each(['last-owner', 'managed', 'last-team', 'parent'] as const)('disables leave for %s using membership data', async reason => {
+it('warns the last owner before they leave', async () => {
+  const data = fixture(), user = userEvent.setup()
+  data.teamMembers[0].role = 'owner'
+  mocks.confirm.mockResolvedValue(true)
+  render(tree(data))
+  await user.click(screen.getByRole('button', { name: 'Team menu' }))
+  const leave = screen.getByRole('menuitem', { name: 'Leave team…' })
+  expect(leave).not.toHaveAttribute('data-disabled')
+  await user.click(leave)
+  expect(mocks.confirm).toHaveBeenCalledWith('Leave this team?', expect.objectContaining({
+    description: expect.stringContaining("You're the last team owner."),
+  }))
+  await waitFor(() => expect(mocks.membership).toHaveBeenCalledWith(data.workspace.urlKey, data.teams[0].id, viewer.id, false))
+})
+
+it.each(['managed', 'last-team', 'parent'] as const)('disables leave for %s using membership data', async reason => {
   const data = fixture()
-  if (reason === 'last-owner') data.teamMembers[0].role = 'owner'
   if (reason === 'managed') data.teamMembers[0].managedSource = 'scim'
   if (reason === 'last-team') data.teamMembers.pop()
   if (reason === 'parent') data.teamSettings['team-2'] = { parentTeamId: data.teams[0].id } as BootstrapData['teamSettings'][string]

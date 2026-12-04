@@ -39,6 +39,9 @@ func (s *server) generalBootstrapBounded(w http.ResponseWriter, r *http.Request)
 	defer read.Close()
 	r = r.WithContext(read.Context(r.Context()))
 	data := read.Data
+	if !s.authDisabled {
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
+	}
 	filterBootstrapForAPIKey(&data, r)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)

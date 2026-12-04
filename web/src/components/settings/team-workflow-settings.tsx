@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { viewerOwnsTeam } from '@/lib/settings-permissions';
-import { teamLeaveDisabledReason } from '@/lib/team-access';
+import { isLastTeamOwner, LAST_TEAM_OWNER_LEAVE_WARNING, teamLeaveDisabledReason } from '@/lib/team-access';
 import { ScopedFlowTooltip } from '@/components/ui/tooltip';
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -594,7 +594,8 @@ function TeamOverview({
   };
   const leave = async () => {
     if (
-      !(await confirmAction(`Leave ${team.name}?`, {
+      !(await confirmAction(t("Leave this team?"), {
+        description: isLastTeamOwner(data, team.id) ? `${team.name}. ${t(LAST_TEAM_OWNER_LEAVE_WARNING)}` : team.name,
         confirmLabel: t("Leave team"),
       }))
     )

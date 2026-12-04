@@ -2,14 +2,6 @@
   "source": "server/webhook_delivery.go",
   "unmigrated": 0,
   "consumers": {
-    "attemptWebhookDelivery": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Trusted read selects only webhooks/delivery.WebhookID using the exact webhooks-only accessor off mode. Missing/disabled cancellation, live retry URL replacement, lifecycle bypass, signing and completion/health order retained; scope errors do not become canceled deliveries. TestScaleWebhookDeliveryDifferential compares enabled, disabled, missing and lifecycle outcomes against a local receiver with zero full decodes.",
-      "accessors": [
-        "WorkspaceMetadataFields"
-      ]
-    },
     "describeWebhookEvent": {
       "owner": "P21",
       "status": "reviewed",

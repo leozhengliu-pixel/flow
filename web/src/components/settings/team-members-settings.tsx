@@ -22,6 +22,8 @@ import { AppLink } from "@/components/ui/app-link";
 import { ViewGlyph } from "@/components/views/view-icon-picker";
 import { canManageTeamSettings } from "@/lib/settings-permissions";
 import { ScopedFlowTooltip } from "@/components/ui/tooltip";
+import { confirmAction } from "@/components/ui/action-dialog-service";
+import { isLastTeamOwner, LAST_TEAM_OWNER_LEAVE_WARNING, teamLeaveDisabledReason } from "@/lib/team-access";
 import type { BootstrapData, Team, TeamMember, TeamMemberOrigin, WorkspaceMember } from "@/types/flow";
 import { SettingsPageTitle, SettingsSelect } from "./settings-primitives";
 import { isApplicationMember } from "./workspace-members";
@@ -163,6 +165,7 @@ export function TeamMembersSettings({
       data.viewerRole === "owner" ||
       memberships.get(data.viewer.id)?.role === "owner");
   const canAddMembers = canManage || (!scimGroup && canManageTeamSettings(data, team.id, "members"));
+  const leaveReason = teamLeaveDisabledReason(data, team);
   const change = async (userId: string, member: boolean, role: "owner" | "member" = "member", success = "Team members updated") => {
     setBusy(true);
     try {
@@ -174,6 +177,15 @@ export function TeamMembersSettings({
     } finally {
       setBusy(false);
     }
+  };
+  const removeMember = async (userId: string) => {
+    const self = userId === data.viewer.id;
+    if (self && isLastTeamOwner(data, team.id) && !await confirmAction(t("Leave this team?"), {
+      description: t(LAST_TEAM_OWNER_LEAVE_WARNING),
+      confirmLabel: t("Leave team"),
+      danger: true,
+    })) return;
+    await change(userId, false, "member", self ? "You left the team" : "Removed from team");
   };
   const exportCsv = () => {
     const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
@@ -345,9 +357,9 @@ export function TeamMembersSettings({
                       )}
                       <DropdownMenuItem
                         className="danger-item"
-                        onSelect={() =>
-                          void change(member.user.id, false, "member", self ? "You left the team" : "Removed from team")
-                        }
+                        disabled={self && Boolean(leaveReason)}
+                        title={self && leaveReason ? t(leaveReason) : undefined}
+                        onSelect={() => void removeMember(member.user.id)}
                       >
                         {t(self ? "Leave team" : "Remove from team")}
                       </DropdownMenuItem>

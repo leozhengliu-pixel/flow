@@ -1389,6 +1389,9 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
+	if !s.authDisabled {
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
+	}
 	filterBootstrapForAPIKey(&data, r)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)
@@ -5692,7 +5695,8 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
-	err := s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, map[string]string{"relationId": relationID}, func(data *domain.Bootstrap) error {
+	input := map[string]string{"relationId": relationID}
+	err := s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5709,6 +5713,7 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		if before == len(issue.Relations) {
 			return errNotFound
 		}
+		input["relatedIssueId"] = removed.RelatedIssueID
 		if target, err := issueByID(data, removed.RelatedIssueID); err == nil {
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" {

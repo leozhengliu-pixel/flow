@@ -2293,13 +2293,15 @@ type Webhook struct {
 	DisabledAt          *time.Time `json:"disabledAt,omitempty"`
 }
 
-// TeamScoped reports whether the webhook receives only the events of its
-// TeamIDs. A member's "selected" webhook without teams is unrestricted (as
-// stored before team selection existed); an application's webhook follows
-// its installation's team access, so with "No team access" it receives no
-// team's events.
+// TeamScoped reports whether the webhook follows an explicit team set.
+// An application with "No team access" has an empty explicit set.
 func (w Webhook) TeamScoped() bool {
 	return w.TeamRestriction == "selected" && (len(w.TeamIDs) > 0 || w.ManagedBy == "application")
+}
+
+// PublicTeamsOnly includes legacy workspace hooks without a team selection.
+func (w Webhook) PublicTeamsOnly() bool {
+	return !w.AuditLog && w.ManagedBy != "application" && !w.TeamScoped()
 }
 
 // WebhookFailureEvent is a persisted outbound delivery failure for a workspace webhook.

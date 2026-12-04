@@ -3378,7 +3378,7 @@ export interface WebhookConnection {
 
 /** WebhookCreateInput creates a webhook. */
 export interface WebhookCreateInput {
-  /** AllPublicTeams selects every team. */
+  /** AllPublicTeams selects all public teams, including newly created public teams. */
   allPublicTeams?: boolean | null
   enabled?: boolean | null
   /** Label is an alias of name. */
@@ -3389,9 +3389,9 @@ export interface WebhookCreateInput {
   payloadVersion?: 1 | 2 | null
   /** ResourceTypes are payload type names (Issue, Comment) or Flow ids (issues, comments). */
   resourceTypes: string[]
-  /** TeamID restricts the webhook to one team. */
+  /** TeamID restricts the webhook to one team. Private teams require membership. */
   teamId?: string | null
-  /** TeamIDs restricts the webhook to several teams. Omit both for every team you can access. */
+  /** TeamIDs restricts the webhook to several teams. Omit both team fields for all public teams. */
   teamIds?: string[] | null
   /** TeamRestriction is all or selected; it follows teamIds when omitted. */
   teamRestriction?: "all" | "selected" | null

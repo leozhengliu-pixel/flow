@@ -155,6 +155,9 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	case "get_workspace":
 		return map[string]any{"id": data.Workspace.ID, "name": data.Workspace.Name, "urlKey": data.Workspace.URLKey, "viewer": data.Viewer}, nil
 	case "list_teams":
+		if !s.authDisabled {
+			store.OmitAdminPrivateTeamsFromDirectory(&data)
+		}
 		items := slices.Clone(data.Teams)
 		query := lowerArg(args, "query")
 		items = slices.DeleteFunc(items, func(item domain.Team) bool { return query != "" && !containsFold(item.Name+" "+item.Key, query) })

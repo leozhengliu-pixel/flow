@@ -3346,7 +3346,8 @@ func (s *server) updateTeamMember(w http.ResponseWriter, r *http.Request) {
 			if index >= 0 && workspace.TeamMembers[index].Managed {
 				return store.ErrManagedTeamMembership
 			}
-			if index >= 0 && workspace.TeamMembers[index].Role == "owner" && (!member || input.Role != "owner") {
+			selfLeave := !member && userID == workspace.Viewer.ID
+			if index >= 0 && workspace.TeamMembers[index].Role == "owner" && !selfLeave && (!member || input.Role != "owner") {
 				owners := 0
 				for _, membership := range workspace.TeamMembers {
 					if membership.TeamID == teamID && membership.Role == "owner" {

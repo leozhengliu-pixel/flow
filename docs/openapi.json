@@ -30220,7 +30220,7 @@
     },
     "/api/teams/{id}/members/{userId}": {
       "delete": {
-        "description": "Without origin, removes the member like team settings do (not the last owner, not SCIM-managed members). With origin, removes only a membership with that origin (409 TEAM_MEMBER_ORIGIN_MISMATCH with the actual `origin` otherwise) and never an owner (409 TEAM_OWNER_PROTECTED). Nobody removes themselves from their last active team (409 LAST_ACTIVE_TEAM). dryRun=true writes nothing and returns what would be removed, or in kept why the member would stay.",
+        "description": "Without origin, the last owner can leave voluntarily. Removing someone else who is the last owner and removing SCIM-managed members are blocked. With origin, removes only a membership with that origin (409 TEAM_MEMBER_ORIGIN_MISMATCH with the actual `origin` otherwise) and never an owner (409 TEAM_OWNER_PROTECTED). Nobody removes themselves from their last active team (409 LAST_ACTIVE_TEAM). dryRun=true writes nothing and returns what would be removed, or in kept why the member would stay.",
         "operationId": "delete_teams_id_members_userId",
         "parameters": [
           {
@@ -52262,7 +52262,7 @@
         "description": "WebhookCreateInput creates a webhook.",
         "properties": {
           "allPublicTeams": {
-            "description": "AllPublicTeams selects every team.",
+            "description": "AllPublicTeams selects all public teams, including newly created public teams.",
             "type": [
               "boolean",
               "null"
@@ -52308,14 +52308,14 @@
             "type": "array"
           },
           "teamId": {
-            "description": "TeamID restricts the webhook to one team.",
+            "description": "TeamID restricts the webhook to one team. Private teams require membership.",
             "type": [
               "string",
               "null"
             ]
           },
           "teamIds": {
-            "description": "TeamIDs restricts the webhook to several teams. Omit both for every team you can access.",
+            "description": "TeamIDs restricts the webhook to several teams. Omit both team fields for all public teams.",
             "items": {
               "type": "string"
             },

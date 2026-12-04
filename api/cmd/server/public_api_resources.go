@@ -67,6 +67,9 @@ func (s *server) publicMetadata(w http.ResponseWriter, r *http.Request) (domain.
 		}
 		return data, false
 	}
+	if r.URL.Path == "/api/teams" || r.URL.Path == "/api/workflow-states" {
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
+	}
 	filterBootstrapForAPIKey(&data, r)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)
@@ -288,6 +291,9 @@ func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, 
 		// Like the legacy accessor, the development read ignores cancellation.
 		ctx = context.WithoutCancel(ctx)
 	} else if data, handed := takePagedMetadata(r, workspace, authUser(r).ID); handed {
+		if kind != publicDirectoryUsers {
+			store.OmitAdminPrivateTeamsFromDirectory(&data)
+		}
 		filterBootstrapForAPIKey(&data, r)
 		if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 			publicDirectoryError(w, r, err)

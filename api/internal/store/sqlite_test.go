@@ -252,11 +252,10 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// The 33 core schema entries include directory membership indexes (40),
-	// document body delta receipts (41) and durable post-commit work (42).
+	// The 34 core schema entries include public team routing for webhooks (43).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
-	want := 57
+	want := 58
 	if recordJournalMode("sqlite") != "off" {
 		want += 2 // Content-key and scoped policy migrations run with journal triggers.
 	}

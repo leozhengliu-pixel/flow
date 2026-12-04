@@ -69,6 +69,8 @@ type TeamMembershipChangeRequest struct {
 	RequireOrigins []string
 	// KeepOwners makes a removal fail with ErrTeamOwnerProtected for an owner.
 	KeepOwners bool
+	// SelfLeave allows the last owner to remove their own membership.
+	SelfLeave bool
 	// DryRun computes the result without writing; guards that would fail
 	// are reported in Kept instead of as errors.
 	DryRun bool
@@ -238,7 +240,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 				return result, err
 			}
 		}
-		if currentRole == "owner" {
+		if currentRole == "owner" && !request.SelfLeave {
 			if err := ensureAnotherTeamOwner(ctx, tx, workspaceID, teamID, userID); err != nil {
 				if errors.Is(err, ErrLastTeamOwner) {
 					return keep(domain.TeamMemberKeptLastOwner, err)
