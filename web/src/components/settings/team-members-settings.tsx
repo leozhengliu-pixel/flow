@@ -24,6 +24,7 @@ import { canManageTeamSettings } from "@/lib/settings-permissions";
 import { ScopedFlowTooltip } from "@/components/ui/tooltip";
 import type { BootstrapData, Team, TeamMember, TeamMemberOrigin, WorkspaceMember } from "@/types/flow";
 import { SettingsPageTitle, SettingsSelect } from "./settings-primitives";
+import { isApplicationMember } from "./workspace-members";
 
 type MemberFilter = "All" | "Team owners" | "Members" | "Guests";
 type MemberSort = "name" | "email" | "role";
@@ -99,8 +100,9 @@ export function TeamMembersSettings({
         .sort((left, right) => left.member.user.displayName.localeCompare(right.member.user.displayName)),
     [data.members, memberships],
   );
+  // An app user joins teams through its installation's team access (Settings › Applications), not here.
   const candidates = data.members.filter(
-    (member) => member.status === "active" && !memberships.has(member.user.id),
+    (member) => member.status === "active" && !memberships.has(member.user.id) && !isApplicationMember(member),
   );
   const normalized = query.trim().toLowerCase();
   const sortValue = ({ member, owner }: Row) =>
@@ -278,6 +280,7 @@ export function TeamMembersSettings({
         </div>
         {visible.map(({ member, owner, origin }) => {
           const self = member.user.id === data.viewer.id;
+          const app = isApplicationMember(member);
           const originNote = ORIGIN_NOTES[origin];
           return (
             <div className="settings-member-directory-row" role="row" key={member.user.id}>
@@ -301,9 +304,13 @@ export function TeamMembersSettings({
                 <span className="settings-member-email">{member.user.email}</span>
               </span>
               <span>
-                <em className={`settings-member-role is-${owner ? "owner" : member.role}${owner || member.role === "admin" || member.role === "owner" ? " is-admin" : ""}`}>
-                  <span>{t(roleLabel(member, owner))}</span>
-                </em>
+                {app ? (
+                  <span className="settings-member-status">{t("Application")}</span>
+                ) : (
+                  <em className={`settings-member-role is-${owner ? "owner" : member.role}${owner || member.role === "admin" || member.role === "owner" ? " is-admin" : ""}`}>
+                    <span>{t(roleLabel(member, owner))}</span>
+                  </em>
+                )}
               </span>
               {!phone && (
                 <span className="settings-member-subteams">
@@ -315,7 +322,7 @@ export function TeamMembersSettings({
                 </span>
               )}
               <span>
-                {(canManage || self || (canAddMembers && !owner)) && (
+                {!app && (canManage || self || (canAddMembers && !owner)) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
@@ -368,6 +375,7 @@ export function TeamMembersSettings({
 }
 
 function roleLabel(member: WorkspaceMember, owner: boolean) {
+  if (isApplicationMember(member)) return "Application";
   if (owner) return "Team owner";
   if (member.role === "owner") return "Workspace owner";
   if (member.role === "admin") return "Workspace admin";

@@ -2293,6 +2293,15 @@ type Webhook struct {
 	DisabledAt          *time.Time `json:"disabledAt,omitempty"`
 }
 
+// TeamScoped reports whether the webhook receives only the events of its
+// TeamIDs. A member's "selected" webhook without teams is unrestricted (as
+// stored before team selection existed); an application's webhook follows
+// its installation's team access, so with "No team access" it receives no
+// team's events.
+func (w Webhook) TeamScoped() bool {
+	return w.TeamRestriction == "selected" && (len(w.TeamIDs) > 0 || w.ManagedBy == "application")
+}
+
 // WebhookFailureEvent is a persisted outbound delivery failure for a workspace webhook.
 type WebhookFailureEvent struct {
 	ID              string    `json:"id"`

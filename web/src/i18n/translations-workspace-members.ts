@@ -16,6 +16,7 @@ export const workspaceMembersZhCN: Record<string, string> = {
   "Members group: Application": "应用",
   "Members group: Inactive": "不活跃",
   "Application (Suspended)": "应用（已停用）",
+  "Application": "应用",
   "Owner (Invited)": "所有者（已邀请）",
   "Admin (Invited)": "管理员（已邀请）",
   "Member (Invited)": "成员（已邀请）",

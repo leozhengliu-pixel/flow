@@ -1185,6 +1185,7 @@ export function decideOAuthAuthorization(input: {
   actor?: string;
   teamIds?: string[];
   allPublicTeams?: boolean;
+  noTeamAccess?: boolean;
   clientId: string;
   redirectUri: string;
   responseType: string;

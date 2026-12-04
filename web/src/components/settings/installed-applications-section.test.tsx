@@ -177,6 +177,32 @@ describe('InstalledApplicationPage', () => {
     expect(toasts.toast.success).toHaveBeenCalledWith('Team access updated', { description: 'The application’s team access has been updated.' })
   })
 
+  // Reference (measured 2026-12-04): Settings › Applications offers "No team access"; the confirmation reads
+  // "The application will now have access to no teams." and the app user then reads no team.
+  it('removes every team with "No team access" after the reference app\'s confirmation', async () => {
+    const user = userEvent.setup()
+    renderAt(<InstalledApplicationPage data={data} clientId="client_b" onReload={vi.fn().mockResolvedValue(undefined)}/>)
+    const access = await screen.findByRole('radiogroup', { name: 'Team access' })
+    expect(within(access).getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['All public teams', 'All public teams and select other teams…', 'Only select teams…', 'No team access'])
+    await user.click(within(access).getByRole('radio', { name: 'No team access' }))
+    expect(within(access).queryByRole('combobox')).toBeNull()
+    await user.click(within(access).getByRole('button', { name: 'Update' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Update team access for Triage agent?' })
+    expect(dialog).toHaveTextContent('The application currently has access to all public teams.')
+    expect(dialog).toHaveTextContent('The application will now have access to no teams.')
+    expect(within(dialog).getByText('no teams.').tagName).toBe('STRONG')
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(apps.saveApplication).toHaveBeenCalledWith('workspace', expect.objectContaining({ id: 'installation_a', allPublicTeams: false, teamIds: [] })))
+  })
+
+  it('shows an installation without teams as "No team access"', async () => {
+    apps.listApplications.mockResolvedValue([{ ...installation, allPublicTeams: false, teamIds: [] }])
+    renderAt(<InstalledApplicationPage data={data} clientId="client_b" onReload={vi.fn()}/>)
+    const access = await screen.findByRole('radiogroup', { name: 'Team access' })
+    expect(within(access).getByRole('radio', { name: 'No team access' })).toBeChecked()
+    expect(within(access).getByRole('button', { name: 'Update' })).toBeDisabled()
+  })
+
   it('shows "MCP" by Flow with its website, used permissions and members, and revokes every MCP client at once', async () => {
     const user = userEvent.setup()
     dialogs.confirmAction.mockResolvedValue(true)

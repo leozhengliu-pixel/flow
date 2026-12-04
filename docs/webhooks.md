@@ -438,7 +438,8 @@ Saving the first time creates the application's signing secret, shown once;
 When a workspace installs the application (`actor=app`) or a person authorizes
 it (`actor=user`), Flow creates a managed webhook in that workspace. It delivers
 to your URL, signed with the application's secret, and only for the teams the
-application can access (all public teams for a user authorization). Workspace
+application can access (all public teams for a user authorization; none for an
+installation with "No team access"). Workspace
 administrators see it in their webhook list and delivery log and can pause it,
 but cannot change its URL or events or delete it. When the application is
 uninstalled or its last authorization is revoked, the managed webhook is

@@ -7,7 +7,7 @@ import { applyAccountTheme } from '@/lib/theme'
 import { request as apiRequest } from '@/lib/api-client'
 import { settingsPath, workspaceOnboardingPath } from '@/lib/app-routes'
 import { useOptionalTranslate } from '@/i18n/i18n'
-import { consentPermissions, nextTeamSelection, oauthErrorMessage, OAUTH_SCOPE_LABELS, reconsentPermissions, REALTIME_PERMISSION, type InstalledConsent, type TeamMode } from '@/lib/oauth-consent'
+import { consentPermissions, nextTeamSelection, oauthErrorMessage, OAUTH_SCOPE_LABELS, reconsentPermissions, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, teamAccessInput, type InstalledConsent, type TeamMode } from '@/lib/oauth-consent'
 import type { AccountBootstrap, Team, WorkspaceMembership } from '@/types/flow'
 import { FlowLogo } from '@/components/ui/flow-logo'
 import { GridLoader } from '@/components/ui/grid-loader'
@@ -108,7 +108,8 @@ function OAuthConsentPage({ account }: Props) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isApplication, workspaceKey, clientId])
 
-  const needsTeams = isApplication && !installed && teamMode !== 'public' && !teamIds.length
+  const needsTeams = isApplication && !installed && (teamMode === 'mixed' || teamMode === 'selected') && !teamIds.length
+  const teamAccess = teamAccessInput(teamMode, teamIds)
   const submit = async (approve: boolean, workspaceOverride?: string) => {
     const targetWorkspace = workspaceOverride ?? workspaceKey
     if (pendingRef.current || (approve && (!targetWorkspace || !workspaceOverride && needsTeams))) return
@@ -119,8 +120,9 @@ function OAuthConsentPage({ account }: Props) {
       const result = await decideOAuthAuthorization({
         actor: query.get('actor') ?? undefined,
         // An installed application keeps its team access: only a first install sends it.
-        teamIds: isApplication && !installed ? (teamMode === 'public' ? [] : teamIds) : undefined,
-        allPublicTeams: isApplication && !installed ? teamMode !== 'selected' : undefined,
+        teamIds: isApplication && !installed ? teamAccess.teamIds : undefined,
+        allPublicTeams: isApplication && !installed ? teamAccess.allPublicTeams : undefined,
+        noTeamAccess: isApplication && !installed && teamMode === 'none' ? true : undefined,
         clientId: query.get('client_id') ?? '',
         redirectUri: query.get('redirect_uri') ?? '',
         responseType: query.get('response_type') ?? '',
@@ -259,18 +261,18 @@ function OAuthMarks({ clientName, logoUri, redirectUri, t }: { clientName: strin
 
 /**
  * The reference app's app-user team access on the consent screen: "All public teams", "All public teams and select other
- * teams…" (offered when the workspace has a private team; its picker lists the private teams) and "Only select
- * teams…" (every team). A picker sits under its own option.
+ * teams…" (offered when the workspace has a private team; its picker lists the private teams), "Only select
+ * teams…" (every team) and "No team access". A picker sits under its own option.
  */
 function ConsentTeamAccess({ teams, mode, teamIds, onChange, t }: { teams: Team[]; mode: TeamMode; teamIds: string[]; onChange: (mode: TeamMode, teamIds: string[]) => void; t: Translate }) {
   const privateTeams = teams.filter(team => team.private)
-  const options: [TeamMode, string][] = [['public', 'All public teams'], ...(privateTeams.length ? [['mixed', 'All public teams and select other teams…'] as [TeamMode, string]] : []), ['selected', 'Only select teams…']]
+  const options = TEAM_MODE_OPTIONS.filter(([value]) => value !== 'mixed' || privateTeams.length > 0)
   return <div className="oauth-card-section">
     <h2>{t('Team access')}</h2>
     <div className="oauth-list oauth-team-access" role="radiogroup" aria-label={t('Team access')}>
       {options.map(([value, label]) => <div className="oauth-team-option" key={value}>
         <label><input type="radio" name="oauth-team-access" checked={mode === value} onChange={() => onChange(value, nextTeamSelection(value, teamIds, teams))}/><span>{t(label)}</span></label>
-        {mode === value && value !== 'public' && <TeamCombobox teams={value === 'mixed' ? privateTeams : teams} value={teamIds} onChange={next => onChange(value, next)} placeholder={value === 'mixed' ? 'Select other teams…' : 'Select teams…'} t={t}/>}
+        {mode === value && (value === 'mixed' || value === 'selected') && <TeamCombobox teams={value === 'mixed' ? privateTeams : teams} value={teamIds} onChange={next => onChange(value, next)} placeholder={value === 'mixed' ? 'Select other teams…' : 'Select teams…'} t={t}/>}
       </div>)}
     </div>
   </div>

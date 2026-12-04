@@ -531,7 +531,7 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 		if event.version1Only && webhookPayloadVersion(webhook) != 1 || event.version2Only && webhookPayloadVersion(webhook) == 1 {
 			continue
 		}
-		if webhook.TeamRestriction == "selected" && len(webhook.TeamIDs) > 0 {
+		if webhook.TeamScoped() {
 			allowed := false
 			if len(event.teamIDs) > 0 {
 				allowed = slices.ContainsFunc(event.teamIDs, func(id string) bool { return containsString(webhook.TeamIDs, id) })
@@ -580,8 +580,11 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 }
 
 func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payload json.RawMessage, read *store.WebhookAggregateRead, eventID string) (bool, error) {
-	if webhook.TeamRestriction != "selected" || len(webhook.TeamIDs) == 0 {
+	if !webhook.TeamScoped() {
 		return true, nil
+	}
+	if len(webhook.TeamIDs) == 0 {
+		return false, nil
 	}
 	var value map[string]any
 	if json.Unmarshal(payload, &value) == nil {
@@ -1019,8 +1022,11 @@ func webhookEntityURL(root, resource string, entity map[string]any) string {
 // webhookTeamAllowed is the fallback team check for events whose subject
 // does not name a team directly: it finds the aggregate in the workspace.
 func webhookTeamAllowed(webhook domain.Webhook, payload json.RawMessage, data domain.Bootstrap, aggregateID string) bool {
-	if webhook.TeamRestriction != "selected" || len(webhook.TeamIDs) == 0 {
+	if !webhook.TeamScoped() {
 		return true
+	}
+	if len(webhook.TeamIDs) == 0 {
+		return false
 	}
 	var value map[string]any
 	if json.Unmarshal(payload, &value) == nil {

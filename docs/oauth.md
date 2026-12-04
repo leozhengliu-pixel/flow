@@ -69,8 +69,9 @@ about your workspace" when the application has a webhook (see
 and Cancel / Authorize. Team access offers "All public teams", "All public
 teams and select other teams…" (only when the workspace has a private team; its
 picker lists the private teams, including ones the administrator is not a
-member of) and "Only select teams…" (every team); a picker needs at least one
-team before Authorize is enabled.
+member of), "Only select teams…" (every team) and "No team access"; a picker
+needs at least one team before Authorize is enabled. The consent request sends
+"No team access" as `noTeamAccess: true`.
 
 An `actor=app` request for an application that is already installed in the
 chosen workspace shows a re-consent card instead, without team access
@@ -274,10 +275,14 @@ reach customers and initiatives through `read` and `write`.
 
 Team access is stored as `allPublicTeams` plus `teamIds`: "All public teams"
 is `allPublicTeams` alone, "All public teams and select other teams…" adds the
-chosen private teams to it, and "Only select teams…" is `teamIds` alone. The
-app user is a member of the chosen teams, so it reads and writes their issues
-(private ones included) and can be delegated work there; other private teams
-stay hidden from it.
+chosen private teams to it, "Only select teams…" is `teamIds` alone, and "No
+team access" is neither. The app user is a member of the chosen teams, so it
+reads and writes their issues (private ones included) and can be delegated work
+there; other private teams stay hidden from it. A private team created after
+the install is not added, even when the installer is one of its members, and
+the installer leaving a chosen team does not change the app user's access. With
+"No team access" the app user reads no team and its webhook delivers no team's
+events until an administrator grants teams.
 
 ### Realtime updates
 
@@ -500,7 +505,7 @@ Flow's settings pages:
   (`/<workspace>/settings/applications/<client_id>`) shows its permissions
   (alphabetically, with "Receive realtime updates about your workspace" while
   the application has a webhook), the authorizing members and, for
-  `actor=app` installs, the app user with its team access: the three options of
+  `actor=app` installs, the app user with its team access: the four options of
   the consent screen, each picker under its option, and **Update** asks "Update
   team access for <App>?" with the current and the new access before saving.
   **Revoke access** revokes every member's tokens (owners and

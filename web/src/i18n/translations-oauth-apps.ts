@@ -340,4 +340,6 @@ export const oauthAppsZhCN: Record<string, string> = {
   "all public teams.": "所有公开团队。",
   "all public teams and these other teams:": "所有公开团队以及以下其他团队：",
   "these teams:": "以下团队：",
+  "no teams.": "0 个团队。",
+  "No team access": "无团队访问权限",
 };

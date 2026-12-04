@@ -15,7 +15,7 @@ import { fetchAuthorizedApplications, revokeMCPAccess, revokeOAuthAuthorization,
 import { isMCPAuthorization, matchesApplication, mcpApplication } from '@/lib/mcp-application'
 import { FlowLogo } from '@/components/ui/flow-logo'
 import type { OAuthAuthorization } from '@/types/flow'
-import { OAUTH_SCOPE_LABELS, REALTIME_PERMISSION, consentPermissions, nextTeamSelection, type TeamMode } from '@/lib/oauth-consent'
+import { OAUTH_SCOPE_LABELS, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, consentPermissions, installedTeamMode, nextTeamSelection, teamAccessInput, type TeamMode } from '@/lib/oauth-consent'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { TeamIcon } from '@/components/issue/issue-icons'
 import { applicationSettingsPath, installedApplicationPath, settingsPath } from '@/lib/app-routes'
@@ -251,19 +251,19 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
   // The server sends null for "no teams selected".
   const installedTeamIds = installation.teamIds ?? []
   const installedScopes = installation.scopes ?? []
-  const initialMode: TeamMode = installation.allPublicTeams ? (installedTeamIds.length ? 'mixed' : 'public') : 'selected'
+  const initialMode = installedTeamMode(Boolean(installation.allPublicTeams), installedTeamIds)
   const [mode, setMode] = useState<TeamMode>(initialMode)
   const [teamIds, setTeamIds] = useState<string[]>(installedTeamIds)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const teams = data.teams.filter(team => !team.retiredAt && !team.archivedAt)
   const changed = mode !== initialMode || [...teamIds].sort().join() !== [...installedTeamIds].sort().join()
-  const invalid = mode !== 'public' && !teamIds.length
+  const invalid = (mode === 'mixed' || mode === 'selected') && !teamIds.length
   const update = async () => {
     setConfirming(false)
     setBusy(true)
     try {
-      await saveApplication(data.workspace.urlKey, { ...installation, allPublicTeams: mode !== 'selected', teamIds: mode === 'public' ? [] : teamIds })
+      await saveApplication(data.workspace.urlKey, { ...installation, ...teamAccessInput(mode, teamIds) })
       refreshAfterConfirmedWrite(onSaved)
       toast.success(t('Team access updated'), { description: t('The application’s team access has been updated.') })
     } catch (error) {
@@ -272,7 +272,6 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
       setBusy(false)
     }
   }
-  const options: [TeamMode, string][] = [['public', 'All public teams'], ['mixed', 'All public teams and select other teams…'], ['selected', 'Only select teams…']]
   return <Section className="oauth-app-section" title={t('App user')} description={t('This application can take actions as a workspace user within teams it can access')}>
     <div className="oauth-app-member">
       <UserAvatar className="oauth-app-member-avatar" name={appUser?.displayName || name} avatarUrl={appUser?.avatarUrl || installation.avatarUrl} userId={appUser?.id}/>
@@ -294,7 +293,7 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
     </div>
     <div className="oauth-app-team-access" role="radiogroup" aria-label={t('Team access')}>
       <strong>{t('Team access')}</strong>
-      {options.map(([value, label]) => <Fragment key={value}>
+      {TEAM_MODE_OPTIONS.map(([value, label]) => <Fragment key={value}>
         <label>
           <input type="radio" name={`team-access-${installation.id}`} checked={mode === value} onChange={() => {
             setMode(value)
@@ -302,7 +301,7 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
           }}/>
           <span>{t(label)}</span>
         </label>
-        {mode === value && value !== 'public' && <TeamCombobox teams={value === 'mixed' ? teams.filter(team => team.private) : teams} value={teamIds} onChange={setTeamIds} placeholder={value === 'mixed' ? 'Select other teams…' : 'Select teams…'} t={t}/>}
+        {mode === value && (value === 'mixed' || value === 'selected') && <TeamCombobox teams={value === 'mixed' ? teams.filter(team => team.private) : teams} value={teamIds} onChange={setTeamIds} placeholder={value === 'mixed' ? 'Select other teams…' : 'Select teams…'} t={t}/>}
       </Fragment>)}
       <footer><button type="button" className="oauth-app-button is-primary" disabled={!changed || invalid || busy} onClick={() => setConfirming(true)}>{t('Update')}</button></footer>
     </div>
@@ -314,13 +313,13 @@ type TeamAccess = { mode: TeamMode; teams: string[] }
 
 /**
  * The reference app's "Update team access for <App>?" confirmation: what the application can access now and what it will
- * access, with the teams listed under "…these other teams:" / "these teams:".
+ * access, with the teams listed under "…these other teams:" / "these teams:" ("no teams." for "No team access").
  */
 function TeamAccessConfirmDialog({ open, name, from, to, teams, onCancel, onConfirm }: { open: boolean; name: string; from: TeamAccess; to: TeamAccess; teams: Team[]; onCancel: () => void; onConfirm: () => void }) {
   const { t } = useI18n()
   const describe = (template: string, access: TeamAccess) => {
-    const scope = access.mode === 'public' ? t('all public teams.') : access.mode === 'mixed' ? t('all public teams and these other teams:') : t('these teams:')
-    const listed = access.mode === 'public' ? [] : access.teams.map(id => teams.find(team => team.id === id)).filter((team): team is Team => Boolean(team))
+    const scope = access.mode === 'public' ? t('all public teams.') : access.mode === 'none' ? t('no teams.') : access.mode === 'mixed' ? t('all public teams and these other teams:') : t('these teams:')
+    const listed = access.mode === 'public' || access.mode === 'none' ? [] : access.teams.map(id => teams.find(team => team.id === id)).filter((team): team is Team => Boolean(team))
     return <>
       <p>{fillNodes(t(template), { access: <strong key="access">{scope}</strong> })}</p>
       {listed.length > 0 && <ul className="oauth-app-confirm-teams">

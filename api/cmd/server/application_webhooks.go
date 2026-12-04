@@ -787,7 +787,7 @@ func (s *server) sweepIssueSLAWebhooks(ctx context.Context, workspace string, no
 			issueURL = root + "/issue/" + url.PathEscape(issue.Identifier) + "/" + url.PathEscape(routeSlug(issue.Title))
 		}
 		for _, hook := range hooks.Webhooks {
-			if hook.TeamRestriction == "selected" && len(hook.TeamIDs) > 0 && !slices.Contains(hook.TeamIDs, issue.Team.ID) {
+			if hook.TeamScoped() && !slices.Contains(hook.TeamIDs, issue.Team.ID) {
 				continue
 			}
 			body, _ := json.Marshal(map[string]any{

@@ -16,12 +16,29 @@ export function consentPermissions(scopes: string[], labels: string[] = []) {
   return scopes.map((scope, index) => ({ scope, label: OAUTH_SCOPE_LABELS[scope] || labels[index] || scope })).filter(item => !covered.has(item.scope))
 }
 
-/** The reference app's team access choices for an app user: all public teams, all public teams and select other (private) teams, only select teams. */
-export type TeamMode = 'public' | 'mixed' | 'selected'
+/**
+ * The reference app's team access choices for an app user: all public teams, all public teams and select other (private) teams,
+ * only select teams, no team access.
+ */
+export type TeamMode = 'public' | 'mixed' | 'selected' | 'none'
+
+/** The team access options in the reference app's order (the consent screen and Settings › Applications). */
+export const TEAM_MODE_OPTIONS: [TeamMode, string][] = [['public', 'All public teams'], ['mixed', 'All public teams and select other teams…'], ['selected', 'Only select teams…'], ['none', 'No team access']]
+
+/** The installation fields a team access choice saves: public teams for the first two, the picked teams for the middle two. */
+export function teamAccessInput(mode: TeamMode, teamIds: string[]) {
+  return { allPublicTeams: mode === 'public' || mode === 'mixed', teamIds: mode === 'mixed' || mode === 'selected' ? teamIds : [] }
+}
+
+/** The team access option an installation shows. */
+export function installedTeamMode(allPublicTeams: boolean, teamIds: string[]): TeamMode {
+  if (allPublicTeams) return teamIds.length ? 'mixed' : 'public'
+  return teamIds.length ? 'selected' : 'none'
+}
 
 /** The picked teams kept when the team access option changes: none for public teams, the private ones for "and select other teams". */
 export function nextTeamSelection(mode: TeamMode, teamIds: string[], teams: { id: string; private?: boolean }[]) {
-  if (mode === 'public') return []
+  if (mode === 'public' || mode === 'none') return []
   if (mode === 'mixed') return teamIds.filter(id => teams.find(team => team.id === id)?.private)
   return teamIds
 }

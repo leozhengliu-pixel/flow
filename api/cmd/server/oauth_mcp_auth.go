@@ -34,6 +34,9 @@ type oauthAuthorizationRequest struct {
 	Prompt              string   `json:"prompt,omitempty"`
 	WorkspaceKey        string   `json:"workspaceKey,omitempty"`
 	Approve             bool     `json:"approve"`
+	// NoTeamAccess is the consent screen's "No team access": the app user
+	// is installed without any team (an admin can grant teams later).
+	NoTeamAccess bool `json:"noTeamAccess,omitempty"`
 }
 
 func (s *server) oauthProtectedResource(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +227,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 		// (the consent screen asks for teams only on the first install).
 		_, installed := s.activeApplicationInstallation(r.Context(), workspace.Workspace.URLKey, client.ClientID)
 		newInstallation = !installed
-		if !workspaceAdminRole(workspace.ViewerRole) || !installed && !input.AllPublicTeams && len(input.TeamIDs) == 0 {
+		if !workspaceAdminRole(workspace.ViewerRole) || !installed && !input.AllPublicTeams && len(input.TeamIDs) == 0 && !input.NoTeamAccess {
 			writeOAuthError(w, 403, "access_denied", "An administrator must select the teams this application can access")
 			return
 		}
@@ -265,6 +268,9 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 	grant.InstallerID = actor.ID
 	grant.TeamIDs = input.TeamIDs
 	grant.AllPublicTeams = input.AllPublicTeams
+	if input.NoTeamAccess {
+		grant.TeamIDs, grant.AllPublicTeams = nil, false
+	}
 	grant.Realtime = s.applicationRealtime(client.ClientID)
 	// Without PKCE only the client secret proves the redeemer is the client.
 	grant.ClientAuthRequired = input.CodeChallenge == ""

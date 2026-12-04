@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Offer "No team access" for an application's app user on the consent screen and in Settings › Applications. An application without team access reads no team and its webhook delivers no team's events (an application webhook whose installation lost every team used to receive events from all teams, private ones included).
 - Draw the "Type / for commands…" hint on the caret's own line in issue, project, document and create-issue descriptions (it sat about 12px above the caret), with the same slash-key box size as the reference. A Playwright spec checks every editor's placeholder against the caret at desktop and phone widths in light and dark.
 - Return a compatibility sync manifest when query or resource windows cannot be served, including on deployments without a shared cursor key. Rebuild from a fresh cursor after conflicts and use authorized compatibility reads if conflicts persist.
 - Reauthorize issue edits when concurrent workspace writes invalidate their permission check, and retry an edit the server turned away before saving it.

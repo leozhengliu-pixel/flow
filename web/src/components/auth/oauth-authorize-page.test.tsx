@@ -126,13 +126,26 @@ describe('OAuth consent page', () => {
     expect(within(list).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Read access to your workspace', 'Write access to your workspace', 'Receive realtime updates about your workspace'])
   })
 
+  // Reference (measured 2026-12-04): the actor=app consent screen's fourth option installs the app user without teams.
+  it('installs with "No team access" without asking for a team', async () => {
+    const user = userEvent.setup()
+    api.fetchOAuthAuthorizationRequest.mockResolvedValue(consent({ actor: 'app', scopes: ['read'], scopeLabels: [] }))
+    renderAt('?client_id=c1&redirect_uri=x&response_type=code&scope=read&actor=app')
+    const access = await screen.findByRole('radiogroup', { name: 'Team access' })
+    expect(within(access).getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['All public teams', 'Only select teams…', 'No team access'])
+    await user.click(within(access).getByRole('radio', { name: 'No team access' }))
+    expect(within(access).queryByRole('combobox')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(api.decideOAuthAuthorization).toHaveBeenCalledWith(expect.objectContaining({ actor: 'app', allPublicTeams: false, teamIds: [], noTeamAccess: true })))
+  })
+
   it('offers "All public teams and select other teams…" with the private teams when the workspace has one', async () => {
     const user = userEvent.setup()
     serve({ teams: [{ id: 't1', name: 'Flow-app', key: 'FLO' }, { id: 't2', name: 'Secret', key: 'SEC', private: true }] })
     api.fetchOAuthAuthorizationRequest.mockResolvedValue(consent({ actor: 'app', scopes: ['read'], scopeLabels: [] }))
     renderAt('?client_id=c1&redirect_uri=x&response_type=code&scope=read&actor=app')
     const access = await screen.findByRole('radiogroup', { name: 'Team access' })
-    expect(within(access).getAllByRole('radio').map(radio => radio.getAttribute('aria-label') ?? radio.parentElement?.textContent)).toEqual(['All public teams', 'All public teams and select other teams…', 'Only select teams…'])
+    expect(within(access).getAllByRole('radio').map(radio => radio.getAttribute('aria-label') ?? radio.parentElement?.textContent)).toEqual(['All public teams', 'All public teams and select other teams…', 'Only select teams…', 'No team access'])
     await user.click(within(access).getByRole('radio', { name: 'All public teams and select other teams…' }))
     expect(screen.getByRole('button', { name: 'Authorize' })).toBeDisabled()
     await user.click(screen.getByRole('combobox', { name: 'Select other teams…' }))

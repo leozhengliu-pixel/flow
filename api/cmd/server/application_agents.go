@@ -121,7 +121,9 @@ func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	if !input.AllPublicTeams && len(input.TeamIDs) == 0 || len(input.TeamIDs) > 500 {
+	// "No team access" (neither public teams nor selected teams) is a valid
+	// choice for an application; the built-in agent always works in teams.
+	if input.Builtin && !input.AllPublicTeams && !input.AllTeams && len(input.TeamIDs) == 0 || len(input.TeamIDs) > 500 {
 		writeError(w, 400, "Select at least one team (up to 500)")
 		return
 	}

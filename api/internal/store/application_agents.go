@@ -170,7 +170,7 @@ func activeWorkspaceAdminTx(ctx context.Context, tx *sqlTx, lock, workspaceID, u
 // workspace membership, team memberships and user record. Callers authorize.
 func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sqlTx, lock string, current domain.Bootstrap, a domain.ApplicationInstallation, secret string) (domain.Bootstrap, domain.ApplicationInstallation, error) {
 	a.WorkspaceKey = current.Workspace.URLKey
-	if a.ClientID == "" || a.Name == "" || len(a.Name) > 200 || !a.AllPublicTeams && len(a.TeamIDs) == 0 {
+	if a.ClientID == "" || a.Name == "" || len(a.Name) > 200 || a.Builtin && !a.AllPublicTeams && !a.AllTeams && len(a.TeamIDs) == 0 {
 		return current, a, ErrIssueQuery
 	}
 	for _, id := range a.TeamIDs {

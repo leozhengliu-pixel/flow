@@ -108,6 +108,28 @@ describe("team member origins", () => {
     expect(screen.getByRole("button", { name: "Add team members" })).toBeDisabled();
   });
 
+  // Reference (measured 2026-12-04): a private team's members list the app user an admin granted the team as
+  // "Application" with no row menu, and "Add a member" does not offer app users (team access is set on the
+  // installed application's page).
+  it("lists a granted app user as Application without a menu and never offers it to add", async () => {
+    const user = userEvent.setup();
+    const bot = { ...person("app_bot", "Review bot"), app: true, email: "" } as User;
+    const users = [viewer, teammate, bot];
+    const data = makeBootstrap({
+      viewerRole: "admin",
+      users,
+      members: [member(viewer), member(teammate), { ...member(bot), role: "app" } as WorkspaceMember],
+      teamMembers: [membership(viewer.id, { role: "owner" }), membership(bot.id)],
+    });
+    render(<I18nProvider><TeamMembersSettings data={data} team={data.teams[0]} onReload={vi.fn().mockResolvedValue(undefined)} /></I18nProvider>);
+    const appRow = row("Review bot");
+    expect(within(appRow).getByText("Application")).not.toHaveClass("settings-member-role");
+    expect(within(appRow).queryByRole("button", { name: /Open menu/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add team members" }));
+    expect(screen.queryByRole("option", { name: /Review bot/ })).toBeNull();
+    expect(await screen.findByRole("option", { name: /Teammate/ })).toBeVisible();
+  });
+
   it("is localized in zh-CN", async () => {
     localStorage.setItem("flow:locale", "zh-CN");
     renderMembers([membership(viewer.id, { role: "owner" }), membership(synced.id, { origin: "sync" }), membership(provisioned.id, { origin: "scim" })]);
