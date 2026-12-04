@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open the project activity composer on Update, like the reference (a saved comment draft still opens on Comment). Clip the phone issue description's 2px overhang so the column never scrolls sideways. The create-issue description uses the composer text colour in dark too. The editor placeholder spec now covers the document inline thread, the pulse composer and the pulse comment.
+
 - Match the reference's composer text colour (comment and reply composers, the create-issue description, the project update composer: light `lch(20 1 282)`, dark `lch(90.826 1.425 272)`), the create-issue title colour, the reply composer's dark placeholder, the initiative summary's ink colour and the phone issue description's 12px side inset. The project comment composer shows no placeholder, as in the reference. The editor placeholder spec now also covers reply composers, loop instructions and template, recurring-issue and agent-skill editors.
 
 - Roll cycles over on schedule without anyone loading the workspace. The server checks every minute; when the current cycle's last day is over, it completes that cycle, makes the next one current on its start day and moves unfinished issues into it. Cycle days begin and end at midnight in the team's timezone. Cycles missed while the server was stopped complete on their planned dates.

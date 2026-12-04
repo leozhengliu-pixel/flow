@@ -120,6 +120,9 @@ test('honors row properties, opens an icon-only date picker and keeps the overvi
   await page.goto(`/${workspaceKey}/project/${project.slugId}/activity`)
   await expect(page.locator('.project-activity__month')).toBeVisible()
   const commentTab = page.getByRole('tab', { name: 'Comment', exact: true })
+  // The composer opens on Update, like the reference; select Comment to measure its selected pill.
+  await expect(page.locator('.project-activity__composer')).toHaveAttribute('data-mode', 'update')
+  await commentTab.click()
   // The selected pill is its own layer (the tab's ::before), as in the reference; the tab itself stays transparent.
   await expect(commentTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   expect(await commentTab.evaluate(node => getComputedStyle(node, '::before').backgroundColor)).toBe('lch(20.418 1.429 272)')

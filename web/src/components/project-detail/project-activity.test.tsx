@@ -117,10 +117,13 @@ describe('ProjectActivity', () => {
     }
   })
 
-  it('defaults to the comment composer and lists the project creation under it', () => {
+  it('opens on the update composer like the reference, and lists the project creation under the comment composer', async () => {
     const props = activityProps()
     const { container } = render(<I18nProvider><ProjectActivity {...props} project={{ ...props.project, lead: undefined, createdAt: '2026-09-27T12:00:00.000Z' }} /></I18nProvider>)
     const composer = container.querySelector<HTMLElement>('.project-activity__composer')
+    expect(composer).toHaveAttribute('data-mode', 'update')
+    expect(screen.getByRole('tab', { name: 'Update' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
     expect(composer).toHaveAttribute('data-mode', 'comment')
     expect(composer?.querySelector('.project-activity__health')).toBeNull()
     expect(screen.getByRole('button', { name: 'Comment' })).toHaveClass('is-submit')
@@ -265,6 +268,7 @@ describe('ProjectActivity', () => {
     const props = activityProps()
     const { container } = render(<I18nProvider><ProjectActivity {...props} /></I18nProvider>)
     const composer = container.querySelector<HTMLElement>('.project-activity__composer')!
+    await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
     expect(composer).toHaveAttribute('data-mode', 'comment')
     const attach = screen.getByRole('button', { name: 'Attach images, files, or videos' })
     expect(attach).toHaveClass('project-activity__attach')

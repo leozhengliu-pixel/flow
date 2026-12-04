@@ -408,6 +408,10 @@ test.describe('mobile project activity', () => {
     const near = (actual: number | undefined, expected: number) => actual !== undefined && Math.abs(actual - expected) <= 1
     expect(await page.locator('.project-detail-page__header button[aria-label="Setup project notifications"] path').getAttribute('d')).toContain('13.8076')
     const composer = page.locator('.project-activity__composer')
+    // The composer opens on Update like the reference; this test pins the comment composer, so switch to Comment.
+    await expect(composer).toHaveAttribute('data-mode', 'update')
+    await page.getByRole('tab', { name: 'Comment', exact: true }).click()
+    await expect(composer).toHaveAttribute('data-mode', 'comment')
     expect((await composer.boundingBox())?.x).toBe(16)
     expect(near((await composer.boundingBox())?.y, 125.5)).toBe(true)
     expect((await composer.boundingBox())?.width).toBe(358)

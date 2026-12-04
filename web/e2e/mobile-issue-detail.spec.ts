@@ -223,7 +223,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
     expect(time.y).toBeCloseTo(link.y, 1)
     expect((await events.nth(1).locator('.activity-dot').boundingBox())?.width).toBe(12)
     const placeholderColor = await form.locator('p.is-editor-empty').evaluate(element => getComputedStyle(element, '::before').color)
-    expect(placeholderColor).toBe('rgb(94, 95, 97)')
+    // Re-measured in the reference on a phone: the composer placeholder computes to lch(39.452 1.425 272) (the same colour the old rgb(94 95 97) approximated).
+    expect(placeholderColor).toBe('lch(39.452 1.425 272)')
     const connector = await page.locator('.activity-history-block').first().evaluate(element => getComputedStyle(element, '::before').backgroundColor)
     expect(connector).toBe('lch(27.12 1.48 272)')
     expect(await events.last().evaluate(element => getComputedStyle(element, '::before').content)).toBe('none')

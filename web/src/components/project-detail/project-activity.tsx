@@ -52,7 +52,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id),
   }), [drafts, project.id])
   const initialDraft = parentDrafts.comment ?? parentDrafts.project_update
-  const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => initialDraft?.type === 'project_update' ? 'update' : 'comment')
+  const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const [commentData,setCommentData]=useState<Record<string,unknown>|undefined>(initialDraft?.metadata?.bodyData as Record<string,unknown>|undefined)

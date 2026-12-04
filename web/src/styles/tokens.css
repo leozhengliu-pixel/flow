@@ -1212,4 +1212,4 @@ body{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :root{--composer-text:lch(90.826 1.425 272);--composer-placeholder:lch(39.452 1.425 272);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
 :root[data-theme="light"]{--composer-text:lch(20 1 282);--composer-placeholder:lch(66 1 282);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
 [role="dialog"][aria-label="Create issue"] .ProseMirror p.is-editor-empty:first-child::before{color:var(--composer-placeholder)}
-:root .comment-prosemirror[contenteditable="true"],:root .comment-prosemirror[contenteditable="true"] p{color:var(--composer-text)}
+:root [role="dialog"][aria-label="Create issue"] .description-editor p,:root .comment-prosemirror[contenteditable="true"],:root .comment-prosemirror[contenteditable="true"] p{color:var(--composer-text)}
