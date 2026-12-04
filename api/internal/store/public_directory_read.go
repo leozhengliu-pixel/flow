@@ -48,15 +48,16 @@ func (s *SQLiteStore) beginDirectorySnapshot(ctx context.Context) (*sqlTx, func(
 // PublicDirectoryRead owns a viewer's directory policy and page values. It
 // keeps a SQL snapshot only until FinishSQL (or Close on error).
 type PublicDirectoryRead struct {
-	Data      domain.Bootstrap
-	owner     *ResourceRead
-	workspace string
-	stamp     copyStamp
-	epoch     string
-	borrowed  bool
-	snapshot  context.Context
-	finish    func()
-	teams     []DirectoryTeamHeader
+	Data           domain.Bootstrap
+	owner          *ResourceRead
+	workspace      string
+	stamp          copyStamp
+	epoch          string
+	borrowed       bool
+	snapshot       context.Context
+	finish         func()
+	teams          []DirectoryTeamHeader
+	workflowOwners map[string]string
 }
 
 func (r *PublicDirectoryRead) FinishSQL() {
@@ -71,6 +72,7 @@ func (r *PublicDirectoryRead) Close() {
 	r.FinishSQL()
 	r.Data = domain.Bootstrap{}
 	r.teams = nil
+	r.workflowOwners = nil
 	r.owner.Close()
 }
 
@@ -145,9 +147,20 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 			}
 			read.Data = policy.Data
 		}
+		workflowSettings := read.Data.TeamSettings
 		OmitAdminPrivateTeamsFromDirectory(&read.Data)
 		allowed := visibleTeamSet(&read.Data, userID, read.Data.ViewerRole)
 		read.Data.Teams = slices.DeleteFunc(read.Data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
+		if kind == "states" {
+			// Resolve through the original settings, including hidden parents,
+			// and retain only the owner for each visible team.
+			read.workflowOwners = make(map[string]string, len(allowed))
+			for id := range allowed {
+				if owner, ok := domain.WorkflowOwner(workflowSettings, id); ok {
+					read.workflowOwners[id] = owner
+				}
+			}
+		}
 		for id := range read.Data.TeamSettings {
 			if !allowed[id] {
 				delete(read.Data.TeamSettings, id)
@@ -335,9 +348,35 @@ type DirectoryStateHeader struct {
 	node  metadataLogicalNode
 }
 
-// WorkflowHeaders reads candidates belonging to the selected state families.
-// Their bodies stay in the installed source until a page selects them.
-func (r *PublicDirectoryRead) WorkflowHeaders(ctx context.Context, teamIDs map[string]bool) (map[string][]DirectoryStateHeader, error) {
+// EffectiveWorkflowHeaders reads the workflows of matching teams in Data.Teams
+// after the caller has applied the credential scope. The returned sequence
+// preserves every team occurrence, including teams that share a workflow.
+func (r *PublicDirectoryRead) EffectiveWorkflowHeaders(ctx context.Context, match func(domain.Team) bool) ([]string, map[string][]DirectoryStateHeader, error) {
+	var sequence []string
+	families := map[string]bool{}
+	for _, team := range r.Data.Teams {
+		if owner, ok := r.workflowOwners[team.ID]; ok && match(team) {
+			sequence = append(sequence, owner)
+			families[owner] = true
+		}
+	}
+	if len(sequence) > 0 {
+		families[""] = true // Workspace defaults for owners without a custom workflow.
+	}
+	headers, err := r.workflowHeaders(ctx, families)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, owner := range sequence {
+		if len(headers[owner]) == 0 {
+			sequence[i] = ""
+		}
+	}
+	return sequence, headers, nil
+}
+
+// Candidate bodies stay in the installed source until a page selects them.
+func (r *PublicDirectoryRead) workflowHeaders(ctx context.Context, teamIDs map[string]bool) (map[string][]DirectoryStateHeader, error) {
 	result := make(map[string][]DirectoryStateHeader, len(teamIDs))
 	if len(teamIDs) == 0 {
 		return result, ctx.Err()
@@ -377,7 +416,7 @@ func (r *PublicDirectoryRead) buildWorkflowIndex(ctx context.Context, teams map[
 		return nil
 	})
 	for _, family := range result {
-		slices.SortFunc(family, func(a, b DirectoryStateHeader) int {
+		slices.SortStableFunc(family, func(a, b DirectoryStateHeader) int {
 			if a.State.Position < b.State.Position {
 				return -1
 			}

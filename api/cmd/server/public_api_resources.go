@@ -466,17 +466,22 @@ func (s *server) listWorkflowStatesConnection(w http.ResponseWriter, r *http.Req
 			s.writeBoundedWorkflowStatesConnection(w, r, read)
 			return
 		}
-		writeWorkflowStatesConnection(w, r, data)
+		s.writeWorkflowStatesConnection(w, r, data)
 		return
 	}
 	data, ok := s.publicMetadata(w, r)
 	if !ok {
 		return
 	}
-	writeWorkflowStatesConnection(w, r, data)
+	s.writeWorkflowStatesConnection(w, r, data)
 }
 
-func writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
+func (s *server) writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) {
+	catalog, release, ok := s.workflowDirectoryCatalog(w, r, data)
+	if !ok {
+		return
+	}
+	defer release()
 	teams := visibleTeamSet(data)
 	filterTeams := queryValues(r, "teamId")
 	items := []domain.WorkflowState{}
@@ -484,10 +489,42 @@ func writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data 
 		if len(filterTeams) > 0 && !slices.Contains(filterTeams, team.ID) && !slices.Contains(filterTeams, team.Key) {
 			continue
 		}
-		items = append(items, statesForTeam(&data, team.ID)...)
+		items = append(items, statesForTeam(&catalog, team.ID)...)
 	}
-	items = slices.DeleteFunc(items, func(state domain.WorkflowState) bool { _, ok := teams[state.TeamID]; return !ok })
 	writeDirectoryConnection(w, r, items, typedFields(workflowDirectoryFields(teams)), func(s domain.WorkflowState, _ string) pageKey { return pageKey{ID: s.ID} }, "createdAt")
+}
+
+func (s *server) workflowDirectoryCatalog(w http.ResponseWriter, r *http.Request, data domain.Bootstrap) (domain.Bootstrap, func(), bool) {
+	if s.authDisabled || len(data.Teams) == 0 {
+		return data, func() {}, true
+	}
+	if !s.store.BoundedMetadataEnabled() {
+		catalog, err := s.issueWorkflowCatalog(data.Workspace.URLKey)
+		if err != nil {
+			publicDirectoryError(w, r, err)
+			return domain.Bootstrap{}, nil, false
+		}
+		return catalog, func() {}, true
+	}
+	ctx := r.Context()
+	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, data.Workspace.URLKey)
+	if err == nil && !found {
+		err = store.ErrAuthForbidden
+	}
+	if err != nil {
+		publicDirectoryError(w, r, err)
+		return domain.Bootstrap{}, nil, false
+	}
+	read, err := installed.TrustedWorkspace(ctx, "states", "teamSettings")
+	if err != nil {
+		installed.Close()
+		publicDirectoryError(w, r, err)
+		return domain.Bootstrap{}, nil, false
+	}
+	return read.Data, func() {
+		read.Close()
+		installed.Close()
+	}, true
 }
 
 func workflowDirectoryFields(teams map[string]domain.Team) map[string]func(domain.WorkflowState) any {

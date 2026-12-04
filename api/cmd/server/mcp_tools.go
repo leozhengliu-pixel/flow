@@ -216,7 +216,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		return statesForTeam(&data, team.ID), nil
+		return s.issueWorkflow(data.Workspace.URLKey, team.ID)
 	case "get_issue_status":
 		team, err := mcpFindTeam(data, stringArg(args, "team"))
 		if err != nil {
@@ -229,10 +229,12 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if id != "" && nameArg != "" {
 			return nil, fmt.Errorf("provide either id or name, not both")
 		}
-		for _, state := range statesForTeam(&data, team.ID) {
-			if equalFoldAny(id, state.ID) || equalFoldAny(nameArg, state.Name) {
-				return state, nil
-			}
+		states, err := s.issueWorkflow(data.Workspace.URLKey, team.ID)
+		if err != nil {
+			return nil, err
+		}
+		if state := findWorkflowState(states, id, nameArg); state != nil {
+			return *state, nil
 		}
 		return nil, fmt.Errorf("issue status not found")
 	case "list_issue_labels", "list_project_labels", "list_initiative_labels":
@@ -506,11 +508,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if err != nil {
 		return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 	}
-	fields := []string{"users", "members", "states", "labels", "cycles", "cycleSettings", "projects", "releases", "issueSuggestions"}
-	if name == "save_issue" {
-		// State resolution needs workflow inheritance, not just access policy.
-		fields = append(fields, "teamSettings")
-	}
+	fields := []string{"users", "members", "labels", "cycles", "cycleSettings", "projects", "releases", "issueSuggestions"}
 	if name == "get_team" {
 		fields = nil
 	}
@@ -533,10 +531,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}
 		data.Users, data.Members = catalog.Users, catalog.Members
-		data.States, data.Labels = catalog.States, catalog.Labels
-		if name == "save_issue" {
-			data.TeamSettings = catalog.TeamSettings
-		}
+		data.Labels = catalog.Labels
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
 		data.Projects, data.Releases = catalog.Projects, catalog.Releases
 		data.Initiatives = catalog.Initiatives
@@ -569,7 +564,6 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		allowed[id] = true
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed[item.ID] })
-	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed[item.TeamID] })
 	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(item domain.TeamMember) bool { return !allowed[item.TeamID] })
 	data.Cycles = slices.DeleteFunc(data.Cycles, func(item domain.Cycle) bool { return !allowed[item.TeamID] })
 	data.Projects = slices.DeleteFunc(data.Projects, func(item domain.Project) bool {
@@ -598,7 +592,6 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		keyAllowed := func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }
 		data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !keyAllowed(item.ID) })
-		data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !keyAllowed(item.TeamID) })
 		data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(item domain.TeamMember) bool { return !keyAllowed(item.TeamID) })
 		data.Cycles = slices.DeleteFunc(data.Cycles, func(item domain.Cycle) bool { return !keyAllowed(item.TeamID) })
 		data.Projects = slices.DeleteFunc(data.Projects, func(item domain.Project) bool {
@@ -1044,19 +1037,23 @@ func (s *server) applyMCPIssueFilters(ctx context.Context, q *store.IssueRecordQ
 	add := func(field string, values ...string) {
 		q.Filter.And = append(q.Filter.And, store.IssueFilter{Field: field, Values: values})
 	}
+	var teamID string
 	if value := stringArg(args, "team"); value != "" {
 		team, err := mcpFindTeam(data, value)
 		if err != nil {
 			return err
 		}
-		add("team", team.ID)
+		teamID = team.ID
+		add("team", teamID)
 	}
 	if value := stringArg(args, "state"); value != "" {
+		states, err := s.issueWorkflowFilterStates(data, teamID)
+		if err != nil {
+			return err
+		}
 		ids := []string{}
-		for _, state := range data.States {
-			if equalFoldAny(value, state.ID, state.Name, state.Type) {
-				ids = append(ids, state.ID)
-			}
+		for _, state := range matchWorkflowFilterStates(states, value) {
+			ids = append(ids, state.ID)
 		}
 		add("status", ids...)
 	}

@@ -582,19 +582,12 @@ func mcpNoneValue(value string) bool {
 
 // mcpViewFilterValue resolves one agent-provided filter value to the id and
 // label the issue filter bar persists for that field.
-func mcpViewFilterValue(data domain.Bootstrap, teamID, field, value string) ([][2]string, error) {
+func mcpViewFilterValue(data domain.Bootstrap, field, value string) ([][2]string, error) {
 	switch field {
 	case "status":
 		matches := [][2]string{}
-		for _, state := range data.States {
-			if (state.TeamID == "" || teamID == "" || state.TeamID == teamID) && equalFoldAny(value, state.ID, state.Name) {
-				return [][2]string{{state.ID, state.Name}}, nil
-			}
-		}
-		for _, state := range data.States {
-			if (state.TeamID == "" || teamID == "" || state.TeamID == teamID) && strings.EqualFold(value, state.Type) {
-				matches = append(matches, [2]string{state.ID, state.Name})
-			}
+		for _, state := range matchWorkflowFilterStates(data.States, value) {
+			matches = append(matches, [2]string{state.ID, state.Name})
 		}
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("issue status %q not found", value)
@@ -661,7 +654,7 @@ func mcpViewFilterValue(data domain.Bootstrap, teamID, field, value string) ([][
 	}
 }
 
-func mcpViewFilters(data domain.Bootstrap, teamID string, raw any) ([]map[string]any, error) {
+func mcpViewFilters(data domain.Bootstrap, raw any) ([]map[string]any, error) {
 	var filters []struct {
 		Field    string   `json:"field"`
 		Operator string   `json:"operator"`
@@ -676,7 +669,7 @@ func mcpViewFilters(data domain.Bootstrap, teamID string, raw any) ([]map[string
 		if !ok {
 			return nil, fmt.Errorf("unsupported filter field %q", filter.Field)
 		}
-		operator, values, err := mcpViewFilterCondition(data, teamID, filter.Field, filter.Operator, filter.Values)
+		operator, values, err := mcpViewFilterCondition(data, filter.Field, filter.Operator, filter.Values)
 		if err != nil {
 			return nil, err
 		}
@@ -687,7 +680,7 @@ func mcpViewFilters(data domain.Bootstrap, teamID string, raw any) ([]map[string
 
 // mcpViewFilterCondition validates one condition's operator and resolves its
 // values: is / isNot everywhere, includesAll / excludesAll for labels.
-func mcpViewFilterCondition(data domain.Bootstrap, teamID, field, operator string, raw []string) (string, []map[string]any, error) {
+func mcpViewFilterCondition(data domain.Bootstrap, field, operator string, raw []string) (string, []map[string]any, error) {
 	if operator == "" {
 		operator = "is"
 	}
@@ -699,7 +692,7 @@ func mcpViewFilterCondition(data domain.Bootstrap, teamID, field, operator strin
 	}
 	values := []map[string]any{}
 	for _, value := range raw {
-		resolved, err := mcpViewFilterValue(data, teamID, field, strings.TrimSpace(value))
+		resolved, err := mcpViewFilterValue(data, field, strings.TrimSpace(value))
 		if err != nil {
 			return "", nil, err
 		}
@@ -721,7 +714,7 @@ type mcpAdvancedFilterNode struct {
 // mcpAdvancedViewFilters turns agent-provided filter trees into the web
 // client's advanced-filter chips ({field: "advanced", tree}); at most three
 // levels (top level, group, nested group), conditions use the same fields.
-func mcpAdvancedViewFilters(data domain.Bootstrap, teamID string, raw any) ([]map[string]any, error) {
+func mcpAdvancedViewFilters(data domain.Bootstrap, raw any) ([]map[string]any, error) {
 	var trees []mcpAdvancedFilterNode
 	if err := jsonClone(raw, &trees); err != nil {
 		return nil, err
@@ -754,7 +747,7 @@ func mcpAdvancedViewFilters(data domain.Bootstrap, teamID string, raw any) ([]ma
 			if !ok {
 				return nil, fmt.Errorf("unsupported filter field %q", item.Field)
 			}
-			operator, values, err := mcpViewFilterCondition(data, teamID, item.Field, item.Operator, item.Values)
+			operator, values, err := mcpViewFilterCondition(data, item.Field, item.Operator, item.Values)
 			if err != nil {
 				return nil, err
 			}
@@ -890,16 +883,20 @@ func (s *server) saveMCPView(ctx context.Context, actor mcpActor, data domain.Bo
 	rawFilters, hasFilters := args["filters"]
 	rawAdvanced, hasAdvanced := args["advancedFilters"]
 	if hasFilters || hasAdvanced {
+		data.States, err = s.issueWorkflowFilterStates(data, teamID)
+		if err != nil {
+			return nil, err
+		}
 		filters := []map[string]any{}
 		if hasFilters {
-			if filters, err = mcpViewFilters(data, teamID, rawFilters); err != nil {
+			if filters, err = mcpViewFilters(data, rawFilters); err != nil {
 				return nil, err
 			}
 		} else if id != "" {
 			filters = mcpPlainFilters(current.Filters)
 		}
 		if hasAdvanced {
-			advanced, err := mcpAdvancedViewFilters(data, teamID, rawAdvanced)
+			advanced, err := mcpAdvancedViewFilters(data, rawAdvanced)
 			if err != nil {
 				return nil, err
 			}
@@ -989,7 +986,10 @@ func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain
 	if issue.State.Type != "backlog" || issue.TriagedAt != nil || issue.ArchivedAt != nil {
 		return nil, fmt.Errorf("issue %s is not in triage", issue.Identifier)
 	}
-	teamStates := statesForTeam(&data, issue.Team.ID)
+	teamStates, err := s.issueWorkflow(data.Workspace.URLKey, issue.Team.ID)
+	if err != nil {
+		return nil, err
+	}
 	canceled := func(duplicate bool) *domain.WorkflowState {
 		var fallback *domain.WorkflowState
 		for index := range teamStates {
@@ -1014,15 +1014,11 @@ func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain
 	case "accept":
 		var target *domain.WorkflowState
 		if query := stringArg(args, "state"); query != "" {
-			stateID, err := resolveStateID(data, issue.Team.ID, query)
+			state, err := resolveMCPState(teamStates, query)
 			if err != nil {
 				return nil, err
 			}
-			for index := range teamStates {
-				if teamStates[index].ID == stateID {
-					target = &teamStates[index]
-				}
-			}
+			target = state
 		} else {
 			defaultID := data.TeamSettings[issue.Team.ID].DefaultStateID
 			for _, kind := range []string{"default", "unstarted", "started", "any"} {
@@ -1519,7 +1515,7 @@ func (s *server) saveMCPTemplate(ctx context.Context, actor mcpActor, data domai
 			if stateTeam == "" {
 				return nil, fmt.Errorf("team is required to set a template state")
 			}
-			stateID, err := resolveStateID(data, stateTeam, value)
+			stateID, err := s.resolveMCPStateID(data.Workspace.URLKey, stateTeam, value)
 			if err != nil {
 				return nil, err
 			}

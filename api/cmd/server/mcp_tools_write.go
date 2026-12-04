@@ -256,9 +256,12 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 	if _, ok := args["description"]; ok || args["patch"] != nil {
 		descriptionData = s.mcpMentionResolver(ctx, actor, &data, description).companionDocument(description)
 	}
-	stateID, err := resolveStateID(data, team.ID, stringArg(args, "state"))
-	if err != nil {
-		return nil, err
+	var stateID string
+	if query := stringArg(args, "state"); query != "" {
+		stateID, err = s.resolveMCPStateID(data.Workspace.URLKey, team.ID, query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	assigneeID, err := resolveNullableUserID(data, args, "assignee")
 	if err != nil {
@@ -1470,29 +1473,35 @@ func hasAnyArg(args map[string]any, keys ...string) bool {
 	return slices.ContainsFunc(keys, func(key string) bool { _, ok := args[key]; return ok })
 }
 
-// resolveStateID resolves an ID, name or type to a state of the team's effective workflow: the one the store
-// validates against (own states replace the workspace defaults, inherited teams use their parent's). Anything else,
-// including a same-named state of another team, is rejected instead of falling back to a default.
-func resolveStateID(data domain.Bootstrap, teamID, query string) (string, error) {
-	if query == "" {
-		return "", nil
+func (s *server) resolveMCPStateID(workspace, teamID, query string) (string, error) {
+	states, err := s.issueWorkflow(workspace, teamID)
+	if err != nil {
+		return "", err
 	}
-	query = normalizeFlowStatus(query)
-	states := statesForTeam(&data, teamID)
-	for _, match := range []func(domain.WorkflowState) bool{
-		func(item domain.WorkflowState) bool { return strings.EqualFold(query, item.ID) },
-		func(item domain.WorkflowState) bool { return strings.EqualFold(query, item.Name) },
-		func(item domain.WorkflowState) bool { return !item.Reserved && strings.EqualFold(query, item.Type) },
-	} {
-		if index := slices.IndexFunc(states, match); index >= 0 {
-			return states[index].ID, nil
+	state, err := resolveMCPState(states, query)
+	if err != nil {
+		return "", err
+	}
+	return state.ID, nil
+}
+
+func resolveMCPState(states []domain.WorkflowState, query string) (*domain.WorkflowState, error) {
+	if state := findWorkflowState(states, query, query); state != nil {
+		return state, nil
+	}
+	// An alias or type picks the first non-reserved state in workflow order
+	// (position, then name, then ID).
+	stateType := normalizeFlowStatus(query)
+	for index := range states {
+		if !states[index].Reserved && strings.EqualFold(states[index].Type, stateType) {
+			return &states[index], nil
 		}
 	}
 	names := make([]string, 0, len(states))
 	for _, state := range states {
 		names = append(names, state.Name)
 	}
-	return "", fmt.Errorf("issue state %q not found in this team's workflow; use one of: %s", query, strings.Join(names, ", "))
+	return nil, fmt.Errorf("issue state %q not found in this team's workflow; use one of: %s", query, strings.Join(names, ", "))
 }
 func resolveNullableUserID(data domain.Bootstrap, args map[string]any, key string) (*string, error) {
 	value, present := nullableStringArg(args, key)

@@ -174,7 +174,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_member_request.go":         "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory owns the installed source and uses a matching SQL
 		// snapshot for grants and user page rows. Only owned output survives it.
-		"public_directory_read.go": "7686863897b2f7ce2b736d0c024b9943840e449eaa61d9c3e2bd29ed85a220a5",
+		"public_directory_read.go": "cfd83332dcc299b1a471997c7a0aba7dffc980fca80cc4c3d556634f7c1ba0d5",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",

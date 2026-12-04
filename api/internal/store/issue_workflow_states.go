@@ -51,18 +51,15 @@ func (s *SQLiteStore) loadIssueWorkflowStates(ctx context.Context, workspace str
 	}
 	needed := map[string]bool{}
 	addTeam := func(team string) error {
-		for steps := 0; steps <= len(data.TeamSettings); steps++ {
-			settings := data.TeamSettings[team]
-			if !settings.InheritWorkflowStatuses || settings.ParentTeamID == "" {
-				if _, exists := needed[team]; !exists {
-					if err := reserve(512); err != nil {
-						return err
-					}
-					needed[team] = false
-				}
-				return nil
+		owner, ok := domain.WorkflowOwner(data.TeamSettings, team)
+		if !ok {
+			return nil
+		}
+		if _, exists := needed[owner]; !exists {
+			if err := reserve(512); err != nil {
+				return err
 			}
-			team = settings.ParentTeamID
+			needed[owner] = false
 		}
 		return nil
 	}

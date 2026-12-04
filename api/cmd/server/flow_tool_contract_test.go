@@ -293,7 +293,7 @@ func TestNaturalLanguageToolArgumentsAreNormalised(t *testing.T) {
 		args map[string]any
 		want map[string]any
 	}{
-		{"save_issue", map[string]any{"title": "x", "team": "ENG", "priority": "高", "state": "进行中", "dueDate": "明天"}, map[string]any{"priority": float64(2), "state": "started"}},
+		{"save_issue", map[string]any{"title": "x", "team": "ENG", "priority": "高", "state": "进行中", "dueDate": "明天"}, map[string]any{"priority": float64(2), "state": "进行中"}},
 		{"save_project", map[string]any{"name": "x", "setTeams": []any{"ENG"}, "priority": "紧急", "state": "已完成", "targetDate": "in 2 weeks"}, map[string]any{"priority": float64(1), "state": "completed"}},
 		{"save_view", map[string]any{"name": "x", "filters": []any{map[string]any{"field": "priority", "values": []any{"高"}}, map[string]any{"field": "status", "values": []any{"进行中"}}}}, map[string]any{}},
 		{"save_loop", map[string]any{"name": "x", "event": "labels", "value": "完成"}, map[string]any{"value": "完成"}},

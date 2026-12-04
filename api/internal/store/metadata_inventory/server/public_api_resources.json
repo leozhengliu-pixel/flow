@@ -192,6 +192,12 @@
         "GET /api/workflow-states (server/public_api_routes.go:16)"
       ]
     },
+    "workflowDirectoryCatalog": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads workflow settings and states separately from the authorized team projection so inherited states remain available. The bounded handoff and single-record paths keep the owned catalog open through encoding. The bounded directory without a handoff selects only the effective workflow families of authorized teams.",
+      "accessors": ["BeginInstalledMetadataRead"]
+    },
     "tryBoundedResourceConnection": {
       "owner": "P21",
       "status": "reviewed",

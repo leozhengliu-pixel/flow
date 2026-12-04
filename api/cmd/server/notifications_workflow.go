@@ -416,7 +416,15 @@ func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
 	teamID := r.PathValue("id")
 	if !s.store.BoundedMetadataEnabled() {
 		data := s.workspaceData(r)
-		writeJSON(w, http.StatusOK, statesForTeam(&data, teamID))
+		if !s.authDisabled && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
+			writeJSON(w, http.StatusOK, []domain.WorkflowState{})
+			return
+		}
+		catalog, release, ok := s.workflowDirectoryCatalog(w, r, data)
+		if ok {
+			defer release()
+			writeJSON(w, http.StatusOK, statesForTeam(&catalog, teamID))
+		}
 		return
 	}
 	if !acquireProjectionWaiting(r) {
@@ -433,21 +441,44 @@ func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer installed.Close()
-	var projected *store.ProjectedWorkspaceRead
 	if s.authDisabled {
-		projected, err = installed.TrustedWorkspace(ctx, "teamSettings", "states")
-	} else {
-		projected, err = installed.ProjectedWorkspace(ctx, authUser(r).ID, "states")
+		trusted, err := installed.TrustedWorkspace(ctx, "teamSettings", "states")
+		if err != nil {
+			publicDirectoryError(w, r, err)
+			return
+		}
+		defer trusted.Close()
+		writeJSON(w, http.StatusOK, statesForTeam(&trusted.Data, teamID))
+		return
 	}
+	projected, err := installed.ProjectedDirectory(ctx, authUser(r).ID, "states")
 	if err != nil {
 		publicDirectoryError(w, r, err)
 		return
 	}
 	defer projected.Close()
-	if !s.authDisabled {
-		filterBootstrapForAPIKey(&projected.Data, r)
+	filterBootstrapForAPIKey(&projected.Data, r)
+	sequence, headers, err := projected.EffectiveWorkflowHeaders(ctx, func(team domain.Team) bool { return team.ID == teamID })
+	if err != nil {
+		publicDirectoryError(w, r, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, statesForTeam(&projected.Data, teamID))
+	states := []domain.WorkflowState{}
+	if len(sequence) > 0 {
+		for _, header := range headers[sequence[0]] {
+			state, err := projected.WorkflowState(ctx, header)
+			if err != nil {
+				publicDirectoryError(w, r, err)
+				return
+			}
+			states = append(states, state)
+		}
+		sortWorkflowStates(states)
+	}
+	if !s.validateDirectoryRead(w, r, projected) {
+		return
+	}
+	writeJSON(w, http.StatusOK, states)
 }
 
 func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
@@ -1983,36 +2014,46 @@ func reconcileInheritedCycles(data *domain.Bootstrap, teamID, parentID string) {
 }
 
 func statesForTeam(data *domain.Bootstrap, teamID string) []domain.WorkflowState {
-	return statesForTeamSeen(data, teamID, map[string]bool{})
-}
-
-func statesForTeamSeen(data *domain.Bootstrap, teamID string, seen map[string]bool) []domain.WorkflowState {
-	if seen[teamID] {
+	owner, ok := workflowStateTeam(data, teamID)
+	if !ok {
 		return []domain.WorkflowState{}
 	}
-	seen[teamID] = true
-	settings := data.TeamSettings[teamID]
-	if settings.InheritWorkflowStatuses && settings.ParentTeamID != "" {
-		return statesForTeamSeen(data, settings.ParentTeamID, seen)
-	}
 	result := []domain.WorkflowState{}
-	specific := slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == teamID })
 	for _, state := range data.States {
-		if specific && state.TeamID == teamID || !specific && state.TeamID == "" {
+		if state.TeamID == owner {
 			result = append(result, state)
 		}
 	}
-	slices.SortFunc(result, func(a, b domain.WorkflowState) int {
+	sortWorkflowStates(result)
+	return result
+}
+
+func sortWorkflowStates(states []domain.WorkflowState) {
+	slices.SortStableFunc(states, func(a, b domain.WorkflowState) int {
 		if a.Position < b.Position {
 			return -1
 		}
 		if a.Position > b.Position {
 			return 1
 		}
-		return strings.Compare(a.Name, b.Name)
+		if order := strings.Compare(a.Name, b.Name); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
 	})
-	return result
 }
+
+func workflowStateTeam(data *domain.Bootstrap, teamID string) (string, bool) {
+	owner, ok := domain.WorkflowOwner(data.TeamSettings, teamID)
+	if !ok || owner == "" {
+		return "", ok
+	}
+	if !slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == owner }) {
+		return "", true
+	}
+	return owner, true
+}
+
 func stateForTeamByType(data *domain.Bootstrap, teamID, stateType string) *domain.WorkflowState {
 	states := statesForTeam(data, teamID)
 	for index := range states {
@@ -2029,14 +2070,13 @@ func stateForTeamByType(data *domain.Bootstrap, teamID, stateType string) *domai
 }
 
 func stateForTeam(data *domain.Bootstrap, teamID, stateID string) *domain.WorkflowState {
-	settings := data.TeamSettings[teamID]
-	if settings.InheritWorkflowStatuses && settings.ParentTeamID != "" {
-		return stateForTeam(data, settings.ParentTeamID, stateID)
+	owner, ok := workflowStateTeam(data, teamID)
+	if !ok {
+		return nil
 	}
-	specific := slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == teamID })
 	for index := range data.States {
 		state := &data.States[index]
-		if state.ID == stateID && (state.TeamID == teamID || !specific && state.TeamID == "") {
+		if state.TeamID == owner && state.ID == stateID {
 			return state
 		}
 	}

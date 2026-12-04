@@ -877,7 +877,10 @@ func (s *server) saveMCPDraft(ctx context.Context, actor mcpActor, data domain.B
 		}
 		metadata["teamId"] = teamID
 		if value := stringArg(args, "state"); value != "" {
-			stateID, err := resolveStateID(data, teamID, value)
+			if !mcpTeamVisible(data, teamID) {
+				return nil, fmt.Errorf("team %q not found", teamID)
+			}
+			stateID, err := s.resolveMCPStateID(data.Workspace.URLKey, teamID, value)
 			if err != nil {
 				return nil, err
 			}

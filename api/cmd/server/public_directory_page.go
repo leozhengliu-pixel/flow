@@ -395,27 +395,9 @@ func (s *server) writeBoundedWorkflowStatesConnection(w http.ResponseWriter, r *
 	ctx := r.Context()
 	selection := telemetry.Begin(ctx, telemetry.DirectorySelect)
 	requested := queryValues(r, "teamId")
-	var sequence []string
-	families := map[string]bool{}
-	for _, team := range read.Data.Teams {
-		if len(requested) != 0 && !slices.Contains(requested, team.ID) && !slices.Contains(requested, team.Key) {
-			continue
-		}
-		id, seen := team.ID, map[string]bool{}
-		for !seen[id] {
-			seen[id] = true
-			settings := read.Data.TeamSettings[id]
-			if !settings.InheritWorkflowStatuses || settings.ParentTeamID == "" {
-				if _, visible := teams[id]; visible {
-					sequence = append(sequence, id)
-					families[id] = true
-				}
-				break
-			}
-			id = settings.ParentTeamID
-		}
-	}
-	headers, err := read.WorkflowHeaders(ctx, families)
+	sequence, headers, err := read.EffectiveWorkflowHeaders(ctx, func(team domain.Team) bool {
+		return len(requested) == 0 || slices.Contains(requested, team.ID) || slices.Contains(requested, team.Key)
+	})
 	page := directoryPage[store.DirectoryStateHeader]{args: args}
 	if err == nil {
 		rows, examined := telemetry.Begin(ctx, telemetry.DirectoryRows), 0

@@ -1,0 +1,12 @@
+{
+  "source": "server/issue_workflow.go",
+  "unmigrated": 0,
+  "consumers": {
+    "issueWorkflowCatalog": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Field-only read of states and teamSettings for resolving effective workflows. Callers select states only for teams that passed viewer and credential checks. The bounded REST paths use owned readers.",
+      "accessors": ["WorkspaceMetadataFields"]
+    }
+  }
+}

@@ -113,13 +113,16 @@ func (s *server) getWorkflowStateRecord(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	catalog, release, ok := s.workflowDirectoryCatalog(w, r, data)
+	if !ok {
+		return
+	}
+	defer release()
 	id := r.PathValue("id")
 	for _, team := range data.Teams {
-		for _, state := range statesForTeam(&data, team.ID) {
-			if state.ID == id {
-				writeJSON(w, http.StatusOK, state)
-				return
-			}
+		if state := stateForTeam(&catalog, team.ID, id); state != nil {
+			writeJSON(w, http.StatusOK, state)
+			return
 		}
 	}
 	writePublicRecordNotFound(w, "workflow state")

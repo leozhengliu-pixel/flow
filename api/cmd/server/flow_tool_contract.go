@@ -208,10 +208,10 @@ func normalizeFlowToolArgs(tool flowMCPTool, args map[string]any) {
 			}
 		}
 	}
-	normalizeFlowNestedArgs(args)
+	normalizeFlowNestedArgs(tool.Name, args)
 }
 
-func normalizeFlowNestedArgs(args map[string]any) {
+func normalizeFlowNestedArgs(tool string, args map[string]any) {
 	for _, key := range []string{"filters", "advancedFilters"} {
 		items, ok := args[key].([]any)
 		if !ok {
@@ -239,7 +239,7 @@ func normalizeFlowNestedArgs(args map[string]any) {
 					}
 				}
 			}
-			if field == "status" {
+			if field == "status" && tool != "save_view" {
 				if value, ok := item["value"].(string); ok {
 					item["value"] = normalizeFlowStatus(value)
 				}
@@ -270,7 +270,15 @@ func normalizeFlowPriority(value string) (int, bool) {
 }
 
 func isFlowStatusKey(tool, key string, args map[string]any) bool {
-	if key == "state" || key == "status" {
+	if key == "state" {
+		// These handlers resolve exact workflow references before interpreting aliases.
+		switch tool {
+		case "save_issue", "triage_issue", "save_template", "save_draft", "list_issues", "count_issues":
+			return false
+		}
+		return true
+	}
+	if key == "status" {
 		return true
 	}
 	// `value` is overloaded by save_loop: it can be a label, person, team, or

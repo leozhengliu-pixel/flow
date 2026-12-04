@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Let team-scoped MCP credentials list and save inherited issue statuses by exact name or ID (#307). When setting a status by alias or type, use the first non-reserved status by workflow position, then by name and ID.
+
 - Exercise the negotiated Projects startup and cursor pager in browser CI.
 - Normalize notification delivery timestamps in CI's document-trash goldens and keep session activity writes consistent across project edit budget cases.
 - **Webhook security upgrade.** Existing and new user-created webhooks scoped to all teams now receive public-team and workspace-wide events only. Queued events from before the upgrade on these webhooks are canceled and their historical events cannot be redelivered through an all-public webhook. To receive private-team events, select the team explicitly as a member of that team.
