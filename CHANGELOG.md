@@ -43,6 +43,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Align project read budget, retry ownership, and revocation tests with point authorization and live policy checks.
 - Keep inherited workflow states and repeated team and label records from being skipped at directory page boundaries (#292).
 - Keep CI coverage for project write outages, classic realtime project visibility, and field-scoped metadata writes aligned with the current server paths.
+- Check that display-only team edits use scoped metadata and that mixed edits retain the full write path.
 - Bind the API listener before journal repair and metadata preparation. Use `/api/live` for liveness and `/api/health` for readiness. Readiness and application requests return `503` with `Retry-After` during startup. Repair and catalog preparation resume from committed checkpoints. Tune the 4 GiB metadata spool cap with `server.database.metadataSpoolBytes` in YAML or `database.metadataSpoolBytes` in Helm, and leave room on the spool filesystem for reloads. Startup phase durations are available in logs and telemetry.
 - Decode only the paged issue bootstrap projection when its resident image needs rebuilding. Scoped writes reuse cached record indexes without decoding unrelated collections.
 - Load only the workspace metadata used by team workflow reads, team display edits, team resource pins, and project update writes.

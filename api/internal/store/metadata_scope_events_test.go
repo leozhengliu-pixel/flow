@@ -72,7 +72,9 @@ func TestMetadataFieldScopedServerWritesUseMetadataOnlyEvents(t *testing.T) {
 				}
 				for _, event := range events {
 					checked++
-					if !metadataOnlyMutation(event, nil) && !metadataTeamMutation(event, nil) {
+					if event == "team.updated" && filepath.Base(path) == "main.go" && fn.Name.Name == "updateTeam" {
+						t.Run(event, checkTeamUpdateFieldScope)
+					} else if !metadataOnlyMutation(event, nil) && !metadataTeamMutation(event, nil) {
 						t.Errorf("%s: %s is written with WithMetadataFields but is not on the metadata-only allowlist", where, event)
 					}
 				}
@@ -81,6 +83,38 @@ func TestMetadataFieldScopedServerWritesUseMetadataOnlyEvents(t *testing.T) {
 	}
 	if checked < 10 {
 		t.Fatalf("checked only %d field-scoped writes", checked)
+	}
+}
+
+// The team route supplies a scope hint for every payload. Both mutation
+// selectors and the cold read must honor it only for display edits.
+func checkTeamUpdateFieldScope(t *testing.T) {
+	const event = "team.updated"
+	ctx := WithMetadataFields(t.Context(), "teams", "teamSettings", "teamMembers", "users")
+	repo := &SQLiteStore{}
+	for _, test := range []struct {
+		name    string
+		payload map[string]any
+		scoped  bool
+	}{
+		{"display", map[string]any{"Name": "Renamed", "Color": "blue", "Icon": "flag"}, true},
+		{"identifier", map[string]any{"Name": "Renamed", "Key": "NEW"}, false},
+		{"privacy", map[string]any{"Name": "Renamed", "private": true}, false},
+		{"retirement", map[string]any{"Name": "Renamed", "retired": false}, false},
+		{"sub-team action", map[string]any{"Name": "Renamed", "subTeamAction": "detach"}, false},
+		{"empty", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := metadataOnlyMutation(event, test.payload); got != test.scoped {
+				t.Errorf("metadata-only writer = %t, want %t", got, test.scoped)
+			}
+			if got := metadataTeamMutation(event, test.payload); got != test.scoped {
+				t.Errorf("team metadata writer = %t, want %t", got, test.scoped)
+			}
+			if fields := repo.coldLegacyMutationFields(ctx, event, test.payload); (len(fields) > 0) != test.scoped {
+				t.Errorf("cold read fields = %v, want scoped = %t", fields, test.scoped)
+			}
+		})
 	}
 }
 
