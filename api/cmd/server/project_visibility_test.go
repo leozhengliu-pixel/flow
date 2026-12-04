@@ -232,6 +232,10 @@ func TestProjectVisibilityDifferential(t *testing.T) {
 			}
 			for _, service := range services {
 				service.realtime.node = "sw84-node"
+				// A single classic subscriber exercises the paged projection, which
+				// uses the request's fixture credentials.
+				_, unsubscribe := service.realtime.subscribe(workspace)
+				t.Cleanup(unsubscribe)
 			}
 			for _, event := range events {
 				want, wantVisible, wantErr := services[0].legacyPagedRealtimeEvent(r, event)
@@ -242,7 +246,7 @@ func TestProjectVisibilityDifferential(t *testing.T) {
 				a, b := httptest.NewRecorder(), httptest.NewRecorder()
 				okA := services[0].writeProjectedRealtime(a, r, event)
 				okB := services[1].writeProjectedRealtime(b, r, event)
-				if !okA || !okB || a.Body.String() != b.Body.String() {
+				if !okA || !okB || (a.Body.Len() > 0) != wantVisible || a.Body.String() != b.Body.String() {
 					t.Fatalf("SSE output changed for %s: accepted=%v/%v\nold=%s\nbounded=%s", event.ID, okA, okB, a.Body, b.Body)
 				}
 				if f.probe.MetadataWorkUsedForTesting() != 0 {

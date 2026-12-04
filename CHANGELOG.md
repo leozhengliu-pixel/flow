@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep CI coverage for project write outages, classic realtime project visibility, and field-scoped metadata writes aligned with the current server paths.
 - Bind the API listener before journal repair and metadata preparation. Use `/api/live` for liveness and `/api/health` for readiness. Readiness and application requests return `503` with `Retry-After` during startup. Repair and catalog preparation resume from committed checkpoints. Tune the 4 GiB metadata spool cap with `server.database.metadataSpoolBytes` in YAML or `database.metadataSpoolBytes` in Helm, and leave room on the spool filesystem for reloads. Startup phase durations are available in logs and telemetry.
 - Open newly created team documents and the issue composer sooner, dismiss the composer while an issue saves, and update issue breadcrumbs on title commit. Project link pins, filter and workspace menus, and saved views give earlier feedback.
 - Hide stored triage suggestions that point to their own issue and remove them when those suggestions are regenerated (#285).

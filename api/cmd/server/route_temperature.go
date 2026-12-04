@@ -7,6 +7,7 @@ package main
 // for a route proven bounded, else "cold" with the first legacy consumer a
 // flag-on path from its handler reaches. A pattern missing here runs COLD.
 var scaleRouteTemperature = map[string]string{
+	"/":                              "hot",
 	"/mcp":                           "cold: server/server.workerLoopContext",
 	"/mcp/readonly":                  "cold: server/server.workerLoopContext",
 	"/scim/v2/{workspace}/{rest...}": "hot",
@@ -236,7 +237,6 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/files/sign":                                                        "hot",
 	"GET /api/files/signed/{name}":                                               "hot",
 	"GET /api/health":                                                            "hot",
-	"GET /api/live":                                                              "hot",
 	"GET /api/identity-providers":                                                "cold: server/server.listIdentityProviders",
 	"GET /api/imports":                                                           "cold: server/server.listImports",
 	"GET /api/imports/{id}":                                                      "cold: server/server.getImport",
@@ -289,6 +289,7 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/jira/remote/projects/{projectId}/statuses":                         "cold: server/server.listJiraRemoteStatuses",
 	"GET /api/labels":                                                            "hot",
 	"GET /api/link-icon":                                                         "hot",
+	"GET /api/live":                                                              "hot",
 	"GET /api/loop-config":                                                       "hot",
 	"GET /api/loop-templates":                                                    "hot",
 	"GET /api/loops":                                                             "cold: server/server.listLoops",
