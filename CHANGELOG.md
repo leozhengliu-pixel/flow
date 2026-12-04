@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Normalize notification delivery timestamps in CI's document-trash goldens and keep session activity writes consistent across project edit budget cases.
 - **Webhook security upgrade.** Existing and new user-created webhooks scoped to all teams now receive public-team and workspace-wide events only. Queued events from before the upgrade on these webhooks are canceled and their historical events cannot be redelivered through an all-public webhook. To receive private-team events, select the team explicitly as a member of that team.
 - Let a team's last owner leave with a warning. Workspace admins can appoint a new owner. Team directories hide private teams the viewer has left, including for workspace admins.
 - Keep document edits and other content or activity writes from invalidating workspace authorization. Retry directory and member-window reads when their authorization changes during the request.

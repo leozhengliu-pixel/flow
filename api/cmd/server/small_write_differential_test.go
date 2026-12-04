@@ -307,7 +307,7 @@ func normalizeSmallWriteOutcome(t *testing.T, input any, replacements map[string
 				switch k {
 				case "requestId":
 					v = "<request>"
-				case "lastReadAt", "deletedAt", "revokedAt", "expiresAt", "expires_at", "lastSeenAt", "dueAt":
+				case "lastReadAt", "deletedAt", "revokedAt", "expiresAt", "expires_at", "lastSeenAt", "dueAt", "nextAttemptAt":
 					if v != nil {
 						v = "<clock>"
 					}

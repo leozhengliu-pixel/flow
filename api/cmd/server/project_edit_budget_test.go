@@ -139,6 +139,8 @@ func TestScaleProjectSummaryWithLargeUserDirectory(t *testing.T) {
 }
 
 func TestScaleProjectEditBudget(t *testing.T) {
+	// Count the session activity write on every request in both fixtures.
+	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "0")
 	edits := []struct{ name, body string }{
 		{"summary", `{"summary":"New summary"}`},
 		{"description", `{"description":"New description"}`},
