@@ -602,6 +602,10 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 		t.Fatal("cancel prematurely released owned window")
 	}
 	read.Close()
+	revision, err := view.ResourceWindowRevision(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	changed := false
 	stamps := 0
 	ctx = WithSQLStatementObserver(t.Context(), func(query string) {
@@ -617,8 +621,15 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 		}
 	})
 	read, err = view.BeginResourceWindowRead(ctx, workspace, "", nil, "core")
-	if !changed || read != nil || !errors.Is(err, ErrResourceAccessChanged) || !errors.Is(err, ErrAuthForbidden) || view.MetadataWorkUsedForTesting() != 0 {
-		t.Fatal("changed trailing revision escaped or leaked", changed, stamps, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || read.Revision != revision {
+		t.Errorf("window did not retain its snapshot revision %s after %d checks: %s", revision, stamps, read.Revision)
+	}
+	read.Close()
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("closing the window left reserved work")
 	}
 	for _, kind := range []string{"invalid", ""} {
 		_, _, oldErr := f.ResourceWindowMetadata(t.Context(), workspace, "", nil, kind)

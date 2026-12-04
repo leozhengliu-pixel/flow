@@ -244,7 +244,19 @@ func writeDirectoryConnection[T any](w http.ResponseWriter, r *http.Request, ite
 	writeJSON(w, http.StatusOK, page.connection())
 }
 
-func writeBoundedTeamsConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
+func (s *server) validateDirectoryRead(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) bool {
+	if err := s.validateReadCredential(r); err != nil {
+		publicDirectoryError(w, r, err)
+		return false
+	}
+	if err := read.Validate(r.Context()); err != nil {
+		publicDirectoryError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) writeBoundedTeamsConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
 	args, err := parsePageArgs(r)
 	if err != nil {
 		writePageArgsError(w, err)
@@ -279,15 +291,14 @@ func writeBoundedTeamsConnection(w http.ResponseWriter, r *http.Request, read *s
 		}
 		result.Nodes = append(result.Nodes, team)
 	}
-	if err := read.Validate(ctx); err != nil {
-		publicDirectoryError(w, r, err)
+	if !s.validateDirectoryRead(w, r, read) {
 		return
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryEncode).End()
 	writeJSON(w, http.StatusOK, result)
 }
 
-func writeBoundedUsersConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
+func (s *server) writeBoundedUsersConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
 	args, err := parsePageArgs(r)
 	if err != nil {
 		writePageArgsError(w, err)
@@ -362,15 +373,14 @@ func writeBoundedUsersConnection(w http.ResponseWriter, r *http.Request, read *s
 		}
 		result.Nodes = append(result.Nodes, user)
 	}
-	if err := read.Validate(ctx); err != nil {
-		publicDirectoryError(w, r, err)
+	if !s.validateDirectoryRead(w, r, read) {
 		return
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryEncode).End()
 	writeJSON(w, http.StatusOK, result)
 }
 
-func writeBoundedWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
+func (s *server) writeBoundedWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
 	args, err := parsePageArgs(r, "createdAt")
 	if err != nil {
 		writePageArgsError(w, err)
@@ -441,8 +451,7 @@ func writeBoundedWorkflowStatesConnection(w http.ResponseWriter, r *http.Request
 		}
 		result.Nodes = append(result.Nodes, state)
 	}
-	if err := read.Validate(ctx); err != nil {
-		publicDirectoryError(w, r, err)
+	if !s.validateDirectoryRead(w, r, read) {
 		return
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryEncode).End()

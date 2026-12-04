@@ -197,6 +197,9 @@ func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.H
 	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file, early: early}
 	next.ServeHTTP(spool, r)
 	releaseHydratedProducer(r.Context())
+	if retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); retry != nil && retry.requested && spool.status == 0 {
+		return
+	}
 	if spool.err != nil || r.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}

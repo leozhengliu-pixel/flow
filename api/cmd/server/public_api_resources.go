@@ -253,6 +253,9 @@ func logDirectoryProjectionRefusal(r *http.Request) {
 }
 
 func publicDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
+	if deferAuthorizationRetry(r, err) {
+		return
+	}
 	if storeReadRetryAfter(err) > 0 {
 		if apiErrorRequest(w) == nil {
 			logDirectoryRefusal(r, directoryRefusalCause(err))
@@ -352,7 +355,7 @@ func (s *server) listTeamsConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		if read != nil {
-			writeBoundedTeamsConnection(w, r, read)
+			s.writeBoundedTeamsConnection(w, r, read)
 			return
 		}
 		writeTeamsConnection(w, r, data)
@@ -400,7 +403,7 @@ func (s *server) listUsersConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		if read != nil {
-			writeBoundedUsersConnection(w, r, read)
+			s.writeBoundedUsersConnection(w, r, read)
 			return
 		}
 		writeUsersConnection(w, r, data)
@@ -454,7 +457,7 @@ func (s *server) listWorkflowStatesConnection(w http.ResponseWriter, r *http.Req
 		}
 		defer release()
 		if read != nil {
-			writeBoundedWorkflowStatesConnection(w, r, read)
+			s.writeBoundedWorkflowStatesConnection(w, r, read)
 			return
 		}
 		writeWorkflowStatesConnection(w, r, data)
@@ -826,6 +829,9 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 	for attempt := 0; ; attempt++ {
 		err := s.tryBoundedResourceConnection(w, r, workspace, kind)
 		if err == nil || r.Context().Err() != nil {
+			return
+		}
+		if deferAuthorizationRetry(r, err) {
 			return
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
@@ -1250,6 +1256,9 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 			}(); err != nil {
 				return err
 			}
+		}
+		if err := s.validateReadCredential(r); err != nil {
+			return err
 		}
 		if err := read.Validate(r.Context()); err != nil {
 			return err

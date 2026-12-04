@@ -42,8 +42,6 @@ type captureTable struct {
 	versioned bool
 	// inserts and updates: whether those events are captured at all.
 	inserts, updates bool
-	// updateAlways: an update of a matched row is a change whatever it set.
-	updateAlways bool
 	// keyChange: changing a primary key column is a change (the triggers'
 	// NEW.workspace_key<>OLD.workspace_key).
 	keyChange bool
@@ -61,26 +59,28 @@ var captureTables = map[string]*captureTable{
 	"workspace_metadata_records": {name: "workspace_metadata_records", pk: []string{"workspace_key", "field", "record_key"},
 		relevant: captureColumnSet("workspace_key", "field", "record_key", "collection_order", "data"), versioned: true, inserts: true, updates: true, keyChange: true},
 	"workspace_states": {name: "workspace_states", pk: []string{"workspace_key"},
-		relevant: captureColumnSet("workspace_key", "data"), versioned: true, inserts: true, updates: true},
+		relevant: captureColumnSet("workspace_key", "workspace_id", "data"), versioned: true, inserts: true, updates: true, keyChange: true},
 	"issue_records": {name: "issue_records", pk: []string{"workspace_key", "id"},
-		relevant: captureColumnSet("workspace_key", "id", "collection_order", "data"), versioned: true, inserts: true, updates: true, keyChange: true},
+		relevant: captureColumnSet(append(slices.Clone(journalAuthorizationColumns["issue_records"]), "collection_order", "data")...), versioned: true, inserts: true, updates: true, keyChange: true},
 	"workspace_content_records": {name: "workspace_content_records", pk: []string{"workspace_key", "kind", "resource_id", "id"},
 		relevant:  captureColumnSet("workspace_key", "kind", "resource_id", "id", "data", "status", "next_attempt_at", "owner_id", "record_version"),
 		versioned: true, inserts: true, updates: true, keyChange: true},
 	"issue_permission_records": {name: "issue_permission_records", pk: []string{"workspace_key", "issue_id", "subject_type", "subject_id"},
-		inserts: true, updates: true, updateAlways: true},
+		relevant: captureColumnSet(journalAuthorizationColumns["issue_permission_records"]...), inserts: true, updates: true, keyChange: true},
 	"workspace_memberships": {name: "workspace_memberships", pk: []string{"workspace_id", "user_id"},
-		relevant: captureColumnSet("workspace_id", "user_id", "role", "status"), inserts: true, updates: true, keyChange: true},
+		relevant: captureColumnSet(journalAuthorizationColumns["workspace_memberships"]...), inserts: true, updates: true, keyChange: true},
 	"team_memberships": {name: "team_memberships", pk: []string{"workspace_id", "team_id", "user_id"},
-		relevant: captureColumnSet("workspace_id", "team_id", "user_id", "role", "origin"), inserts: true, updates: true, keyChange: true},
+		relevant: captureColumnSet(journalAuthorizationColumns["team_memberships"]...), inserts: true, updates: true, keyChange: true},
 	"auth_users": {name: "auth_users", pk: []string{"id"},
-		relevant: captureColumnSet("id", "active", "deleted_at"), updates: true},
+		relevant: captureColumnSet(journalAuthorizationColumns["auth_users"]...), updates: true, keyChange: true},
+	"auth_sessions": {name: "auth_sessions", pk: []string{"token_hash"},
+		relevant: captureColumnSet(journalAuthorizationColumns["auth_sessions"]...), inserts: true, updates: true, keyChange: true},
+	"auth_session_security": {name: "auth_session_security", pk: []string{"token_hash"},
+		relevant: captureColumnSet(journalAuthorizationColumns["auth_session_security"]...), inserts: true, updates: true, keyChange: true},
+	"application_installations": {name: "application_installations", pk: []string{"id"},
+		relevant: captureColumnSet(append(slices.Clone(journalAuthorizationColumns["application_installations"]), "data")...), inserts: true, updates: true, keyChange: true},
 	"domain_events": {name: "domain_events", pk: []string{"id"}, inserts: true},
 }
-
-// metadataPolicyFields are the records whose change revokes cached
-// authorization (the metadata trigger's epoch condition).
-var metadataPolicyFields = captureColumnSet("teams", "teamSettings", "documents", "projects", "initiatives", "apiKeys", "oauthApplications", "oauthAuthorizations", "users", "workspaceSettings", "settings")
 
 func (t *captureTable) touched(assigned map[string]captureValue) bool {
 	if !t.updates {
@@ -121,32 +121,40 @@ func (t *captureTable) columns(q string) []string {
 	for _, column := range t.pk {
 		cols = append(cols, c(column))
 	}
-	json := func(path string) string {
-		text := "CONVERT(" + c("data") + " USING utf8mb4)"
-		return "SHA2(CAST(JSON_REMOVE(" + text + ",'$." + path + "') AS BINARY),256)"
+	policyState := func() string {
+		columns := journalAuthorizationColumns[t.name]
+		values := make([]string, len(columns))
+		for i, column := range columns {
+			values[i] = "CONVERT(" + c(column) + " USING utf8mb4)"
+		}
+		return "SHA2(CAST(JSON_ARRAY(" + strings.Join(values, ",") + ") AS BINARY),256)"
 	}
-	valid := "JSON_VALID(CONVERT(" + c("data") + " USING utf8mb4))"
 	switch t.name {
 	case "workspace_metadata_records":
-		policy := "CASE WHEN " + c("field") + " IN ('apiKeys','oauthAuthorizations') AND " + valid + " THEN " + json("lastUsedAt") +
-			" WHEN " + c("field") + "='teamSettings' AND " + valid + " THEN " + json("timezone") + " ELSE SHA2(" + c("data") + ",256) END"
+		policy := "SHA2(" + journalMetadataPolicySQL("mysql", c("field"), c("record_key"), c("data")) + ",256)"
 		cols = append(cols, c("workspace_key"), c("field"), c("record_key"), "SHA2(CONCAT("+c("collection_order")+",'|',"+c("data")+"),256)", policy, "''")
 	case "workspace_states":
-		cols = append(cols, c("workspace_key"), "'@core'", "'root'", "SHA2("+c("data")+",256)", "''", c("workspace_id"))
+		policy := "SHA2(" + journalRootPolicySQL("mysql", c("data")) + ",256)"
+		cols = append(cols, c("workspace_key"), "'@core'", "'root'", "SHA2("+c("data")+",256)", policy, c("workspace_id"))
 	case "issue_records":
-		cols = append(cols, c("workspace_key"), "'issues'", c("id"), "SHA2(CONCAT("+c("collection_order")+",'|',"+c("data")+"),256)", "''", "''")
+		cols = append(cols, c("workspace_key"), "'issues'", c("id"), "SHA2(CONCAT("+c("collection_order")+",'|',"+c("data")+"),256)", policyState(), "''")
 	case "workspace_content_records":
 		field := "CASE " + c("kind") + " WHEN 'comment' THEN 'comments' WHEN 'activity' THEN 'activities' WHEN 'notification' THEN 'notifications' WHEN 'delivery' THEN 'notificationDeliveries' ELSE " + c("kind") + " END"
 		state := "SHA2(CONCAT_WS('|'," + c("status") + "," + c("next_attempt_at") + "," + c("owner_id") + "," + c("record_version") + "," + c("data") + "),256)"
 		cols = append(cols, c("workspace_key"), field, recordJournalContentKeySQL("mysql", c("resource_id"), c("id")), state, "''", "''")
 	case "issue_permission_records":
-		cols = append(cols, c("workspace_key"), "'@authz'", c("issue_id"), "CONCAT("+c("role")+",'')", "''", "''")
-	case "workspace_memberships":
-		cols = append(cols, c("workspace_id"), "'@authz'", c("user_id"), "CONCAT("+c("role")+",'|',"+c("status")+")", "''", "''")
-	case "team_memberships":
-		cols = append(cols, c("workspace_id"), "'@authz'", c("user_id"), "CONCAT("+c("role")+",'|',"+c("origin")+")", "''", "''")
+		cols = append(cols, c("workspace_key"), "'@authz'", c("issue_id"), policyState(), "''", "''")
+	case "workspace_memberships", "team_memberships":
+		cols = append(cols, c("workspace_id"), "'@authz'", c("user_id"), policyState(), "''", "''")
 	case "auth_users":
-		cols = append(cols, "''", "'@authz'", c("id"), "CONCAT("+c("active")+",'|',COALESCE("+c("deleted_at")+",''))", "''", "''")
+		cols = append(cols, "''", "'@authz'", c("id"), policyState(), "''", "''")
+	case "auth_sessions":
+		cols = append(cols, "''", "'@authz'", c("user_id"), policyState(), "''", "''")
+	case "auth_session_security":
+		cols = append(cols, "''", "'@authz'", "(SELECT a.user_id FROM auth_sessions a WHERE a.token_hash="+c("token_hash")+")", policyState(), "''", "''")
+	case "application_installations":
+		policy := journalPolicyJSON("mysql", c("data"), journalApplicationPolicyPaths...)
+		cols = append(cols, c("workspace_key"), "'@authz'", c("user_id"), "SHA2(CONCAT("+policyState()+","+policy+"),256)", "''", "''")
 	case "domain_events":
 		cols = append(cols, "COALESCE("+c("workspace_id")+",'')", "''", c("id"), "''", "''", "''")
 	}
@@ -372,7 +380,7 @@ func (tx *sqlTx) captureBefore(ctx context.Context, query string, args []any) (*
 	if st.conflict == conflictNone || len(plan.keys) == 0 {
 		return plan, nil
 	}
-	if len(plan.keys) == 1 && table.name != "domain_events" && (st.conflict == conflictNothing || table.onlyRelevant(st.assigned) && !plan.metadataPolicyKey()) {
+	if len(plan.keys) == 1 && table.name != "domain_events" && (st.conflict == conflictNothing || table.onlyRelevant(st.assigned) && !plan.needsPolicyPreimage()) {
 		// One row: the affected-rows count says inserted (1), changed (2)
 		// or untouched (0), and every change it can report is captured.
 		plan.decided = true
@@ -396,17 +404,16 @@ func (tx *sqlTx) captureBefore(ctx context.Context, query string, args []any) (*
 	return plan, err
 }
 
-// metadataPolicyKey: a single metadata upsert whose epoch decision compares
-// the policy state before and after.
-func (plan *capturePlan) metadataPolicyKey() bool {
-	if plan.table.name != "workspace_metadata_records" || len(plan.keys) != 1 {
-		return false
+// Scope-bearing rows need a preimage even when a single changed row can
+// otherwise be detected from the affected-rows count.
+func (plan *capturePlan) needsPolicyPreimage() bool {
+	switch plan.table.name {
+	case "workspace_metadata_records":
+		return journalPolicyMetadataKey(captureString(plan.keys[0][1]), captureString(plan.keys[0][2]))
+	case "workspace_states", "application_installations", "auth_sessions", "issue_records":
+		return true
 	}
-	field, _ := plan.keys[0][1].(string)
-	if raw, ok := plan.keys[0][1].([]byte); ok {
-		field = string(raw)
-	}
-	return field == "apiKeys" || field == "oauthAuthorizations" || field == "teamSettings"
+	return false
 }
 
 func (tx *sqlTx) capturePreFilter(ctx context.Context, plan *capturePlan) error {
@@ -569,23 +576,32 @@ func (tx *sqlTx) captureWorkspaceKey(ctx context.Context, effects *captureEffect
 	return key, err
 }
 
-func pulseCursor(row captureRow) bool {
-	return row.field == "settings" && row.key == "pulseDeliveryCursors"
-}
-
 // captureChanged records an inserted (old nil) or updated row.
 func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row captureRow, old *captureRow, effects *captureEffects) error {
 	switch table.name {
 	case "workspace_memberships", "team_memberships":
+		if old != nil && old.workspace != row.workspace {
+			effects.epochs[old.workspace] = true
+		}
 		key, err := tx.captureWorkspaceKey(ctx, effects, row.workspace)
 		if err != nil {
 			return err
 		}
 		effects.authz(row.workspace, key, row.key, table.name)
 		return nil
-	case "auth_users":
-		return tx.captureAccountChanged(ctx, row.key, effects)
-	case "issue_permission_records":
+	case "auth_users", "auth_sessions", "auth_session_security":
+		if old != nil && old.key != row.key {
+			if err := tx.captureAccountChanged(ctx, old.key, table.name, effects); err != nil {
+				return err
+			}
+		}
+		return tx.captureAccountChanged(ctx, row.key, table.name, effects)
+	case "issue_permission_records", "application_installations":
+		if old != nil && old.workspace != row.workspace {
+			if err := tx.capturePolicyEpoch(ctx, old.workspace, effects); err != nil {
+				return err
+			}
+		}
 		id, err := tx.captureWorkspaceID(ctx, effects, row.workspace)
 		if err != nil {
 			return err
@@ -608,34 +624,53 @@ func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row ca
 		effects.caches[[2]string{row.workspace, kind}] = true
 	}
 	switch table.name {
+	case "issue_records":
+		if old != nil && old.policy != row.policy {
+			if old.workspace != row.workspace {
+				if err := tx.capturePolicyEpoch(ctx, old.workspace, effects); err != nil {
+					return err
+				}
+			}
+			return tx.capturePolicyEpoch(ctx, row.workspace, effects)
+		}
 	case "workspace_states":
-		if row.aux != "" {
+		if old == nil || old.policy != row.policy || old.workspace != row.workspace || old.aux != row.aux {
 			effects.epochs[row.aux] = true
+			if old != nil && old.aux != row.aux {
+				effects.epochs[old.aux] = true
+			}
 		}
 	case "workspace_metadata_records":
-		policy := metadataPolicyFields[row.field]
 		if old == nil {
-			policy = policy && !pulseCursor(row)
-		} else {
-			policy = policy && !(pulseCursor(row) && pulseCursor(*old))
-			if row.field == "apiKeys" || row.field == "oauthAuthorizations" || row.field == "teamSettings" {
-				policy = policy && row.policy != old.policy
+			if row.policy != "" {
+				return tx.capturePolicyEpoch(ctx, row.workspace, effects)
 			}
+			break
 		}
-		if policy {
-			id, err := tx.captureWorkspaceID(ctx, effects, row.workspace)
-			if err != nil {
+		if old.workspace != row.workspace && old.policy != "" {
+			if err := tx.capturePolicyEpoch(ctx, old.workspace, effects); err != nil {
 				return err
 			}
-			if id != "" {
-				effects.epochs[id] = true
-			}
+		}
+		if old.policy != row.policy || row.policy != "" && old.id() != row.id() {
+			return tx.capturePolicyEpoch(ctx, row.workspace, effects)
 		}
 	}
 	return nil
 }
 
-func (tx *sqlTx) captureAccountChanged(ctx context.Context, user string, effects *captureEffects) error {
+func (tx *sqlTx) capturePolicyEpoch(ctx context.Context, workspace string, effects *captureEffects) error {
+	id, err := tx.captureWorkspaceID(ctx, effects, workspace)
+	if id != "" {
+		effects.epochs[id] = true
+	}
+	return err
+}
+
+func (tx *sqlTx) captureAccountChanged(ctx context.Context, user, table string, effects *captureEffects) error {
+	if user == "" {
+		return nil
+	}
 	return tx.captureQuery(ctx, "SELECT m.workspace_id,COALESCE(w.workspace_key,'') FROM workspace_memberships m LEFT JOIN workspace_states w ON w.workspace_id=m.workspace_id WHERE m.user_id=?", []any{user}, func(rows *sql.Rows) error {
 		var id, key string
 		if err := rows.Scan(&id, &key); err != nil {
@@ -643,7 +678,7 @@ func (tx *sqlTx) captureAccountChanged(ctx context.Context, user string, effects
 		}
 		effects.epochs[id] = true
 		if key != "" {
-			effects.dirty = append(effects.dirty, [4]string{key, "@authz", user, "auth_users"})
+			effects.dirty = append(effects.dirty, [4]string{key, "@authz", user, table})
 		}
 		return nil
 	})
@@ -663,6 +698,11 @@ func (tx *sqlTx) captureDeleted(ctx context.Context, plan *capturePlan, effects 
 	var orphans []captureRow
 	for _, row := range plan.preOrder {
 		switch table.name {
+		case "auth_sessions", "auth_session_security":
+			if err := tx.captureAccountChanged(ctx, row.key, table.name, effects); err != nil {
+				return err
+			}
+			continue
 		case "workspace_states":
 			if row.aux != "" {
 				effects.epochs[row.aux] = true
@@ -683,7 +723,7 @@ func (tx *sqlTx) captureDeleted(ctx context.Context, plan *capturePlan, effects 
 		if err != nil {
 			return err
 		}
-		if table.name == "issue_permission_records" {
+		if table.name == "issue_permission_records" || table.name == "application_installations" {
 			if found {
 				effects.authz(effects.workspaceIDs[row.workspace], row.workspace, row.key, table.name)
 			}
@@ -735,7 +775,7 @@ func (tx *sqlTx) captureTombstone(table *captureTable, row captureRow, effects *
 		}
 		effects.caches[[2]string{row.workspace, kind}] = true
 	}
-	if table.name == "workspace_metadata_records" && metadataPolicyFields[row.field] && !pulseCursor(row) {
+	if table.name == "workspace_metadata_records" && row.policy != "" {
 		if id := effects.workspaceIDs[row.workspace]; id != "" {
 			effects.epochs[id] = true
 		}
@@ -760,7 +800,7 @@ func (tx *sqlTx) captureUpdated(ctx context.Context, plan *capturePlan, affected
 		return key
 	}
 	if !keyChanged && counted && affected == int64(len(plan.preOrder)) && table.onlyRelevant(st.assigned) &&
-		table.name != "workspace_metadata_records" && table.name != "workspace_states" {
+		table.name != "workspace_metadata_records" && table.name != "workspace_states" && table.name != "application_installations" && table.name != "auth_sessions" && table.name != "issue_records" {
 		// Every locked row changed a relevant column: no read-back needed.
 		for _, row := range plan.preOrder {
 			old := row
@@ -796,7 +836,7 @@ func (tx *sqlTx) captureUpdated(ctx context.Context, plan *capturePlan, affected
 			}
 			row = after[0]
 		}
-		if table.updateAlways || row.state != old.state || keyChanged && table.keyChange {
+		if row.state != old.state || row.policy != old.policy || row.aux != old.aux || row.id() != old.id() && table.keyChange {
 			if err := tx.captureChanged(ctx, table, row, &old, effects); err != nil {
 				return err
 			}
@@ -855,7 +895,7 @@ func (tx *sqlTx) captureInserted(ctx context.Context, plan *capturePlan, affecte
 			old, existed := plan.pre[row.id()]
 			if !existed {
 				err = tx.captureChanged(ctx, table, row, nil, effects)
-			} else if plan.st.conflict == conflictUpdate && (table.updateAlways || old.state != row.state) {
+			} else if plan.st.conflict == conflictUpdate && (old.state != row.state || old.policy != row.policy || old.aux != row.aux) {
 				err = tx.captureChanged(ctx, table, row, &old, effects)
 			}
 		}

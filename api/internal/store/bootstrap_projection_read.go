@@ -366,6 +366,11 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
+	if !borrowed && s.RecordJournalReady() {
+		if err := checkDirectorySource(read.owner.source, read.access.policy.stamp); err != nil {
+			return nil, accessChangedDuringRead(errors.Join(ErrAuthForbidden, err))
+		}
+	}
 	read.Data, err = s.PagedWorkspaceMetadata(memoContext, workspace, userID)
 	if outputErr := metadataOutputError(snapshot); outputErr != nil {
 		return nil, outputErr

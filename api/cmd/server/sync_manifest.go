@@ -67,7 +67,9 @@ func (s *server) syncAccess(w http.ResponseWriter, r *http.Request) (store.Acces
 	}
 	access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, key)
 	if err != nil {
-		writeSyncError(w, err)
+		if !deferAuthorizationRetry(r, err) {
+			writeSyncError(w, err)
+		}
 		return store.AccessContext{}, false
 	}
 	return access, true
@@ -155,7 +157,12 @@ func (s *server) writeSyncFallbackManifest(w http.ResponseWriter, r *http.Reques
 	}
 	core, err := s.store.ReadRecordCore(r.Context(), access)
 	if err != nil {
-		writeSyncError(w, err)
+		if !errors.Is(err, store.ErrAuthForbidden) || !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+			writeSyncError(w, err)
+		}
+		return
+	}
+	if !s.validateResourceWindowAccess(w, r, access) {
 		return
 	}
 	requestLoggerFrom(r.Context()).InfoContext(r.Context(), "sync manifest using compatibility reads", "surface", r.URL.Query().Get("surface"), "cause", cause)

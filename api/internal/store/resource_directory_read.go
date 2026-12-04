@@ -215,6 +215,10 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		}
 		r.owner.source.Release()
 		r.owner.source = captured
+	} else if r.epoch != "" && userID != "" {
+		if err = checkDirectorySource(source, r.stamp); err != nil {
+			return nil, err
+		}
 	}
 	if err = r.nativePolicy(snapshot); err != nil {
 		return nil, err
@@ -431,44 +435,7 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 		return ctx.Err()
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryAuthority).End()
-	if r.labelPage && r.owner.store.db.journalReady.Load() {
-		return r.validateInstalledLabels(ctx)
-	}
 	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
-}
-
-func (r *ResourceDirectoryRead) validateInstalledLabels(ctx context.Context) error {
-	s := r.owner.store
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.workspace)
-	if err != nil {
-		return err
-	}
-	changed := errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
-	if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch {
-		return changed
-	}
-	if stamp == r.stamp {
-		return ctx.Err()
-	}
-	// An unrelated write can advance the revision. Accept the pinned page
-	// only if a certified current source proves its entire closure unchanged.
-	current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), r.workspace)
-	if err != nil {
-		return changed
-	}
-	defer current.Release()
-	if current.Stamp() != stamp || current.behind.Load() {
-		return changed
-	}
-	for _, name := range []string{"workspace", "teams", "teamSettings", "projects", "initiatives", "labels", "labelGroups"} {
-		index, _, _ := metadataLogicalField(name)
-		previous, previousKeyed := coldFrameKeyOf(r.owner.source.fields[index])
-		next, nextKeyed := coldFrameKeyOf(current.fields[index])
-		if !previousKeyed || !nextKeyed || previous != next {
-			return changed
-		}
-	}
-	return ctx.Err()
 }
 
 // ResourceDirectoryValue owns a filter header or a complete connection node.

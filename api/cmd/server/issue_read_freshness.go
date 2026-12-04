@@ -98,8 +98,8 @@ func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any
 	writeJSON(w, http.StatusOK, data)
 }
 
-// The epoch advances on ordinary edits as well as on revocations. Reauthorize
-// and rerun the GET once using a fresh snapshot. The request's rate limit was
+// Reauthorize and rerun the GET once using a fresh snapshot when policy
+// changes during the read. The request's rate limit was
 // already charged, and the first attempt wrote no response.
 func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, read *issueReadAttempt) bool {
 	mux, ok := live.Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
@@ -139,13 +139,26 @@ func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) 
 	return nil
 }
 
+// Direct consumers can supply an already authorized principal without an
+// HTTP credential. Recheck credentials admitted by the HTTP middleware.
+func (s *server) validateReadCredential(r *http.Request) error {
+	if authenticated, _ := r.Context().Value(authenticatedCredentialKey{}).(bool); authenticated {
+		err := s.issueReadCredentialValid(r.Context(), r)
+		if errors.Is(err, store.ErrAuthInvalid) || errors.Is(err, store.ErrAuthExpired) || errors.Is(err, sql.ErrNoRows) {
+			return store.ErrAuthForbidden
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request, key domain.APIKey, hash string) error {
 	current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), hash, applicationApproved)
 	if err != nil {
 		return err
 	}
 	if current.Key.ID != key.ID || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
-		apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
+		!slices.Equal(current.Key.Scopes, key.Scopes) || apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
 		return store.ErrAuthForbidden
 	}
 	return nil

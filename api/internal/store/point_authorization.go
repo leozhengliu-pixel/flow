@@ -107,7 +107,8 @@ func (r *PointAuthorization) Validate(ctx context.Context) error {
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
 	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.policy.workspace)
-	if err == nil && (stamp != r.policy.stamp || epoch != r.policy.epoch) {
+	checkRevision := epoch == "" || r.owner.source.Stamp() != r.policy.stamp
+	if err == nil && (stamp.workspaceID != r.policy.stamp.workspaceID || epoch != r.policy.epoch || checkRevision && stamp != r.policy.stamp) {
 		err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return err

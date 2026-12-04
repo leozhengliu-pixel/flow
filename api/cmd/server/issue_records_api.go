@@ -546,6 +546,18 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.ExpectedVersion == nil && issueUpdateIsNoop(page.Items[0], input) && store.ChatMutationKey(ctx) == "" {
+		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
+			if err := s.validateReadCredential(r); err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return
+			}
+			if err := read.ValidatePointPolicy(r.Context()); err != nil {
+				if !deferAuthorizationRetry(r, err) {
+					issueRecordsErrorFor(w, r, err)
+				}
+				return
+			}
+		}
 		projected, projectionErr := s.projectIssueRecordReferences(r, metadata, query, []domain.Issue{page.Items[0]})
 		if projectionErr != nil {
 			issueRecordsErrorFor(w, r, projectionErr)
@@ -712,6 +724,9 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
+	if deferAuthorizationRetry(r, err) {
+		return
+	}
 	if errors.Is(err, store.ErrIssueVersion) {
 		if updated.AgentSessionID == before.AgentSessionID {
 			updated.AgentSessionState = page.Items[0].AgentSessionState

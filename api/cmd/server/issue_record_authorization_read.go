@@ -20,23 +20,35 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 	return ok && !completeIssueWriteReads.Load() && isIssueRecordsRequest(r) && r.Method == http.MethodPatch && rest == "" && ref != "batch" && r.URL.RawQuery == ""
 }
 
-type issuePointPatchRetryKey struct{}
+type authorizationRetryKey struct{}
 
-// The workspace stamp and epoch also move on writes unrelated to this issue.
-// A stale preflight must run again with fresh credentials and policy. Only
-// checks before entering the mutation can ask to restart the request.
-func (s *server) retryIssuePointPatch(next http.Handler) http.Handler {
+type authorizationRetry struct {
+	requested bool
+	workspace string
+}
+
+// A stale read must rerun with fresh credentials and policy. Only checks
+// preceding a response or mutation may ask to restart the request.
+func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !boundedIssuePointPatchRequest(r) {
+		patch := boundedIssuePointPatchRequest(r)
+		get := r.Method == http.MethodGet || r.Method == http.MethodHead
+		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
+		window := get &&
+			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
+		bootstrapRoute := get && (r.URL.Path == "/api/bootstrap" || r.URL.Path == "/api/issue-records/bootstrap")
+		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(patch || window || directory || bootstrapRoute) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		prepareAuthorizationBody(r)
+		if patch {
+			prepareAuthorizationBody(r)
+		}
 		header := w.Header().Clone()
-		for range 3 {
-			retry := false
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), issuePointPatchRetryKey{}, &retry)))
-			if !retry {
+		for attempt := range 3 {
+			var retry authorizationRetry
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, &retry)))
+			if !retry.requested {
 				return
 			}
 			clear(w.Header())
@@ -45,6 +57,16 @@ func (s *server) retryIssuePointPatch(next http.Handler) http.Handler {
 				writeAuthorizationReadFailure(w, r, err)
 				return
 			}
+			if (directory || bootstrapRoute) && retry.workspace != "" && attempt < 2 {
+				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
+					publicDirectoryError(w, r, err)
+					return
+				}
+			}
+		}
+		if !patch {
+			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
+			return
 		}
 		logResourceReadFailure(r, telemetry.Authorization.String(), "authorization_busy")
 		setRetryAfter(w, busyDeadlineRetryAfter)
@@ -52,9 +74,9 @@ func (s *server) retryIssuePointPatch(next http.Handler) http.Handler {
 	})
 }
 
-func deferIssuePointPatchRetry(r *http.Request, err error) bool {
-	retry, _ := r.Context().Value(issuePointPatchRetryKey{}).(*bool)
-	if retry == nil || !errors.Is(err, store.ErrResourceAccessChanged) {
+func deferAuthorizationRetry(r *http.Request, err error) bool {
+	retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry)
+	if retry == nil || !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAccessChanged) {
 		return false
 	}
 	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold != nil {
@@ -62,7 +84,7 @@ func deferIssuePointPatchRetry(r *http.Request, err error) bool {
 		hold.authorizationErr = nil
 		hold.mu.Unlock()
 	}
-	*retry = true
+	retry.requested, retry.workspace = true, workspaceKey(r)
 	return true
 }
 
@@ -134,6 +156,10 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 		return domain.Bootstrap{}, err
 	}
 	if read.HasPointPolicy() {
+		if err := s.validateReadCredential(r); err != nil {
+			read.Close()
+			return domain.Bootstrap{}, err
+		}
 		if err := read.ValidatePointPolicy(r.Context()); err != nil {
 			read.Close()
 			return domain.Bootstrap{}, err

@@ -304,6 +304,9 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 	if err == nil || authorizationDenied(err) {
 		return false
 	}
+	if deferAuthorizationRetry(r, err) {
+		return true
+	}
 	retryAfter := authorizationRetryAfter(err)
 	if retryAfter > 0 && isPublicDirectoryRequest(r) {
 		logDirectoryRefusal(r, directoryRefusalCause(err))
@@ -337,9 +340,6 @@ func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) b
 			return true
 		}
 		if err != nil {
-			if deferIssuePointPatchRetry(r, err) {
-				return true
-			}
 			return writeAuthorizationReadFailure(w, r, err)
 		}
 	}

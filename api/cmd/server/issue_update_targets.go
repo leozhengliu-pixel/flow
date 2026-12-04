@@ -27,7 +27,7 @@ func (s *server) boundedIssueUpdateTargets(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	if read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
 		if err := read.ValidatePointPolicy(ctx); err != nil {
-			if deferIssuePointPatchRetry(r, err) {
+			if deferAuthorizationRetry(r, err) {
 				return domain.Bootstrap{}, nil, false
 			}
 			if errors.Is(err, store.ErrResourceAccessChanged) {

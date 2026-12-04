@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -18,8 +20,30 @@ type GeneralBootstrapRead struct {
 	*IssueBootstrapRead
 	tx         *sqlTx
 	workspace  string
+	stamp      copyStamp
+	epoch      string
 	references domain.Bootstrap
 	once       sync.Once
+}
+
+// ValidateDelivery checks current policy while the response still owns its
+// repeatable snapshot for the streamed record bodies.
+func (r *GeneralBootstrapRead) ValidateDelivery(ctx context.Context) error {
+	if r.epoch == "" {
+		return ctx.Err()
+	}
+	s := r.owner.store
+	if s.dialect == "sqlite" && s.db.sqliteReads == nil && s.db.Stats().MaxOpenConnections == 1 {
+		// An in-memory store has a single connection. That connection's
+		// transaction prevents a competing writer until this read ends.
+		return ctx.Err()
+	}
+	live := s.db.withCriticalReads(context.WithValue(ctx, workspaceReadKey{}, workspaceRead{}))
+	stamp, epoch, err := s.accessStampAndEpoch(live, r.workspace)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch) {
+		return ErrAccessChanged
+	}
+	return err
 }
 
 func (r *GeneralBootstrapRead) Close() {
@@ -109,8 +133,8 @@ func (s *SQLiteStore) BeginGeneralBootstrapRead(ctx context.Context, workspace, 
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	read := &GeneralBootstrapRead{IssueBootstrapRead: &IssueBootstrapRead{
 		owner: &ResourceRead{store: s},
-		// The legacy general response uses its held SQL authority through the
-		// final write; do not introduce a trailing live authority read.
+		// Prepare retains the snapshot for streamed bodies. The HTTP boundary
+		// separately checks live delivery authority.
 		principal: userID, borrowed: true,
 	}}
 	defer func() {
@@ -134,9 +158,12 @@ func (s *SQLiteStore) BeginGeneralBootstrapRead(ctx context.Context, workspace, 
 	if err != nil {
 		return nil, err
 	}
-	stamp, err := readMetadataStamp(ctx, read.tx, workspace)
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, read.tx, workspace)
 	if err != nil {
 		return nil, err
+	}
+	if userID != "" {
+		read.stamp, read.epoch = stamp, epoch
 	}
 	source, retainErr := s.retainMetadataLogicalSource(ctx, workspace)
 	if retainErr == nil && source.Stamp() != stamp {

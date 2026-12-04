@@ -1030,7 +1030,7 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 		return residentFallback("authorization changed")
 	}
 	if token := e.profile.request.EditorSessionToken; token != "" {
-		// Session deletion does not advance the workspace authorization epoch.
+		// Check the specific credential, including expiration without a write.
 		if err := lockDocumentEditorSession(ctx, tx, token, e.actor.ID); err != nil {
 			return err
 		}

@@ -83,9 +83,10 @@ func (l *authRateLimiter) Allow(_ context.Context, key string, limit int, durati
 type authUserContextKey struct{}
 type apiKeyContextKey struct{}
 type workspaceKeyContextKey struct{}
+type authenticatedCredentialKey struct{}
 
 func (s *server) authenticate(next http.Handler) http.Handler {
-	return s.retryIssuePointPatch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil && s.store.BoundedMetadataEnabled() {
 			var release func()
 			r, release = beginRequestResourceReads(r)
@@ -162,6 +163,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, true)
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)

@@ -36,6 +36,12 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRead)
 		read, err = s.openIssueRecordsBootstrapRead(w, resident)
 		if err == nil {
+			err = s.validateReadCredential(r)
+			if err != nil {
+				read.Close()
+			}
+		}
+		if err == nil {
 			// Authority and the output's admission are settled before the
 			// status is written: a refusal is still a response.
 			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapPrepare)
@@ -46,9 +52,16 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		if err == nil {
 			break
 		}
+		if deferAuthorizationRetry(r, err) {
+			return
+		}
 		// The flag-off bootstrap reads one consistent workspace; a bounded
 		// read whose authorization moved under it is read again.
 		if errors.Is(err, store.ErrAccessChanged) && attempt < issueBootstrapAttempts && r.Context().Err() == nil {
+			if err := s.ensureCurrentWorkspace(r.Context(), workspaceKey(r)); err != nil {
+				writeIssueBootstrapReadError(w, err)
+				return
+			}
 			continue
 		}
 		writeIssueBootstrapReadError(w, err)

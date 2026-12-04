@@ -437,6 +437,16 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 		issueRecordsError(w, err)
 		return
 	}
+	if err := s.validateReadCredential(r); err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	if err := read.ValidateDelivery(ctx); err != nil {
+		if !deferAuthorizationRetry(r, err) {
+			writeIssueBootstrapReadError(w, err)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	prepareHydratedBootstrapSpool(w, data)

@@ -47,15 +47,14 @@ func (r *ResourceWindowRead) reserve(ctx context.Context, cost uint64) error {
 	return nil
 }
 
-// BeginResourceWindowRead preserves the original current-installed choice,
-// canonical fallback, projection and final revision check. Canonical core reads
-// still precede the separately opened collection snapshot.
+// A window uses one installed or SQL snapshot. Its revision binds pagination;
+// only an authorization change makes an already selected snapshot unsafe.
 func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string) (_ *ResourceWindowRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	stamp, err := readMetadataStamp(ctx, s.db, workspace)
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +71,7 @@ func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, us
 	_, exists := s.workspaces[workspace]
 	s.metadataResidency.mu.Lock()
 	source := s.metadataResidency.logical[workspace]
-	current := exists && source != nil && source.Stamp() == stamp
+	current := exists && source != nil && source.Stamp() == stamp && !source.behind.Load()
 	if current {
 		err = source.Retain()
 	}
@@ -85,13 +84,13 @@ func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, us
 		r.owner.source = source
 		err = r.installed(ctx, kind)
 	} else {
-		err = r.canonical(ctx, workspace, kind)
+		stamp, epoch, err = r.canonical(ctx, workspace, kind)
 	}
 	if err != nil {
 		return nil, err
 	}
 	output := r.owner.metadataOutputContext(ctx)
-	r.Data, r.Revision, err = s.resourceWindowProject(output, workspace, userID, key, r.Data, stamp)
+	r.Data, r.Revision, err = s.resourceWindowProjectAt(output, workspace, userID, key, r.Data, stamp, epoch)
 	if err == nil {
 		err = metadataOutputError(output)
 	}
@@ -463,25 +462,38 @@ func (r *ResourceWindowRead) admitEncoding(ctx context.Context, value any) error
 	return r.reserve(ctx, uint64(cost)+4096)
 }
 
-func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind string) error {
+func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind string) (stamp copyStamp, epoch string, err error) {
 	collections, err := resourceWindowCollections(kind)
 	if err != nil {
-		return err
+		return stamp, epoch, err
 	}
 	// Fixed scratch covers bounded SQL key/value rows, the original 2 MiB
 	// core raw accumulation and its active JSON preflight keys/codec buffers.
 	if err := r.reserve(ctx, 16<<20); err != nil {
-		return err
+		return stamp, epoch, err
 	}
-	r.Data, err = r.canonicalCore(ctx, workspace)
+	s := r.owner.store
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
-		return err
-	}
-	tx, err := r.owner.store.db.BeginTx(ctx, metadataReadOptions(r.owner.store.dialect))
-	if err != nil {
-		return err
+		return stamp, epoch, err
 	}
 	defer tx.Rollback()
+	stamp, epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
+	if err != nil {
+		return stamp, epoch, err
+	}
+	if err := r.loadCanonical(ctx, tx, workspace, collections); err != nil {
+		return stamp, epoch, err
+	}
+	return stamp, epoch, tx.Rollback()
+}
+
+func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace string, collections []string) error {
+	var err error
+	r.Data, err = r.canonicalCore(ctx, tx, workspace)
+	if err != nil {
+		return err
+	}
 	for _, collection := range collections {
 		for offset := 0; ; offset += 128 {
 			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, workspace, collection, offset)
@@ -536,7 +548,7 @@ func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind stri
 	return nil
 }
 
-func (r *ResourceWindowRead) canonicalCore(ctx context.Context, workspace string) (domain.Bootstrap, error) {
+func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, error) {
 	s := r.owner.store
 	root := map[string]json.RawMessage{}
 	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
@@ -545,7 +557,7 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, workspace string
 		expression := s.jsonText("data", field)
 		var size sql.NullInt64
 		var value sql.NullString
-		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(`+expression+`),CASE WHEN LENGTH(`+expression+`)<=? THEN `+expression+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &value); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+expression+`),CASE WHEN LENGTH(`+expression+`)<=? THEN `+expression+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &value); err != nil {
 			return domain.Bootstrap{}, err
 		}
 		if size.Valid && size.Int64 > MetadataRecordPageMaxBytes {
@@ -582,7 +594,7 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, workspace string
 		array := []json.RawMessage{}
 		object := map[string]json.RawMessage{}
 		for offset := 0; ; offset += 128 {
-			rows, err := s.db.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, MetadataRecordPageMaxBytes, workspace, field, offset)
+			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, MetadataRecordPageMaxBytes, workspace, field, offset)
 			if err != nil {
 				return domain.Bootstrap{}, err
 			}

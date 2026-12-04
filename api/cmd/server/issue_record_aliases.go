@@ -57,7 +57,7 @@ func (s *server) issueRecordAuthorizationData(r *http.Request) (domain.Bootstrap
 	prepareAuthorizationBody(r)
 	ctx := r.Context()
 	data, err := s.buildIssueRecordAuthorizationData(r)
-	for attempt := 1; attempt < 3 && errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && ctx.Err() == nil && ctx.Value(issuePointPatchRetryKey{}) == nil; attempt++ {
+	for attempt := 1; attempt < 3 && errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && ctx.Err() == nil && ctx.Value(authorizationRetryKey{}) == nil; attempt++ {
 		// The failed read closed before transferring its output. Rebuild the
 		// SQL visibility filter as well as the policy on the next attempt.
 		*r = *r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, nil))

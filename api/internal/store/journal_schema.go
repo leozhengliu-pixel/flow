@@ -16,6 +16,7 @@ const recordJournalIdentitySchemaVersion = 29
 const recordJournalSchemaVersion = 33
 const sqliteJournalContentKeysVersion = 34
 const sqliteRecordJournalPolicyEpochVersion = 35
+const recordJournalScopedPolicyVersion = 43
 
 var errRecordJournalTriggerPermission = errors.New("record journal trigger permission denied")
 
@@ -55,6 +56,10 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		}
 	}
 	applied, err := s.migrationApplied(ctx, recordJournalSchemaVersion)
+	if err != nil {
+		return err
+	}
+	scopedPolicy, err := s.migrationApplied(ctx, recordJournalScopedPolicyVersion)
 	if err != nil {
 		return err
 	}
@@ -151,7 +156,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		}
 		return s.recordJournalMigration(ctx)
 	}
-	if !applied {
+	if !applied || s.dialect == "mysql" && !scopedPolicy && triggers && !application {
 		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {
 			return err
 		}
@@ -187,6 +192,11 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		}
 		if err := s.migrateSQLiteRecordJournalPolicyEpoch(ctx, capturing != 0 && applied); err != nil {
 			return err
+		}
+		if !scopedPolicy && applied && triggers {
+			if err := s.reinstallSQLiteAuthorizationTriggers(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	triggerSpecs := recordJournalTriggerSpecs(s.dialect)
@@ -283,6 +293,14 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if err := s.recordJournalMigration(ctx); err != nil {
 		return err
 	}
+	// A restricted application-capture replica cannot replace lingering
+	// MySQL triggers. Record completion after they have been removed.
+	if !scopedPolicy && !(application && triggers) {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
+			recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", formatStoredTime(time.Now())); err != nil {
+			return err
+		}
+	}
 	s.db.journalReady.Store(true)
 	return nil
 }
@@ -362,11 +380,7 @@ func (s *SQLiteStore) migrateSQLiteRecordJournalPolicyEpoch(ctx context.Context,
 			if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+spec.name); err != nil {
 				return err
 			}
-			timing := "AFTER"
-			if spec.table == "auth_users" && spec.event == "DELETE" {
-				timing = "BEFORE"
-			}
-			if _, err := tx.ExecContext(ctx, sqliteRecordJournalTriggerSQL(spec, timing)); err != nil {
+			if _, err := tx.ExecContext(ctx, sqliteRecordJournalTriggerSQL(spec, recordJournalTriggerTiming(spec))); err != nil {
 				return err
 			}
 		}
@@ -374,6 +388,26 @@ func (s *SQLiteStore) migrateSQLiteRecordJournalPolicyEpoch(ctx context.Context,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
 		sqliteRecordJournalPolicyEpochVersion, "SQLite workspace policy epochs", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) reinstallSQLiteAuthorizationTriggers(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, spec := range recordJournalTriggerSpecs("sqlite") {
+		if !strings.Contains(spec.body, "workspace_authz_epochs") {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+spec.name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, sqliteRecordJournalTriggerSQL(spec, recordJournalTriggerTiming(spec))); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -415,6 +449,9 @@ var recordJournalTables = map[string]bool{
 	"workspace_memberships":      true,
 	"team_memberships":           true,
 	"auth_users":                 true,
+	"auth_sessions":              true,
+	"auth_session_security":      true,
+	"application_installations":  true,
 	"domain_events":              true,
 }
 
@@ -453,7 +490,7 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 		return recordJournalContentKeySQL(dialect, a, b)
 	}
 	var specs []recordJournalTrigger
-	for _, table := range []string{"workspace_metadata_records", "workspace_states", "issue_records", "issue_permission_records", "workspace_content_records", "workspace_memberships", "team_memberships", "auth_users", "domain_events"} {
+	for _, table := range []string{"workspace_metadata_records", "workspace_states", "issue_records", "issue_permission_records", "workspace_content_records", "workspace_memberships", "team_memberships", "auth_users", "auth_sessions", "auth_session_security", "application_installations", "domain_events"} {
 		for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
 			row, deleted := "NEW", "0"
 			if event == "DELETE" {
@@ -471,35 +508,58 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				if dialect == "sqlite" {
 					spec.body = recordJournalInlineEventSQL(token)
 				}
-			case "auth_users":
-				if event == "INSERT" {
+			case "auth_users", "auth_sessions", "auth_session_security":
+				if table == "auth_users" && event == "INSERT" {
 					continue
 				}
+				userID := func(row string) string {
+					switch table {
+					case "auth_sessions":
+						return row + ".user_id"
+					case "auth_session_security":
+						return `(SELECT user_id FROM auth_sessions WHERE token_hash=` + row + `.token_hash)`
+					default:
+						return row + ".id"
+					}
+				}
+				match := `user_id=` + userID(row)
 				if event == "UPDATE" {
-					spec.condition = `NEW.active<>OLD.active OR COALESCE(NEW.deleted_at,'')<>COALESCE(OLD.deleted_at,'')`
+					spec.condition = journalColumnsChanged(dialect, journalAuthorizationColumns[table]...)
+					match = `user_id IN (` + userID("NEW") + `,` + userID("OLD") + `)`
 				}
 				// Foreign-key cascades do not fire child triggers in MySQL.
 				// A BEFORE trigger captures the memberships before deletion.
-				q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM workspace_memberships WHERE user_id=` + row + `.id AND 1=1 ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
+				q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT DISTINCT workspace_id,1 FROM workspace_memberships WHERE ` + match + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
 				spec.body = rewriteSQL(q, dialect) + ";"
 				if dialect == "sqlite" {
-					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE user_id=`+row+`.id`)
+					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE `+match+` GROUP BY workspace_id`)
 				}
-				q = `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',` + row + `.id,'auth_users' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.user_id=` + row + `.id AND 1=1 ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
+				q = `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',m.user_id,'` + table + `' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.` + match + ` ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
 				spec.body += rewriteSQL(q, dialect) + ";"
 			case "workspace_memberships", "team_memberships":
 				workspace = `COALESCE((SELECT workspace_key FROM workspace_states WHERE workspace_id=` + row + `.workspace_id),'')`
 				if event == "UPDATE" {
-					spec.condition = `NEW.role<>OLD.role`
-					if table == "workspace_memberships" {
-						spec.condition += ` OR NEW.status<>OLD.status`
-					} else {
-						spec.condition += ` OR NEW.origin<>OLD.origin`
-					}
+					spec.condition = journalColumnsChanged(dialect, journalAuthorizationColumns[table]...)
 				}
 				spec.body = epoch(row+".workspace_id") + dirty(workspace, "'@authz'", row+".user_id", table)
-			case "issue_permission_records":
-				spec.body = epoch(workspaceID(workspace)) + dirty(workspace, "'@authz'", row+".issue_id", table)
+				if event == "UPDATE" {
+					spec.body += journalEpochWhen(dialect, "OLD.workspace_id<>NEW.workspace_id", "OLD.workspace_id", epoch)
+				}
+			case "issue_permission_records", "application_installations":
+				id = row + ".issue_id"
+				if table == "application_installations" {
+					id = row + ".user_id"
+				}
+				if event == "UPDATE" {
+					spec.condition = journalColumnsChanged(dialect, journalAuthorizationColumns[table]...)
+					if table == "application_installations" {
+						spec.condition += ` OR ` + journalPolicyDistinct(dialect, journalPolicyJSON(dialect, "NEW.data", journalApplicationPolicyPaths...), journalPolicyJSON(dialect, "OLD.data", journalApplicationPolicyPaths...))
+					}
+				}
+				spec.body = epoch(workspaceID(workspace)) + dirty(workspace, "'@authz'", id, table)
+				if event == "UPDATE" {
+					spec.body += journalEpochWhen(dialect, "OLD.workspace_key<>NEW.workspace_key", workspaceID("OLD.workspace_key"), epoch)
+				}
 			default:
 				switch table {
 				case "workspace_metadata_records":
@@ -517,11 +577,13 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				if event == "UPDATE" {
 					spec.condition = `NEW.data<>OLD.data`
 					if table == "workspace_metadata_records" {
-						spec.condition += ` OR NEW.collection_order<>OLD.collection_order OR NEW.workspace_key<>OLD.workspace_key`
+						spec.condition += ` OR NEW.collection_order<>OLD.collection_order OR ` + journalColumnsChanged(dialect, "workspace_key", "field", "record_key")
 					} else if table == "issue_records" {
-						spec.condition += ` OR NEW.collection_order<>OLD.collection_order OR NEW.workspace_key<>OLD.workspace_key`
+						spec.condition += ` OR NEW.collection_order<>OLD.collection_order OR ` + journalColumnsChanged(dialect, journalAuthorizationColumns[table]...)
 					} else if table == "workspace_content_records" {
 						spec.condition += ` OR NEW.status<>OLD.status OR NEW.next_attempt_at<>OLD.next_attempt_at OR NEW.owner_id<>OLD.owner_id OR NEW.record_version<>OLD.record_version OR NEW.workspace_key<>OLD.workspace_key`
+					} else if table == "workspace_states" {
+						spec.condition += ` OR ` + journalColumnsChanged(dialect, "workspace_key", "workspace_id")
 					}
 				}
 				spec.body = version(workspace, field, id, deleted) + dirty(workspace, field, id, table)
@@ -542,10 +604,19 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					bump := rewriteSQL(`INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) SELECT `+workspace+`,'`+kind+`',0,1 WHERE `+untracked+` ON CONFLICT(workspace_key,kind,shard) DO UPDATE SET revision=workspace_cache_revisions.revision+1`, dialect) + ";"
 					spec.body += bump
 				}
-				if table == "workspace_states" {
-					if dialect == "sqlite" && event == "UPDATE" {
-						spec.body += sqliteRecordJournalEpochSQL(row+".workspace_id", "1", ` WHERE `+sqliteRecordJournalRootEpochSQL())
-					} else {
+				if table == "issue_records" && event == "UPDATE" {
+					// Moving an issue changes team visibility or its inherited grants.
+					spec.body += journalEpochWhen(dialect, journalColumnsChanged(dialect, journalAuthorizationColumns[table]...), workspaceID(workspace), epoch)
+					spec.body += journalEpochWhen(dialect, "OLD.workspace_key<>NEW.workspace_key", workspaceID("OLD.workspace_key"), epoch)
+				} else if table == "workspace_states" {
+					if event == "UPDATE" {
+						condition := journalColumnsChanged(dialect, "workspace_key", "workspace_id") + ` OR ` + journalPolicyDistinct(dialect, journalRootPolicySQL(dialect, "NEW.data"), journalRootPolicySQL(dialect, "OLD.data"))
+						if dialect == "sqlite" {
+							condition += ` OR ` + sqliteRecordJournalRootShapeEpochSQL()
+						}
+						spec.body += journalEpochWhen(dialect, condition, row+".workspace_id", epoch)
+						spec.body += journalEpochWhen(dialect, "OLD.workspace_id<>NEW.workspace_id", "OLD.workspace_id", epoch)
+					} else if event == "INSERT" {
 						spec.body += epoch(row + ".workspace_id")
 					}
 					if event == "DELETE" {
@@ -554,33 +625,14 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 						spec.body = epoch(row+".workspace_id") + dirty(workspace, "'@authz'", "'root'", table)
 					}
 				} else if table == "workspace_metadata_records" {
-					// Changes to policy-bearing records conservatively revoke
-					// cached contexts. Other records do not advance the epoch.
-					condition := row + `.field IN ('teams','teamSettings','documents','projects','initiatives','apiKeys','oauthApplications','oauthAuthorizations','users','workspaceSettings','settings')`
-					pulseCursor := func(row string) string {
-						field := recordJournalIdentitySQL(dialect, row+".field")
-						key := recordJournalIdentitySQL(dialect, row+".record_key")
-						return `(` + field + `='settings' AND ` + key + `='pulseDeliveryCursors')`
+					policy := func(row string) string {
+						return journalMetadataPolicySQL(dialect, row+".field", row+".record_key", row+".data")
 					}
+					isPolicy := func(row string) string { return journalMetadataPolicyRowSQL(row+".field", row+".record_key") }
+					condition := isPolicy(row)
 					if event == "UPDATE" {
-						condition += ` AND NOT (` + pulseCursor("NEW") + ` AND ` + pulseCursor("OLD") + `)`
-						without := func(row, field string) string { return `json_remove(` + row + `.data,'$.` + field + `')` }
-						if dialect == "postgres" {
-							without = func(row, field string) string {
-								return `(flow_utf8(` + row + `.data)::jsonb - '` + field + `')`
-							}
-						} else if dialect == "mysql" {
-							without = func(row, field string) string {
-								return `CAST(JSON_REMOVE(CONVERT(` + row + `.data USING utf8mb4),'$.` + field + `') AS BINARY)`
-							}
-						}
-						condition += ` AND (` + row + `.field NOT IN ('apiKeys','oauthAuthorizations') OR ` + without("NEW", "lastUsedAt") + `<>` + without("OLD", "lastUsedAt") + `)`
-						condition += ` AND (` + row + `.field<>'teamSettings' OR ` + without("NEW", "timezone") + `<>` + without("OLD", "timezone") + `)`
-						if dialect == "sqlite" {
-							condition += ` AND (` + sqliteRecordJournalEditEpochSQL() + `)`
-						}
-					} else {
-						condition += ` AND NOT ` + pulseCursor(row)
+						condition = `(` + journalPolicyDistinct(dialect, policy("NEW"), policy("OLD")) + `) OR ((` + isPolicy("NEW") + ` OR ` + isPolicy("OLD") + `) AND (` + journalColumnsChanged(dialect, "workspace_key", "field", "record_key") + `))`
+						spec.body += journalEpochWhen(dialect, isPolicy("OLD")+` AND OLD.workspace_key<>NEW.workspace_key`, workspaceID("OLD.workspace_key"), epoch)
 					}
 					if dialect == "sqlite" {
 						policy := row + `.field NOT IN ('apiKeys','oauthAuthorizations')`
@@ -593,7 +645,7 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					}
 				}
 			}
-			if event == "DELETE" && table != "auth_users" && table != "workspace_states" {
+			if event == "DELETE" && table != "auth_users" && table != "auth_sessions" && table != "auth_session_security" && table != "workspace_states" {
 				condition := `EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=` + workspace + `)`
 				if table == "workspace_metadata_records" || table == "issue_records" || table == "workspace_content_records" {
 					// A rename moves versions before canonical rows and writes
@@ -618,44 +670,31 @@ func sqliteRecordJournalEpochSQL(workspaceID, policyChange, where string) string
 		 policy_epoch=CASE WHEN excluded.policy_epoch<>0 THEN epoch+1 WHEN captured_epoch<>epoch THEN epoch ELSE policy_epoch END;`
 }
 
-func sqliteRecordJournalRootEpochSQL() string {
+func journalEpochWhen(dialect, condition, workspaceID string, epoch func(string) string) string {
+	if dialect == "sqlite" {
+		return sqliteRecordJournalEpochSQL(workspaceID, "1", ` WHERE `+workspaceID+`<>'' AND (`+condition+`)`)
+	}
+	return `IF ` + condition + ` THEN ` + epoch(workspaceID) + ` END IF;`
+}
+
+func sqliteRecordJournalRootShapeEpochSQL() string {
 	return `CASE
-		WHEN OLD.workspace_key<>NEW.workspace_key OR OLD.workspace_id<>NEW.workspace_id THEN 1
-		WHEN length(OLD.data)>65536 OR length(NEW.data)>65536 THEN 1
 		WHEN NOT json_valid(CAST(OLD.data AS TEXT)) OR NOT json_valid(CAST(NEW.data AS TEXT)) THEN 1
 		WHEN COALESCE(json_type(CAST(OLD.data AS TEXT),'$._flowCollections'),'object')<>'object' THEN 1
 		WHEN COALESCE(json_type(CAST(NEW.data AS TEXT),'$._flowCollections'),'object')<>'object' THEN 1
-		WHEN json_remove(CAST(OLD.data AS TEXT),'$._flowCollections') IS NOT json_remove(CAST(NEW.data AS TEXT),'$._flowCollections') THEN 1
 		ELSE EXISTS (
-			SELECT key,value FROM json_each(CAST(OLD.data AS TEXT),'$._flowCollections')
-			EXCEPT SELECT key,value FROM json_each(CAST(NEW.data AS TEXT),'$._flowCollections')
+			SELECT key,value FROM json_each(CAST(OLD.data AS TEXT),'$._flowCollections') WHERE ` + journalPolicyCollectionsSQL("key", true) + `
+			EXCEPT SELECT key,value FROM json_each(CAST(NEW.data AS TEXT),'$._flowCollections') WHERE ` + journalPolicyCollectionsSQL("key", true) + `
 		) OR EXISTS (
 			SELECT 1 FROM (
-				SELECT key,value FROM json_each(CAST(NEW.data AS TEXT),'$._flowCollections')
-				EXCEPT SELECT key,value FROM json_each(CAST(OLD.data AS TEXT),'$._flowCollections')
+				SELECT key,value FROM json_each(CAST(NEW.data AS TEXT),'$._flowCollections') WHERE ` + journalPolicyCollectionsSQL("key", true) + `
+				EXCEPT SELECT key,value FROM json_each(CAST(OLD.data AS TEXT),'$._flowCollections') WHERE ` + journalPolicyCollectionsSQL("key", true) + `
 			) AS new_shape LEFT JOIN json_each(CAST(NEW.data AS TEXT)) AS member ON member.key=new_shape.key
 			WHERE new_shape.value IS NULL OR new_shape.value NOT IN ('array','map')
 				OR (member.type<>'null' AND (member.type NOT IN ('object','array') OR member.value NOT IN ('{}','[]')))
 				OR EXISTS (SELECT 1 FROM workspace_metadata_records
 					WHERE workspace_key=NEW.workspace_key AND field=new_shape.key)
 		) END`
-}
-
-func sqliteRecordJournalEditEpochSQL() string {
-	without := func(fields ...string) string {
-		paths := ",'$." + strings.Join(fields, "','$.") + "'"
-		return `json_remove(CAST(NEW.data AS TEXT)` + paths + `) IS NOT json_remove(CAST(OLD.data AS TEXT)` + paths + `)`
-	}
-	return `CASE
-		WHEN NEW.workspace_key<>OLD.workspace_key OR NEW.field<>OLD.field OR NEW.record_key<>OLD.record_key THEN 1
-		WHEN NEW.field NOT IN ('projects','documents') THEN 1
-		WHEN length(NEW.data)>524288 OR length(OLD.data)>524288 THEN 1
-		WHEN NOT json_valid(CAST(NEW.data AS TEXT)) OR NOT json_valid(CAST(OLD.data AS TEXT)) THEN 1
-		WHEN NEW.collection_order<>OLD.collection_order THEN 1
-		WHEN NEW.field='projects' THEN ` + without("summary", "description", "descriptionRevisions", "updatedAt") + `
-		WHEN json_extract(CAST(NEW.data AS TEXT), '$.title') IS NOT json_extract(CAST(OLD.data AS TEXT), '$.title') THEN ` +
-		without("title", "slugId", "previousSlugIds", "content", "contentState", "contentData", "revisions", "version", "contentVersion", "updatedAt") + `
-		ELSE ` + without("title", "content", "contentState", "contentData", "revisions", "version", "contentVersion", "updatedAt") + ` END`
 }
 
 func sqliteRecordJournalTriggerSQL(spec recordJournalTrigger, timing string) string {
@@ -666,11 +705,15 @@ func sqliteRecordJournalTriggerSQL(spec recordJournalTrigger, timing string) str
 	return `CREATE TRIGGER IF NOT EXISTS ` + spec.name + ` ` + timing + ` ` + spec.event + ` ON ` + spec.table + when + ` BEGIN ` + spec.body + ` END`
 }
 
-func (s *SQLiteStore) installRecordJournalTrigger(ctx context.Context, spec recordJournalTrigger) error {
-	timing := "AFTER"
+func recordJournalTriggerTiming(spec recordJournalTrigger) string {
 	if spec.table == "auth_users" && spec.event == "DELETE" {
-		timing = "BEFORE"
+		return "BEFORE"
 	}
+	return "AFTER"
+}
+
+func (s *SQLiteStore) installRecordJournalTrigger(ctx context.Context, spec recordJournalTrigger) error {
+	timing := recordJournalTriggerTiming(spec)
 	var query string
 	switch s.dialect {
 	case "sqlite":

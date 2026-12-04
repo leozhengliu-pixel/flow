@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"sync"
 
@@ -60,7 +62,44 @@ func (r *IssueWriteAuthorizationRead) Close() {
 }
 
 func (r *IssueWriteAuthorizationRead) Context(ctx context.Context) (context.Context, error) {
-	return r.installed.Context(ctx)
+	ctx, err := r.installed.Context(ctx)
+	if err == nil && r.HasPointPolicy() && r.pointEpoch != "" {
+		ctx = context.WithValue(ctx, issuePointWritePolicyKey{}, r)
+	}
+	return ctx, err
+}
+
+type issuePointWritePolicyKey struct{}
+
+// Lock the policy through commit. A revoked preflight can be repeated before
+// the mutation callback runs, including when a peer committed the revocation.
+func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, workspace string) error {
+	read, _ := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+	if read == nil {
+		return nil
+	}
+	if s != read.owner.store || workspace != read.query.Workspace {
+		return ErrAuthForbidden
+	}
+	workspaceID := read.pointStamp.workspaceID
+	lock := ""
+	if s.dialect != "sqlite" {
+		lock = " FOR UPDATE"
+	}
+	var locked int64
+	err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) && s.dialect != "sqlite" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID)
+	}
+	if err != nil && !(s.dialect == "sqlite" && errors.Is(err, sql.ErrNoRows)) {
+		return err
+	}
+	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
+	if err == nil && epoch != read.pointEpoch &&
+		(s.dialect != "sqlite" || read.pointCredential || readSQLiteSessionPolicyEpoch(ctx, tx, workspaceID, read.pointEpoch) != epoch) {
+		return issuePointPolicyChanged(!read.pointCredential && s.dialect == "sqlite")
+	}
+	return err
 }
 
 func (r *IssueWriteAuthorizationRead) TransferOutput(ctx context.Context) error {
@@ -89,8 +128,7 @@ func (r *IssueWriteAuthorizationRead) ValidatePointPolicy(ctx context.Context) e
 	if err != nil {
 		return err
 	}
-	checkRevision := epoch == "" || len(r.Data.Projects) > 0 || len(r.Data.Cycles) > 0
-	if stamp.workspaceID != r.pointStamp.workspaceID || checkRevision && stamp != r.pointStamp ||
+	if stamp.workspaceID != r.pointStamp.workspaceID || epoch == "" && stamp != r.pointStamp ||
 		epoch != r.pointEpoch && (r.pointCredential || s.sessionPolicyEpoch(ctx, stamp.workspaceID, r.pointEpoch) == "") {
 		return issuePointPolicyChanged(!r.pointCredential && s.dialect == "sqlite")
 	}

@@ -98,6 +98,10 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 }
 
 func (s *SQLiteStore) resourceWindowProject(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, stamp copyStamp) (domain.Bootstrap, string, error) {
+	return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, stamp, "")
+}
+
+func (s *SQLiteStore) resourceWindowProjectAt(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, stamp copyStamp, epoch string) (domain.Bootstrap, string, error) {
 	var err error
 	if userID != "" {
 		data, err = s.projectDocumentRecordMetadata(ctx, workspace, userID, key, data)
@@ -108,11 +112,11 @@ func (s *SQLiteStore) resourceWindowProject(ctx context.Context, workspace, user
 		stripTrashLinks(&data)
 		data.ViewerRole = "admin"
 	}
-	current, err := readMetadataStamp(ctx, s.db, workspace)
+	current, currentEpoch, err := s.accessStampAndEpoch(ctx, workspace)
 	if err != nil {
 		return domain.Bootstrap{}, "", err
 	}
-	if current != stamp {
+	if current.workspaceID != stamp.workspaceID || currentEpoch != epoch && epoch != "" || epoch == "" && current != stamp {
 		return domain.Bootstrap{}, "", errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return data, strconv.FormatInt(stamp.revision, 10), nil

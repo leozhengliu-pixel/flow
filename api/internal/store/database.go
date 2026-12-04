@@ -566,6 +566,7 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
+		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureRecordJournal", func(ctx context.Context) error {
 			err := s.ensureRecordJournal(ctx)
 			if !errors.Is(err, errRecordJournalTriggerPermission) {
@@ -585,7 +586,6 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 			}
 			return s.requireNoDocumentCheckpoints(ctx)
 		}},
-		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureAuditStreamSecrets", s.ensureAuditStreamSecrets},
 		{"ensureAuditEvents", s.ensureAuditEvents},
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},

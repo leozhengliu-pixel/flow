@@ -159,6 +159,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, id).Scan(&raw); err != nil {
 			return err
 		}
+		if err := s.validateIssuePointWrite(ctx, tx, workspace); err != nil {
+			return err
+		}
 		var original domain.Issue
 		if err := json.Unmarshal(raw, &original); err != nil {
 			return err

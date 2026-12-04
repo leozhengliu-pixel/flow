@@ -427,6 +427,7 @@ dialect	./cmd/server	TestScaleApplicationWebhookSweepQueueDifferential
 dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
 dialect	./cmd/server	TestScaleAuditDifferential
 dialect	./cmd/server	TestScaleAuthDisabledRealtimeRetainsViewer
+dialect	./cmd/server	TestScaleAuthorizationEpochRevocations
 dialect	./cmd/server	TestScaleAuthorizationStopsOnFreshnessError
 dialect	./cmd/server	TestScaleBConcurrentLargeResponsesShareStoreBudget
 dialect	./cmd/server	TestScaleBHTTPSpoolCleanup
@@ -2201,6 +2202,7 @@ dialect	./internal/store	TestWorkflowSQLStageDeclaration
 dialect	./internal/store	TestWorkflowSelectedInputs
 dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
+dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
@@ -2210,6 +2212,7 @@ dialect	./internal/store	TestWriteLockServesInteractiveBeforeBackground
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
 mysql-capture	./internal/store	TestProjectProgressCompactionMaintenance
 mysql-capture	./internal/store	TestRecordCaptureAnalysesEveryWriterLiteral
 mysql-capture	./internal/store	TestRecordCaptureConcurrentWritersInCursorOrder
@@ -2261,3 +2264,4 @@ mysql-capture	./internal/store	TestScaleTransactionalJournal
 mysql-capture	./internal/store	TestScaleUnchangedSummaryKeepsRelations
 mysql-capture	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 mysql-capture	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
+mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope

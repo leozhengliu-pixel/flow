@@ -47,6 +47,9 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		userID = ""
 	}
 	data, revision, err := s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
+	if deferAuthorizationRetry(r, err) {
+		return domain.Bootstrap{}, "", access, false
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrMetadataPageBudget) {
 			if kind == "core" {
@@ -120,8 +123,7 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
 		delete(core, kind)
 		collections[kind] = map[string]any{"revision": revision, "complete": false}
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
+	if !s.validateResourceWindowAccess(w, r, access) {
 		return true
 	}
 	result := map[string]any{"schema": 2, "workspaceId": data.Workspace.ID, "viewerId": data.Viewer.ID, "authzEpoch": access.AuthzEpoch, "head": strconv.FormatInt(head, 10), "capabilities": []string{"resource-windows"}, "core": core, "collections": collections}
@@ -232,11 +234,23 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 			return
 		}
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
-		return
+	if s.validateResourceWindowAccess(w, r, access) {
+		s.writeSyncJSON(w, r, page, q.MaxBytes)
 	}
-	s.writeSyncJSON(w, r, page, q.MaxBytes)
+}
+
+func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
+	if err := s.validateReadCredential(r); err != nil {
+		writeSyncError(w, err)
+		return false
+	}
+	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
+		if !errors.Is(err, store.ErrAuthForbidden) || !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+			writeSyncError(w, err)
+		}
+		return false
+	}
+	return true
 }
 
 func (s *server) scaleRecords(w http.ResponseWriter, r *http.Request) bool {

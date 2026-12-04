@@ -213,6 +213,9 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				return err
 			}
 		}
+		if err := s.validateReadCredential(r); err != nil {
+			return err
+		}
 		if err := read.Validate(r.Context()); err != nil {
 			return err
 		}

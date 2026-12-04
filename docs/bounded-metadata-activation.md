@@ -130,6 +130,71 @@ journal repair republishes those workspaces, so no change is lost. Each
 command reads the same configuration as the server
 (`server record-journal-capture status --config config.yaml`).
 
+### Authorization epoch
+
+Migration 43 scopes the workspace authorization epoch to policy changes. When
+upgrading a MySQL trigger installation, startup disables journal delivery
+while replacing the triggers and schedules bounded repair. An installation
+using application capture alongside pre-43 triggers keeps the old triggers'
+broader invalidation until the trigger removal in step 2 above and a restart.
+
+| Table | Before migration 43 | After migration 43 |
+| --- | --- | --- |
+| `workspace_states` | Insert and delete. MySQL and PostgreSQL also captured changes to `data`. SQLite captured changes to `workspace_key`, `workspace_id`, and `data`, with an exception for a new empty split collection. | Insert and delete. Updates to `workspace_key`, `workspace_id`, or the root policy projection below. |
+| `workspace_metadata_records` | Insert and delete for `teams`, `teamSettings`, `documents`, `projects`, `initiatives`, `apiKeys`, `oauthApplications`, `oauthAuthorizations`, `users`, `workspaceSettings`, and `settings`. Updates watched `data`, `collection_order`, and `workspace_key`, subject to the exceptions below. | Insert and delete for the policy rows below. Updates to `workspace_key`, `field`, or `record_key` of those rows, or to their listed JSON paths in `data`. |
+| `workspace_memberships` | Insert and delete. Triggers compared `role` and `status` on update. MySQL application capture also watched `workspace_id` and `user_id`. | Insert and delete. Update of `workspace_id`, `user_id`, `role`, or `status`. |
+| `team_memberships` | Insert and delete. Triggers compared `role` and `origin` on update. MySQL application capture also watched `workspace_id`, `team_id`, and `user_id`. | Insert and delete. Update of `workspace_id`, `team_id`, `user_id`, `role`, or `origin`. |
+| `issue_permission_records` | Every insert, update, and delete. | Insert and delete. Update of `workspace_key`, `issue_id`, `subject_type`, `subject_id`, or `role`. |
+| `issue_records` | No epoch writer. | Update of `workspace_key`, `id`, `team_id`, `parent_id`, or `creator_id`. These fields bind visibility and inherited grants. |
+| `auth_users` | Delete and update of `active` or `deleted_at` for each of the account's workspaces. | Delete and update of `id`, `active`, `deleted_at`, `email`, or `email_verified_at` for each of the account's workspaces. |
+| `auth_sessions` | No epoch writer. | Insert and delete. Update of `token_hash`, `user_id`, `created_at`, or `expires_at` for the account's workspaces. |
+| `auth_session_security` | No epoch writer. | Insert and delete. Update of `token_hash`, `provider`, `issuer`, or `mfa_verified_at` for the session owner's workspaces. |
+| `application_installations` | No epoch writer. | Insert and delete. Update of `id`, `workspace_key`, `client_id`, `user_id`, or the `active`, `scopes`, `teamIds`, `allPublicTeams`, and `allTeams` paths in `data`. |
+
+Before migration 43, metadata capture excluded `settings.pulseDeliveryCursors`,
+`apiKeys` and `oauthAuthorizations` updates limited to `lastUsedAt`, and
+`teamSettings` updates limited to `timezone`. On SQLite, small valid JSON
+project updates also excluded `summary`, `description`, `descriptionRevisions`,
+and `updatedAt`. Small valid JSON document updates excluded `title`, `content`,
+`contentState`, `contentData`, `revisions`, `version`, `contentVersion`, and
+`updatedAt`, plus `slugId` and `previousSlugIds` when the title changed.
+Changing collection order could invalidate SQLite project and document policy.
+SQLite retains the credential-only epoch distinction for `apiKeys` and
+`oauthAuthorizations` so session policy consumers can recheck their own session.
+
+| `workspace_metadata_records.field` | JSON paths or record keys after migration 43 |
+| --- | --- |
+| `teams` | `id`, `private`, `archivedAt`, `retiredAt`, `externalSource` |
+| `teamSettings` | `teamId`, `access`, `membershipRestriction`, `parentTeamId`, `settingsPermission`, `labelPermission`, `templatePermission`, `agentSkillPermission`, `loopPermission`, `memberPermission`, `pinnedViewPermission`, `issueSharingEnabled`, `issueSharingPermission` |
+| `documents` | `id`, `creator.id`, `teamIds`, `inheritedTeamIds`, `issueTeamId`, `issueId`, `projectIds`, `restricted`, `permissions`, `archivedAt`, `deletedAt` |
+| `projects` | `id`, `teamIds` |
+| `cycles` | `id`, `teamId` |
+| `initiatives` | `id`, `leadTeamId`, `contributingTeamIds`, `projectIds` |
+| `users` | `id`, `active`, `deleted`, `app`, `appTeamIds`, `appAllPublicTeams`, `appScopes`, `oauthClientId` |
+| `apiKeys` | `id`, `secretHash`, `creatorId`, `subjectUserId`, `actor`, `grantType`, `clientSecretHash`, `scopes`, `teamIds`, `teamRestriction`, `revokedAt`, `expiresAt`, `oauthClientId`, `authorizationId`, `refreshFamilyId` |
+| `oauthApplications` | `id`, `clientId`, `clientSecret`, `redirectUris`, `scopes`, `supportsClientCredentials`, `credentialsAuthorizedBy`, `publicEnabled`, `creatorId` |
+| `oauthAuthorizations` | `id`, `clientId`, `userId`, `actor`, `installerId`, `scopes`, `revokedAt` |
+| `identityProviders` | `id`, `type`, `issuer`, `clientId`, `clientSecretEnv`, `scopes`, `domains`, `enabled`, `enforced`, `roleClaim`, `roleMapping`, `defaultRole` |
+| `settings` | Value of the `applicationPolicies` record |
+| `workspaceSettings` | Values of the `guestsAllowed`, `requireTwoFactor`, `sessionDurationDays`, `allowedDomains`, `allowedAuthServices`, `googleAuthEnabled`, `emailAuthEnabled`, `inviteLinksEnabled`, `invitePermission`, `teamCreatePermission`, `labelPermission`, `templatePermission`, `apiKeyPermission`, `disableAdminBypass`, `initiativePermission`, `loopPermission`, `importPermission`, `pinnedViewPermission`, `agentGuidancePermission`, `preventGuestAgents`, `agentWebAccess`, `mcpConnectors`, `reviewThirdPartyApplications`, `allowedMcpConnectors`, `restrictFileUploads`, `allowedFileExtensions`, `hipaaCompliance`, `trustedSourcesMode`, and `trustedSourcesAllowlist` records |
+
+The root projection covers `workspace.id`, `workspace.urlKey`,
+`workspace.deletionRequestedAt`, and the same paths and map keys for legacy
+inline policy records. Changes to split markers for those collections can
+switch which rows provide policy. SQLite excludes a newly declared empty
+split collection. Malformed policy JSON on SQLite and MySQL is compared
+as stored bytes. Explicit resync and an unclassifiable MySQL application
+capture write can also advance epochs and schedule repair. Re-enabling a
+disabled journal assigns a fresh generation.
+
+Record versions and workspace revisions still track content. Directory,
+point-policy, and bootstrap delivery check the epoch after selecting policy.
+Member and other resource windows use a snapshot revision for pagination
+and the epoch for delivery. Document wire summaries and optimistic writes
+also check their data revisions. When a reader cannot certify the origin
+of its policy, it reloads or requires a matching revision. Sync and realtime
+consumers keep their epoch and cursor checks for queued data.
+
 ## Verify
 
 Look for `bounded metadata memory` and the aggregate `bounded metadata:

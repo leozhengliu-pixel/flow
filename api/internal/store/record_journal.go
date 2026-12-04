@@ -189,9 +189,13 @@ func journalWriteStatement(query string) bool {
 	}
 	// Session activity is not an authorization change. Its trigger also
 	// ignores it, so it need not open an implicit journaling transaction.
-	const touch = "update workspace_memberships set last_seen_at="
 	query = strings.TrimSpace(query)
-	return len(query) < len(touch) || !strings.EqualFold(query[:len(touch)], touch)
+	for _, touch := range []string{"update workspace_memberships set last_seen_at=? where ", "update auth_sessions set last_seen_at=? where "} {
+		if len(query) >= len(touch) && strings.EqualFold(query[:len(touch)], touch) {
+			return false
+		}
+	}
+	return true
 }
 
 func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {

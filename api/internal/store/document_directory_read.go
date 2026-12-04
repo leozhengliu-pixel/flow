@@ -111,6 +111,10 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		if err = r.callerSource(snapshot, caller); err != nil {
 			return nil, err
 		}
+	} else if r.epoch != "" && userID != "" {
+		if err = checkDirectorySource(source, r.stamp); err != nil {
+			return nil, err
+		}
 	}
 	duplicate, err := r.headers(snapshot)
 	if err != nil {
@@ -302,13 +306,17 @@ func (r *DocumentDirectoryRead) Validate(ctx context.Context) error {
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return errMetadataLogicalClosed
 	}
-	if !r.borrowed && r.principal && r.owner.store.db.journalReady.Load() {
-		epoch, err := r.owner.store.AuthzEpoch(ctx, r.stamp.workspaceID)
+	if !r.borrowed && r.principal && r.epoch != "" {
+		stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)
 		if err != nil {
 			return err
 		}
-		if epoch != r.epoch {
+		if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch {
 			return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+		}
+		// The directory's initial revision certified the pinned source.
+		if r.owner.source.Stamp() == r.stamp {
+			return ctx.Err()
 		}
 	}
 	stamp, err := readMetadataStamp(ctx, r.owner.store.db, r.workspace)
