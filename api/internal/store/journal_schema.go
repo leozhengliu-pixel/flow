@@ -19,6 +19,7 @@ const sqliteRecordJournalPolicyEpochVersion = 35
 
 // Version 43 could mark either the policy or the webhook migration.
 const recordJournalScopedPolicyVersion = 45
+const recordJournalSeedCursorVersion = 46
 
 var errRecordJournalTriggerPermission = errors.New("record journal trigger permission denied")
 
@@ -115,6 +116,9 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	}
 	if err := s.applyMigrationStatements(ctx, statements); err != nil {
 		return fmt.Errorf("record journal schema: %w", err)
+	}
+	if err := s.migrateRecordJournalSeedCursor(ctx); err != nil {
+		return err
 	}
 	if !identityApplied && s.dialect != "sqlite" {
 		if err := s.widenRecordJournalKeys(ctx); err != nil {
@@ -272,10 +276,14 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		if s.db.boundedCatalog.Load() {
 			initialPhase = journalActivationSeed
 		}
+		resetSeedCursor := ""
+		if s.dialect != "sqlite" {
+			resetSeedCursor = ",seed_cursor=NULL"
+		}
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key)
 			SELECT w.workspace_key,CASE WHEN EXISTS(SELECT 1 FROM record_versions v WHERE v.workspace_key=w.workspace_key) THEN 0 ELSE ? END,'',''
 			FROM workspace_states w WHERE 1=1
-			ON CONFLICT(workspace_key) DO UPDATE SET phase=excluded.phase,last_field='',last_key=''`, initialPhase); err != nil {
+			ON CONFLICT(workspace_key) DO UPDATE SET phase=excluded.phase,last_field='',last_key=''`+resetSeedCursor, initialPhase); err != nil {
 			return err
 		}
 		if _, err := s.db.ExecContext(ctx, `UPDATE metadata_catalog_collections SET last_record_key='',started=0,phase=0,omissions=0,digest='',revision=''`); err != nil {
@@ -305,6 +313,24 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	}
 	s.db.journalReady.Store(true)
 	return nil
+}
+
+func (s *SQLiteStore) migrateRecordJournalSeedCursor(ctx context.Context) error {
+	if s.dialect == "sqlite" {
+		return nil
+	}
+	applied, err := s.migrationApplied(ctx, recordJournalSeedCursorVersion)
+	if err != nil || applied {
+		return err
+	}
+	// MySQL can commit the ALTER before the migration marker is written.
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE record_journal_coverage ADD COLUMN seed_cursor TEXT`); err != nil &&
+		!strings.Contains(strings.ToLower(err.Error()), "duplicate column") && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+		return fmt.Errorf("add record journal seed cursor: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
+		recordJournalSeedCursorVersion, "primary key cursor for initial record journal coverage", formatStoredTime(time.Now()))
+	return err
 }
 
 func (s *SQLiteStore) recordJournalMigration(ctx context.Context) error {
@@ -571,7 +597,7 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				case "issue_records":
 					field, id = "'issues'", row+".id"
 				case "workspace_content_records":
-					field = `CASE ` + row + `.kind WHEN 'comment' THEN 'comments' WHEN 'activity' THEN 'activities' WHEN 'notification' THEN 'notifications' WHEN 'delivery' THEN 'notificationDeliveries' ELSE ` + row + `.kind END`
+					field = recordJournalContentFieldSQL(row + ".kind")
 					id = row + ".id"
 					// A content ID is scoped by its parent in canonical SQL.
 					id = join(row+".resource_id", id)

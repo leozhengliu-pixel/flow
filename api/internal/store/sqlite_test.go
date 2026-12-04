@@ -276,6 +276,9 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if count != want {
 		t.Fatalf("schema migration count after reopen = %d, want %d", count, want)
 	}
+	if applied, err := reopened.migrationApplied(t.Context(), recordJournalSeedCursorVersion); err != nil || applied {
+		t.Fatalf("external journal seed cursor migration on SQLite: applied=%t, err=%v", applied, err)
+	}
 	for _, legacy := range []struct {
 		name, migration string
 		hasPublicTeams  bool

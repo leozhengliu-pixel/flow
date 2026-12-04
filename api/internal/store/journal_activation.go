@@ -75,10 +75,11 @@ func (tx *sqlTx) repairRecordJournalActivation(ctx context.Context, workspace, f
 }
 
 func (tx *sqlTx) recordJournalCanonicalKeys() string {
+	contentField := recordJournalContentFieldSQL("kind")
 	contentID := recordJournalContentKeySQL(tx.dialect, "resource_id", "id")
 	return `
 		SELECT field,record_key,'workspace_metadata_records' source FROM workspace_metadata_records WHERE workspace_key=?
 		UNION ALL SELECT '@core','root','workspace_states' FROM workspace_states WHERE workspace_key=?
 		UNION ALL SELECT 'issues',id,'issue_records' FROM issue_records WHERE workspace_key=?
-		UNION ALL SELECT CASE kind WHEN 'comment' THEN 'comments' WHEN 'activity' THEN 'activities' WHEN 'notification' THEN 'notifications' WHEN 'delivery' THEN 'notificationDeliveries' ELSE kind END,` + contentID + `,'workspace_content_records' FROM workspace_content_records WHERE workspace_key=?`
+		UNION ALL SELECT ` + contentField + `,` + contentID + `,'workspace_content_records' FROM workspace_content_records WHERE workspace_key=?`
 }

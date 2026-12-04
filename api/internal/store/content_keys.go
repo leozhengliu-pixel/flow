@@ -1,5 +1,9 @@
 package store
 
+func recordJournalContentFieldSQL(kind string) string {
+	return `CASE ` + kind + ` WHEN 'comment' THEN 'comments' WHEN 'activity' THEN 'activities' WHEN 'notification' THEN 'notifications' WHEN 'delivery' THEN 'notificationDeliveries' ELSE ` + kind + ` END`
+}
+
 func recordJournalContentKeySQL(dialect, resource, id string) string {
 	key := "json_array(" + resource + "," + id + ")"
 	character := func(n string) string { return "char(" + n + ")" }

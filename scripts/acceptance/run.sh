@@ -274,21 +274,26 @@ wait_startup() {
     fi
     if $stop_mode && [[ $status == 503 ]] && repair_checkpoint; then return; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$api") == true ]] || return 1
-    sleep 1
+    if $stop_mode && [[ $status == 503 ]]; then sleep 0.2; else sleep 1; fi
   done
   return 1
 }
 
 repair_checkpoint() {
-  local sql="SELECT COUNT(*) FROM record_journal_coverage WHERE last_field <> '' OR last_key <> ''"
+  local query="SELECT COUNT(*) FROM record_journal_coverage WHERE last_field <> '' OR last_key <> ''"
   local rows
+  rows=$(repair_checkpoint_count "$query OR seed_cursor IS NOT NULL") ||
+    rows=$(repair_checkpoint_count "$query") || return 1
+  [[ $rows =~ ^[1-9][0-9]*$ ]]
+}
+
+repair_checkpoint_count() {
   # The password is read inside the disposable DB container.
   if [[ $dialect == mysql ]]; then
-    rows=$(docker exec "$db" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --protocol=tcp -h127.0.0.1 -u flow -NB flow -e "$1"' sh "$sql" 2>/dev/null) || return 1
+    docker exec "$db" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --protocol=tcp -h127.0.0.1 -u flow -NB flow -e "$1"' sh "$1" 2>/dev/null
   else
-    rows=$(docker exec "$db" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h127.0.0.1 -U flow -d flow -Atc "$1"' sh "$sql" 2>/dev/null) || return 1
+    docker exec "$db" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h127.0.0.1 -U flow -d flow -Atc "$1"' sh "$1" 2>/dev/null
   fi
-  [[ $rows =~ ^[1-9][0-9]*$ ]]
 }
 
 startup_evidence() {

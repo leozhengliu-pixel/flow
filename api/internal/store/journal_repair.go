@@ -40,17 +40,20 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 	}
 	var phase int
 	var field, key string
-	lock := ""
+	var seedCursor sql.NullString
+	coverage := `SELECT phase,last_field,last_key FROM record_journal_coverage WHERE workspace_key=?`
+	dest := []any{&phase, &field, &key}
 	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+		coverage = `SELECT phase,last_field,last_key,seed_cursor FROM record_journal_coverage WHERE workspace_key=? FOR UPDATE`
+		dest = append(dest, &seedCursor)
 	}
-	err = tx.QueryRowContext(ctx, `SELECT phase,last_field,last_key FROM record_journal_coverage WHERE workspace_key=?`+lock, workspace).Scan(&phase, &field, &key)
+	err = tx.QueryRowContext(ctx, coverage, workspace).Scan(dest...)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return true, err
 	}
 	activation := err == nil
 	if activation && phase == journalActivationSeed {
-		more, err := tx.seedRecordJournalVersions(ctx, workspace, field, key)
+		more, err := tx.seedRecordJournalVersions(ctx, workspace, field, key, seedCursor.String)
 		if err != nil {
 			return true, err
 		}

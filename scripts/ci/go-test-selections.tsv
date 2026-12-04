@@ -1585,6 +1585,7 @@ dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
 dialect	./internal/store	TestRealtimeRecordWarmReloadBoundedBodies
+dialect	./internal/store	TestRecordJournalSeedResumesPrimaryKeyPage
 dialect	./internal/store	TestRecurringNormalizationBodyIndependent
 dialect	./internal/store	TestRecurringNormalizationCancellationAdmission
 dialect	./internal/store	TestRecurringNormalizationFirstPage
