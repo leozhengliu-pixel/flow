@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 var ErrResourceAccessChanged = errors.New("resource access metadata changed during read")
@@ -136,39 +137,33 @@ func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal st
 // One statement observes the principal, workspace role and explicit team
 // grants together. Close its rows before decorating an application user.
 func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, principal string, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,t.team_id,t.role
+	err = visitPresenceRows(ctx, s.db, telemetry.PresenceMembership, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,t.team_id,t.role
 		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
 		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
-		WHERE m.workspace_id=? AND m.user_id=? ORDER BY t.team_id`, workspaceID, principal)
-	if err != nil {
-		return user, role, members, err
-	}
-	for rows.Next() {
-		var email, verified, deleted, teamID, teamRole sql.NullString
-		var active int
-		var status string
-		if err := rows.Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &role, &status, &teamID, &teamRole); err != nil {
-			rows.Close()
-			return user, role, members, err
-		}
-		if status != "active" {
-			rows.Close()
-			return user, role, members, ErrAuthForbidden
-		}
-		if len(reserve) != 0 {
-			bytes := len(user.ID) + len(email.String) + len(user.Name) + len(user.DisplayName) + len(user.AvatarURL) + len(role) + len(teamID.String) + len(teamRole.String)
-			if err := reserve[0](4096 + uint64(bytes)*32); err != nil {
-				rows.Close()
-				return user, role, members, err
+		WHERE m.workspace_id=? AND m.user_id=? ORDER BY t.team_id`, []any{workspaceID, principal}, func(rows *sql.Rows) error {
+		for rows.Next() {
+			var email, verified, deleted, teamID, teamRole sql.NullString
+			var active int
+			var status string
+			if err := rows.Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &role, &status, &teamID, &teamRole); err != nil {
+				return err
+			}
+			if status != "active" {
+				return ErrAuthForbidden
+			}
+			if len(reserve) != 0 {
+				bytes := len(user.ID) + len(email.String) + len(user.Name) + len(user.DisplayName) + len(user.AvatarURL) + len(role) + len(teamID.String) + len(teamRole.String)
+				if err := reserve[0](4096 + uint64(bytes)*32); err != nil {
+					return err
+				}
+			}
+			user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
+			if teamID.Valid {
+				members = append(members, domain.TeamMember{UserID: principal, TeamID: teamID.String, Role: teamRole.String})
 			}
 		}
-		user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
-		if teamID.Valid {
-			members = append(members, domain.TeamMember{UserID: principal, TeamID: teamID.String, Role: teamRole.String})
-		}
-	}
-	err = rows.Err()
-	rows.Close()
+		return rows.Err()
+	})
 	if err != nil {
 		return user, role, members, err
 	}

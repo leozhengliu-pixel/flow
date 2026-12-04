@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 func (s *SQLiteStore) WorkspaceSearchViewer(workspace string) (domain.User, bool) {
@@ -134,6 +135,7 @@ func (s *SQLiteStore) RecordRecent(ctx context.Context, workspaceID, userID, res
 	if resourceType == "" || resourceID == "" {
 		return nil
 	}
+	defer telemetry.Begin(ctx, telemetry.RecentUpsert).End()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO recently_viewed(user_id,workspace_id,resource_type,resource_id,last_viewed_at) VALUES(?,?,?,?,?)
 		ON CONFLICT(user_id,workspace_id,resource_type,resource_id) DO UPDATE SET last_viewed_at=excluded.last_viewed_at`,
 		userID, workspaceID, resourceType, resourceID, formatStoredTime(time.Now()))

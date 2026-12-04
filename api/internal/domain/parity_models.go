@@ -159,3 +159,7 @@ type IssueSuggestion struct {
 	CreatedAt          time.Time      `json:"createdAt"`
 	UpdatedAt          time.Time      `json:"updatedAt"`
 }
+
+func (s IssueSuggestion) IsSelfTarget() bool {
+	return s.SuggestedIssueID != "" && s.SuggestedIssueID == s.IssueID
+}

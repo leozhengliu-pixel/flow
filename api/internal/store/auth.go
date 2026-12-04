@@ -591,7 +591,7 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string) (d
 	ctx = s.db.withCriticalReads(ctx)
 	hash := tokenHash(token)
 	var userID, expiresRaw, lastSeenRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, hash).Scan(&userID, &expiresRaw, &lastSeenRaw)
+	err := scanPresenceRow(ctx, s.db, telemetry.PresenceSession, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, []any{hash}, &userID, &expiresRaw, &lastSeenRaw)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrAuthInvalid
@@ -619,7 +619,7 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 		return ErrAuthInvalid
 	}
 	var createdRaw string
-	if err := s.db.QueryRowContext(ctx, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, tokenHash(token)).Scan(&createdRaw); err != nil {
+	if err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
@@ -941,7 +941,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
-	err := s.db.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role, &status)
+	err := scanPresenceRow(ctx, s.db, telemetry.PresenceWorkspaceRole, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
 	}
@@ -1895,7 +1895,8 @@ func (s *SQLiteStore) authUserByID(ctx context.Context, id string) (domain.User,
 	var nullableEmail sql.NullString
 	var verified, deleted sql.NullString
 	var active int
-	err := s.db.QueryRowContext(ctx, `SELECT id,email,name,display_name,avatar_url,email_verified_at,active,deleted_at FROM auth_users WHERE id=?`, id).Scan(&user.ID, &nullableEmail, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted)
+	err := scanPresenceRow(ctx, s.db, telemetry.PresenceUser, `SELECT id,email,name,display_name,avatar_url,email_verified_at,active,deleted_at FROM auth_users WHERE id=?`, []any{id},
+		&user.ID, &nullableEmail, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted)
 	user.Email = nullableEmail.String
 	user.Active, user.EmailVerified, user.Deleted = active == 1, verified.Valid, deleted.Valid
 	if err == nil {
@@ -2196,7 +2197,7 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 		visibleIssueIDs[issue.ID] = true
 	}
 	data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, func(suggestion domain.IssueSuggestion) bool {
-		return !visibleIssueIDs[suggestion.IssueID]
+		return suggestion.IsSelfTarget() || !visibleIssueIDs[suggestion.IssueID]
 	})
 	linkScope := NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	var hiddenRestricted map[string]bool

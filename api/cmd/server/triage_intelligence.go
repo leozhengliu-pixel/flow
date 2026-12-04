@@ -50,7 +50,9 @@ func triageIntelligenceEnabled(settings domain.WorkspaceSettings) bool {
 // Dismissed suggestions are retained and never re-suggested; "auto" actions
 // are applied immediately and recorded as accepted.
 func storeTriageSuggestions(data *domain.Bootstrap, issue *domain.Issue, generated []domain.IssueSuggestion, now time.Time, source, thinking string) []domain.IssueSuggestion {
-	dismissed := slices.DeleteFunc(slices.Clone(data.IssueSuggestions), func(item domain.IssueSuggestion) bool { return item.IssueID != issue.ID || item.State != "dismissed" })
+	dismissed := slices.DeleteFunc(slices.Clone(data.IssueSuggestions), func(item domain.IssueSuggestion) bool {
+		return item.IssueID != issue.ID || item.State != "dismissed" || item.IsSelfTarget()
+	})
 	dismissedTargets := map[string]bool{}
 	for _, item := range dismissed {
 		dismissedTargets[issueSuggestionTargetKey(item)] = true
@@ -59,7 +61,7 @@ func storeTriageSuggestions(data *domain.Bootstrap, issue *domain.Issue, generat
 	data.IssueSuggestions = append(data.IssueSuggestions, dismissed...)
 	suggestions := make([]domain.IssueSuggestion, 0, len(generated))
 	for _, suggestion := range generated {
-		if dismissedTargets[issueSuggestionTargetKey(suggestion)] {
+		if suggestion.IsSelfTarget() || dismissedTargets[issueSuggestionTargetKey(suggestion)] {
 			continue
 		}
 		if applyTriageSuggestionAction(data, issue, &suggestion, now) {
@@ -90,7 +92,7 @@ func syncIssueSuggestionTargets(data *domain.Bootstrap, issue *domain.Issue) boo
 		}
 	}
 	for _, item := range data.IssueSuggestions {
-		if item.IssueID != issue.ID || item.State != "active" {
+		if item.IssueID != issue.ID || item.State != "active" || item.IsSelfTarget() {
 			continue
 		}
 		switch item.Type {
@@ -113,13 +115,9 @@ func syncIssueSuggestionTargets(data *domain.Bootstrap, issue *domain.Issue) boo
 				add(&teams, item.SuggestedTeamID)
 			}
 		case "similarIssue":
-			if item.SuggestedIssueID != issue.ID {
-				add(&duplicates, item.SuggestedIssueID)
-			}
+			add(&duplicates, item.SuggestedIssueID)
 		case "relatedIssue":
-			if item.SuggestedIssueID != issue.ID {
-				add(&related, item.SuggestedIssueID)
-			}
+			add(&related, item.SuggestedIssueID)
 		}
 	}
 	changed := false
@@ -1290,7 +1288,7 @@ func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
 		}
 		running = s.triageRunActive(runActor.WorkspaceKey, issue.ID)
 		data.IssueSuggestions = slices.DeleteFunc(metadata.IssueSuggestions, func(item domain.IssueSuggestion) bool {
-			if item.IssueID != issue.ID || item.SuggestedIssueID == issue.ID {
+			if item.IssueID != issue.ID || item.IsSelfTarget() {
 				return true
 			}
 			if item.SuggestedIssueID != "" {
@@ -1384,6 +1382,10 @@ func (s *server) updateIssueSuggestionState(w http.ResponseWriter, r *http.Reque
 	var targetID string
 	for _, item := range metadata.IssueSuggestions {
 		if item.ID == suggestionID {
+			if item.IsSelfTarget() {
+				respondMutation(w, errNotFound, http.StatusOK, updated)
+				return
+			}
 			targetID = item.SuggestedIssueID
 			break
 		}
@@ -1444,7 +1446,7 @@ func issueSuggestionStateMutation(issueID, suggestionID string, accept bool, upd
 		index := -1
 		for itemIndex := range data.IssueSuggestions {
 			item := &data.IssueSuggestions[itemIndex]
-			if item.ID == suggestionID && item.IssueID == issueID && item.State == "active" {
+			if item.ID == suggestionID && item.IssueID == issueID && item.State == "active" && !item.IsSelfTarget() {
 				index = itemIndex
 				break
 			}
@@ -1465,7 +1467,7 @@ func issueSuggestionStateMutation(issueID, suggestionID string, accept bool, upd
 			suggestion.State = "accepted"
 			for other := range data.IssueSuggestions {
 				item := &data.IssueSuggestions[other]
-				if item.ID != suggestion.ID && item.IssueID == issueID && item.State == "active" && item.Type == suggestion.Type {
+				if item.ID != suggestion.ID && item.IssueID == issueID && item.State == "active" && item.Type == suggestion.Type && !item.IsSelfTarget() {
 					item.State = "dismissed"
 					item.StateChangedAt = now
 					item.UpdatedAt = now

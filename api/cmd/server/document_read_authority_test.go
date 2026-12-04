@@ -151,6 +151,7 @@ func TestDocumentHistoryAuthorizationRefusal(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
 				t.Fatalf("history work refusal%s = %d, Retry-After %q", projection, w.Code, w.Header().Get("Retry-After"))
 			}
+			t.Logf("history work refusal%s: status=%d Retry-After=%s", projection, w.Code, w.Header().Get("Retry-After"))
 		}
 		restore()
 		logged := logs.String()
@@ -158,6 +159,7 @@ func TestDocumentHistoryAuthorizationRefusal(t *testing.T) {
 			strings.Contains(logged, "untrusted-") || strings.Contains(logged, d.granted) || strings.Contains(logged, workspace) {
 			t.Fatal("history refusal did not emit sanitized authorization telemetry")
 		}
+		t.Log("both history refusals recorded phase=authorization cause=work_budget")
 
 		allowed := resourceAuthorizationRequest(t, handler, workspace, http.MethodGet, path, "")
 		denied := resourceAuthorizationRequest(t, handler, workspace, http.MethodGet, "/api/documents/"+d.private+"/history", "")

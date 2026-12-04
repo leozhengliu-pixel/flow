@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 var issuePointAuthorizationFields = map[reflect.Type][]string{
@@ -110,25 +111,26 @@ func issuePointVisibilityTeams(ctx context.Context, reader metadataReader, owner
 	args = append(args, workspace)
 	args = append(args, values...)
 	args = append(args, workspace)
-	rows, err := reader.QueryContext(ctx, prefix+`SELECT i.team_id FROM issue_records i WHERE i.workspace_key=? AND `+match+`
+	var teams []string
+	err := visitPresenceRows(ctx, reader, telemetry.PresenceIssueTeams, prefix+`SELECT i.team_id FROM issue_records i WHERE i.workspace_key=? AND `+match+`
 	 UNION SELECT p.subject_id FROM issue_ancestors a CROSS JOIN issue_permission_records p
-	 WHERE p.workspace_key=? AND p.issue_id=a.id AND p.subject_type='team'`, args...)
+	 WHERE p.workspace_key=? AND p.issue_id=a.id AND p.subject_type='team'`, args, func(rows *sql.Rows) error {
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			if err := owner.reserve(ctx, uint64(len(id))*8+4096); err != nil {
+				return err
+			}
+			teams = append(teams, id)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var teams []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		if err := owner.reserve(ctx, uint64(len(id))*8+4096); err != nil {
-			return nil, err
-		}
-		teams = append(teams, id)
-	}
-	return teams, rows.Err()
+	return teams, nil
 }
 
 func issuePointPolicyChanged(retrySession bool) error {

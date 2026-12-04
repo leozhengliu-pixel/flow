@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,8 +23,10 @@ import (
 
 func TestScaleAgentFollowupMemory(t *testing.T) {
 	repo, owner, token := agentStreamMemoryFixture(t)
+	var providerWork atomic.Int64
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		providerWork.Store(int64(repo.MetadataWorkUsedForTesting()))
 		w.Header().Set("Content-Type", "text/event-stream")
 		writeAgentTestDelta(w, "Hi.")
 		finishAgentTestTurn(w)
@@ -62,7 +65,19 @@ func TestScaleAgentFollowupMemory(t *testing.T) {
 			}
 			measure := func(t *testing.T) (uint64, uint64) {
 				t.Helper()
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/agent/sessions/"+sessionID+"/messages/stream",
+				var appendPeak, appendEnd, replyPeak, replyInputsEnd int
+				var appendObserved, replyObserved bool
+				ctx := context.WithValue(t.Context(), agentWorkPhaseKey{}, func(phase string) {
+					switch phase {
+					case "append_released":
+						appendEnd, appendPeak = repo.MetadataWorkUsedForTesting(), repo.MetadataWorkPeakForTesting()
+						appendObserved = true
+					case "reply_inputs_released":
+						replyInputsEnd, replyPeak = repo.MetadataWorkUsedForTesting(), repo.MetadataWorkPeakForTesting()
+						replyObserved = true
+					}
+				})
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent/sessions/"+sessionID+"/messages/stream",
 					strings.NewReader(`{"message":"How is this going?","issueIds":["issue-1"],"projectIds":["project-0"]}`))
 				setAgentStreamTestHeaders(r, key, token)
 				w := httptest.NewRecorder()
@@ -89,17 +104,26 @@ func TestScaleAgentFollowupMemory(t *testing.T) {
 				}()
 				decodes, used := agentWorkspaceImageBuilds(repo), repo.MetadataWorkUsedForTesting()
 				repo.MetadataWorkPeakForTesting()
+				providerWork.Store(0)
 				handler.ServeHTTP(w, r)
 				runtime.ReadMemStats(&after)
 				close(stop)
 				<-done
-				peak := uint64(repo.MetadataWorkPeakForTesting() - used)
+				completionPeak := repo.MetadataWorkPeakForTesting()
+				peak := uint64(max(appendPeak, replyPeak, completionPeak) - used)
 				heap := max(peakHeap.Load(), after.HeapAlloc) - before.HeapAlloc
 				endHeap := after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
 				t.Logf("%d users, %d projects, %d issues: charged peak %.2f MiB, heap delta %.2f MiB, sampled heap peak delta %.2f MiB, allocated %.2f MiB, workspace decodes %d", size.users, size.projects, size.issues,
 					float64(peak)/mib, float64(endHeap)/mib, float64(heap)/mib, float64(after.TotalAlloc-before.TotalAlloc)/mib, agentWorkspaceImageBuilds(repo)-decodes)
 				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `event: session.completed`) {
 					t.Fatalf("follow-up status %d: %.600s", w.Code, w.Body.String())
+				}
+				atProvider := int(providerWork.Load())
+				t.Logf("work baseline %.2f MiB, append peak/end %.2f/%.2f MiB, reply peak/at provider/after input release %.2f/%.2f/%.2f MiB, completion peak/end %.2f/%.2f MiB above baseline",
+					float64(used)/mib, float64(appendPeak-used)/mib, float64(appendEnd-used)/mib, float64(replyPeak-used)/mib,
+					float64(atProvider-used)/mib, float64(replyInputsEnd-used)/mib, float64(completionPeak-used)/mib, float64(repo.MetadataWorkUsedForTesting()-used)/mib)
+				if !appendObserved || !replyObserved || appendPeak <= used || atProvider <= used || appendEnd != used || replyInputsEnd != used {
+					t.Error("append and reply inputs did not charge and release their work at the expected boundaries")
 				}
 				if agentWorkspaceImageBuilds(repo) != decodes || repo.MetadataWorkUsedForTesting() != used {
 					t.Error("follow-up decoded a workspace image or leaked work")
@@ -121,6 +145,9 @@ func TestScaleAgentFollowupMemory(t *testing.T) {
 			if size.projects > 1 {
 				t.Run("concurrent-bootstrap", func(t *testing.T) {
 					withAgentBootstrapHeld(t, handler, key, token, func() {
+						if repo.MetadataWorkUsedForTesting() == 0 {
+							t.Fatal("paged bootstrap is not holding metadata work")
+						}
 						peak, heap := measure(t)
 						checkBudget(t, peak, heap)
 					})
@@ -136,28 +163,39 @@ func agentWorkspaceImageBuilds(repo *store.SQLiteStore) int64 {
 
 func withAgentBootstrapHeld(t *testing.T, handler http.Handler, workspace, token string, followup func()) {
 	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/issue-records/bootstrap", nil)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		// The paged projection already holds its work while reading favorites.
+		if strings.Contains(query, "FROM team_default_favorite_overrides WHERE workspace_key=") {
+			once.Do(func() {
+				close(entered)
+				<-resume
+			})
+		}
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/issue-records/bootstrap", nil)
 	setAgentStreamTestHeaders(r, workspace, token)
-	w := &blockedProjectionWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handler.ServeHTTP(w, r)
 	}()
 	defer func() {
-		close(w.resume)
+		close(resume)
 		<-done
 		if w.Code != http.StatusOK {
 			t.Errorf("paged bootstrap status %d: %.300s", w.Code, w.Body.String())
 		}
 	}()
 	select {
-	case <-w.started:
+	case <-entered:
 		followup()
 	case <-done:
-		t.Fatal("paged bootstrap completed without a response body")
+		t.Fatal("paged bootstrap completed without reaching the projection read")
 	case <-time.After(20 * time.Second):
-		t.Fatal("paged bootstrap did not start writing its response")
+		t.Fatal("paged bootstrap did not reach the projection read")
 	}
 }
 

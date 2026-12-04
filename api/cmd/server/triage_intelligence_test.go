@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -13,6 +14,27 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestTriageSelfTargetsAreFilteredAndPruned(t *testing.T) {
+	issue := domain.Issue{ID: "source"}
+	self := domain.IssueSuggestion{ID: "self", IssueID: issue.ID, Type: "similarIssue", SuggestedIssueID: issue.ID, State: "active"}
+	dismissed := self
+	dismissed.ID, dismissed.State = "dismissed-self", "dismissed"
+	valid := domain.IssueSuggestion{ID: "valid", IssueID: issue.ID, Type: "relatedIssue", SuggestedIssueID: "other", State: "active"}
+	data := domain.Bootstrap{IssueSuggestions: []domain.IssueSuggestion{self, dismissed, valid}}
+	if got := activeIssueSuggestions(&data, issue.ID); len(got) != 1 || got[0].ID != valid.ID {
+		t.Fatalf("active suggestions include a self-target: %+v", got)
+	}
+	projected := data
+	filterBootstrapForAPIKey(&projected, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	if len(projected.IssueSuggestions) != 1 || projected.IssueSuggestions[0].ID != valid.ID || len(data.IssueSuggestions) != 3 {
+		t.Fatal("bootstrap did not filter self-targets from the response copy")
+	}
+	stored := storeTriageSuggestions(&data, &issue, []domain.IssueSuggestion{self, valid}, time.Now(), triageSourceHeuristic, "")
+	if len(stored) != 1 || len(data.IssueSuggestions) != 1 || data.IssueSuggestions[0].ID != valid.ID {
+		t.Fatal("regeneration retained a stored or generated self-target")
+	}
+}
 
 func TestTriageSimilarityRecognizesRelatedTitles(t *testing.T) {
 	left := triageTokens("Vehicle marketplace image preview component")

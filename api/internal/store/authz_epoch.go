@@ -4,13 +4,15 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"flow/api/internal/telemetry"
 )
 
 func readAuthzEpoch(ctx context.Context, reader metadataRowReader, workspaceID string) (string, error) {
 	var epoch int64
 	var generation string
 	var enabled int
-	err := reader.QueryRowContext(ctx, `SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(reader, "w.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_id=? AND m.id=1`, workspaceID).Scan(&epoch, &generation, &enabled)
+	err := scanPresenceRow(ctx, reader, telemetry.PresenceAccessStamp, `SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(reader, "w.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_id=? AND m.id=1`, []any{workspaceID}, &epoch, &generation, &enabled)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable
 	}
@@ -80,13 +82,14 @@ func (s *SQLiteStore) accessStampAndEpoch(ctx context.Context, workspace string)
 func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metadataRowReader, workspace string) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
-		err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision)
+		err := scanPresenceRow(ctx, reader, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
 		return stamp, "", err
 	}
 	var epoch int64
 	var generation string
 	var enabled int
-	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled)
+	err := scanPresenceRow(ctx, reader, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+`,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, []any{workspace, cacheKindMetadata, workspace},
+		&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable
 	}

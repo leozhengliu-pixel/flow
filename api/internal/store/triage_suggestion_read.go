@@ -335,7 +335,15 @@ var projectedWorkspaceCollections = []string{"projects", "labels", "labelGroups"
 // so the result is exact only for the requested collections, the policy
 // fields and the live directory (Users, Members, TeamMembers).
 func (r *InstalledMetadataRead) ProjectedWorkspace(ctx context.Context, userID string, collections ...string) (_ *ProjectedWorkspaceRead, err error) {
-	return r.projectedWorkspace(ctx, userID, false, collections...)
+	return r.projectedWorkspace(ctx, userID, false, nil, collections...)
+}
+
+// TriageProjectedWorkspace selects only the project fields used by the prompt,
+// the suggestion preview and their visibility filters. It keeps the ordinary
+// live directory and viewer projection, including mixed-team redaction.
+func (r *InstalledMetadataRead) TriageProjectedWorkspace(ctx context.Context, userID string) (*ProjectedWorkspaceRead, error) {
+	fields := []string{"ID", "Name", "ArchivedAt", "Lead", "TeamIDs", "Summary", "Description", "Status", "MemberIDs", "LabelIDs", "DependencyIDs"}
+	return r.projectedWorkspace(ctx, userID, false, fields, "projects", "labels", "labelGroups", "initiatives")
 }
 
 // trustedWorkspaceFields are the complete collections TrustedWorkspace may
@@ -380,10 +388,10 @@ func (r *InstalledMetadataRead) TrustedWorkspace(ctx context.Context, fields ...
 // ProjectedWorkspaceWithScope also retains the literal pre-filter viewer scope,
 // avoiding a second directory projection for related record validation.
 func (r *InstalledMetadataRead) ProjectedWorkspaceWithScope(ctx context.Context, userID string, collections ...string) (*ProjectedWorkspaceRead, error) {
-	return r.projectedWorkspace(ctx, userID, true, collections...)
+	return r.projectedWorkspace(ctx, userID, true, nil, collections...)
 }
 
-func (r *InstalledMetadataRead) projectedWorkspace(ctx context.Context, userID string, captureScope bool, collections ...string) (_ *ProjectedWorkspaceRead, err error) {
+func (r *InstalledMetadataRead) projectedWorkspace(ctx context.Context, userID string, captureScope bool, projectFields []string, collections ...string) (_ *ProjectedWorkspaceRead, err error) {
 	for _, name := range collections {
 		if !slices.Contains(projectedWorkspaceCollections, name) {
 			return nil, ErrMetadataRecordQuery
@@ -403,6 +411,12 @@ func (r *InstalledMetadataRead) projectedWorkspace(ctx context.Context, userID s
 	root := reflect.ValueOf(&data).Elem()
 	for _, name := range append([]string{"workspace", "viewer", "viewerRole", "teams", "teamSettings", "workspaceSettings", "teamParents"}, collections...) {
 		index, _, _ := metadataLogicalField(name)
+		if name == "projects" && projectFields != nil {
+			if err := owner.projectArray(bound, owner.source.fields[index], root.Field(index), projectFields); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		value, err := owner.node(bound, owner.source.fields[index], false)
 		if err != nil {
 			return nil, err
@@ -467,24 +481,24 @@ func (r *InstalledMetadataRead) TriageScoringInputs(ctx context.Context) (_ *Pro
 		fields []string
 	}{{"projects", triageProjectFields}, {"users", []string{"ID", "Active"}}} {
 		index, _, _ := metadataLogicalField(selection.name)
-		node := owner.source.fields[index]
-		absent, err := node.isNil(ctx)
-		if err != nil {
-			return nil, err
-		}
-		target := root.Field(index)
-		if !absent {
-			target.Set(reflect.MakeSlice(target.Type(), 0, 0))
-		}
-		if err := owner.nativeArray(ctx, node, func(_ int, record metadataLogicalNode) error {
-			value, err := owner.projectNode(ctx, record, selection.fields...)
-			if err == nil {
-				target.Set(reflect.Append(target, value))
-			}
-			return err
-		}); err != nil {
+		if err := owner.projectArray(ctx, owner.source.fields[index], root.Field(index), selection.fields); err != nil {
 			return nil, err
 		}
 	}
 	return read, ctx.Err()
+}
+
+func (r *ResourceRead) projectArray(ctx context.Context, node metadataLogicalNode, target reflect.Value, fields []string) error {
+	absent, err := node.isNil(ctx)
+	if err != nil || absent {
+		return err
+	}
+	target.Set(reflect.MakeSlice(target.Type(), 0, 0))
+	return r.nativeArray(ctx, node, func(_ int, record metadataLogicalNode) error {
+		value, err := r.projectNode(ctx, record, fields...)
+		if err == nil {
+			target.Set(reflect.Append(target, value))
+		}
+		return err
+	})
 }

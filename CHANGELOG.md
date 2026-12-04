@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Hide stored triage suggestions that point to their own issue and remove them when those suggestions are regenerated (#285).
+- Keep model-backed triage available in large project directories by reading only the fields needed for routing and permission checks (#301).
+- Report SQL connection acquisition and individual identity and policy read timings for presence heartbeats (#297). Time recent visit upserts separately from authorization (#298).
 - Reuse the paged issue bootstrap's resident image when a workspace write changes only fields the response omits, such as reactions on project updates.
 - Reuse caller-supplied idempotency keys on TypeScript SDK POST retries. The SDK and web client can retry POSTs on HTTP 429 with or without a key and require a key to retry 5xx responses and network failures.
 - Remove `FLOW_INTERNAL_CONVERSATION_RECORDS` from deployment environments. Flow ignores it and uses the retained conversation readers for agent reply recovery and session tools.

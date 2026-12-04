@@ -36,6 +36,9 @@ func (s *SQLiteStore) PollingCredentialContext(ctx context.Context) context.Cont
 }
 
 func (d *sqlDatabase) scanCredentialRow(ctx context.Context, query string, args []any, dest ...any) error {
+	if telemetry.PresenceHeartbeat(ctx) {
+		return scanPresenceRow(ctx, d, telemetry.PresenceAPIKey, query, args, dest...)
+	}
 	if ctx.Value(pollingCredentialKey{}) != true {
 		return d.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}

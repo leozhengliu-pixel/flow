@@ -1,6 +1,11 @@
 package store
 
-import "context"
+import (
+	"context"
+	"database/sql"
+
+	"flow/api/internal/telemetry"
+)
 
 // Related IDs are checked independently of the current view's filters: an
 // issue outside the view can still be readable, but a private reference cannot.
@@ -21,23 +26,18 @@ func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 		if point {
 			prefix, prefixArgs = issuePointAccessCTE(q, q.Filter.Values)
 		}
-		rows, err := s.db.QueryContext(ctx, prefix+"SELECT i.id FROM issue_records i WHERE "+where, append(prefixArgs, args...)...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, err
+		if err := visitPresenceRows(ctx, s.db, telemetry.PresenceIssueVisibility, prefix+"SELECT i.id FROM issue_records i WHERE "+where, append(prefixArgs, args...), func(rows *sql.Rows) error {
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				result[id] = true
 			}
-			result[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+			return rows.Err()
+		}); err != nil {
 			return nil, err
 		}
-		rows.Close()
 	}
 	return result, nil
 }

@@ -759,8 +759,8 @@ func TestMCPWorkspaceDataHotBoundaries(t *testing.T) {
 			t.Error("owned triage projection captures the hydrating paged metadata")
 		}
 	}
-	if uses := graph.selectors["ProjectedWorkspace"]; !slices.ContainsFunc(uses, func(use compatWrapperBoundaryRef) bool { return use.from == "server.mcpWorkspaceDataProjected" }) {
-		t.Error("owned triage projection no longer reads installed projections")
+	if uses := graph.selectors["TriageProjectedWorkspace"]; !slices.ContainsFunc(uses, func(use compatWrapperBoundaryRef) bool { return use.from == "server.triageAIWorkspaceBounded" }) {
+		t.Error("owned triage projection no longer selects installed triage inputs")
 	}
 }
 

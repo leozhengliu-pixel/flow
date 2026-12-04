@@ -42,16 +42,13 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !found {
-		// mcpWorkspaceData reports a missing workspace as access denied.
-		issueRecordsError(w, errors.New("workspace access denied"))
+		issueRecordsError(w, store.ErrAuthForbidden)
 		return
 	}
 	defer installed.Close()
-	// mcpWorkspaceData flattens every projection error, including
-	// cancellation, into one unwrapped error.
 	scope, err := installed.ViewerProjectionScope(ctx, actor.User.ID)
 	if err != nil {
-		issueRecordsError(w, errors.New("workspace access denied"))
+		issueRecordsError(w, err)
 		return
 	}
 	query, err := s.mcpIssueQuery(ctx, actor)
@@ -109,7 +106,7 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 	// target checks are reads without side effects.
 	suggestions := make([]domain.IssueSuggestion, 0)
 	for _, item := range selected.Suggestions {
-		if item.IssueID != issue.ID || item.State != "active" || item.SuggestedIssueID == issue.ID {
+		if item.IssueID != issue.ID || item.State != "active" || item.IsSelfTarget() {
 			continue
 		}
 		if item.SuggestedIssueID != "" {
@@ -197,6 +194,10 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 	var targetID string
 	if len(selected.Suggestions) > 0 {
 		item = &selected.Suggestions[0]
+		if item.IsSelfTarget() {
+			respondMutation(w, errNotFound, http.StatusOK, updated)
+			return
+		}
 		targetID = item.SuggestedIssueID
 	}
 	actor := mcpActor{WorkspaceKey: workspaceKey(r), User: authUser(r)}
@@ -227,8 +228,7 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 	}
 	scope, err := installed.ViewerProjectionScope(ctx, actor.User.ID)
 	if err != nil {
-		// mcpWorkspaceData flattens projection errors.
-		respondMutation(w, errors.New("workspace access denied"), http.StatusOK, updated)
+		respondMutation(w, workspaceProjectionError{cause: err}, http.StatusOK, updated)
 		return
 	}
 	var moveTeams []string
@@ -270,7 +270,9 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 			// Accepting a team suggestion moves the issue like the team
 			// picker: the literal check over the viewer's projected
 			// workspace (teams, members and role need no collection).
-			visible, release, visibleErr := s.mcpWorkspaceDataProjected(ctx, actor, installed)
+			visible, release, visibleErr := s.mcpWorkspaceDataProjected(ctx, actor, func(ctx context.Context, userID string) (*store.ProjectedWorkspaceRead, error) {
+				return installed.ProjectedWorkspace(ctx, userID)
+			})
 			defer release()
 			if visibleErr != nil {
 				respondMutation(w, visibleErr, http.StatusOK, updated)
@@ -677,13 +679,10 @@ func generateBoundedTriageMutation(ctx context.Context, issueIDs []string, sourc
 	}
 }
 
-// mcpWorkspaceDataProjected is mcpWorkspaceData whose paged projection runs
-// over installed's core and policy fields and the named complete
-// collections (see ProjectedWorkspace). Every later credential, application
-// and preference filter is the literal mcpWorkspaceData code. The result is
-// exact for those collections, policy fields and the live directory; the
-// returned release must outlive every use of the data.
-func (s *server) mcpWorkspaceDataProjected(ctx context.Context, actor mcpActor, installed *store.InstalledMetadataRead, collections ...string) (domain.Bootstrap, func(), error) {
+// mcpWorkspaceDataProjected applies the common MCP credential and application
+// filters over an installed projection. The caller keeps the projection alive
+// until it has finished with the data.
+func (s *server) mcpWorkspaceDataProjected(ctx context.Context, actor mcpActor, project func(context.Context, string) (*store.ProjectedWorkspaceRead, error)) (domain.Bootstrap, func(), error) {
 	var reads []*store.ProjectedWorkspaceRead
 	release := func() {
 		for _, read := range reads {
@@ -691,7 +690,7 @@ func (s *server) mcpWorkspaceDataProjected(ctx context.Context, actor mcpActor, 
 		}
 	}
 	data, err := s.mcpWorkspaceDataFrom(ctx, actor, func(ctx context.Context, _ string, userID string) (domain.Bootstrap, error) {
-		read, err := installed.ProjectedWorkspace(ctx, userID, collections...)
+		read, err := project(ctx, userID)
 		if err != nil {
 			return domain.Bootstrap{}, err
 		}
@@ -700,11 +699,6 @@ func (s *server) mcpWorkspaceDataProjected(ctx context.Context, actor mcpActor, 
 	})
 	return data, release, err
 }
-
-// triageWorkspaceCollections are the complete collections the triage
-// scorers read from the viewer's projected workspace (labelGroups and
-// initiatives keep label groups and label resource counts exact).
-var triageWorkspaceCollections = []string{"projects", "labels", "labelGroups", "initiatives"}
 
 // previewIssueSuggestionsBounded is previewIssueSuggestions over the
 // installed Viewer fallback and an owned exact projection of the collections
@@ -743,12 +737,12 @@ func (s *server) previewIssueSuggestionsBounded(w http.ResponseWriter, r *http.R
 func (s *server) triageAIWorkspaceBounded(ctx context.Context, actor mcpActor) (domain.Bootstrap, func(), error) {
 	installed, found, err := s.store.BeginInstalledMetadataRead(context.WithoutCancel(ctx), actor.WorkspaceKey)
 	if err != nil {
-		return domain.Bootstrap{}, nil, err
+		return domain.Bootstrap{}, nil, workspaceProjectionError{cause: err}
 	}
 	if !found {
-		return domain.Bootstrap{}, nil, errors.New("workspace access denied")
+		return domain.Bootstrap{}, nil, store.ErrAuthForbidden
 	}
-	data, release, err := s.mcpWorkspaceDataProjected(ctx, actor, installed, triageWorkspaceCollections...)
+	data, release, err := s.mcpWorkspaceDataProjected(ctx, actor, installed.TriageProjectedWorkspace)
 	return data, func() {
 		release()
 		installed.Close()
@@ -756,10 +750,8 @@ func (s *server) triageAIWorkspaceBounded(ctx context.Context, actor mcpActor) (
 }
 
 // runTriageIntelligenceBounded is runTriageIntelligence after the issue read,
-// over owned unprojected scoring inputs (contextless like WorkspaceMetadata)
-// and the bounded suggestion writer, which receives the issue scope and the
-// targets the run generated. A run that may auto-move the issue to another
-// team writes with renumbering, its generated team targets declared.
+// over owned policy inputs and the bounded suggestion writer. Heuristic
+// scoring reads its inputs only if the model result isn't used.
 func (s *server) runTriageIntelligenceBounded(ctx context.Context, actor mcpActor, query store.IssueRecordQuery, issue domain.Issue, issueID string, options triageRunOptions) (domain.Issue, []domain.IssueSuggestion, error) {
 	reads := context.WithoutCancel(ctx)
 	installed, found, err := s.store.BeginInstalledMetadataRead(reads, actor.WorkspaceKey)
@@ -769,14 +761,25 @@ func (s *server) runTriageIntelligenceBounded(ctx context.Context, actor mcpActo
 	var metadata domain.Bootstrap
 	if found {
 		defer installed.Close()
-		scoring, err := installed.TriageScoringInputs(reads)
+		policy, err := installed.Select(reads, store.MetadataRecordScope{
+			Fields: []string{"workspaceSettings"}, Read: []store.RecordKey{{Kind: "teamSettings", ID: issue.Team.ID}},
+		})
 		if err != nil {
 			return domain.Issue{}, nil, err
 		}
-		defer scoring.Close()
-		metadata = scoring.Data
+		defer policy.Close()
+		metadata = policy.Data
 	}
 	return s.runTriageIntelligenceWith(ctx, actor, query, issue, issueID, options, metadata, found,
+		func(candidates []domain.Issue, now time.Time) ([]domain.IssueSuggestion, error) {
+			scoring, err := installed.TriageScoringInputs(reads)
+			if err != nil {
+				return nil, err
+			}
+			defer scoring.Close()
+			scoring.Data.Issues = candidates
+			return generateIssueSuggestions(&scoring.Data, &issue, now), nil
+		},
 		func(ctx context.Context, scope []string, generated []domain.IssueSuggestion, teamMove bool) (context.Context, func(), error) {
 			var input store.IssueSuggestionWrite
 			for _, item := range generated {

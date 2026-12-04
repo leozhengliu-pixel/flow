@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -628,6 +629,19 @@ func (s *server) mcpWorkspaceData(ctx context.Context, actor mcpActor) (domain.B
 	return s.mcpWorkspaceDataFrom(ctx, actor, s.store.PagedWorkspaceMetadata)
 }
 
+// workspaceProjectionError preserves the store cause for classification. Its
+// text is safe for tool responses and background triage logs.
+type workspaceProjectionError struct{ cause error }
+
+func (e workspaceProjectionError) Error() string {
+	if errors.Is(e.cause, store.ErrAuthForbidden) && !errors.Is(e.cause, store.ErrEventAccessStale) {
+		return "workspace access denied"
+	}
+	return "project workspace: " + requestErrorCode(e.cause)
+}
+
+func (e workspaceProjectionError) Unwrap() error { return e.cause }
+
 // mcpWorkspaceDataFrom is mcpWorkspaceData over a paged projection source.
 func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged func(context.Context, string, string) (domain.Bootstrap, error)) (domain.Bootstrap, error) {
 	ctx = context.WithValue(ctx, credentialReadPrincipalKey{}, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID))
@@ -637,7 +651,7 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 	}
 	data, err := paged(ctx, actor.WorkspaceKey, userID)
 	if err != nil {
-		return data, fmt.Errorf("workspace access denied")
+		return data, workspaceProjectionError{cause: err}
 	}
 	filterApplicationScopeProjection(&data, actor.APIKey)
 	if !s.authDisabled && len(data.Loops) > 0 {
@@ -654,7 +668,7 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 	if actor.AuthorizationUserID != "" {
 		appData, err := paged(ctx, actor.WorkspaceKey, actor.User.ID)
 		if err != nil {
-			return data, err
+			return data, workspaceProjectionError{cause: err}
 		}
 		data.Documents = slices.DeleteFunc(data.Documents, func(doc domain.Document) bool {
 			return !slices.ContainsFunc(appData.Documents, func(other domain.Document) bool { return other.ID == doc.ID })
@@ -1206,7 +1220,7 @@ func simpleMCPTeamCount(args map[string]any) bool {
 func activeIssueSuggestions(data *domain.Bootstrap, issueID string) []domain.IssueSuggestion {
 	result := make([]domain.IssueSuggestion, 0)
 	for _, suggestion := range data.IssueSuggestions {
-		if suggestion.IssueID == issueID && suggestion.State == "active" && suggestion.SuggestedIssueID != issueID {
+		if suggestion.IssueID == issueID && suggestion.State == "active" && !suggestion.IsSelfTarget() {
 			result = append(result, suggestion)
 		}
 	}

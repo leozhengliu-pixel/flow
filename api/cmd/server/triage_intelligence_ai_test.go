@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -536,6 +537,98 @@ func TestTriageIntelligenceRegeneratesAfterMaterialEdits(t *testing.T) {
 	}
 	if prompt := fixture.lastPrompt(); !strings.Contains(prompt, "PDF export truncates multi-page tables") || !strings.Contains(prompt, "cut off after the first page") {
 		t.Fatalf("regeneration did not use the edited text:\n%s", prompt)
+	}
+}
+
+func TestScaleTriageRefreshUsesProviderForRestrictedMember(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for _, repo := range scaleServerTestStores(t) {
+		f := scaleTriageSetup(t, repo)
+		workspace := f.data.Workspace.URLKey
+		member := f.principals[2].user // member of the public team only
+		if err := repo.MutateWorkspace(t.Context(), workspace, "test.triage_large_projects", "", nil, func(data *domain.Bootstrap) error {
+			history := make([]domain.ProjectProgressHistoryPoint, 30)
+			for i := range history {
+				history[i] = domain.ProjectProgressHistoryPoint{Date: time.Now().UTC().AddDate(0, 0, -i), Value: float64(i)}
+			}
+			description := strings.Repeat("Unrelated delivery history. ", 64)
+			for i := range 2000 {
+				id := fmt.Sprintf("triage-large-%d", i)
+				data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: []string{f.public}, Description: description,
+					ProgressHistory: history, ScopeHistory: history, IssueCountHistory: history, CompletedScopeHistory: history})
+			}
+			data.WorkspaceSettings.FeatureSettings.TriageIntelligence.RelatedAction = "suggest"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), f.triage.ID, f.visible.ID), workspace, "test.triage_candidate", f.triage.ID, nil, func(data *domain.Bootstrap) error {
+			issue, _ := issueByID(data, f.triage.ID)
+			issue.Title, issue.Description = "Marketplace preview crashes", "The marketplace preview crashes when rendering transparent product images."
+			issue.State = domain.WorkflowState{ID: "triage-backlog", Type: "backlog", TeamID: f.public}
+			issue.TriagedAt = nil
+			visible, _ := issueByID(data, f.visible.ID)
+			visible.Title, visible.Description = "Marketplace preview crashes", "The marketplace preview crashes on transparent images."
+			visible.State = domain.WorkflowState{ID: "triage-started", Type: "started", TeamID: f.public}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view, err := repo.BoundedMetadataViewForTesting(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider := &triageAIProvider{reply: func() string {
+			return fmt.Sprintf(`{"related":[{"identifier":%q,"reasons":["Same marketplace preview area"]},{"identifier":%q,"reasons":["Private target"]}],"thinking":"Grouped the preview reports."}`, f.visible.Identifier, f.hidden.Identifier)
+		}}
+		upstream := httptest.NewServer(provider)
+		t.Cleanup(upstream.Close)
+		service := &server{store: view, agentClient: upstream.Client(), agent: appconfig.AgentConfig{
+			Enabled: true, BaseURL: upstream.URL, Model: "model", Timeout: 5 * time.Second,
+		}}
+		r := f.literalRequest(member, nil, nil)
+		r.SetPathValue("id", f.triage.ID)
+		r, closeOutput := beginRequestResourceReads(r)
+		defer closeOutput()
+		w := httptest.NewRecorder()
+		service.refreshIssueSuggestions(w, r)
+		if w.Code != http.StatusOK || provider.calls.Load() != 1 {
+			t.Fatalf("refresh status %d, provider calls %d: %.400s", w.Code, provider.calls.Load(), w.Body.String())
+		}
+		provider.mu.Lock()
+		prompts := slices.Clone(provider.prompts)
+		provider.mu.Unlock()
+		if len(prompts) != 1 || !strings.Contains(prompts[0], f.visible.Identifier) || strings.Contains(prompts[0], f.hidden.Identifier) {
+			t.Fatal("provider prompt did not respect issue visibility")
+		}
+		installed, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
+		if err != nil || !found {
+			t.Fatal("installed workspace", found, err)
+		}
+		defer installed.Close()
+		stored, err := installed.ReadIssueSuggestions(t.Context(), f.triage.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stored.Close()
+		var targets []string
+		for _, item := range stored.Suggestions {
+			if item.SuggestedIssueID != "" {
+				targets = append(targets, item.SuggestedIssueID)
+			}
+		}
+		actor := mcpActor{WorkspaceKey: workspace, User: member}
+		query, err := service.mcpIssueQuery(t.Context(), actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue, err := view.AuthorizedIssueRecord(t.Context(), query, f.triage.ID)
+		if err != nil || issue.SuggestionsSource != triageSourceAI || !slices.Equal(targets, []string{f.visible.ID}) {
+			t.Fatalf("committed source=%q, issue targets=%v, err=%v", issue.SuggestionsSource, targets, err)
+		}
+		t.Logf("provider calls=%d, source=%s, visible targets committed=%d, private targets committed=0", provider.calls.Load(), issue.SuggestionsSource, len(targets))
 	}
 }
 

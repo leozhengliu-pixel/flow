@@ -46,7 +46,7 @@
         "GET /api/issue-suggestions -> previewIssueSuggestions",
         "web/src/lib/api.ts issue-suggestion preview"
       ],
-      "reason": "Off mode keeps the literal handler (scoring moved unchanged into writeIssueSuggestionPreview). Bounded mode (previewIssueSuggestionsBounded) uses the proven installed Viewer fallback and triageAIWorkspaceBounded: the literal mcpWorkspaceData credential/application/preference filters over ProjectedWorkspace, i.e. the literal PagedWorkspaceMetadata over core and policy fields plus complete projects, labels, labelGroups and initiatives with the live SQL directory. TestScaleTriageProjectedWorkspaceDifferential compares the projected viewer, role, teams, team settings, workspace settings, users, members, team members, projects, labels, label groups and initiatives with mcpWorkspaceData for 27 principal/credential pairs (5 principals x session/unrestricted/selected-empty/selected-set/app keys, empty and non-member users, error text included) on warm and SQL-reloaded views, plus byte-identical preview route responses for in-team, private-team, empty and oversized text; zero full decodes."
+      "reason": "Off mode keeps the literal handler. Bounded mode uses the installed Viewer fallback and the triage project projection with the common live policy and credential filters. TestScaleTriageProjectedWorkspaceDifferential compares projected inputs for 27 principal/credential pairs on warm and SQL-reloaded views and preview responses for in-team, private-team, empty and oversized text, with zero full decodes."
     },
     "pruneIssueSuggestionTargets": {
       "owner": "P21",

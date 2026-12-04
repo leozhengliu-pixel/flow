@@ -52,7 +52,7 @@ func scaleSnapshotConsumer(node ast.Node) bool {
 		if selector.Sel.Name == "workspaces" || selector.Sel.Name == "BeginProjectVisibilityRead" || selector.Sel.Name == "BeginRealtimeRecordRead" || selector.Sel.Name == "BeginProjectDirectoryQuery" || selector.Sel.Name == "BeginProjectDirectoryQueryWithAccess" || selector.Sel.Name == "ReadIssueCreateTemplate" {
 			found = true
 		}
-		if slices.Contains([]string{"projectedWorkspace", "ProjectedWorkspaceWithScope", "ProjectionScope", "WithColdMetadataRead", "WithColdMetadataMutation", "withColdMetadataRequest", "workspaceDataWithError"}, selector.Sel.Name) {
+		if slices.Contains([]string{"projectedWorkspace", "ProjectedWorkspaceWithScope", "TriageProjectedWorkspace", "ProjectionScope", "WithColdMetadataRead", "WithColdMetadataMutation", "withColdMetadataRequest", "workspaceDataWithError"}, selector.Sel.Name) {
 			found = true
 		}
 		if selector.Sel.Name == "BeginDocumentDetailRead" || selector.Sel.Name == "BeginTeamSettingsRead" {

@@ -91,7 +91,10 @@ func (r *PointAuthorization) ActiveTriageSuggestions(ctx context.Context, issueI
 		}
 		value, err := r.owner.node(ctx, node, true)
 		if err == nil {
-			suggestions = append(suggestions, value.Interface().(domain.IssueSuggestion))
+			item := value.Interface().(domain.IssueSuggestion)
+			if !item.IsSelfTarget() {
+				suggestions = append(suggestions, item)
+			}
 		}
 		return err
 	})

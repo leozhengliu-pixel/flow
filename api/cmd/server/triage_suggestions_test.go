@@ -258,7 +258,7 @@ func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 		}
 		// Principals, credentials and bindings must reach distinct filtered
 		// lists, missing issues, access refusals and projection failures.
-		for _, code := range []int{http.StatusOK, http.StatusNotFound, http.StatusInternalServerError} {
+		for _, code := range []int{http.StatusOK, http.StatusNotFound, http.StatusForbidden} {
 			if !statuses[code] {
 				t.Fatalf("differential never observed status %d: %v", code, statuses)
 			}
@@ -425,10 +425,18 @@ func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 		}
 		views = append(views, reloaded)
 		pick := func(data domain.Bootstrap) string {
+			projects := make([]domain.Project, 0, len(data.Projects))
+			for _, project := range data.Projects {
+				projects = append(projects, domain.Project{
+					ID: project.ID, Name: project.Name, ArchivedAt: project.ArchivedAt, Lead: project.Lead,
+					TeamIDs: project.TeamIDs, Summary: project.Summary, Description: project.Description, Status: project.Status,
+					MemberIDs: project.MemberIDs, LabelIDs: project.LabelIDs, DependencyIDs: project.DependencyIDs,
+				})
+			}
 			return scaleTriageJSON(t, map[string]any{
 				"viewer": data.Viewer, "role": data.ViewerRole, "teams": data.Teams, "teamSettings": data.TeamSettings,
 				"workspaceSettings": data.WorkspaceSettings, "users": data.Users, "members": data.Members, "teamMembers": data.TeamMembers,
-				"projects": data.Projects, "labels": data.Labels, "labelGroups": data.LabelGroups, "initiatives": data.Initiatives,
+				"projects": projects, "labels": data.Labels, "labelGroups": data.LabelGroups, "initiatives": data.Initiatives,
 			})
 		}
 		app := &domain.APIKey{ID: "m2-app", Actor: "app", Scopes: []string{"read", "write"}, TeamRestriction: "all"}
@@ -446,7 +454,7 @@ func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 				if err != nil || !found {
 					t.Fatal("installed read", found, err)
 				}
-				bounded, release, err := (&server{store: view}).mcpWorkspaceDataProjected(t.Context(), actor, installed, triageWorkspaceCollections...)
+				bounded, release, err := (&server{store: view}).mcpWorkspaceDataProjected(t.Context(), actor, installed.TriageProjectedWorkspace)
 				if (legacyErr == nil) != (err == nil) || legacyErr != nil && legacyErr.Error() != err.Error() {
 					t.Fatalf("projection error changed: %v / %v", legacyErr, err)
 				}

@@ -293,7 +293,7 @@ func TestScaleTriageSuggestionStateWriterDifferential(t *testing.T) {
 		{"accept-duplicate-relation", owner, nil, f.triage.ID, "triage-s-similar-" + f.visible.ID, true, false, http.StatusOK},
 		{"accept-related-relation", member, nil, f.triage.ID, "triage-s-related-active", true, false, http.StatusOK},
 		{"accept-missing-issue-target", owner, nil, f.triage.ID, "triage-s-similar-" + f.gone.ID, true, false, http.StatusForbidden},
-		{"accept-self-relation", owner, nil, f.triage.ID, "triage-s-similar-" + f.triage.ID, true, false, http.StatusOK},
+		{"accept-self-relation", owner, nil, f.triage.ID, "triage-s-similar-" + f.triage.ID, true, false, http.StatusNotFound},
 		{"dismiss-team", owner, nil, f.triage.ID, "triage-s-team-" + f.public, false, false, http.StatusOK},
 		{"accept-same-team", owner, nil, f.triage.ID, "triage-s-team-" + f.public, true, false, http.StatusOK},
 		{"accept-private-team-outsider", owner, nil, f.triage.ID, "triage-s-team-" + f.private, true, false, http.StatusForbidden},

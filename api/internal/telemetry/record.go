@@ -71,6 +71,11 @@ func Route(ctx context.Context) string {
 	return Unmatched
 }
 
+func PresenceHeartbeat(ctx context.Context) bool {
+	r := fromContext(ctx)
+	return r != nil && r.method == "POST" && r.route == "/api/realtime/presence"
+}
+
 func WithWork(ctx context.Context, kind WorkKind) context.Context {
 	if FromContext(ctx) == nil {
 		return ctx

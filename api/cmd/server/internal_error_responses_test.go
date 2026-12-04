@@ -310,6 +310,12 @@ func TestPublicToolErrorKeepsCallerMessages(t *testing.T) {
 	if publicToolError(ctx, "save_issue", nil) != nil {
 		t.Fatal("nil error replaced")
 	}
+	_, projectionErr := (&server{}).mcpWorkspaceDataFrom(ctx, mcpActor{}, func(context.Context, string, string) (domain.Bootstrap, error) {
+		return domain.Bootstrap{}, fmt.Errorf("private store detail: %w", store.ErrMetadataWorkBudget)
+	})
+	if !errors.Is(projectionErr, store.ErrMetadataWorkBudget) || publicToolError(ctx, "get_issue", projectionErr).Error() != "project workspace: work_budget" {
+		t.Fatal("workspace projection must retain its cause and report only its safe code")
+	}
 	read := publicToolError(ctx, "mcp__flow.list_issues", mysqlDataTooLong()).Error()
 	if !strings.Contains(read, "could not read") || !strings.Contains(read, "tool-request") || strings.Contains(read, "1406") {
 		t.Fatalf("read tool error = %q", read)

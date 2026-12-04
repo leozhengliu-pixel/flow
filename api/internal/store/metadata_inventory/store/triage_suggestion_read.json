@@ -18,14 +18,16 @@
     "projectedWorkspace": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Literal PagedWorkspaceMetadata over a borrowed SQL snapshot whose metadata is this installed generation's core and policy fields plus only the requested complete collections (projects, labels, labelGroups, initiatives), after admitting the same live directory rows as BeginIssueBootstrapRead. Every projection rule and resource count reading those collections sees the stored records; absent collections only affect outputs callers do not use. Proven against mcpWorkspaceData for 27 principal/credential pairs on warm and reloaded views with zero full decodes.",
+      "reason": "Runs PagedWorkspaceMetadata over a borrowed SQL snapshot containing this installed generation's core and policy fields and the requested collections, with the same live directory admission as BeginIssueBootstrapRead. Triage selects the project fields read by preview, prompt building and visibility filters. Other callers retain full rows. Proven against mcpWorkspaceData for 27 principal/credential pairs on warm and reloaded views with zero full decodes.",
       "accessors": [
         "PagedWorkspaceMetadata"
       ],
       "temperature": "hot",
       "temperatureReason": "Triage preview and AI context projection.",
       "callers": [
-        "server/triage_suggestions.go:mcpWorkspaceDataProjected"
+        "store/triage_suggestion_read.go:ProjectedWorkspace",
+        "store/triage_suggestion_read.go:ProjectedWorkspaceWithScope",
+        "store/triage_suggestion_read.go:TriageProjectedWorkspace"
       ]
     },
     "ProjectedWorkspace": {
@@ -38,7 +40,20 @@
       "temperature": "hot",
       "temperatureReason": "Shared bounded directory and policy projection.",
       "callers": [
-        "server/triage_suggestions.go:mcpWorkspaceDataProjected"
+        "server/triage_suggestions.go:updateIssueSuggestionStateBounded"
+      ]
+    },
+    "TriageProjectedWorkspace": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Selects triage and policy fields from owned project rows. Project progress histories are outside the selection. Retains the live viewer and credential filters and the complete labels, groups and initiatives used in the projection.",
+      "accessors": [
+        "projectedWorkspace"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Bounded triage preview and provider context.",
+      "callers": [
+        "server/triage_suggestions.go:triageAIWorkspaceBounded"
       ]
     },
     "ProjectedWorkspaceWithScope": {

@@ -1573,6 +1573,9 @@ func workspaceScope(scope string) bool {
 
 func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.CommentActions = nil
+	if slices.ContainsFunc(data.IssueSuggestions, domain.IssueSuggestion.IsSelfTarget) {
+		data.IssueSuggestions = slices.DeleteFunc(slices.Clone(data.IssueSuggestions), domain.IssueSuggestion.IsSelfTarget)
+	}
 	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	if !ok {
 		return

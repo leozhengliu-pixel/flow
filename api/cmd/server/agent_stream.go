@@ -246,6 +246,15 @@ func (s *server) createAgentSessionStream(w http.ResponseWriter, r *http.Request
 	})
 }
 
+type agentWorkPhaseKey struct{}
+
+// The follow-up allocation test samples admitted work between the owned phases.
+func observeAgentWorkPhase(ctx context.Context, phase string) {
+	if observe, ok := ctx.Value(agentWorkPhaseKey{}).(func(string)); ok {
+		observe(phase)
+	}
+}
+
 func (s *server) createAgentSessionMessageStream(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgent(w) {
 		return
@@ -256,7 +265,9 @@ func (s *server) createAgentSessionMessageStream(w http.ResponseWriter, r *http.
 	}
 	id := r.PathValue("id")
 	s.runAgentCreate(w, r, http.StatusOK, true, func() (string, error) {
-		return id, s.appendAgentSessionMessage(r, id, input)
+		err := s.appendAgentSessionMessage(r, id, input)
+		observeAgentWorkPhase(r.Context(), "append_released")
+		return id, err
 	})
 }
 
@@ -1604,6 +1615,7 @@ func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSes
 	var completed domain.AgentSession
 	// The reply saved while it was written (status "streaming") is replaced by its final form.
 	s.finishAgentLiveReply(message.ID)
+	observeAgentWorkPhase(r.Context(), "reply_inputs_released")
 	// A stopped run still saves what it produced.
 	err := s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspaceKey(r), session.UserID, session.ID, "agent.message_completed", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if index := slices.IndexFunc(current.Messages, func(item domain.AgentMessage) bool { return item.ID == message.ID }); index >= 0 {

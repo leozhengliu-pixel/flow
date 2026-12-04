@@ -91,13 +91,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Point authorization retains an installed source, and validation drops
 		// any inherited SQL reader before checking the live stamp and epoch.
 		"point_authorization.go":                 "ad9f59f0bc3058f6bde66cedb28e06c2061fc25032ab949173327bd2ad86f4d4",
-		"auth.go":                                "932f8906ba16f0899e5e7e0d9bae15b94577c967f71eeccdf0535aa25250ded8",
+		"auth.go":                                "a1721e96318406ce3393860bceb39af43135d1d1e60c3e500893299a316124ac",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
 		"../../cmd/server/advanced_features.go":  "1a07d4133aaf5c8723ea2e91337422916bf11efe7a9e3ac4566fdb641dfc182d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "8e067cedc1399085af35df558f4270768c20862ca486303568b771cca54c1633",
+		"../../cmd/server/main.go":               "bf4ca0107f1bae3ef0b8512b42eadce1c509b04f399fd0a563423a88e4659aa6",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -109,9 +109,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		"../../cmd/server/issue_record_authorization_read.go": "034797d4261a3882e911b980453fd7bbfcb7d11f3612567a7b552d84741b916d",
 		"../../cmd/server/issue_update_targets.go":            "c5f1f6305d4a873b61445165fc054ca3144d6aeb6728a50ce6c708fd448796e5",
-		"../../cmd/server/triage_suggestions.go":              "1e282433dc4d572832854add8181d4c33f983fbd59af5569034068aab55d8c87",
+		"../../cmd/server/triage_suggestions.go":              "f315da34191a7fd466f1842108e99b76fde4fe04f33539faefbc57f459012724",
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
-		"authz_epoch.go":                                      "4b863c2d2616e163fce72768e575a9173389407e4c5302accb5da5227d35e111",
+		"authz_epoch.go":                                      "a104b6fbe41339b7e4c7d41a629920b1968032e9f5ce7417a9206524bb263b43",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		"database.go":                                         "82e142dfd531cddf231b3037183aeb7a4cedf1d3b616c612bc30f34172b5da1d",
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
@@ -121,7 +121,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "698fa6ded7686bcd119ed4958339d9366b80dd612a0a2bef6804de10d4dd9ac9",
+		"resource_access.go":                                  "ae6a7078faa951386f3bbc4795894c00eecb8ce8609870cca95fbcaaa39252a0",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "135ee7327543f7c5ce3400e115d24c570e7abe197670f2b5a58bd6f1495e9763",
@@ -150,7 +150,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_authorization_rows.go":                         "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes.
-		"issue_point_authorization.go":   "9364c54bbd23db344b1ae585a130f7592c8c30b97a174777f1116899a0c60cb0",
+		"issue_point_authorization.go": "b3c15a72b7d379f2d874e31bcb8a9452bbc3b2f63401a3bcf13e19b61e93e33c",
+		// The heartbeat keeps its existing snapshot reader when pinned to this
+		// database. Otherwise an owned connection measures the pool acquisition.
+		"presence_read_timing.go":        "e11b7e982f6666935815a64ad84115aa123a500dae2e8eaf63242a2006a3edcf",
 		"issue_facet_read.go":            "6b035599ddc4481ffec1904c08a464f8d500a2d32ded954354075493aa2b1bbf",
 		"legacy_discussion_write.go":     "71abceca853d09ab7a371ab80782155d0e73a0e9c07e6e7106c1fd23a5548fd3",
 		"legacy_event_policy_read.go":    "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
@@ -173,7 +176,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"public_directory_read.go": "35be18b7bcfdecd959e90be060dc826f77b0994926479646c47a80babb981a3d",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
-		"triage_suggestion_read.go": "466595ea072fd669a445d7360a0ac1a2386b636b233b4c60408709f8a0accf48",
+		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
 		"bounded_issue_lifecycle.go": "a61882da0ccd093f8e0ddc17ffc395bd845e1663a273bb28991385349d4a33b3",
 		// Attachment visibility binds its owned raw projection only inside its
@@ -275,6 +278,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"withColdMetadataRequest": true, "projectedWorkspace": true,
 		"scaleMetadataAt": true, "snapshotAt": true,
 		"snapshotFields": true, "projectedWorkspaceCollections": true,
+		"TriageProjectedWorkspace": true,
 	}
 	for _, filename := range files {
 		if strings.HasSuffix(filename, "_test.go") {

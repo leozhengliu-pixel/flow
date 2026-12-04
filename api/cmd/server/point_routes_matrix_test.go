@@ -59,6 +59,7 @@ func seedExtendedPointFixture(t *testing.T, repo *store.SQLiteStore) extendedPoi
 			domain.Issue{ID: f.childIssue, Identifier: "PA-422", Title: "Child issue", Creator: f.principals[1].user, Team: child, State: state, ParentID: &f.privateIssue},
 		)
 		data.IssueSuggestions = append(data.IssueSuggestions,
+			domain.IssueSuggestion{ID: d.prefix + "self-suggestion", IssueID: f.issue, State: "active", Type: "similarIssue", SuggestedIssueID: f.issue},
 			domain.IssueSuggestion{ID: d.prefix + "related", IssueID: f.issue, State: "active", Type: "relatedIssue", SuggestedIssueID: f.childIssue},
 			domain.IssueSuggestion{ID: d.prefix + "project-suggestion", IssueID: f.issue, State: "active", Type: "project", SuggestedProjectID: d.prefix + "project-private"},
 			domain.IssueSuggestion{ID: d.prefix + "team-suggestion", IssueID: f.issue, State: "active", Type: "team", SuggestedTeamID: private.ID},
@@ -152,6 +153,13 @@ func TestScaleExtendedPointRoutesDifferential(t *testing.T) {
 					t.Run(name+"/"+route.name, func(t *testing.T) {
 						old := extendedPointRouteCall(t, f, key, user, route, true)
 						got := extendedPointRouteCall(t, f, key, user, route, false)
+						if route.name == "triage" || route.name == "triage-alias" {
+							for _, outcome := range []documentAuthRoutesOutcome{old, got} {
+								if bytes.Contains(outcome.Body, []byte(f.prefix+"self-suggestion")) {
+									t.Fatal("triage reader returned a stored self-target")
+								}
+							}
+						}
 						if old.Code != got.Code || !reflect.DeepEqual(old.Body, got.Body) {
 							if route.path == "/api/realtime/presence" && old.Code == http.StatusOK && got.Code == old.Code {
 								t.Fatalf("roster: before=%v after=%v", pointRosterClients(old.Body), pointRosterClients(got.Body))

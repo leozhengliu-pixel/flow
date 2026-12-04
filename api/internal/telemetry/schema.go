@@ -92,6 +92,19 @@ const (
 	DirectoryConnection
 	DirectoryTransaction
 	DirectoryRows
+	RecentUpsert
+	// Keep separate totals and counts for the live reads of a heartbeat.
+	PresenceConnection
+	PresenceSession
+	PresenceUser
+	PresenceSessionDuration
+	PresenceSessionSecurity
+	PresenceWorkspaceRole
+	PresenceMembership
+	PresenceAccessStamp
+	PresenceIssueTeams
+	PresenceIssueVisibility
+	PresenceAPIKey
 	stageCount
 )
 
@@ -109,6 +122,11 @@ var stageNames = [stageCount]string{
 	"download.admission", "response.body",
 	"oauth.grant.lookup", "oauth.grant.exchange",
 	"directory.connection_wait", "directory.transaction_begin", "directory.rows_examined",
+	"recent.upsert",
+	"presence.db.connection", "presence.identity.session", "presence.identity.user",
+	"presence.policy.session_duration", "presence.policy.session_security", "presence.policy.workspace_role",
+	"presence.policy.membership", "presence.policy.access_stamp", "presence.policy.issue_teams", "presence.policy.issue_visibility",
+	"presence.identity.api_key",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

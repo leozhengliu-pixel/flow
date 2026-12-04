@@ -253,6 +253,11 @@ func (s *server) runTriageIntelligence(ctx context.Context, actor mcpActor, issu
 	}
 	metadata, ok := s.store.WorkspaceMetadata(actor.WorkspaceKey)
 	return s.runTriageIntelligenceWith(ctx, actor, query, issue, issueID, options, metadata, ok,
+		func(candidates []domain.Issue, now time.Time) ([]domain.IssueSuggestion, error) {
+			scoring := metadata
+			scoring.Issues = candidates
+			return generateIssueSuggestions(&scoring, &issue, now), nil
+		},
 		func(ctx context.Context, scope []string, _ []domain.IssueSuggestion, teamMove bool) (context.Context, func(), error) {
 			if teamMove {
 				ctx = store.WithIssueRenumbering(ctx)
@@ -265,10 +270,11 @@ func (s *server) runTriageIntelligence(ctx context.Context, actor mcpActor, issu
 // issue scope, the suggestions it will store and whether a team suggestion
 // may move the issue.
 type triageRunWrite func(ctx context.Context, scope []string, generated []domain.IssueSuggestion, teamMove bool) (context.Context, func(), error)
+type triageRunScore func(candidates []domain.Issue, now time.Time) ([]domain.IssueSuggestion, error)
 
 // runTriageIntelligenceWith is runTriageIntelligence after the issue read,
 // over the given workspace metadata.
-func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, query store.IssueRecordQuery, issue domain.Issue, issueID string, options triageRunOptions, metadata domain.Bootstrap, ok bool, write triageRunWrite) (domain.Issue, []domain.IssueSuggestion, error) {
+func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, query store.IssueRecordQuery, issue domain.Issue, issueID string, options triageRunOptions, metadata domain.Bootstrap, ok bool, score triageRunScore, write triageRunWrite) (domain.Issue, []domain.IssueSuggestion, error) {
 	if !ok || !triageIntelligenceEnabled(metadata.WorkspaceSettings) || !isTriageIssue(&metadata, &issue) {
 		return domain.Issue{}, nil, fmt.Errorf("%w: Triage Intelligence is disabled or issue is not in triage", errInvalid)
 	}
@@ -306,9 +312,10 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		}
 	}
 	if source == triageSourceHeuristic && triageIssueHasSubstance(&issue) {
-		scoring := metadata
-		scoring.Issues = candidates
-		generated = generateIssueSuggestions(&scoring, &issue, now)
+		generated, err = score(candidates, now)
+		if err != nil {
+			return domain.Issue{}, nil, err
+		}
 	}
 	// Relation targets that will be auto-applied must be in the mutation scope
 	// so the inverse relation is persisted too.
