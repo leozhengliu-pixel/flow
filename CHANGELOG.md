@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reuse caller-supplied idempotency keys on TypeScript SDK POST retries. The SDK and web client can retry POSTs on HTTP 429 with or without a key and require a key to retry 5xx responses and network failures.
 - Remove `FLOW_SYNC_V2` from server environments. Clients negotiate Sync V2 against ready journal and authorization state, and deployments with unavailable journals continue serving the classic realtime feed.
 - Remove `FLOW_RECORD_PEER_SYNC=shadow` from deployment settings. Use `off` for classic Redis envelopes during rolling upgrades. Switch every replica together to use `on` for compact journal hints.
 - Remove `FLOW_SYNC_MANIFEST` from server environments. Sync manifests advertise capabilities according to current workspace readiness and viewer access.

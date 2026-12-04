@@ -367,10 +367,15 @@ new FlowClient({ apiKey, apiUrl }, {
 })
 ```
 
-A 429 is always safe to retry because the request was not processed. 5xx
-responses and network errors are retried only for idempotent requests (`GET`,
-`PUT`, `DELETE`), unless you set `retryNonIdempotent: true` for `POST` and
-`PATCH`. Aborting never retries. Prefer [webhooks](#webhooks) to polling.
+When retries are enabled, any method can retry a 429 because the server refused
+the request. A POST needs an `Idempotency-Key` to retry 5xx responses and network
+errors. Create helpers for routes that replay receipts generate a fresh key for
+each call or use the key in that call's `headers`. For `client.request`, supply a
+key on routes that honor it. All attempts reuse the same key.
+
+Idempotent methods such as `GET`, `PUT` and `DELETE` can also retry 5xx and network
+errors. `retryNonIdempotent: true` opts in to these retries for methods such as
+`PATCH`. Aborting cancels retries. Prefer [webhooks](#webhooks) to polling.
 
 ## Advanced usage
 

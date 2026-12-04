@@ -187,20 +187,63 @@ describe('retries', () => {
     expect(calls).toHaveLength(3)
   })
 
-  it('does not retry 5xx of non-idempotent requests, but retries their 429', async () => {
+  const postFailures = [
+    { name: 'HTTP 500', respond: () => envelope('INTERNAL_ERROR', 'down', 500), error: InternalFlowError, unkeyedAttempts: 1 },
+    { name: 'HTTP 429', respond: () => envelope('RATELIMITED', 'slow', 429, {}, { 'Retry-After': '1' }), error: RatelimitedFlowError, unkeyedAttempts: 2 },
+    { name: 'a network error', respond: () => { throw new TypeError('fetch failed') }, error: NetworkFlowError, unkeyedAttempts: 1 },
+  ]
+  const issueInput = { teamId: 't', title: 'x', description: '' }
+
+  it.each(postFailures)('retries $name with the key from a create helper', async ({ respond }) => {
     const { sleep } = recordingSleep()
-    const failing = flowFor(() => envelope('UNAVAILABLE', 'down', 503), { retry: { sleep } })
-    await failure(failing.flow.createIssue({ teamId: 't', title: 'x', description: '' }))
-    expect(failing.calls).toHaveLength(1)
-    const limited = flowFor((_, index) => (index === 0 ? envelope('RATELIMITED', 'slow', 429, {}, { 'Retry-After': '1' }) : json({ id: 'issue_1' }, { status: 201 })), { retry: { sleep } })
-    await limited.flow.createIssue({ teamId: 't', title: 'x', description: '' })
-    expect(limited.calls).toHaveLength(2)
+    const { flow, calls } = flowFor((_, index) => (index === 0 ? respond() : json({ id: 'issue_1' }, { status: 201 })), { retry: { sleep } })
+    await expect(flow.createIssue(issueInput)).resolves.toMatchObject({ id: 'issue_1' })
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/issues' })
+    const key = calls[0].headers.get('Idempotency-Key')
+    expect(key).toBeTruthy()
+    expect(calls.map(call => call.headers.get('Idempotency-Key'))).toEqual([key, key])
   })
 
-  it('retries non-idempotent requests when asked to', async () => {
+  it.each(postFailures)('retries $name with a caller-supplied POST key', async ({ respond }) => {
     const { sleep } = recordingSleep()
-    const { flow, calls } = flowFor((_, index) => (index === 0 ? envelope('UNAVAILABLE', 'down', 503) : json({ id: 'issue_1' }, { status: 201 })), { retry: { retryNonIdempotent: true, sleep } })
-    await flow.createIssue({ teamId: 't', title: 'x', description: '' })
+    const { flow, calls } = flowFor((_, index) => (index === 0 ? respond() : json({ id: 'issue_1' }, { status: 201 })), { retry: { sleep } })
+    await expect(flow.request('POST', '/api/issues', {
+      body: issueInput, headers: { 'idempotency-key': 'issue-submit' },
+    })).resolves.toMatchObject({ id: 'issue_1' })
+    expect(calls.map(call => call.headers.get('Idempotency-Key'))).toEqual(['issue-submit', 'issue-submit'])
+  })
+
+  it.each(postFailures)('applies the unkeyed POST retry policy to $name', async ({ respond, error, unkeyedAttempts }) => {
+    const { sleep, delays } = recordingSleep()
+    const { flow, calls } = flowFor(respond, { retry: { retries: 1, sleep } })
+    await expect(flow.rotateWebhookSecret('hook_1')).rejects.toBeInstanceOf(error)
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/webhooks/hook_1/rotate-secret' })
+    expect(calls.map(call => call.headers.get('Idempotency-Key'))).toEqual(Array(unkeyedAttempts).fill(null))
+    expect(delays).toEqual(unkeyedAttempts === 2 ? [1000] : [])
+  })
+
+  it('requires a POST key even when non-idempotent retries are enabled', async () => {
+    const { sleep } = recordingSleep()
+    const { flow, calls } = flowFor(() => envelope('UNAVAILABLE', 'busy', 503, {}, { 'Retry-After': '1' }), {
+      retry: { retryNonIdempotent: true, sleep },
+    })
+    await expect(flow.rotateWebhookSecret('hook_1')).rejects.toBeInstanceOf(UnavailableFlowError)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('uses the client header for raw POST retries when the call has no key override', async () => {
+    const { sleep } = recordingSleep()
+    const { flow, calls } = flowFor((_, index) => (index === 0 ? envelope('UNAVAILABLE', 'down', 503) : json({ id: 'issue_1' }, { status: 201 })), {
+      headers: { 'Idempotency-Key': 'issue-submit' }, retry: { sleep },
+    })
+    await flow.request('POST', '/api/issues', { body: issueInput })
+    expect(calls.map(call => call.headers.get('Idempotency-Key'))).toEqual(['issue-submit', 'issue-submit'])
+  })
+
+  it('retries a PATCH when asked to', async () => {
+    const { sleep } = recordingSleep()
+    const { flow, calls } = flowFor((_, index) => (index === 0 ? envelope('UNAVAILABLE', 'down', 503) : json({ id: 'issue_1' })), { retry: { retryNonIdempotent: true, sleep } })
+    await flow.updateIssue('ENG-1', { title: 'x' })
     expect(calls).toHaveLength(2)
   })
 

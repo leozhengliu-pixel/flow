@@ -48,9 +48,7 @@ export function jsonRequest(method: string, input: unknown): RequestInit {
 export async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
   if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
-  if (init && isCreateRequest(url, method) && !(init.body instanceof ReadableStream)) {
-    return retryCreate<T>(url, createRequestInit(init))
-  }
+  if (method === 'POST' && init) return retryPost<T>(url, init)
   return parseResponse<T>(await apiFetch(url, init))
 }
 
@@ -62,22 +60,24 @@ function setCreateKey(headers: Headers) {
   if (!headers.get('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID())
 }
 
-function createRequestInit(init: ApiRequestInit): ApiRequestInit {
+async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
+  if (init.body instanceof ReadableStream) return parseResponse<T>(await apiFetch(url, init))
   const headers = new Headers(init.headers)
-  setCreateKey(headers)
+  if (isCreateRequest(url, init.method)) setCreateKey(headers)
+  const keyed = Boolean(headers.get('Idempotency-Key'))
   // A retry must keep the original workspace even if the person navigated.
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
-  return { ...init, headers }
-}
+  init = { ...init, headers }
 
-async function retryCreate<T>(url: string, init: ApiRequestInit): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     let response: Response | undefined
     try {
       response = await apiFetch(url, init)
       return await parseResponse<T>(response)
     } catch (error) {
-      if (attempt >= 2 || init.signal?.aborted || !isConnectivityError(error)) throw error
+      const status = error instanceof ApiError ? error.status : 0
+      const retryable = status === 429 || (keyed && (isConnectivityError(error) || (status >= 500 && status < 600)))
+      if (attempt + 1 >= attempts || init.signal?.aborted || !retryable) throw error
       const retryAfter = Number(response?.headers.get('Retry-After')) * 1000
       if (retryAfter > 30_000) throw error
       await abortableDelay(retryAfter > 0 ? retryAfter : 250 * 2 ** attempt, init.signal)
@@ -95,13 +95,11 @@ function abortableDelay(ms: number, signal?: AbortSignal | null) {
 }
 
 /**
- * request, but a 503 that carries Retry-After (the server is bounding how many
- * heavy reads it builds at once) is retried a few times after the wait it
- * names, with jitter so a crowd of clients does not return in step. Aborting
- * the signal stops the wait.
+ * Retries a 503 admission refusal with Retry-After and jitter. POSTs use
+ * the same key and rate-limit rules as request(). Aborting stops the wait.
  */
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
-  if (isCreateRequest(url, init.method)) init = createRequestInit(init)
+  if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
   for (let attempt = 1; ; attempt++) {
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)

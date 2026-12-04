@@ -37,6 +37,16 @@ describe('requestRetryingBusy', () => {
     expect(keys).toEqual([keys[0], keys[0]])
   })
 
+  it('returns a busy response after one attempt for an unkeyed POST', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => busy('1'))
+    const result = requestRetryingBusy('/api/webhooks/hook-1/rotate-secret', { method: 'POST' })
+    const assertion = expect(result).rejects.toMatchObject({ status: 503 })
+    await vi.runAllTimersAsync()
+    await assertion
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('Idempotency-Key')).toBe(false)
+  })
+
   it('does not retry a 503 without Retry-After', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy())
     await expect(requestRetryingBusy('/api/issue-records/bootstrap')).rejects.toMatchObject({ status: 503 })
@@ -83,7 +93,7 @@ describe('requestRetryingBusy', () => {
   })
 })
 
-describe('create requests', () => {
+describe('POST retries', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => {
     vi.useRealTimers()
@@ -108,6 +118,32 @@ describe('create requests', () => {
     expect(keys.slice(0, 3)).toEqual([keys[0], keys[0], keys[0]])
     expect(keys[3]).toBeTruthy()
     expect(keys[3]).not.toBe(keys[0])
+  })
+
+  const postFailures = [
+    { name: 'HTTP 500', respond: () => new Response(null, { status: 500 }), error: { status: 500 }, unkeyedAttempts: 1 },
+    { name: 'HTTP 429', respond: () => new Response(null, { status: 429, headers: { 'Retry-After': '1' } }), error: { status: 429 }, unkeyedAttempts: 3 },
+    { name: 'a network error', respond: () => { throw new TypeError('Failed to fetch') }, error: { name: 'TypeError' }, unkeyedAttempts: 1 },
+  ]
+
+  it.each(postFailures)('retries $name with a caller-supplied POST key', async ({ respond }) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => respond()).mockResolvedValueOnce(ok({ id: 'doc-1' }))
+    const result = request('/api/documents', { method: 'POST', headers: { 'idempotency-key': 'doc-submit' }, body: '{}' })
+    const assertion = expect(result).resolves.toEqual({ id: 'doc-1' })
+    await vi.runAllTimersAsync()
+    await assertion
+    const keys = fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'))
+    expect(keys).toEqual(['doc-submit', 'doc-submit'])
+  })
+
+  it.each(postFailures)('applies the unkeyed POST retry policy to $name', async ({ respond, error, unkeyedAttempts }) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => respond())
+    const result = request('/api/webhooks/hook-1/rotate-secret', { method: 'POST' })
+    const assertion = expect(result).rejects.toMatchObject(error)
+    await vi.runAllTimersAsync()
+    await assertion
+    const keys = fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'))
+    expect(keys).toEqual(Array(unkeyedAttempts).fill(null))
   })
 })
 
