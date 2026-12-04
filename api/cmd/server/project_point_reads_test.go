@@ -292,15 +292,22 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, target := range targets {
+					window := strings.Contains(target, "window=1")
+					// Window negotiation checks the epoch before the handler can finish.
+					staleStatus := http.StatusServiceUnavailable
+					if window {
+						staleStatus = http.StatusForbidden
+					}
 					outcomes := map[string]projectPointReadOutcome{}
 					for _, mode := range []string{boundedMode, resolvedMode} {
 						entry := authorized[stage+mode+target][0]
-						outcomes[mode] = serve(t, mode, entry.request, httptest.NewRecorder(), strings.Contains(target, "window=1"))
+						w := httptest.NewRecorder()
+						outcomes[mode] = serve(t, mode, entry.request, w, window)
 						entry.release()
-					}
-					got := outcomes[boundedMode]
-					if got.Code != http.StatusForbidden {
-						t.Fatalf("%s %s accepted the stale point authority: %+v", stage, target, got)
+						retryAfter := w.Header().Get("Retry-After")
+						if mode == boundedMode && (w.Code != staleStatus || staleStatus == http.StatusServiceUnavailable && retryAfter == "") {
+							t.Fatalf("%s %s stale authority answered %d with Retry-After %q, want %d: %v", stage, target, w.Code, retryAfter, staleStatus, outcomes[mode].Body)
+						}
 					}
 					if strings.HasSuffix(target, "/history") {
 						resolved := outcomes[resolvedMode]
@@ -312,7 +319,27 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 					if stage == "suspended" && outcomes[resolvedMode].Code == http.StatusOK {
 						t.Fatalf("suspended member still read %s: %+v", target, outcomes[resolvedMode])
 					}
-					t.Logf("%s %s -> %d", stage, target, got.Code)
+					request, w, allowed, release, _ := authorize(t, boundedMode, admin, nil, target)
+					fresh := projectPointReadOutcome{Allowed: allowed, Code: w.Code}
+					if allowed {
+						fresh = serve(t, boundedMode, request, w, window)
+					}
+					release()
+					if stage == "suspended" {
+						if fresh.Allowed || fresh.Code != http.StatusForbidden {
+							t.Fatalf("fresh authorization for suspended member on %s: %+v", target, fresh)
+						}
+					} else {
+						if !fresh.Allowed || fresh.Code != http.StatusOK {
+							t.Fatalf("team member lost project access on %s after demotion: %+v", target, fresh)
+						}
+						if strings.HasSuffix(target, "/history") {
+							page, _ := fresh.Body.(map[string]any)
+							if total, ok := page["total"].(float64); !ok || total != 0 {
+								t.Fatalf("demoted member still read audit history: %+v", fresh)
+							}
+						}
+					}
 				}
 			}
 		})

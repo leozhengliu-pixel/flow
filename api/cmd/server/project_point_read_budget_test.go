@@ -61,11 +61,10 @@ func projectPointDecodeMallocs(stats *runtime.MemStats) uint64 {
 // TestScaleProjectPointReadBudget measures project detail, updates (plain and
 // windowed) and history for one project as the workspace gains unrelated
 // projects and then unrelated teams. Unrelated projects add no SQL to any
-// request. Unrelated teams add only the authorization's paged team policy
-// reads, the same for every route, and no handler SQL. The update and history
-// handlers do no more decoding for the larger workspace: they read the
-// selected project, its updates and the viewer's authority, never the
-// workspace's other records.
+// request. Unrelated teams add no SQL to point authorization for updates or
+// history. Detail can fall back to paged team policy for an uncertified copy.
+// Handler SQL stays flat for all routes, and updates and history do no more
+// decoding as the workspace grows.
 func TestScaleProjectPointReadBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -259,18 +258,13 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 			}
 		})
 		teams := measureAll(t)
-		growth := -1
 		for _, route := range routes {
 			t.Run("teams/"+route.name, func(t *testing.T) {
 				small, large := projects[route.name], teams[route.name]
 				report(t, fmt.Sprintf("+%d teams", unrelatedTeams), route.name, small, large)
 				flatHandler(t, route.name, small, large)
-				// Authorization reads the team policy in pages; that is the
-				// only SQL unrelated teams add, and every route shares it.
-				if growth < 0 {
-					growth = large.sql - small.sql
-				} else if large.sql-small.sql != growth {
-					t.Errorf("%s gained %d SQL statements with unrelated teams, other routes %d", route.name, large.sql-small.sql, growth)
+				if route.name != "detail" && large.sql != small.sql {
+					t.Errorf("%s issued %d SQL statements with unrelated teams, %d without", route.name, large.sql, small.sql)
 				}
 			})
 		}

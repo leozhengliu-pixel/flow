@@ -231,23 +231,23 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 			}
 		})
 		t.Run("retry-release", func(t *testing.T) {
+			const principalQuery = "FROM workspace_memberships m JOIN auth_users"
+			const liveEpochQuery = "FROM workspace_states w CROSS JOIN record_journal_mode"
 			mutated, retried := false, false
 			var mutationErr error
 			var resolveBytes, heldBefore, heldAtRetry int
 			request := scaleResourceRequest(t, f, f.admin, "projects", projectID)
 			request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 				used := f.probe.MetadataWorkUsedForTesting()
-				if !mutated && strings.Contains(query, "FROM workspace_memberships m JOIN auth_users") {
+				if !mutated && strings.Contains(query, principalQuery) {
 					resolveBytes = used
 				}
-				if !mutated && resolveBytes > 0 && used > resolveBytes && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
+				if !mutated && resolveBytes > 0 && used > resolveBytes && strings.Contains(query, liveEpochQuery) {
+					// Advance the epoch after detail is charged and keep the caller's grant intact.
 					mutated, heldBefore = true, used
-					mutationErr = repo.MutateWorkspace(t.Context(), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
-						data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
-						return nil
-					})
+					mutationErr = repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.principals[4].user.ID, "admin")
 				}
-				if mutated && !retried && strings.Contains(query, "FROM workspace_memberships m JOIN auth_users") {
+				if mutated && !retried && strings.Contains(query, principalQuery) {
 					retried, heldAtRetry = true, used
 				}
 			}))
