@@ -15,7 +15,7 @@ import (
 
 // Resource reads that build the viewer's whole projection share a bounded
 // gate of their own: when it is full a read gets 503 + Retry-After instead of
-// one more projection, a write waits, routes that build none are not held up,
+// one more projection. Keyed reads and COLD writes use their own admission,
 // and a request's slot is free again when it ends.
 func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	// These routes only build a full projection in legacy mode.
@@ -46,6 +46,12 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	}
 
 	gate.slots <- struct{}{} // another request is building a projection
+	t.Cleanup(func() {
+		select {
+		case <-gate.slots:
+		default:
+		}
+	})
 	if response := get("/api/projects/project_aut"); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
 		t.Fatalf("project read with the gate full = %d, Retry-After %q", response.StatusCode, response.Header.Get("Retry-After"))
 	}
@@ -55,26 +61,20 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	if response := get("/api/notifications?limit=1"); response.StatusCode != http.StatusOK {
 		t.Fatalf("a route without a projection waited for the gate: %d", response.StatusCode)
 	}
-	// A write waits for the slot instead of failing.
+	// This COLD write is admitted by the metadata facade.
 	written := make(chan int, 1)
 	go func() {
 		written <- authRequestStatus(t, admin, http.MethodPatch, host.URL+"/api/projects/project_aut", map[string]any{"summary": "Gated"}, "test-workspace")
 	}()
 	select {
 	case status := <-written:
-		t.Fatalf("the write did not wait for the slot: %d", status)
-	case <-time.After(150 * time.Millisecond):
-	}
-	<-gate.slots
-	select {
-	case status := <-written:
 		if status != http.StatusOK {
-			t.Fatalf("write after the slot freed = %d", status)
+			t.Fatalf("COLD write with the projection gate full = %d", status)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the write never got the slot")
+		t.Fatal("the COLD write waited on the projection gate")
 	}
-	if gate.rejected.Load() < 2 || len(gate.slots) != 0 {
+	if gate.rejected.Load() < 2 || len(gate.slots) != 1 {
 		t.Fatalf("rejected=%d busy=%d", gate.rejected.Load(), len(gate.slots))
 	}
 }

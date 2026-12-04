@@ -232,13 +232,16 @@ func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKe
 	defer telemetry.Begin(r.Context(), telemetry.Authentication).End()
 	user, key, workspace, err := s.apiKeyForRequest(r)
 	if err == nil {
-		if agentTaskPoll(r) {
-			defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
+		recordUse := func() {
+			if agentTaskPoll(r) {
+				defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
+			}
+			_ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID)
 		}
-		recordUse := func() { _ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID) }
-		// A usage update can advance the installed revision during point
-		// authorization. Queue it after presence and recent visits finish.
-		if !s.pointRoute(r) || !(presencePointRequest(r) || recentPointRequest(r)) || !registerRequestReadClose(r.Context(), recordUse) {
+		// Credential activity can advance the metadata revision used by the
+		// request's own authorization and write. Queue it after short requests.
+		stream := r.URL.Path == "/api/realtime/events" || strings.HasSuffix(r.URL.Path, "/stream") || strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+		if stream || !registerRequestReadClose(r.Context(), recordUse) {
 			recordUse()
 		}
 	}
@@ -1517,6 +1520,13 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var ok bool
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if s.store.BoundedMetadataEnabled() && store.RecordHydrationEnabled(r.Context()) {
+		// The literal record selector validates the body before checking the
+		// target. Keep that order even when point authorization can deny early.
+		if body := projectRecordAuthorizationBody(r, parts); body != nil && !peekRequestJSON(r, body) {
+			return false
+		}
+	}
 	if selected, readErr, handled := s.projectRecordAuthorizationMetadata(r, workspace, userID); handled {
 		data, err, ok = selected, readErr, readErr == nil
 	} else if selected, readErr, handled := s.documentHistoryAuthorization(r, workspace, userID); handled {

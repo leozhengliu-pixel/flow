@@ -182,6 +182,8 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 		"cmd/server/main.go:updateTeam:MutateWorkspace":                                     1,
 		"cmd/server/main.go:purgeTeam:MutateWorkspace":                                      1,
 		"cmd/server/notifications_workflow.go:updateStructuredTeamSettings:MutateWorkspace": 1,
+		// Stages cleanup for the producer above; does not publish an event.
+		"cmd/server/main.go:purgeTeam:WithPostCommitPlan": 1,
 		// Consumers of published events.
 		"cmd/server/realtime_event_policy.go:":                                1,
 		"cmd/server/application_webhooks.go:applicationWebhookLifecycleEvent": 4,
@@ -243,6 +245,8 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 				} else {
 					t.Errorf("%s produces a team metadata event on a bounded path", key)
 				}
+			} else if use.call == "WithPostCommitPlan" {
+				key += ":" + use.call
 			}
 			actual[key]++
 		}

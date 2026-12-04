@@ -45,6 +45,7 @@ export const CHAT_TOOL_LABELS: Record<string, [string, string]> = {
   save_customer_request: ["Logging customer request…", "Logged customer request"], save_cycle: ["Updating cycle…", "Updated cycle"],
   report_progress: ["Reporting progress…", "Reported progress"],
   read_file: ["Reading file…", "Read file"], transcribe_media: ["Transcribing media…", "Transcribed media"],
+  attach_session_file_to_document: ["Adding attachment…", "Added attachment"],
   web_search: ["Searching the web…", "Searched the web"], fetch_url: ["Reading web page…", "Read web page"],
 }
 

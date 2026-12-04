@@ -21,6 +21,15 @@ func TestAuditedMetadataCallbackReads(t *testing.T) {
 	for _, test := range metadataEventCases() {
 		audited[test.event] = true
 	}
+	// These events use a dedicated writer or pass through a helper that
+	// supplies the event name dynamically. They have no literal callback here.
+	delegated := map[string]bool{
+		"agent.approval_resolved": true, "document.attachment_created": true,
+		"integration.token_updated": true, "integration.token_rotated": true,
+		"integration.token_rotation_failed": true, "integration.token_rotation_updated": true,
+		"oauth_sync_group.approved": true, "oauth_sync_group.denied": true,
+	}
+	checkedEvents := map[string]bool{}
 	forbidden := map[string]bool{"Issues": true, "Comments": true, "Activities": true, "Notifications": true, "NotificationDeliveries": true}
 	calls, literals, dynamic, checked := 0, map[string]bool{}, 0, 0
 	for _, path := range files {
@@ -69,6 +78,7 @@ func TestAuditedMetadataCallbackReads(t *testing.T) {
 				t.Fatalf("%s: unresolved audited callback", path)
 			}
 			checked++
+			checkedEvents[event] = true
 			parameter := callback.Type.Params.List[0].Names[0].Name
 			ast.Inspect(callback.Body, func(node ast.Node) bool {
 				field, ok := node.(*ast.SelectorExpr)
@@ -84,8 +94,10 @@ func TestAuditedMetadataCallbackReads(t *testing.T) {
 			return true
 		})
 	}
-	if checked < 15 {
-		t.Fatalf("only %d production callbacks checked", checked)
+	for event := range audited {
+		if !delegated[event] && !checkedEvents[event] {
+			t.Errorf("no literal production callback checked for %s", event)
+		}
 	}
 	t.Logf("METADATA_INVENTORY calls=%d distinct_literal_events=%d dynamic_calls=%d audited_literal_callbacks=%d", calls, len(literals), dynamic, checked)
 }

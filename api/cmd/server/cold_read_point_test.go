@@ -60,6 +60,7 @@ func TestPointDeletesDifferential(t *testing.T) {
 				}
 				r.SetPathValue("attachmentId", "sw4-attachment")
 				s.deleteCustomerRequestAttachment(w, r)
+				drainPostCommitJobs(t, s)
 				reader, _, _, openErr := storage.Open(r.Context(), "sw4-owned-target.txt")
 				if reader != nil {
 					reader.Close()

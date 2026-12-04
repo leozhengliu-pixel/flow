@@ -57,7 +57,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 	point := s.SmallRecordWritesEnabled()
 	transact := s.oauthMetadataTransaction
 	if point {
-		transact = s.exchangeOAuthCredentialTransaction
+		transact = s.oauthCredentialTransaction
 	}
 	transaction := telemetry.Begin(ctx, telemetry.OAuthGrantExchange)
 	err = transact(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
@@ -302,7 +302,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 // The credential commit is independent of the installed workspace image.
 // Publish an exact cache update only if the credential write was the only
 // revision between the base and the committed stamp.
-func (s *SQLiteStore) exchangeOAuthCredentialTransaction(ctx context.Context, workspace string, exchange func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
+func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx)), metadataWorkLeaseKey{}, nil)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -334,7 +334,7 @@ func (s *SQLiteStore) exchangeOAuthCredentialTransaction(ctx context.Context, wo
 		}
 		oauthMetadataBoundedTxs.Store(tx, state)
 		defer oauthMetadataBoundedTxs.Delete(tx)
-		next, err := exchange(tx, lock, domain.Bootstrap{Workspace: domain.Workspace{ID: base.workspaceID}})
+		next, err := mutate(tx, lock, domain.Bootstrap{Workspace: domain.Workspace{ID: base.workspaceID}})
 		if err != nil {
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
@@ -380,15 +380,13 @@ func (s *SQLiteStore) exchangeOAuthCredentialTransaction(ctx context.Context, wo
 }
 
 func (s *SQLiteStore) selectOAuthExchangeKeys(ctx context.Context, tx *sqlTx, current *domain.Bootstrap, workspace string, grant domain.OAuthRefreshGrant, supersede bool, lock string) error {
-	state, _ := oauthMetadataBoundedTxs.Load(tx)
-	writer := state.(*oauthMetadataBoundedTx)
 	client := s.jsonText("data", "oauthClientId")
 	expires := s.jsonText("data", "expiresAt")
 	// Include the entire current second despite the variable width of JSON
 	// timestamp fractions. The exchange checks exact expiry before deleting.
 	cutoff := time.Now().UTC().Truncate(time.Second).Add(time.Second).Format(time.RFC3339)
 	where := `(` + client + ` <> '' AND ` + expires + ` <= ?)`
-	args := []any{workspace, cutoff}
+	args := []any{cutoff}
 	if supersede {
 		actor := s.jsonText("data", "actor")
 		subject := `COALESCE(NULLIF(` + s.jsonText("data", "subjectUserId") + `,''),` + s.jsonText("data", "creatorId") + `)`
@@ -397,7 +395,13 @@ func (s *SQLiteStore) selectOAuthExchangeKeys(ctx context.Context, tx *sqlTx, cu
 		where += ` OR (` + client + `=? AND ` + actor + `='app' AND ` + subject + `=? AND ` + revoked + ` IS NULL AND ` + grantType + `<>'client_credentials')`
 		args = append(args, grant.ClientID, grant.UserID)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND (`+where+`) ORDER BY record_key`, args...)
+	return selectOAuthCredentialKeys(ctx, tx, current, workspace, lock, where, args...)
+}
+
+func selectOAuthCredentialKeys(ctx context.Context, tx *sqlTx, current *domain.Bootstrap, workspace, lock, where string, args ...any) error {
+	state, _ := oauthMetadataBoundedTxs.Load(tx)
+	writer := state.(*oauthMetadataBoundedTx)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND (`+where+`) ORDER BY record_key`, append([]any{workspace}, args...)...)
 	if err != nil {
 		return err
 	}

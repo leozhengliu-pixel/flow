@@ -1,6 +1,6 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
-import type { Project } from '../src/types/flow'
+import type { BootstrapData, Project } from '../src/types/flow'
 
 // The panel's width is its widest label plus fixed gaps, so it needs the real device scale and the subpixel text positioning of a real Mac
 // browser (the flags desktop-settings-panel-offset.spec.ts uses); an emulated scale factor also lays a 0.5px border out as 1px.
@@ -9,7 +9,11 @@ test.use({ timezoneId: 'UTC', viewport: { width: 1440, height: 900 }, launchOpti
 // The shots land in FLOW_CHAT_DIALOG_SHOTS when set (reviewing only; the assertions run either way).
 const shots = process.env.FLOW_CHAT_DIALOG_SHOTS
 
-async function mockChat(page: Page, locale: string, theme: string) {
+async function mockChat(page: Page, request: APIRequestContext, headers: Record<string, string>, locale: string, theme: string) {
+  const bootstrap = await request.get('/api/issue-records/bootstrap', { headers })
+  await expect(bootstrap).toBeOK()
+  const { teams } = await bootstrap.json() as BootstrapData
+  const teamIds = teams.map(team => team.id)
   await page.addInitScript(({ locale, theme }) => {
     localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: theme }))
     localStorage.setItem('flow:locale', locale)
@@ -22,11 +26,10 @@ async function mockChat(page: Page, locale: string, theme: string) {
     await route.fulfill({ response, json: data })
   })
   await page.route('**/api/integrations/feishu/chat', async route => {
-    const bootstrap = await (await page.request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': new URL(page.url()).pathname.split('/')[1] } })).json()
     await route.fulfill({ json: {
       connection: { id: 'chat-review', provider: 'feishu', name: 'Feishu', status: 'connected', config: {}, scopes: [], channels: [] },
-      identity: null, bindings: [], bindableTeamIds: bootstrap.teams.map((team: { id: string }) => team.id), credentialsConfigured: true, webhookURL: '', canManage: true,
-      permissions: { workspace: { canManage: true }, tenant: { status: 'authorized' }, teams: { manageableTeamIds: bootstrap.teams.map((team: { id: string }) => team.id), privateTeamIds: [] } },
+      identity: null, bindings: [], bindableTeamIds: teamIds, credentialsConfigured: true, webhookURL: '', canManage: true,
+      permissions: { workspace: { canManage: true }, tenant: { status: 'authorized' }, teams: { manageableTeamIds: teamIds, privateTeamIds: [] } },
     } })
   })
   await page.route('**/api/integrations/feishu/chat/chats*', route => route.fulfill({ json: { items: [{ id: 'oc_room', name: 'Product launch', external: false }, { id: 'oc_ops', name: 'Operations', external: false }], hasMore: false } }))
@@ -39,7 +42,7 @@ for (const theme of ['light', 'dark']) {
       const projectResponse = await request.post('/api/projects', { headers, data: { name: 'Compare Test' } })
       expect(projectResponse.status()).toBe(201)
       const project = await projectResponse.json() as Project
-      await mockChat(page, locale, theme)
+      await mockChat(page, request, headers, locale, theme)
       const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
       await page.goto(`/${workspaceKey}/project/${project.slugId}/overview`)
@@ -111,7 +114,7 @@ for (const theme of ['light', 'dark']) {
 test('the notification panel keeps the chat row and the schedule row on the reference measurements', async ({ page, request, workspaceKey }) => {
   const headers = { 'X-Workspace-Key': workspaceKey }
   const project = await (await request.post('/api/projects', { headers, data: { name: 'Panel project' } })).json() as Project
-  await mockChat(page, 'en-US', 'light')
+  await mockChat(page, request, headers, 'en-US', 'light')
   await page.goto(`/${workspaceKey}/project/${project.slugId}/overview`)
   await page.getByRole('button', { name: 'Setup project notifications' }).click()
   const panel = page.locator('.project-notifications')

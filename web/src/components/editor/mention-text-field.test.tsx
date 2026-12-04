@@ -8,10 +8,10 @@ import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import type { BootstrapData } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'field-test' }))
-vi.mock('@/lib/api', () => api)
+vi.mock('@/lib/api', () => ({ ...api, searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)) }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
-import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
+import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionTextField } from './mention-text-field'
 
 function Shell({ children, data }: { children: ReactNode; data: BootstrapData }) {

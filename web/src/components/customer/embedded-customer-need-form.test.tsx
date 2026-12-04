@@ -20,6 +20,7 @@ vi.mock('@/lib/api', () => ({
   fetchIssueRecord: vi.fn(),
   listProjectRecords: vi.fn(),
   listIssueRecords: vi.fn().mockResolvedValue({ items: [], hasMore: false, total: 0 }),
+  searchDocuments: vi.fn().mockResolvedValue({ nodes: [], pageInfo: { hasNextPage: false } }),
   realtimeClientId: () => 'need-form-test',
   createCustomerRequest: (...args: unknown[]) => createCustomerRequest(...args),
   updateCustomerRequest: (...args: unknown[]) => updateCustomerRequest(...args),

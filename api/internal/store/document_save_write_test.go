@@ -512,7 +512,7 @@ func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 }
 
 func TestDocumentSaveMissingInstalledSourceRefusesScopedWriter(t *testing.T) {
-	view := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	view := &SQLiteStore{db: &sqlDatabase{}, metadataResidency: newMetadataResidency()}
 	ctx, trace := newMutationTrace(t.Context(), time.Now())
 	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: "old-doc", EditorSave: true}}
 	handled, err := view.writeResidentDocument(ctx, "workspace", "document.updated", nil, profile, func(*domain.Bootstrap) (string, error) {

@@ -156,13 +156,13 @@ func fallbackShape(r *http.Request) fallbackRouteShape {
 // resourceAllowedLegacy with the reviewed bounded readers for every shape
 // above that has one. Registered COLD routes keep their cold facade.
 func (s *server) boundedFallbackAuthorization(r *http.Request, workspace, userID string) (allowed, handled bool) {
+	if !s.store.BoundedMetadataEnabled() {
+		return false, false
+	}
 	if agentConversationRoute(r) {
 		// Workspace membership and credential scope were checked at ingress.
 		// These handlers check ownership and the referenced records themselves.
 		return true, true
-	}
-	if !s.store.BoundedMetadataEnabled() {
-		return false, false
 	}
 	if r.URL.Path == "/api/loop-config" || r.URL.Path == "/api/workspace/loop-settings" || r.URL.Path == "/api/api-keys" || strings.HasPrefix(r.URL.Path, "/api/api-keys/") {
 		data, ok := s.store.WorkspaceSettingsMetadata(workspace)

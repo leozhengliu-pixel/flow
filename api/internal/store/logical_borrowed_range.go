@@ -112,9 +112,9 @@ func (s *metadataLogicalStorage) borrowAtLeast(lender *metadataLogicalStorage, f
 	// lend.
 	added := lenders[len(s.lenders):]
 	for index, lender := range added {
-		if err := lender.Retain(); err != nil {
+		if err := lender.retain(true); err != nil {
 			for _, retained := range added[:index] {
-				retained.Release()
+				retained.release(true)
 			}
 			s.pendingMu.Unlock()
 			return false, nil
@@ -123,7 +123,7 @@ func (s *metadataLogicalStorage) borrowAtLeast(lender *metadataLogicalStorage, f
 	if err := s.flushLocked(); err != nil {
 		s.pendingMu.Unlock()
 		for _, retained := range added {
-			retained.Release()
+			retained.release(true)
 		}
 		return false, err
 	}
@@ -202,7 +202,7 @@ func (s *metadataLogicalStorage) releaseBorrowed() {
 	s.lenders = nil
 	s.pendingMu.Unlock()
 	for _, lender := range lenders {
-		lender.Release()
+		lender.release(true)
 	}
 }
 

@@ -197,8 +197,19 @@ func (s *SQLiteStore) CheckOAuthClientSecret(ctx context.Context, clientID, secr
 // chain. Other sessions of the same authorization keep working.
 func (s *SQLiteStore) revokeOAuthAccessFamily(ctx context.Context, workspace, family string) error {
 	var event domain.DomainEvent
-	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
-		if err := oauthMetadataSelect(ctx, tx, &current, "apiKeys", []string{"RefreshFamilyID"}, family); err != nil {
+	point := s.SmallRecordWritesEnabled()
+	apply := func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		ctx := tx.context()
+		event = domain.DomainEvent{}
+		var err error
+		if point {
+			// An exchange can commit before its keys reach the installed generation.
+			where := s.jsonText("data", "refreshFamilyId") + "=? AND " + s.jsonText("data", "revokedAt") + " IS NULL"
+			err = selectOAuthCredentialKeys(ctx, tx, &current, workspace, lock, where, family)
+		} else {
+			err = oauthMetadataSelect(ctx, tx, &current, "apiKeys", []string{"RefreshFamilyID"}, family)
+		}
+		if err != nil {
 			return current, err
 		}
 		now := time.Now().UTC()
@@ -222,14 +233,21 @@ func (s *SQLiteStore) revokeOAuthAccessFamily(ctx context.Context, workspace, fa
 		if !changed {
 			return current, nil
 		}
-		var err error
 		event, err = oauthRecordEvent(ctx, tx, current.Workspace.ID, "oauth_token.revoked", family)
 		if err != nil {
 			return current, err
 		}
 		current.APIKeys = keys
 		return current, nil
-	})
+	}
+	var err error
+	if point {
+		err = s.oauthCredentialTransaction(ctx, workspace, apply)
+	}
+	if !point || errors.Is(err, ErrMetadataFieldInline) {
+		point = false
+		err = s.oauthMetadataTransaction(ctx, workspace, apply)
+	}
 	if errors.Is(err, ErrAuthForbidden) {
 		// The workspace no longer exists: nothing left to revoke.
 		return nil

@@ -21,8 +21,8 @@ func residentRecordEvent(event string) bool {
 	switch event {
 	case "project.updated", "project.resource_created", "project.resource_updated", "project.resource_deleted",
 		"project.milestone_created", "project.milestone_updated", "project.milestones_reordered",
-		"project.commented", "project.comment_updated", "project.comment_deleted", "project.comment_resolved", "project.comment_unresolved", "project.comment_reaction_toggled",
-		"initiative.updated", "initiative.commented", "initiative.comment_updated", "initiative.comment_deleted", "initiative.comment_resolved", "initiative.comment_unresolved", "initiative.comment_reaction_toggled",
+		"project.commented", "project.comment_updated", "project.comment_resolved", "project.comment_unresolved", "project.comment_reaction_toggled",
+		"initiative.updated", "initiative.commented", "initiative.comment_updated", "initiative.comment_resolved", "initiative.comment_unresolved", "initiative.comment_reaction_toggled",
 		"ai.conversation_updated", "agent.message_updated", "agent.message_completed", "agent.session_updated", "agent.session_titled", "agent.session_read":
 		return true
 	}

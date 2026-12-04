@@ -42,6 +42,8 @@ export const agentStepsZhCN: Record<string, string> = {
   "Looked at documents": "已查看文档",
   "Reading file…": "正在读取文件…",
   "Read file": "已读取文件",
+  "Adding attachment…": "正在添加附件…",
+  "Added attachment": "已添加附件",
   "Transcribing media…": "正在转写媒体…",
   "Transcribed media": "已转写媒体",
   "Searching documentation…": "正在搜索文档…",

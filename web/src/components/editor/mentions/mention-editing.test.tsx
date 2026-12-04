@@ -10,11 +10,11 @@ import { makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'mention-test' }))
-vi.mock('@/lib/api', () => api)
+vi.mock('@/lib/api', () => ({ ...api, searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)) }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
-import { mentionFixture, mentionUrls } from './mention-fixtures'
+import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from './mention-fixtures'
 
 function Shell({ children, data }: { children: ReactNode; data: BootstrapData }) {
   return <I18nProvider><MemoryRouter><WorkspaceStoreProvider account={null} data={data} session={null}>{children}</WorkspaceStoreProvider></MemoryRouter></I18nProvider>

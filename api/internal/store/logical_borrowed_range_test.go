@@ -6,6 +6,8 @@ import (
 	"io"
 	"math/rand/v2"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 // A storage that borrows ranges of settled storages (and ranges those
@@ -134,5 +136,42 @@ func TestScaleLogicalBorrowedRangesLenderLimit(t *testing.T) {
 		if err != nil || borrowed != (index < metadataLogicalLenderLimit) {
 			t.Fatalf("borrow %d = %v %v", index, borrowed, err)
 		}
+	}
+}
+
+func TestLogicalBorrowedRangeReleasesOldDocumentIndex(t *testing.T) {
+	before := documentPointIndexBytes.Load()
+	source, err := captureMetadataLogicalSource(t.Context(), domain.Bootstrap{
+		Documents: []domain.Document{{ID: "document", Title: "Original"}},
+	}, copyStamp{workspaceID: "workspace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("documents")
+	frame := source.fields[field]
+	index, err := buildDocumentPointIndex(t.Context(), frame, nil, nil)
+	if err != nil || index == nil {
+		t.Fatalf("build document index: %v", err)
+	}
+	want := make([]byte, frame.size)
+	if _, err := frame.source.ReadAt(want, frame.offset); err != nil {
+		t.Fatal(err)
+	}
+	borrower := &metadataLogicalStorage{directory: t.TempDir(), refs: 1}
+	defer borrower.Release()
+	if borrowed, err := borrower.borrowAtLeast(frame.source, frame.offset, frame.size, 1); err != nil || !borrowed {
+		t.Fatalf("borrow the document frame: borrowed=%t err=%v", borrowed, err)
+	}
+	if frame.documentPointIndex() != index {
+		t.Fatal("borrowing discarded the source's live index")
+	}
+	source.Release()
+	if frame.documentPointIndex() != nil || documentPointIndexBytes.Load() != before {
+		t.Fatal("borrowed bytes retained the retired document index")
+	}
+	got := make([]byte, len(want))
+	if _, err := borrower.ReadAt(got, 0); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("borrowed frame changed after releasing the source: %v", err)
 	}
 }

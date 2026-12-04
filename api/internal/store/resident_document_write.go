@@ -237,6 +237,22 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 	case len(request.scope.IssueIDs) != 0:
 		return finish("explicit issue scope")
 	}
+	if optimistic {
+		// Editor saves already share the workspace authorization lock at
+		// commit. Take turns locally before preparation so the next save
+		// starts with the generation the previous one has installed.
+		wait, cancel := context.WithTimeout(ctx, documentSaveQueueLimit)
+		release, err := s.db.documentSaves.lockContext(wait, workspace)
+		cancel()
+		traceMark(ctx, "save_queue")
+		if err != nil {
+			if ctx.Err() != nil {
+				return true, ctx.Err()
+			}
+			return finish("editor save queue busy")
+		}
+		defer release()
+	}
 	retryUntil := time.Now().Add(documentSaveRetryWindow)
 	attemptLimit := residentWriteAttempts
 	if optimistic {
@@ -281,9 +297,11 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 const (
 	residentWriteAttempts   = 3
 	documentSaveAttempts    = 20
+	documentSaveQueueLimit  = time.Second
 	documentSaveRetryWindow = 650 * time.Millisecond
 	documentSaveCommitLimit = 750 * time.Millisecond
-	packedDocumentSaveLimit = 10 * time.Second
+	largeDocumentSaveLimit  = 10 * time.Second
+	packedDocumentSaveLimit = 30 * time.Second
 )
 
 const residentBehind = "generation behind the stored stamp"
@@ -410,6 +428,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 			return residentFallback(residentBehind)
 		}
 		e.authzEpoch = epoch
+		traceMark(ctx, "point_stamp")
 	} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, stored); err != nil {
 		return err
 	} else if !current {
@@ -858,8 +877,13 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 	s := e.store
 	if e.optimistic {
 		limit := documentSaveCommitLimit
-		if e.packDocument || oversizedDocumentUpdate(e.eventType, e.payload) {
+		if e.packDocument {
 			limit = packedDocumentSaveLimit
+		} else if oversizedDocumentUpdate(e.eventType, e.payload) || slices.ContainsFunc(e.changes, func(change residentRecordChange) bool {
+			// A short title or body edit can still rewrite a large inline row.
+			return change.field == "documents" && len(change.raw) >= domain.MaxRealtimeLivePayloadBytes/2
+		}) {
+			limit = largeDocumentSaveLimit
 		}
 		commitCtx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()

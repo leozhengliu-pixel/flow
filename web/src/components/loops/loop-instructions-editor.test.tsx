@@ -9,11 +9,11 @@ import { makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'loop-test' }))
-vi.mock('@/lib/api', () => api)
+vi.mock('@/lib/api', () => ({ ...api, searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)) }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 import { parseAgentEntityUrl } from '@/components/agent/agent-entity-refs'
-import { mentionFixture, mentionLabels, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
+import { mentionFixture, mentionLabels, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { mentionAttrsForTarget } from '@/components/editor/mentions/mention-model'
 import { LoopInstructionsEditor } from './loop-instructions-editor'
 import { loopEntityMarkdown } from './loop-entity-node'

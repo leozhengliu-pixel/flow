@@ -75,6 +75,11 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if actor.Run == nil {
+			defer func() {
+				_ = s.store.RecordAPIKeyUse(r.Context(), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
+			}()
+		}
 		// MCP bypasses session middleware but must also see preceding writes
 		// on another server before running a tool.
 		if !s.requireCurrentWorkspace(w, r, actor.WorkspaceKey) {
@@ -435,7 +440,6 @@ func (s *server) authenticateMCP(w http.ResponseWriter, r *http.Request) (mcpAct
 	if !s.limitVerifiedKey(w, r, key, authentication.User.ID) {
 		return mcpActor{}, false
 	}
-	_ = s.store.RecordAPIKeyUse(r.Context(), authentication.Workspace.URLKey, key.ID, key.AuthorizationID)
 	user := authentication.User
 	if key.OAuthClientID != "" && key.Actor != "app" {
 		// MCP clients authorized as the user: "<User> via <client>".

@@ -2,6 +2,10 @@ import { expect, type Locator } from '@playwright/test'
 import { test } from './workspace-fixture'
 import { bootstrap, preferences } from './review-findings-fixture'
 
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'wait' })
+})
+
 for (const width of [375, 390, 1440]) for (const theme of ['Dark', 'Light'] as const) for (const locale of ['en-US', 'zh-CN']) {
   test(`contains settings, project names and issue pills ${width} ${theme} ${locale}`, async ({ page, request, workspaceKey }) => {
     test.setTimeout(90_000)
@@ -39,8 +43,9 @@ for (const width of [375, 390, 1440]) for (const theme of ['Dark', 'Light'] as c
     })
     await page.route(url => url.searchParams.get('surface') === 'local-store' &&
       (url.pathname === '/api/sync/records' || url.pathname === '/api/sync/changes'), async route => {
+      if (!withSession) { await route.fallback(); return }
       const response = await route.fetch()
-      if (!withSession || !response.ok()) { await route.fulfill({ response }); return }
+      if (!response.ok()) { await route.fulfill({ response }); return }
       const body = await response.json()
       for (const record of body.items ?? body.transactions?.flatMap(({ upserts }: { upserts: unknown[] }) => upserts) ?? []) {
         const issue = record.data ?? record.value

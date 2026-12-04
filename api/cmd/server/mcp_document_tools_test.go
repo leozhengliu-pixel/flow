@@ -22,13 +22,16 @@ func (f *mcpContractFixture) document(t *testing.T, id string) (domain.Document,
 
 func TestMCPDeleteAndRestoreDocument(t *testing.T) {
 	f := newMCPContractFixture(t)
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, f.secret)
 	created := mcpObject(t, f, "save_document", map[string]any{"title": "Retired plan", "content": "Old plan"})
 	id, slug := created["id"].(string), created["slugId"].(string)
 
 	restricted := f.addMCPKey(t, "restricted-document-delete", "usr_admin", []string{"read", "write"}, []string{})
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, restricted)
 	mcpObject(t, f, "save_document", map[string]any{"id": id, "team": "TST"})
 	mcpDeniedWith(t, f, restricted, "delete_document", map[string]any{"id": id}, "not found")
 	readOnly := f.addMCPKey(t, "read-only-document-delete", "usr_admin", []string{"read"}, nil)
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, readOnly)
 	mcpDeniedWith(t, f, readOnly, "delete_document", map[string]any{"id": id}, "write scope")
 
 	deleted := mcpObject(t, f, "delete_document", map[string]any{"id": slug})
@@ -137,6 +140,7 @@ func TestMCPDocumentHistoryAndRestoreVersion(t *testing.T) {
 
 func TestMCPDocumentPermissionsWithFriendlySubjects(t *testing.T) {
 	f := newMCPContractFixture(t)
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, f.secret)
 	created := mcpObject(t, f, "save_document", map[string]any{"title": "Shared notes"})
 	id := created["id"].(string)
 	var member domain.User
@@ -201,6 +205,7 @@ func TestMCPDocumentPermissionsWithFriendlySubjects(t *testing.T) {
 		t.Fatalf("unknown subject: %s", message)
 	}
 	readOnly := f.addMCPKey(t, "read-only-document-permissions", "usr_admin", []string{"read"}, nil)
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, readOnly)
 	mcpDeniedWith(t, f, readOnly, "save_document_permissions", map[string]any{"id": id, "permissions": []map[string]any{}}, "write scope")
 	changed := mcpObject(t, f, "save_document_permissions", map[string]any{
 		"id": id, "level": "restricted", "grants": []map[string]string{{"subject": "TST", "role": "viewer"}},

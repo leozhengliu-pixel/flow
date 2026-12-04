@@ -1,16 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './workspace-fixture'
 
-const API = process.env.FLOW_E2E_API_URL ?? 'http://127.0.0.1:4180'
-
-test('loads the workspace shell and core planning route without console errors', async ({ page, request }, testInfo) => {
-  // A retry reuses the server and its database, so the key carries the retry number.
-  const workspaceKey = `e2e-${testInfo.project.name}-r${testInfo.retry}`
-  const response = await request.post(`${API}/api/workspaces`, {
-    data: { name: 'E2E Workspace', urlKey: workspaceKey, region: 'us' },
-  })
-  expect(response.status()).toBe(201)
+test('loads the workspace shell and core planning route without console errors', async ({ page, workspaceKey }) => {
   const errors: string[] = []
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('console', message => { if (message.type() === 'error') errors.push(`${message.text()} (${message.location().url})`) })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(`/${workspaceKey}/projects/all`)
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
@@ -27,19 +20,13 @@ test('keeps the onboarding route functional', async ({ page }) => {
   await expect(page.getByLabel('URL')).toBeEditable()
 })
 
-test('renders core workspace workflows without runtime or viewport failures', async ({ page, request }, testInfo) => {
+test('renders core workspace workflows without runtime or viewport failures', async ({ page, workspaceKey }) => {
   // Nine cold dev-server route compiles in one test: CI runners have taken over
-  // the default 30s here, and a retry must not collide with the first attempt.
+  // the default 30s here.
   test.setTimeout(120_000)
-  const device = testInfo.project.name === 'chromium' ? 'desktop' : 'mobile'
-  const workspaceKey = `e2e-core-${device}-r${testInfo.retry}`
-  const response = await request.post(`${API}/api/workspaces`, {
-    data: { name: 'Core workflow workspace', urlKey: workspaceKey, region: 'us' },
-  })
-  expect(response.status()).toBe(201)
 
   const errors: string[] = []
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('console', message => { if (message.type() === 'error') errors.push(`${message.text()} (${message.location().url})`) })
   page.on('pageerror', error => errors.push(error.message))
 
   const routes = [
@@ -65,13 +52,7 @@ test('renders core workspace workflows without runtime or viewport failures', as
   expect(errors).toEqual([])
 })
 
-test('streams Agent reasoning, tools, and text into the conversation', async ({ page, request }, testInfo) => {
-  const device = testInfo.project.name === 'chromium' ? 'desktop' : 'mobile'
-  const workspaceKey = `e2e-agent-${device}-${Date.now()}`
-  const response = await request.post(`${API}/api/workspaces`, {
-    data: { name: 'Agent composer workspace', urlKey: workspaceKey, region: 'us' },
-  })
-  expect(response.status()).toBe(201)
+test('streams Agent reasoning, tools, and text into the conversation', async ({ page, workspaceKey }) => {
   await page.goto(`/${workspaceKey}/agent`)
   const editor = page.getByRole('textbox', { name: 'Send a message to Flow AI' })
   await expect(editor).toHaveAttribute('contenteditable', 'true')
@@ -89,13 +70,8 @@ test('streams Agent reasoning, tools, and text into the conversation', async ({ 
   await expect(page).toHaveURL(new RegExp(`/${workspaceKey}/agent/.+`))
 })
 
-test('opens the project creation assistant and dispatches a suggestion', async ({ page, request }, testInfo) => {
+test('opens the project creation assistant and dispatches a suggestion', async ({ page, workspaceKey }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'The project assistant is desktop-only')
-  const workspaceKey = `e2e-project-agent-${testInfo.project.name}-${Date.now()}`
-  const response = await request.post(`${API}/api/workspaces`, {
-    data: { name: 'Project assistant workspace', urlKey: workspaceKey, region: 'us' },
-  })
-  expect(response.status()).toBe(201)
 
   await page.setViewportSize({ width: 1470, height: 706 })
   await page.goto(`/${workspaceKey}/projects/all`)

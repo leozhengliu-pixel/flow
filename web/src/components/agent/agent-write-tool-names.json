@@ -1,5 +1,6 @@
 [
   "archive_agent_session",
+  "attach_session_file_to_document",
   "create_attachment",
   "create_attachment_from_upload",
   "create_initiative_label",

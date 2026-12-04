@@ -140,6 +140,9 @@ func (r *PointAuthorization) ProjectAllowed(ctx context.Context, ref string) (bo
 // BeginPointProjectRead transfers the selected detail and its allowance to
 // the same response owner used by the canonical resource read.
 func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, userID string, key *domain.APIKey, ref string) (_ *ResourceRead, access AccessContext, err error) {
+	if workspace == "" || userID == "" {
+		return nil, access, ErrAuthForbidden
+	}
 	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20)
 	if err != nil {
 		return nil, access, err
@@ -150,6 +153,11 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 		}
 	}()
 	owner := point.owner
+	// Detail reads need a certified installed copy to preserve the canonical
+	// reader's normalization and display references when the revision is unknown.
+	if owner.source.Stamp() != point.policy.stamp {
+		return nil, access, ErrPointAuthorizationSource
+	}
 	data, err := owner.installed(ctx, &point.policy, "projects", ref)
 	if err == nil {
 		owner.Data, owner.Allowed, err = resourceReadMetadata(&point.policy, data, "projects", ref)

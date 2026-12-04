@@ -192,7 +192,7 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 		return err
 	}
 	a.tx.metadataWritten = true
-	_, err = a.tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=?`+where, StripJSONNUL(encoded), a.workspace, kind, id)
+	_, err = a.tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, StripJSONNUL(encoded), a.workspace, kind, id)
 	return err
 }
 

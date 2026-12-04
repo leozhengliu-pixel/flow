@@ -101,6 +101,14 @@ type routeSweepTable struct {
 	name, workspaceColumn string
 }
 
+func (table routeSweepTable) projection() string {
+	if table.name == "workspace_memberships" {
+		// MySQL derives directory_user_id from user_id; restore only writable columns.
+		return "workspace_id,user_id,role,status,joined_at,last_seen_at"
+	}
+	return "*"
+}
+
 type routeSweepSweep struct {
 	fx         *harnessFixture
 	workspace  string
@@ -450,7 +458,7 @@ func (x *routeSweepSweep) sidecarWorkspace(table routeSweepTable) string {
 
 func (x *routeSweepSweep) sidecarRows(t *testing.T, table routeSweepTable) [][]any {
 	t.Helper()
-	return x.rows(t, `SELECT * FROM `+table.name+` WHERE `+table.workspaceColumn+`=? ORDER BY 1,2`, x.sidecarWorkspace(table))
+	return x.rows(t, `SELECT `+table.projection()+` FROM `+table.name+` WHERE `+table.workspaceColumn+`=? ORDER BY 1,2`, x.sidecarWorkspace(table))
 }
 
 // sessions (re)creates each principal's cookie session; a request may have
@@ -941,7 +949,7 @@ func (x *routeSweepSweep) reset(t *testing.T) {
 		if reflect.DeepEqual(x.sidecarRows(t, table), rows) {
 			continue
 		}
-		columns := x.columns(t, table.name)
+		columns := x.columns(t, table)
 		x.exec(t, `DELETE FROM `+table.name+` WHERE `+table.workspaceColumn+`=?`, x.sidecarWorkspace(table))
 		for _, row := range rows {
 			x.exec(t, `INSERT INTO `+table.name+`(`+strings.Join(columns, ",")+`) VALUES(`+strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")+`)`, row...)
@@ -954,9 +962,9 @@ func (x *routeSweepSweep) reset(t *testing.T) {
 	x.probeStale = true
 }
 
-func (x *routeSweepSweep) columns(t *testing.T, table string) []string {
+func (x *routeSweepSweep) columns(t *testing.T, table routeSweepTable) []string {
 	t.Helper()
-	rows := x.fx.f.reader.query(t, `SELECT * FROM `+table+` WHERE 1=?`, 0)
+	rows := x.fx.f.reader.query(t, `SELECT `+table.projection()+` FROM `+table.name+` WHERE 1=?`, 0)
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {

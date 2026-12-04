@@ -23,6 +23,8 @@ type retainedUploadReleaseStorage struct {
 	deleted []string
 }
 
+var errRetainedUploadReleaseStorage = errors.New("test storage failure")
+
 func (s *retainedUploadReleaseStorage) Put(context.Context, string, io.Reader, string) (int64, error) {
 	panic("unexpected Put")
 }
@@ -40,7 +42,7 @@ func (s *retainedUploadReleaseStorage) Delete(ctx context.Context, name string) 
 	}
 	s.deleted = append(s.deleted, name)
 	if strings.HasSuffix(name, "-failed.pdf") {
-		return errors.New("test storage failure")
+		return errRetainedUploadReleaseStorage
 	}
 	if strings.HasSuffix(name, "-missing.pdf") {
 		return os.ErrNotExist
@@ -119,10 +121,11 @@ func TestRetainedUploadReleaseDifferential(t *testing.T) {
 				storage := &retainedUploadReleaseStorage{t: t, repo: source}
 				service := &server{store: source, objectStore: storage}
 				queries := 0
-				ctx, cancel := context.WithCancel(store.WithSQLStatementObserver(store.ContextWithActor(t.Context(), f.data.Viewer), func(string) { queries++ }))
-				cancel()
+				ctx := service.coldWorkerContext(store.WithSQLStatementObserver(t.Context(), func(string) { queries++ }))
 				before := slices.Clone(names)
-				service.releaseTrashedUploads(ctx, workspace, names)
+				if err := service.releaseTrashedUploads(ctx, workspace, names); !errors.Is(err, errRetainedUploadReleaseStorage) {
+					t.Fatalf("release returned %v, want the storage failure for retry", err)
+				}
 				if !reflect.DeepEqual(names, before) {
 					t.Fatal("release changed caller candidates")
 				}

@@ -54,13 +54,13 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
   await page.locator('.document-meta-trigger').click()
   await expect(metadata).toBeVisible()
   expect((await metadata.boundingBox())!.width).toBeGreaterThan(shortWidth)
-  // Measure both avatars in one frame while the popover animates.
-  const avatarOffset = await metadata.evaluate(popover => {
-    const owner = popover.querySelector('.document-meta-popover__row:first-child [data-user-avatar]')!.getBoundingClientRect()
-    const editor = popover.querySelector('.document-meta-popover__row:last-child [data-user-avatar]')!.getBoundingClientRect()
-    return Math.abs(owner.x - editor.x)
-  })
-  expect(avatarOffset).toBeLessThanOrEqual(1)
+  await metadata.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
+  const avatarGaps = await metadata.locator('.document-meta-popover__row').evaluateAll(rows => rows.map(row => {
+    const label = row.querySelector('.document-meta-popover__label')!.getBoundingClientRect()
+    const avatar = row.querySelector('[data-user-avatar]')!.getBoundingClientRect()
+    return avatar.left - label.right
+  }))
+  for (const gap of avatarGaps) expect(gap).toBeCloseTo(12, 1)
   // The popover holds the owner and the last edit only: 12px side padding, 28px rows 4px apart.
   await expect(metadata.locator('.document-meta-popover__row')).toHaveCount(2)
   await expect(metadata.locator('.document-meta-popover__row').first()).toHaveCSS('height', '28px')

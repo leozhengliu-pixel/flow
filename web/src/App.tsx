@@ -1212,14 +1212,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return;
     // Reuse keeps the loaded request key so Back can keep the same directory.
     if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return;
-    if (requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface) && bootstrapNavigationDecision({
+    const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
       viewerId: account.viewer.id,
       projection: bootstrapProjection,
       loadedRequestKey: loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
-    }) !== 'fetch') return;
+    });
+    if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return;
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {

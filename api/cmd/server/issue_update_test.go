@@ -409,10 +409,15 @@ func TestScaleIssueUpdateFieldsDifferential(t *testing.T) {
 		subscribe(issue)
 		issue.DocumentContent = &domain.DocumentContent{ID: "document_content_" + issue.ID, Version: 2, Content: "Earlier", ContentState: previousState}
 	}
+	// Each Yjs document has a new client ID. Reuse the same queued edit for
+	// all runs so the differential compares identical input bytes.
+	queuedEdit, err := base64.StdEncoding.DecodeString(mentioningCollaborationState(f.former.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	queued := func(t *testing.T) {
-		update, _ := base64.StdEncoding.DecodeString(mentioningCollaborationState(f.former.ID))
 		if _, err := f.repository.AppendDocumentCollaborationUpdate(t.Context(), f.data.Workspace.URLKey, store.DocumentCollaborationUpdate{
-			ID: "iu-update-1", DocumentID: "document_content_" + f.triage.ID, ClientID: "iu-client", Data: update, CreatedAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC),
+			ID: "iu-update-1", DocumentID: "document_content_" + f.triage.ID, ClientID: "iu-client", Data: queuedEdit, CreatedAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC),
 		}); err != nil {
 			t.Fatal(err)
 		}

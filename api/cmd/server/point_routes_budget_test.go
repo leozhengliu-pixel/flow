@@ -81,11 +81,15 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 	type routeCost struct {
 		sql     int
 		decoded int64
+		loads   int64
 	}
-	measure := func() []routeCost {
+	measure := func(labelsOnly bool) []routeCost {
 		t.Helper()
 		cost := make([]routeCost, len(requests))
 		for index, request := range requests {
+			if labelsOnly && request.name != "issue labels" {
+				continue
+			}
 			r := httptest.NewRequest(request.method, request.path, bytes.NewBufferString(request.body))
 			r.Header.Set("X-Workspace-Key", workspace)
 			r.Header.Set("X-Flow-Issue-Collection", "paged")
@@ -113,7 +117,7 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 				}
 			}))
 			w := httptest.NewRecorder()
-			before, start := counts(), time.Now()
+			before, loads, start := counts(), store.ResourceDirectoryLoadsForTesting(), time.Now()
 			if strings.HasPrefix(request.name, "attachment") || strings.HasPrefix(request.name, "trash") {
 				service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if request.method == "DELETE" {
@@ -128,6 +132,7 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 				handler.ServeHTTP(w, r)
 			}
 			cost[index].decoded = counts().DecodedBytes - before.DecodedBytes
+			cost[index].loads = store.ResourceDirectoryLoadsForTesting() - loads
 			if w.Code != request.status || view.MetadataWorkUsedForTesting() != 0 {
 				t.Fatalf("%s status=%d, work=%d: %.250s", request.name, w.Code, view.MetadataWorkUsedForTesting(), w.Body)
 			}
@@ -135,13 +140,27 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 		}
 		return cost
 	}
-	small := measure()
+	small := measure(false)
+	smallWarm := measure(true)
 	seedPointAuthorizationBudget(t, database, team)
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 		t.Fatal(err)
 	}
-	large := measure()
+	large := measure(false)
+	largeWarm := measure(true)
 	for i, request := range requests {
+		if request.name == "issue labels" {
+			// A new frame builds the count index from project headers. A
+			// reused frame reads only the page and the current team policy.
+			const teamHeaders = 20 * 256
+			const projectHeaders = 2000 * 192
+			if large[i].sql != small[i].sql || largeWarm[i].sql != smallWarm[i].sql ||
+				large[i].loads != small[i].loads || largeWarm[i].loads != smallWarm[i].loads || large[i].loads > 10 ||
+				large[i].decoded > small[i].decoded+teamHeaders+projectHeaders || largeWarm[i].decoded > smallWarm[i].decoded+teamHeaders {
+				t.Errorf("issue label page exceeded its budget: cold=%+v/%+v warm=%+v/%+v", small[i], large[i], smallWarm[i], largeWarm[i])
+			}
+			continue
+		}
 		if small[i].sql != large[i].sql || small[i].decoded < large[i].decoded {
 			t.Errorf("%s grew with workspace size: small=%+v large=%+v", request.name, small[i], large[i])
 		}

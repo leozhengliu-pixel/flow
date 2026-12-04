@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -30,11 +31,19 @@ func (s *server) presencePointAuthority(r *http.Request, issueID, documentID str
 			}
 			point.Close()
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 5 {
 			return nil, err
 		}
 		// A preceding heartbeat can publish credential activity while this
-		// one is in flight. Recheck the credential before opening fresh policy.
+		// one is in flight. Let the worker finish installing the revision
+		// before rechecking the credential and opening fresh policy.
+		wait := time.NewTimer(5 * time.Millisecond << attempt)
+		select {
+		case <-r.Context().Done():
+			wait.Stop()
+			return nil, r.Context().Err()
+		case <-wait.C:
+		}
 		if documentRecordCredential(r) != nil {
 			if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
 				return nil, err

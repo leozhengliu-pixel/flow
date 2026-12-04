@@ -52,6 +52,8 @@ func TestScaleDocumentBusinessDifferential(t *testing.T) {
 			if saved.ContentState != "AQID" || saved.ContentVersion != 1 || len(saved.Revisions) != 2 || saved.Revisions[1].Content != body {
 				t.Fatal("save lost its collaboration state or original history")
 			}
+			worker := &server{store: db.repo}
+			drainPostCommitJobs(t, worker)
 			updates, err := db.repo.DocumentCollaborationUpdates(t.Context(), db.key, document.ID)
 			if err != nil || len(updates) != 1 || updates[0].ID != "p17-update-b" {
 				t.Fatalf("compaction: %v", err)
@@ -102,6 +104,7 @@ func TestScaleDocumentBusinessDifferential(t *testing.T) {
 			if restored.Content != body || restored.ContentState != "" || restored.CollaborationID == "" {
 				t.Fatal("history restore lost its body or collaboration generation")
 			}
+			drainPostCommitJobs(t, worker)
 			updates, err = db.repo.DocumentCollaborationUpdates(t.Context(), db.key, document.ID)
 			if err != nil || len(updates) != 0 {
 				t.Fatal("history restore retained the replaced collaboration log")

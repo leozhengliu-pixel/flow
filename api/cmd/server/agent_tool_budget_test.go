@@ -35,13 +35,18 @@ func seedStoreMembers(t *testing.T, srv *server, people [][2]string) map[string]
 		ids[person[1]] = user.ID
 	}
 	if srv.authDisabled {
-		// Without sign-in, membership writes check the workspace's own member list: the same people are on it.
+		// Without sign-in, membership writes check the workspace's own member list.
+		// Invitation acceptance may already have installed these users.
 		if err := mutateTestWorkspace(t, srv.store, func(data *domain.Bootstrap) {
 			materializeDevelopmentMembers(data)
 			for _, person := range people {
 				user := domain.User{ID: ids[person[1]], Name: person[0], DisplayName: person[0], Email: person[1], Active: true, EmailVerified: true}
-				data.Users = append(data.Users, user)
-				data.Members = append(data.Members, domain.WorkspaceMember{User: user, Role: "member", Status: "active"})
+				if !slices.ContainsFunc(data.Users, func(existing domain.User) bool { return existing.ID == user.ID }) {
+					data.Users = append(data.Users, user)
+				}
+				if !slices.ContainsFunc(data.Members, func(member domain.WorkspaceMember) bool { return member.User.ID == user.ID }) {
+					data.Members = append(data.Members, domain.WorkspaceMember{User: user, Role: "member", Status: "active"})
+				}
 			}
 		}); err != nil {
 			t.Fatal(err)

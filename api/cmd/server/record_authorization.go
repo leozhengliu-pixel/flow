@@ -10,6 +10,29 @@ import (
 	"flow/api/internal/store"
 )
 
+func projectRecordAuthorizationBody(r *http.Request, parts []string) any {
+	if len(parts) < 2 || parts[0] != "api" {
+		return nil
+	}
+	if r.Method == http.MethodPatch || r.Method == http.MethodPost && len(parts) == 2 {
+		switch parts[1] {
+		case "projects":
+			return new(domain.ProjectMutationInput)
+		case "initiatives":
+			return new(domain.InitiativeMutationInput)
+		}
+	}
+	if r.Method == http.MethodPost && len(parts) >= 4 && parts[3] == "relations" {
+		switch parts[1] {
+		case "projects":
+			return new(domain.ProjectRelation)
+		case "initiatives":
+			return new(domain.InitiativeRelation)
+		}
+	}
+	return nil
+}
+
 // Reuse the existing middleware's permission predicates with owned, selected
 // metadata. Slug resolution happens against the canonical collection first.
 // Bounded servers authorize portfolio writes through the cold route facade.
@@ -17,6 +40,10 @@ func (s *server) projectRecordAuthorizationMetadata(r *http.Request, workspace, 
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if s.store.BoundedMetadataEnabled() || len(parts) < 2 || parts[0] != "api" || parts[1] != "projects" && parts[1] != "initiatives" || r.Method == http.MethodGet || r.Method == http.MethodHead || !store.RecordHydrationEnabled(r.Context()) {
 		return domain.Bootstrap{}, nil, false
+	}
+	body := projectRecordAuthorizationBody(r, parts)
+	if body != nil && !peekRequestJSON(r, body) {
+		return domain.Bootstrap{}, authorizationBodyError(r), true
 	}
 	var data domain.Bootstrap
 	var err error
@@ -57,50 +84,38 @@ func (s *server) projectRecordAuthorizationMetadata(r *http.Request, workspace, 
 					initiative(parts[2])
 				}
 			}
-			if r.Method == http.MethodPost && len(parts) == 2 || r.Method == http.MethodPatch {
-				if parts[1] == "projects" {
-					var input domain.ProjectMutationInput
-					if !peekRequestJSON(r, &input) {
-						return store.MetadataRecordScope{}, false
-					}
-					for _, id := range input.Initiatives {
-						initiative(id)
-					}
-					for _, id := range input.Customers {
-						scope.Read = append(scope.Read, store.RecordKey{Kind: "customers", ID: id})
-					}
-					for _, id := range input.DependencyIDs {
+			switch input := body.(type) {
+			case *domain.ProjectMutationInput:
+				for _, id := range input.Initiatives {
+					initiative(id)
+				}
+				for _, id := range input.Customers {
+					scope.Read = append(scope.Read, store.RecordKey{Kind: "customers", ID: id})
+				}
+				for _, id := range input.DependencyIDs {
+					project(id)
+				}
+				for _, relation := range input.DependencyRelations {
+					project(relation.ProjectID)
+				}
+			case *domain.InitiativeMutationInput:
+				if input.ProjectIDs != nil {
+					for _, id := range *input.ProjectIDs {
 						project(id)
 					}
-					for _, relation := range input.DependencyRelations {
-						project(relation.ProjectID)
-					}
-				} else {
-					var input domain.InitiativeMutationInput
-					if !peekRequestJSON(r, &input) {
-						return store.MetadataRecordScope{}, false
-					}
-					if input.ProjectIDs != nil {
-						for _, id := range *input.ProjectIDs {
-							project(id)
-						}
-					}
-					if input.ParentInitiativeIDs != nil {
-						for _, id := range *input.ParentInitiativeIDs {
-							initiative(id)
-						}
+				}
+				if input.ParentInitiativeIDs != nil {
+					for _, id := range *input.ParentInitiativeIDs {
+						initiative(id)
 					}
 				}
+			case *domain.ProjectRelation:
+				project(input.RelatedProjectID)
+			case *domain.InitiativeRelation:
+				initiative(input.RelatedInitiativeID)
 			}
 			if len(parts) >= 4 && parts[3] == "relations" {
 				if parts[1] == "projects" {
-					var input domain.ProjectRelation
-					if r.Method == http.MethodPost {
-						if !peekRequestJSON(r, &input) {
-							return store.MetadataRecordScope{}, false
-						}
-						project(input.RelatedProjectID)
-					}
 					for _, relation := range source.ProjectRelations {
 						if len(parts) >= 5 && relation.ID == parts[4] {
 							scope.Read = append(scope.Read, store.RecordKey{Kind: "projectRelations", ID: relation.ID})
@@ -108,13 +123,6 @@ func (s *server) projectRecordAuthorizationMetadata(r *http.Request, workspace, 
 						}
 					}
 				} else {
-					var input domain.InitiativeRelation
-					if r.Method == http.MethodPost {
-						if !peekRequestJSON(r, &input) {
-							return store.MetadataRecordScope{}, false
-						}
-						initiative(input.RelatedInitiativeID)
-					}
 					for _, relation := range source.InitiativeRelations {
 						if len(parts) >= 5 && relation.ID == parts[4] {
 							scope.Read = append(scope.Read, store.RecordKey{Kind: "initiativeRelations", ID: relation.ID})

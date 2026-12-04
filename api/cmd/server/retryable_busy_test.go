@@ -24,6 +24,7 @@ func TestIssueRecordsErrorMapsBusyTo503WithRetryAfter(t *testing.T) {
 		{"workspace lock busy", fmt.Errorf("lock: %w", coordination.ErrWorkspaceLockBusy), http.StatusServiceUnavailable, "1"},
 		{"work budget", store.ErrMetadataWorkBudget, http.StatusServiceUnavailable, "2"},
 		{"handler deadline", fmt.Errorf("search: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
+		{"authorization revision changed", errors.Join(store.ErrAuthForbidden, store.ErrResourceAccessChanged), http.StatusServiceUnavailable, "2"},
 		{"other error stays 500", errors.New("boom"), http.StatusInternalServerError, ""},
 		{"forbidden stays 403", store.ErrAuthForbidden, http.StatusForbidden, ""},
 	}

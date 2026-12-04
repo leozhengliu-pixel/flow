@@ -52,7 +52,7 @@ it('offers searchable multi-select teams with keys and translates the chip',asyn
   view.unmount()
   render(<I18nProvider><SearchFilterChips state={{...next,filters:[teamSelection(next.filters[0],teams.map(team=>team.id))]}} teams={teams} onChange={onChange}/></I18nProvider>)
   expect(screen.getByLabelText('已应用的筛选')).toHaveTextContent('团队')
-  expect(screen.getByRole('button',{name:'团队 值'})).toHaveTextContent(`${teams.length} 个团队`)
+  expect(screen.getByRole('button',{name:'团队 值'})).toHaveTextContent(`${teams.length}个团队`)
 })
 
 it('keeps the chosen negative operator when editing Team values in advanced filters',async()=>{

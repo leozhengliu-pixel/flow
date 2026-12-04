@@ -13,7 +13,9 @@ import (
 func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, resourceID string, mutate func(*domain.Bootstrap) error) error {
 	const event = "project.resource_deleted"
 	payload := map[string]string{"id": resourceID}
-	legacy := func() error { return s.MutateWorkspace(ctx, workspace, event, id, payload, mutate) }
+	legacy := func() error {
+		return s.MutateWorkspace(ctx, workspace, "project.resource_deleted", id, payload, mutate)
+	}
 	if !s.SmallRecordWritesEnabled() {
 		return legacy()
 	}
@@ -256,7 +258,10 @@ func (a *smallRecordAttempt) insertProjectArray(ctx context.Context, kind, id st
 	}
 	var boundary int
 	err := a.tx.QueryRowContext(ctx, `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order `+order+` LIMIT 1`, a.workspace, kind).Scan(&boundary)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		// The first record starts at zero, as in the full writer.
+		step = 0
+	} else if err != nil {
 		return err
 	}
 	if err := (&boundedDiscussionAttempt{owner: a.owner}).reserveValue(ctx, value); err != nil {

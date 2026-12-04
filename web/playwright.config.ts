@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test'
 
 export const desktopPerformanceSpecs = ['**/desktop-timeline-performance.spec.ts', '**/desktop-document-first-paint.spec.ts']
@@ -27,6 +28,8 @@ export function browserWebServers(
         FLOW_E2E_DATABASE_PATH: process.env.FLOW_E2E_DATABASE_PATH ?? databasePath,
         FLOW_AUTH_DISABLED: 'true',
         FLOW_HTTP_ADDR: apiAddress,
+        // The scratch server needs its own key to issue sync and directory cursors.
+        FLOW_CONNECTOR_SECRET_KEY: randomBytes(32).toString('base64'),
         FLOW_AGENT_ENABLED: 'true',
         FLOW_AGENT_PROTOCOL: 'openai-responses',
         FLOW_AGENT_BASE_URL: providerURL,

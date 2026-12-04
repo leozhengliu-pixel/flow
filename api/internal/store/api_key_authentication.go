@@ -264,8 +264,23 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := s.writeAPIKeyUseRows(ctx, tx, use); err != nil {
+	var base copyStamp
+	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {
+		base, err = readMetadataStamp(ctx, tx, use.workspace)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	written, err := s.writeAPIKeyUseRows(ctx, tx, use)
+	if err != nil {
 		return err
+	}
+	var capture *metadataCommitStamp
+	if base.workspaceID != "" && len(written) > 0 {
+		capture = tx.captureMetadataCommitStamp(use.workspace)
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -275,7 +290,11 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 		// The bounded resident copy holds no credentials: the use is
 		// installed into the logical generation (write_chain.go),
 		// as apiKeyUseMirror patches the legacy copy.
-		return s.publishBoundedAPIKeyUse(ctx, use)
+		var final copyStamp
+		if capture != nil {
+			final, _ = capture.result()
+		}
+		return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
 	}
 	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
 		return err
@@ -306,7 +325,7 @@ func apiKeyUseMirror(data domain.Bootstrap, use apiKeyUse) domain.Bootstrap {
 	return data
 }
 
-func (s *SQLiteStore) writeAPIKeyUseRows(ctx context.Context, tx *sqlTx, use apiKeyUse) error {
+func (s *SQLiteStore) writeAPIKeyUseRows(ctx context.Context, tx *sqlTx, use apiKeyUse) (map[string]bool, error) {
 	expression := "CAST(json_set(data,'$.lastUsedAt',?) AS BLOB)"
 	if s.dialect == "mysql" {
 		expression = "JSON_SET(CONVERT(data USING utf8mb4),'$.lastUsedAt',?)"
@@ -315,14 +334,22 @@ func (s *SQLiteStore) writeAPIKeyUseRows(ctx context.Context, tx *sqlTx, use api
 		expression = "convert_to(jsonb_set(flow_utf8(data)::jsonb,'{lastUsedAt}',to_jsonb(?::text))::text,'UTF8')"
 	}
 	lastUsed := s.jsonText("data", "lastUsedAt")
+	written := map[string]bool{}
 	for _, record := range []struct{ field, id string }{{"apiKeys", use.keyID}, {"oauthAuthorizations", use.authorizationID}} {
 		if record.id == "" {
 			continue
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data="+expression+" WHERE workspace_key=? AND field=? AND record_key=? AND "+s.jsonText("data", "revokedAt")+" IS NULL AND ("+lastUsed+" IS NULL OR "+s.timestampTextKey(lastUsed)+"<?)", use.at.Format(time.RFC3339Nano), use.workspace, record.field, record.id, formatStoredTime(use.at.Add(-time.Minute)))
+		result, err := tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data="+expression+" WHERE workspace_key=? AND field=? AND record_key=? AND "+s.jsonText("data", "revokedAt")+" IS NULL AND ("+lastUsed+" IS NULL OR "+s.timestampTextKey(lastUsed)+"<?)", use.at.Format(time.RFC3339Nano), use.workspace, record.field, record.id, formatStoredTime(use.at.Add(-time.Minute)))
 		if err != nil {
-			return err
+			return nil, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count != 0 {
+			written[record.field] = true
 		}
 	}
-	return nil
+	return written, nil
 }

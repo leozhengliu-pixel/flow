@@ -21,6 +21,12 @@ export function mentionFixture(overrides: Partial<BootstrapData> = {}) {
   })
 }
 
+export async function searchMentionFixtureDocuments({ q = '' }: { q?: string } = {}) {
+  const query = q.trim().toLowerCase()
+  const nodes = mentionFixture().documents.filter(doc => doc.title.toLowerCase().includes(query))
+  return { nodes, pageInfo: { hasNextPage: false } }
+}
+
 /** In-app URLs for the fixture's resources, keyed by mention kind. */
 export const mentionUrls = {
   issue: '/workspace/issue/TST-1/test-issue',

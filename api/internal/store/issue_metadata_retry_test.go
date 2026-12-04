@@ -320,11 +320,10 @@ func issueMetadataConflictRetry(t *testing.T, narrow bool) {
 							return nil
 						})
 					finished := time.Now().UTC()
-					if narrow {
-						// record verification runs independent narrow/full oracles on the first
-						// attempt. Pin their equality before counting real retries.
+					if bounded && narrow {
+						// The mixed-source oracle still compares the first attempt twice.
 						if len(callbacks) != 3 || !reflect.DeepEqual(callbacks[0], callbacks[1]) {
-							t.Fatal("first-attempt P04 callback pair changed", callbacks, err)
+							t.Fatal("first-attempt P04 callback pair changed", len(callbacks), err)
 						}
 						callbacks = callbacks[1:]
 					}

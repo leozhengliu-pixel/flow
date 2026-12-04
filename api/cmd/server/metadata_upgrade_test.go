@@ -82,7 +82,7 @@ func testMetadataUpgrade(t *testing.T) {
 		t.Helper()
 		w, timeout := sweep.call(h, method, path, body, owner, false)
 		if timeout || w.Code != want {
-			t.Fatalf("%s fixture request returned %d, want %d (timed out=%t)", method, w.Code, want, timeout)
+			t.Fatalf("%s %s returned %d, want %d (timed out=%t)", method, path, w.Code, want, timeout)
 		}
 		return w
 	}
@@ -232,7 +232,12 @@ func testMetadataUpgrade(t *testing.T) {
 				t.Errorf("legacy read %d changed %s after upgrade", i, kind)
 			}
 		}
-		call(after, http.MethodGet, "/api/sync/manifest", "", http.StatusNotFound)
+		manifestPage := call(after, http.MethodGet, "/api/sync/manifest", "", http.StatusOK)
+		var manifest syncManifestResponse
+		if err := json.Unmarshal(manifestPage.Body.Bytes(), &manifest); err != nil || manifest.Schema != 2 ||
+			manifest.WorkspaceID != fixture.Workspace.ID || manifest.ViewerID != fixture.Viewer.ID || manifest.Head == "" {
+			t.Fatal("upgraded workspace did not provide its Sync V2 manifest")
+		}
 		syncPage := call(after, http.MethodGet, "/api/sync/changes?after=0", "", http.StatusOK)
 		var syncResult syncV2ChangesResponse
 		if err := json.Unmarshal(syncPage.Body.Bytes(), &syncResult); err != nil || syncResult.Head == "" {

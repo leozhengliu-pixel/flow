@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"reflect"
 )
 
@@ -53,8 +54,8 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // installed logical generation take the use's time as their last use unless
 // they are revoked there, exactly the legacy patch of the resident copy
 // (which may differ from the row when the row's predicate skipped the
-// update). Nothing else is copied, decoded or re-encoded; the policy copy is
-// unchanged. Without a change the generation and its stamp stay.
+// update). When the patch mirrors the only commit since the installed stamp,
+// keep the generation certified so point writers can use it immediately.
 //
 // Like the legacy patch it takes no request work: it runs on the store's one
 // API-key-use worker after the request has answered, so a lease here would be
@@ -63,7 +64,7 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp) error {
 	s.mu.RLock()
 	_, installed := s.workspaces[use.workspace]
 	s.mu.RUnlock()
@@ -80,6 +81,12 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return err
 	}
 	defer source.Release()
+	if final.workspaceID != "" {
+		installed := source.committedStamp()
+		if installed.workspaceID != final.workspaceID || installed.revision >= final.revision {
+			return nil
+		}
+	}
 	ids := map[string]string{"apiKeys": use.keyID, "oauthAuthorizations": use.authorizationID}
 	frames, err := newMetadataLogicalBuilder(metadataLogicalSourceScratchContext(ctx, source))
 	if err != nil {
@@ -90,7 +97,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	if err := frames.auditJSONLocations(reflect.ValueOf(at)); err != nil {
 		return err
 	}
-	changed := false
+	mirrored := map[string]bool{}
 	candidate, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		current := metadataAggregateNode(metadataAggregateStoredNode{node})
 		id := ids[name]
@@ -116,17 +123,23 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		if err != nil {
 			return nil, false, err
 		}
-		changed = true
+		mirrored[name] = true
 		return metadataLogicalPatchedCollection{current, node, id, metadataAggregateStoredNode{fresh}}, true, nil
 	})
 	if err != nil {
 		return err
 	}
-	if !changed {
+	if len(mirrored) == 0 {
 		candidate.Release()
 		return nil
 	}
-	if err := candidate.setStamp(copyStamp{workspaceID: source.Stamp().workspaceID, revision: -1}); err != nil {
+	stamp := copyStamp{workspaceID: source.Stamp().workspaceID, revision: -1}
+	if final.workspaceID == "" {
+		final = stamp
+	} else if source.Stamp() == base && !source.behind.Load() && final.workspaceID == base.workspaceID && final.revision == base.revision+1 && maps.Equal(written, mirrored) {
+		stamp = final
+	}
+	if err := candidate.setPublicationStamp(stamp, final); err != nil {
 		candidate.Release()
 		return err
 	}

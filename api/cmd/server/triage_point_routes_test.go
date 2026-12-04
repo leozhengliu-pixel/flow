@@ -53,19 +53,26 @@ func TestScaleQueuedTriageRefresh(t *testing.T) {
 			Pending, Failed        bool
 			SuggestionsGeneratedAt *time.Time
 		}
-		request := func(method, path, userID string, want int) status {
-			t.Helper()
+		serve := func(method, path, userID string) *httptest.ResponseRecorder {
 			r := httptest.NewRequest(method, path, nil)
 			r.Header.Set("X-Workspace-Key", workspace)
 			r.Header.Set("X-Flow-Issue-Collection", "paged")
 			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: f.sessions[userID]})
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
+			return w
+		}
+		decode := func(w *httptest.ResponseRecorder, method, path string, want int) status {
+			t.Helper()
 			var got status
 			if w.Code != want || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 				t.Fatalf("%s %s: %d (want %d): %s", method, path, w.Code, want, w.Body)
 			}
 			return got
+		}
+		request := func(method, path, userID string, want int) status {
+			t.Helper()
+			return decode(serve(method, path, userID), method, path, want)
 		}
 		awaitModel := func() {
 			t.Helper()
@@ -78,7 +85,11 @@ func TestScaleQueuedTriageRefresh(t *testing.T) {
 		awaitResult := func() status {
 			t.Helper()
 			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
-				if got := request(http.MethodGet, path, owner.ID, http.StatusOK); !got.Pending {
+				w := serve(http.MethodGet, path, owner.ID)
+				if w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "" {
+					continue
+				}
+				if got := decode(w, http.MethodGet, path, http.StatusOK); !got.Pending {
 					return got
 				}
 			}

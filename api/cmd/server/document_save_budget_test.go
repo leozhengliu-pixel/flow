@@ -40,6 +40,9 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}
 	if config.Driver != "sqlite" {
 		defer func() {
+			if err := legacy.DeleteWorkspace(t.Context(), key); err != nil {
+				t.Error(err)
+			}
 			if err := legacy.EraseAccount(t.Context(), user.ID); err != nil {
 				t.Error(err)
 			}

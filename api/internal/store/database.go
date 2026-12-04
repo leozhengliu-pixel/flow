@@ -95,6 +95,7 @@ type sqlDatabase struct {
 	legacyDocumentPacking        atomic.Bool
 	recoverDocumentCheckpoints   atomic.Bool
 	packedDocuments              atomic.Bool
+	documentSaves                residentImageBuilds
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int

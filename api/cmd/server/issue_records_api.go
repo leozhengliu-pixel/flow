@@ -933,14 +933,16 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	// A policy source that moved during resolution is retryable (below), not
 	// a denial, although it also matches ErrAuthForbidden.
-	if errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale) {
+	retryAfter := storeBusyRetryAfter(err)
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		retryAfter = authorizationRetryAfter(err)
+	} else if errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale) {
 		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 		return
 	}
 	if r == nil {
 		r = apiErrorRequest(w)
 	}
-	retryAfter := storeBusyRetryAfter(err)
 	if retryAfter == 0 {
 		retryAfter, _ = retryableBusy(err)
 	}

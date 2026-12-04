@@ -56,9 +56,12 @@ func newTriageFilterFixture(t *testing.T) triageFilterFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	other := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Existing checkout bug", "teamId": team.ID}, http.StatusCreated)
 	issue := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Triage me", "teamId": team.ID, "stateId": bootstrap.States[backlog].ID}, http.StatusCreated)
+	// Finish the creation jobs before replacing their suggestions with the fixture.
+	drainPostCommitJobs(t, service)
 	user := bootstrap.Users[slices.IndexFunc(bootstrap.Users, func(user domain.User) bool { return user.Active && !user.App && user.ID != bootstrap.Viewer.ID })]
 	f := triageFilterFixture{repo: repo, handler: handler, bootstrap: bootstrap, issue: issue, other: other, project: bootstrap.Projects[0], label: bootstrap.Labels[0], user: user, team: bootstrap.Teams[len(bootstrap.Teams)-1]}
 	now := time.Now().UTC()
@@ -153,15 +156,14 @@ func TestTriageSuggestionTargetsAreStoredIndexedAndFilterable(t *testing.T) {
 	}
 
 	// Deleting a suggested target prunes it from the issue.
+	worker := &server{store: f.repo}
 	requestJSON[map[string]any](t, f.handler, http.MethodDelete, "/api/projects/"+f.project.ID, nil, http.StatusNoContent)
-	deadline := time.Now().Add(5 * time.Second)
-	for issue = f.record(t); len(issue.SuggestedProjectIDs) > 0 && time.Now().Before(deadline); issue = f.record(t) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(issue.SuggestedProjectIDs) != 0 || f.matches(t, present("suggested:project")) {
+	drainPostCommitJobs(t, worker)
+	if issue = f.record(t); len(issue.SuggestedProjectIDs) != 0 || f.matches(t, present("suggested:project")) {
 		t.Fatalf("deleted project still suggested: %+v", issue.SuggestedProjectIDs)
 	}
 	requestJSON[map[string]any](t, f.handler, http.MethodDelete, "/api/issues/"+f.other.ID, nil, http.StatusNoContent)
+	drainPostCommitJobs(t, worker)
 	if issue = f.record(t); len(issue.SuggestedDuplicateIDs) != 0 || len(issue.SuggestedRelatedIDs) != 0 || f.matches(t, present("suggested:duplicate")) {
 		t.Fatalf("deleted issue still suggested: dup=%+v related=%+v", issue.SuggestedDuplicateIDs, issue.SuggestedRelatedIDs)
 	}

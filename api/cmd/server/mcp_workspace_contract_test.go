@@ -311,6 +311,7 @@ func TestMCPSaveReactionIsIdempotent(t *testing.T) {
 
 func TestMCPSaveSubscription(t *testing.T) {
 	f := newMCPContractFixture(t)
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, f.secret)
 	issue := f.data.Issues[0]
 	result := mcpObject(t, f, "save_subscription", map[string]any{"issueId": issue.Identifier, "user": "Test member", "subscribed": true})
 	if result["subscribed"] != true || result["identifier"] != issue.Identifier {
@@ -345,6 +346,7 @@ func TestMCPSaveSubscription(t *testing.T) {
 		t.Fatalf("user on project: %s", message)
 	}
 	restricted := f.addMCPKey(t, "restricted-subscription", "usr_admin", []string{"read", "write"}, []string{})
+	scaleWarmCredential(t, f.repository, f.data.Workspace.URLKey, restricted)
 	mcpDeniedWith(t, f, restricted, "save_subscription", map[string]any{"projectId": project.ID, "subscribed": true}, "not found")
 	mcpDeniedWith(t, f, restricted, "save_subscription", map[string]any{"issueId": issue.ID, "subscribed": true}, "not found")
 }

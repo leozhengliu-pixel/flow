@@ -97,7 +97,9 @@ test('Latin initials take the reference font size for their avatar size and inhe
   for (const [kind, count] of [['two', '2'], ['ww', 'ww'], ['three', '3']] as const) {
     const selector = `[data-consumer] [data-user-avatar][data-script="latin"][data-initials="${count}"]`
     await expect.poll(() => page.locator(selector).evaluateAll((avatars, { reference, kind }) => avatars.flatMap(avatar => {
-      const width = avatar.getBoundingClientRect().width, size = reference[width]?.[kind]
+      const width = avatar.getBoundingClientRect().width
+      const documentMetadata = avatar.classList.contains('document-meta-line__avatar')
+      const size = documentMetadata ? '7px' : reference[width]?.[kind]
       if (!size) return []
       const text = avatar.querySelector('.user-avatar-initials') as HTMLElement, initials = getComputedStyle(text), parent = getComputedStyle(avatar.parentElement!)
       const consumer = avatar.closest('[data-consumer]')?.getAttribute('data-consumer')
@@ -105,12 +107,12 @@ test('Latin initials take the reference font size for their avatar size and inhe
       // set 400 on purpose (the reference's document comment avatars measure 400 inside a 450 card), and so do the owner avatars of the team documents list.
       // The triage list creator avatar (9px/400) and the coding session prompt avatar (8px/400) sit in 16px/400 wrappers in the reference
       // (desktop-ref issues-list/triage-ref.json, agent/session-chat-ref.json), while the fixture row here is the 450 body.
-      const at400 = ['document-thread-avatar', 'team-docs-avatar', 'flow-triage-row__avatar', 'coding-session-prompt-avatar'].some(name => avatar.classList.contains(name))
+      const at400 = documentMetadata || ['document-thread-avatar', 'team-docs-avatar', 'document-share-avatar', 'flow-triage-row__avatar', 'coding-session-prompt-avatar'].some(name => avatar.classList.contains(name))
       const inherits = initials.fontWeight === parent.fontWeight || at400 && initials.fontWeight === '400'
-      // The size is the table's, never a scaled-down fit, and the letters stay inside the avatar.
+      // The compact document avatar fits wide initials within its 14px slot.
       const bounds = text.getBoundingClientRect(), slot = avatar.getBoundingClientRect()
       const inside = bounds.left >= slot.left - 0.02 && bounds.right <= slot.right + 0.02 && bounds.top >= slot.top - 0.02 && bounds.bottom <= slot.bottom + 0.02
-      return initials.fontSize === size && inherits && inside && !text.style.transform ? [] : [`${consumer}: ${width}px ${text.textContent} ${initials.fontSize}/${initials.fontWeight} (row ${parent.fontWeight}) inside ${inside} transform "${text.style.transform}"`]
+      return initials.fontSize === size && inherits && inside && (documentMetadata || !text.style.transform) ? [] : [`${consumer}: ${width}px ${text.textContent} ${initials.fontSize}/${initials.fontWeight} (row ${parent.fontWeight}) inside ${inside} transform "${text.style.transform}"`]
     }), { reference, kind })).toEqual([])
     // Every size of the table is exercised by at least one consumer.
     const widths = await page.locator(selector).evaluateAll(avatars => [...new Set(avatars.map(avatar => avatar.getBoundingClientRect().width))])

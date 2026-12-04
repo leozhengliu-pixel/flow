@@ -94,6 +94,7 @@ type metadataLogicalSource struct {
 type metadataLogicalStorage struct {
 	mu            sync.Mutex
 	refs          int
+	lenderRefs    int
 	types         []reflect.Type
 	times         []time.Time
 	locations     []*time.Location
@@ -459,22 +460,45 @@ func (s *metadataLogicalSource) Release() {
 }
 
 func (s *metadataLogicalStorage) Retain() error {
+	return s.retain(false)
+}
+
+func (s *metadataLogicalStorage) retain(asLender bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refs == 0 {
 		return errMetadataLogicalClosed
 	}
 	s.refs++
+	if asLender {
+		s.lenderRefs++
+	}
 	return nil
 }
 
 func (s *metadataLogicalStorage) Release() {
+	s.release(false)
+}
+
+func (s *metadataLogicalStorage) release(asLender bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refs == 0 {
 		return
 	}
 	s.refs--
+	if asLender {
+		s.lenderRefs--
+	} else if s.refs != 0 && s.refs == s.lenderRefs {
+		// Loan recipients read the bytes through their own frames. Once the
+		// last direct reader leaves, the old document index serves no reads.
+		s.memoMu.Lock()
+		if index := s.documentPoints; index != nil {
+			documentPointIndexBytes.Add(-index.bytes)
+			s.documentPoints = nil
+		}
+		s.memoMu.Unlock()
+	}
 	if s.refs == 0 {
 		// An orphan still occupies the temporary volume and keeps its charge.
 		if err := s.discard(); err == nil || errors.Is(err, os.ErrNotExist) {

@@ -39,6 +39,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// SQLite editor save admission owns only workspace keys and waiters.
 	// A test observer of a statement's written bytes reads only the count.
 	// WAL search routing runs after an inherited reader check. It selects a
 	// pool for store-owned reads without binding workspace metadata.
@@ -90,7 +91,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "8383d1d2a7813de54e9278602d99e068999beb418e35516bd626443e59f9db2f",
 		// Point authorization retains an installed source, and validation drops
 		// any inherited SQL reader before checking the live stamp and epoch.
-		"point_authorization.go":                 "ad9f59f0bc3058f6bde66cedb28e06c2061fc25032ab949173327bd2ad86f4d4",
+		"point_authorization.go":                 "ec146445e33eb0ba0dabc551e2fae66c018e5fa44e092d6abe4378fb69cdb43b",
 		"auth.go":                                "a1721e96318406ce3393860bceb39af43135d1d1e60c3e500893299a316124ac",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
@@ -113,7 +114,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "a104b6fbe41339b7e4c7d41a629920b1968032e9f5ce7417a9206524bb263b43",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "8ddbc9c5cb1d3a155173629f661bea89c2338661087712843f96df91e3048f82",
+		"database.go":                                         "ca8dd761e06b602b5ee0bcb1fd92b0633791e0e353e7f83a22b2f56f5c1fcb90",
 		"issue_access_metadata.go":                            "e94330023938805faa4db03459377c9807c5bcb467182e4919a756924fd5ae74",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",

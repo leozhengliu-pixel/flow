@@ -85,6 +85,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 		Secret string `json:"secret"`
 	}](t, admin, http.MethodPost, host.URL+"/api/api-keys", map[string]any{"name": "Large documents " + suffix, "scopes": []string{"read", "write"}}, workspace, http.StatusCreated)
 	keySecret := key.Secret
+	scaleWarmCredential(t, repo, workspace, keySecret)
 	defer func() {
 		_ = repo.MutateWorkspace(ctx, workspace, "test.cleanup", webhookID, nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })

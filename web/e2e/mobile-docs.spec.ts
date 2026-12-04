@@ -167,11 +167,11 @@ test.describe('mobile document view', () => {
       expect(owner.x + owner.width).toBeLessThanOrEqual(box.x + box.width)
       const ownerLabel = (await popover.locator('.document-meta-popover__label').first().boundingBox())!
       const editorLabel = (await popover.locator('.document-meta-popover__label').last().boundingBox())!
-      expect(ownerLabel.width).toBeCloseTo(editorLabel.width, 1)
+      expect(ownerLabel.x).toBeCloseTo(editorLabel.x, 1)
       const ownerAvatar = (await popover.locator('.document-meta-popover__row').first().locator('[data-user-avatar]').boundingBox())!
       const editorAvatar = (await popover.locator('.document-meta-popover__row').last().locator('[data-user-avatar]').boundingBox())!
-      expect(ownerAvatar.x).toBeCloseTo(editorAvatar.x, 1)
       expect(ownerAvatar.x - ownerLabel.x - ownerLabel.width).toBeCloseTo(12, 1)
+      expect(editorAvatar.x - editorLabel.x - editorLabel.width).toBeCloseTo(12, 1)
       const editor = (await popover.locator('.document-meta-popover__row').last().locator('strong').boundingBox())!
       const time = popover.locator('time')
       await expect(time).toHaveText('Oct 28, 11:26 PM')
@@ -213,10 +213,13 @@ test.describe('mobile document view', () => {
         expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
         const owner = (await panel.locator('.document-meta-popover__person--button').first().boundingBox())!
         expect(owner.x + owner.width).toBeLessThanOrEqual(box.x + box.width)
-        const labels = await panel.locator('.document-meta-popover__label').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
-        expect(labels[0]).toBeCloseTo(labels[1], 1)
-        const avatars = await panel.locator('[data-user-avatar]').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().x))
-        expect(avatars[0]).toBeCloseTo(avatars[1], 1)
+        const gaps = await panel.locator('.document-meta-popover__row').evaluateAll(rows => rows.map(row => {
+          const label = row.querySelector('.document-meta-popover__label')!.getBoundingClientRect()
+          const avatar = row.querySelector('[data-user-avatar]')!.getBoundingClientRect()
+          return avatar.left - label.right
+        }))
+        expect(gaps).toHaveLength(2)
+        for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(11)
         await panel.getByRole('button', { name: /Open document history|打开文档历史/ }).click()
         await expect(page.locator('.document-history-dialog')).toBeVisible()
         await page.unrouteAll({ behavior: 'wait' })

@@ -1,12 +1,13 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
+import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { DiaryView } from './diary-view'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
 
 vi.mock('@/lib/api', () => ({
+  searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)),
   fetchIssueRecord: vi.fn(),
   listProjectRecords: vi.fn(),
   listIssueRecords: vi.fn(async () => ({ items: [], hasMore: false, total: 0 })),

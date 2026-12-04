@@ -227,6 +227,9 @@ func triageWriterBudgetRun(t *testing.T, name string, actions func(*domain.Triag
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
+	if moved {
+		grantTriageBudgetPrivateTeam(t, f)
+	}
 	t.Run(name, func(t *testing.T) {
 		var setup func(*testing.T)
 		if actions != nil {
@@ -250,6 +253,15 @@ func triageWriterBudgetRun(t *testing.T, name string, actions func(*domain.Triag
 		})
 		triageWriterBudgetCheck(t, outcomes[0], started, f.private, actions != nil, moved)
 	})
+}
+
+func grantTriageBudgetPrivateTeam(t *testing.T, f scaleIssueUpdateFixture) {
+	t.Helper()
+	// Candidate discovery follows the actor's visibility. The auto-move
+	// scenarios need the private team's issues in the candidate set.
+	if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.private, f.data.Viewer.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // moved is a bulk issue the team auto-move moves: its group's
@@ -292,6 +304,7 @@ func TestThousandIssueTriageConflictingWrite(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
+	grantTriageBudgetPrivateTeam(t, f)
 	f.prepareTriageReset(t, attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"
 	})})))

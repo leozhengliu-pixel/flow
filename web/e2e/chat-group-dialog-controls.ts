@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
-import type { Project } from '../src/types/flow'
+import type { BootstrapData, Project } from '../src/types/flow'
 
 // Real mouse and keyboard input on every control of the project's "connect Feishu group" dialog. The dialog is modal, so a control
 // whose menu renders under the overlay, or outside the modal's pointer-events, fails here the way it failed for the owner.
@@ -7,7 +7,7 @@ import type { Project } from '../src/types/flow'
 
 const SAVED: unknown[] = []
 
-export async function mockFeishu(page: Page) {
+async function mockFeishu(page: Page, teamIds: string[]) {
   SAVED.length = 0
   await page.addInitScript(() => { localStorage.setItem('flow:locale', 'en-US') })
   await page.route('**/api/issue-records/bootstrap', async route => {
@@ -17,11 +17,10 @@ export async function mockFeishu(page: Page) {
     await route.fulfill({ response, json: data })
   })
   await page.route('**/api/integrations/feishu/chat', async route => {
-    const bootstrap = await (await page.request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': new URL(page.url()).pathname.split('/')[1] } })).json()
     await route.fulfill({ json: {
       connection: { id: 'chat-review', provider: 'feishu', name: 'Feishu', status: 'connected', config: {}, scopes: [], channels: [] },
-      identity: null, bindings: [], bindableTeamIds: bootstrap.teams.map((team: { id: string }) => team.id), credentialsConfigured: true, webhookURL: '', canManage: true,
-      permissions: { workspace: { canManage: true }, tenant: { status: 'authorized' }, teams: { manageableTeamIds: bootstrap.teams.map((team: { id: string }) => team.id), privateTeamIds: [] } },
+      identity: null, bindings: [], bindableTeamIds: teamIds, credentialsConfigured: true, webhookURL: '', canManage: true,
+      permissions: { workspace: { canManage: true }, tenant: { status: 'authorized' }, teams: { manageableTeamIds: teamIds, privateTeamIds: [] } },
     } })
   })
   await page.route('**/api/integrations/feishu/chat/chats*', route => route.fulfill({ json: { items: [{ id: 'oc_room', name: 'Product launch', external: false }, { id: 'oc_ops', name: 'Operations', external: false }, { id: 'oc_ext', name: 'Partner room', external: true }], hasMore: false } }))
@@ -34,7 +33,10 @@ export async function mockFeishu(page: Page) {
 export async function exerciseChatGroupDialog({ page, request, workspaceKey, isMobile }: { page: Page; request: APIRequestContext; workspaceKey: string; isMobile: boolean }) {
   const headers = { 'X-Workspace-Key': workspaceKey }
   const project = await (await request.post('/api/projects', { headers, data: { name: 'Controls project' } })).json() as Project
-  await mockFeishu(page)
+  const bootstrap = await request.get('/api/issue-records/bootstrap', { headers })
+  await expect(bootstrap).toBeOK()
+  const { teams } = await bootstrap.json() as BootstrapData
+  await mockFeishu(page, teams.map(team => team.id))
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(`/${workspaceKey}/project/${project.slugId}/overview`)

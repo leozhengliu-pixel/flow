@@ -54,6 +54,7 @@ test('sidebar links show their go-to tooltip beside the row, not over the next o
   await expect(tooltip.locator('.flow-tooltip-shortcut > *')).toHaveText(['G', 'then', 'I'])
   const row = (await link.boundingBox())!
   await expect.poll(async () => (await tooltip.boundingBox())!.height).toBeCloseTo(28.1, 1)
+  await tooltip.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)))
   const box = (await tooltip.boundingBox())!
   expect(box.x).toBeCloseTo(row.x + row.width + 8, 1)
   expect(box.y + box.height / 2).toBeCloseTo(row.y + row.height / 2, 1)

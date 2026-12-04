@@ -131,12 +131,12 @@ for (const flags of [false, true]) {
         await capture(page, `subscribers-${suffix}`, page.locator('.document-subscribers'))
         await page.keyboard.press('Escape')
 
-        await page.locator('.document-title-actions [aria-haspopup="menu"]').click()
-        await page.getByRole('menuitem', { name: /^(Share…|分享…)$/ }).click()
-        const sharing = page.locator('.document-share-popover')
-        await expect(sharing.getByRole('combobox', { name: /^(Add people|添加成员)$/ })).toBeEnabled()
-        await expect(sharing.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(creatorName)
-        await capture(page, `access-${suffix}`, sharing)
+        await page.getByRole('button', { name: /^(Share|分享)$/ }).click()
+        const share = page.getByRole('dialog', { name: /^(Share|分享)$/ })
+        await expect(share.getByRole('combobox', { name: /^(Add people|添加成员)$/ })).toBeEnabled()
+        await expect(share.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(creatorName)
+        await expect(share.getByRole('button', { name: /^(Share|分享)$/ })).toHaveCount(0)
+        await capture(page, `share-${suffix}`, share)
         await page.keyboard.press('Escape')
 
         await page.goto(`/${workspaceKey}/document/${doc.slugId}?history`)

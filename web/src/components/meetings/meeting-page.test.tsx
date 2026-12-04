@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
+import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { Meeting } from '@/types/flow'
 
@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
   fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(),
   realtimeClientId: () => 'meeting-test',
 }))
-vi.mock('@/lib/api', () => api)
+vi.mock('@/lib/api', () => ({ ...api, searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)) }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 import { MeetingPage } from './meeting-page'

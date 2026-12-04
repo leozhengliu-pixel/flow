@@ -13,6 +13,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep model-backed triage available in large project directories by reading only the fields needed for routing and permission checks (#301).
 - Report SQL connection acquisition and individual identity and policy read timings for presence heartbeats (#297). Time recent visit upserts separately from authorization (#298).
 - Reuse the paged issue bootstrap's resident image when a workspace write changes only fields the response omits, such as reactions on project updates.
+- Defer API key activity writes until short HTTP requests and MCP tool calls finish. Retry presence authorization when a preceding heartbeat is still recording activity.
+- Keep the workspace revision usable for point writes when an API key activity update is the only intervening change.
+- Let issue record reads retry when their authorization revision changes during the request.
+- Remove thread subscriptions when project and initiative comments are deleted.
+- Revoke all access tokens in an OAuth refresh chain, including tokens issued before the local cache catches up.
+- Use the canonical project detail reader when the installed revision cannot be verified, preserving text normalization and current actor names.
+- Give large document row writes and packed saves a size-appropriate transaction deadline. Queue editor saves per workspace and release expired document indexes to keep repeated saves on the point path.
+- Stage suggestion cleanup in the same transaction as label deletion.
+- Show failed conversation-file attachments as failed writes in the agent's work log.
+- Keep the confirmed workspace directory when opening an issue from a project, so Back can reuse it.
 - Reuse caller-supplied idempotency keys on TypeScript SDK POST retries. The SDK and web client can retry POSTs on HTTP 429 with or without a key and require a key to retry 5xx responses and network failures.
 - Remove `FLOW_INTERNAL_CONVERSATION_RECORDS` from deployment environments. Flow ignores it and uses the retained conversation readers for agent reply recovery and session tools.
 - Remove `FLOW_INTERNAL_CHAT_RECORDS` from deployment environments. Flow ignores it and checks chat consent through workspace policy without copying metadata.

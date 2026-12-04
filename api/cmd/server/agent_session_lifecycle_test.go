@@ -23,12 +23,28 @@ func stateFor(t *testing.T, f scaleIssueUpdateFixture, repo *store.SQLiteStore) 
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
 	got := agentSessionLifecycleState{Native: map[string]json.RawMessage{}}
+	fields := []string{"agentSessions", "agentActivities", "viewer", "users", "members"}
+	if !repo.BoundedMetadataEnabled() {
+		data, found := repo.WorkspaceMetadataFields(workspace, fields...)
+		if !found {
+			t.Fatal("legacy session fixture missing")
+		}
+		values := []any{data.AgentSessions, data.AgentActivities, data.Viewer, data.Users, data.Members}
+		for i, field := range fields {
+			raw, err := json.Marshal(values[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Native[field] = raw
+		}
+		return got
+	}
 	read, found, err := repo.BeginInstalledMetadataRead(t.Context(), workspace)
 	if err != nil || !found {
 		t.Fatal("owned installed session fixture", found, err)
 	}
 	defer read.Close()
-	for _, field := range []string{"agentSessions", "agentActivities", "viewer", "users", "members"} {
+	for _, field := range fields {
 		var raw strings.Builder
 		if err := read.StreamFieldJSON(t.Context(), field, &raw); err != nil {
 			t.Fatal(err)
