@@ -15,7 +15,7 @@ import (
 
 func TestScaleMeasurementsMeasure(t *testing.T) {
 	t.Run("heartbeat2000", func(t *testing.T) {
-		t.Setenv("FLOW_PRESENCE_MINIMAL", "on")
+
 		s := &server{store: pulseTestRepo(t), uploadPath: t.TempDir(), authDisabled: true}
 		handler := newHandler(s)
 		s.realtime.presence["test-workspace"] = make(map[string]domain.Presence, 2000)

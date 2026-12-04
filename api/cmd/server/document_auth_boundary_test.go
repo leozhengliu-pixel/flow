@@ -17,8 +17,7 @@ import (
 	"testing"
 )
 
-// The document auth boundary guard closes the store wrappers SelectedDocumentMetadata and
-// TrashRecordHeader by reachability over every non-test file of the module,
+// The document auth boundary guard closes the store wrapper SelectedDocumentMetadata by reachability over every non-test file of the module,
 // not by names or comments. Each identifier spelling a wrapper name must be
 // its own declaration or a direct call; a method value, method expression,
 // interface method or field of that name fails. Each call must be
@@ -273,20 +272,16 @@ func moduleUses(t *testing.T, root string, names map[string]bool) (map[string][]
 }
 
 func TestDocumentAuthorizationWrapperBoundaries(t *testing.T) {
-	names := map[string]bool{"SelectedDocumentMetadata": true, "TrashRecordHeader": true}
+	names := map[string]bool{"SelectedDocumentMetadata": true}
 	uses, decls := moduleUses(t, "../..", names)
 	// Every reference in the module: declaration excluded, each a direct,
 	// flag-off-only call. A new caller, function value or interface method
 	// fails until it is reviewed.
 	want := map[string][]string{
 		"SelectedDocumentMetadata": {
-			"cmd/server/document_record_scopes.go server.documentAuthorizationMetadata call off",
 			"cmd/server/record_authorization.go server.projectRecordAuthorizationMetadata call off",
 			"cmd/server/resource_reads.go server.scaleDocumentMetadata call off",
 			"internal/store/document_read.go SQLiteStore.BeginDocumentRead call off",
-		},
-		"TrashRecordHeader": {
-			"cmd/server/trash_record_scopes.go server.documentTrashAuthorizationHeaders call off",
 		},
 	}
 	for name := range names {
@@ -318,9 +313,6 @@ func TestDocumentAuthorizationWrapperBoundaries(t *testing.T) {
 	if !ok || first.Init != nil || first.Else != nil || documentAuthBoundarySource(first.Cond) != "s.BoundedMetadataEnabled()" || len(first.Body.List) != 1 ||
 		documentAuthBoundarySource(first.Body.List[0]) != "return domain.Bootstrap{}, ErrBoundedMetadataCoverage" {
 		t.Error("SelectedDocumentMetadata lost its first bounded refusal")
-	}
-	if header := decls["TrashRecordHeader"]; header == nil || documentAuthBoundarySource(header.Recv.List[0].Type) != "*SQLiteStore" {
-		t.Fatal("TrashRecordHeader declaration missing")
 	}
 }
 

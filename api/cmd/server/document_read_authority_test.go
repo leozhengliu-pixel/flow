@@ -33,7 +33,6 @@ func documentReadAuthorityEnv(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 	t.Cleanup(func() {
-		documentReadAuthorityOff.Store(false)
 		documentListEncodedHook, documentReadPreparedHook = nil, nil
 	})
 }
@@ -67,12 +66,8 @@ func (w *documentReadAuthorityWriter) Write(raw []byte) (int, error) {
 	return w.ResponseRecorder.Write(raw)
 }
 
-// serveDocumentReadAuthority serves one GET with the request handoffs on
-// (current) or off (the reads each route made before them).
-func serveDocumentReadAuthority(t *testing.T, f policyDifferentialFixture, current bool, user domain.User, key *domain.APIKey, path string) documentReadAuthorityCall {
+func serveDocumentReadAuthority(t *testing.T, f policyDifferentialFixture, user domain.User, key *domain.APIKey, path string) documentReadAuthorityCall {
 	t.Helper()
-	documentReadAuthorityOff.Store(!current)
-	defer documentReadAuthorityOff.Store(false)
 	service := &server{store: f.probe}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/documents", service.listDocuments)
@@ -103,7 +98,7 @@ func serveDocumentReadAuthority(t *testing.T, f policyDifferentialFixture, curre
 	closeReads()
 	runtime.ReadMemStats(&after)
 	if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
-		t.Fatalf("path=%s current=%t leaked metadata work or decoded complete metadata", path, current)
+		t.Fatalf("path=%s leaked metadata work or decoded complete metadata", path)
 	}
 	call.code, call.header, call.body, call.held = w.Code, w.Header(), w.Body.Bytes(), w.held
 	call.allocated = after.TotalAlloc - before.TotalAlloc
@@ -215,7 +210,7 @@ func TestDocumentHistoryPageBounds(t *testing.T) {
 			}
 			get := func(suffix string) documentReadAuthorityCall {
 				t.Helper()
-				call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer, nil, path+suffix)
+				call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer, nil, path+suffix)
 				if call.code != http.StatusOK {
 					t.Fatalf("%d revisions: GET %s returned %d %s", total, suffix, call.code, call.body)
 				}
@@ -359,30 +354,29 @@ func seedDocumentReadAuthority(t *testing.T, repo *store.SQLiteStore, bodyBytes 
 	return d
 }
 
-// TestScaleDocumentReadAuthorityDifferential compares every comment list,
-// history page and plain list response with the handoffs on against the
-// reads each route made before them, byte for byte: for the owner, an admin,
-// a member outside a private team, a guest and a private sub-team member,
-// each with a session, an unrestricted key and team-restricted keys, over
-// team, private-team, project-linked, project-scoped, granted, deleted and
-// missing documents, from the installed source and from canonical rows.
-func TestScaleDocumentReadAuthorityDifferential(t *testing.T) {
+func TestScaleDocumentReadAuthorityGolden(t *testing.T) {
 	documentReadAuthorityEnv(t)
 	for _, repo := range scaleServerTestStores(t) {
 		d := seedDocumentReadAuthority(t, repo, 64<<10)
 		base := "/api/documents/"
-		paths := []string{
-			base + d.public + "/comments", base + d.prefix + "public-old/comments", base + d.private + "/comments",
-			base + d.linked + "/comments", base + d.inherited + "/comments", base + d.granted + "/comments",
-			base + d.deleted + "/comments", base + d.prefix + "missing/comments",
-			base + d.public + "/history", base + d.prefix + "public-slug/history", base + d.prefix + "public-old/history",
-			base + d.public + "/history?limit=1", base + d.public + "/history?cursor=1&limit=1",
-			base + d.private + "/history", base + d.linked + "/history", base + d.inherited + "/history",
-			base + d.granted + "/history", base + d.plain + "/history", base + d.deleted + "/history",
-			base + d.prefix + "deleted-slug/history", base + d.prefix + "missing/history",
-			"/api/documents", "/api/documents?teamId=" + d.policyDifferentialFixture.public, "/api/documents?archived=all", "/api/documents?q=needle",
+		paths := []struct {
+			path, document string
+			start, count   int
+		}{
+			{d.public + "/comments", d.public, 0, 3}, {d.prefix + "public-old/comments", "", 0, 0}, {d.private + "/comments", d.private, 0, 3},
+			{d.linked + "/comments", d.linked, 0, 3}, {d.inherited + "/comments", d.inherited, 0, 3}, {d.granted + "/comments", d.granted, 0, 3},
+			{d.deleted + "/comments", "", 0, 0}, {d.prefix + "missing/comments", "", 0, 0},
+			{d.public + "/history", d.public, 0, 3}, {d.prefix + "public-slug/history", d.public, 0, 3}, {d.prefix + "public-old/history", "", 0, 0},
+			{d.public + "/history?limit=1", d.public, 0, 1}, {d.public + "/history?cursor=1&limit=1", d.public, 1, 1},
+			{d.private + "/history", d.private, 0, 3}, {d.linked + "/history", d.linked, 0, 3}, {d.inherited + "/history", d.inherited, 0, 3},
+			{d.granted + "/history", d.granted, 0, 3}, {d.plain + "/history", d.plain, 0, 0}, {d.deleted + "/history", "", 0, 0},
+			{d.prefix + "deleted-slug/history", "", 0, 0}, {d.prefix + "missing/history", "", 0, 0},
 		}
-		codes := map[int]int{}
+		author, owner, guest := d.principals[1].user.ID, d.data.Viewer.ID, d.principals[3].user.ID
+		commentAuthors := []string{author, owner, guest}
+		revisionAuthors := []string{author, owner, author}
+		revisionTitles := []string{"First version", "Offloaded version", "Third version"}
+		revisionBodies := []string{"inline history", strings.Repeat("offloaded history ", 12000), ""}
 		for _, state := range []string{"reloaded", "warm", "canonical"} {
 			switch state {
 			case "warm":
@@ -407,26 +401,101 @@ func TestScaleDocumentReadAuthorityDifferential(t *testing.T) {
 				if state != "reloaded" {
 					keys = keys[:2]
 				}
-				for _, key := range keys {
-					for _, path := range paths {
-						old := serveDocumentReadAuthority(t, d.policyDifferentialFixture, false, principal.user, key, path)
-						current := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, principal.user, key, path)
-						if !sameDocumentReadAuthorityResponse(old, current) {
-							t.Fatalf("state=%s principal=%s key=%v path=%s status=%d/%d\nbefore=%s\nafter=%s", state, principal.name, key != nil, path, old.code, current.code, old.body, current.body)
+				for index, key := range keys {
+					inherited := principal.name == "sub-team-inheritance"
+					public := index != 3
+					private := index < 2 && (principal.name == "admin" || inherited)
+					granted := index < 2 && !inherited
+					statuses := map[string]int{}
+					for id, allowed := range map[string]bool{d.public: public, d.linked: public, d.plain: public, d.private: private, d.inherited: private, d.granted: granted} {
+						if allowed {
+							statuses[id] = http.StatusOK
 						}
-						if current.statements > old.statements {
-							t.Fatalf("state=%s principal=%s key=%v path=%s ran %d SQL statements, %d before", state, principal.name, key != nil, path, current.statements, old.statements)
+					}
+					if inherited && public {
+						statuses[d.linked], statuses[d.plain] = http.StatusNotFound, http.StatusNotFound
+					}
+					for _, route := range paths {
+						want := statuses[route.document]
+						if want == 0 {
+							want = http.StatusForbidden
 						}
-						codes[current.code]++
+						call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, principal.user, key, base+route.path)
+						limit := 40
+						if state == "canonical" && strings.Contains(route.path, "/history") {
+							limit = 80 // The canonical source also reads and validates the history page.
+						}
+						if call.code != want || call.statements > limit {
+							t.Fatalf("%s/%s key=%d %s: status=%d want=%d SQL=%d limit=%d", state, principal.name, index, route.path, call.code, want, call.statements, limit)
+						}
+						if want != http.StatusOK {
+							if bytes.Contains(call.body, []byte("Comment 0 on")) || bytes.Contains(call.body, []byte("First version")) {
+								t.Fatalf("%s returned a denied document payload", route.path)
+							}
+							continue
+						}
+						if strings.HasSuffix(route.path, "/comments") {
+							comments := decodeInto[[]domain.Comment](t, call.body)
+							if len(comments) != route.count {
+								t.Fatalf("%s returned %d comments", route.path, len(comments))
+							}
+							for i, comment := range comments {
+								if comment.ID != fmt.Sprintf("%s-comment-%d", route.document, i) || comment.Body != fmt.Sprintf("Comment %d on %s", i, route.document) || comment.User.ID != commentAuthors[i] {
+									t.Fatalf("%s comment %d lost its body, order or author: %+v", route.path, i, comment)
+								}
+							}
+							continue
+						}
+						page := decodeInto[struct {
+							Nodes      []domain.DocumentRevision
+							NextCursor string
+							Total      int
+						}](t, call.body)
+						total, next := 3, ""
+						if route.document == d.plain {
+							total = 0
+						}
+						if end := route.start + route.count; end < total {
+							next = fmt.Sprint(end)
+						}
+						if len(page.Nodes) != route.count || page.Total != total || page.NextCursor != next {
+							t.Fatalf("%s history: %d nodes total=%d next=%q", route.path, len(page.Nodes), page.Total, page.NextCursor)
+						}
+						for i, revision := range page.Nodes {
+							j := i + route.start
+							if revision.ID != fmt.Sprintf("%s-v%d", route.document, j+1) || revision.DocumentID != route.document || revision.Author.ID != revisionAuthors[j] || revision.Title != revisionTitles[j] || revision.Content != revisionBodies[j] || (j == 2 && revision.ContentState != "history-state") {
+								t.Fatalf("%s revision %d lost its identity, author or content", route.path, j)
+							}
+						}
+					}
+					for _, list := range []struct {
+						query string
+						order []string
+					}{
+						{"", []string{d.granted, d.inherited, d.linked, d.private, d.public}},
+						{"?teamId=" + d.policyDifferentialFixture.public, []string{d.linked, d.public}},
+						{"?archived=all", []string{d.plain, d.granted, d.inherited, d.linked, d.private, d.public}},
+						{"?q=needle", []string{d.public}},
+					} {
+						want := slices.DeleteFunc(list.order, func(id string) bool { return statuses[id] != http.StatusOK })
+						call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, principal.user, key, "/api/documents"+list.query)
+						if call.code != http.StatusOK || call.statements > 40 {
+							t.Fatalf("%s/%s key=%d list%s: status=%d SQL=%d", state, principal.name, index, list.query, call.code, call.statements)
+						}
+						var ids []string
+						for _, doc := range decodeInto[[]domain.Document](t, call.body) {
+							ids = append(ids, doc.ID)
+							if doc.Creator.ID != author {
+								t.Fatalf("%s list lost document author for %s", state, doc.ID)
+							}
+						}
+						if !slices.Equal(ids, want) {
+							t.Fatalf("%s/%s key=%d list%s: got %v, want %v", state, principal.name, index, list.query, ids, want)
+						}
 					}
 				}
 			}
 		}
-		// The matrix must exercise both answers, not only refusals.
-		if codes[http.StatusOK] == 0 || codes[http.StatusNotFound]+codes[http.StatusForbidden] == 0 {
-			t.Fatalf("differential statuses %v", codes)
-		}
-		t.Logf("document read authority differential statuses=%v", codes)
 	}
 }
 
@@ -434,8 +503,7 @@ func TestScaleDocumentReadAuthorityDifferential(t *testing.T) {
 // authenticated viewer: the comment list and history authorize from the
 // document's header (never its large current body, and no project scan),
 // and the plain list runs the same SQL statements however many documents it
-// returns. It logs before/after statements, held metadata work and bytes
-// allocated.
+// returns. It logs SQL statements, held work and allocated bytes.
 func TestScaleDocumentReadAuthorityWorkBudget(t *testing.T) {
 	documentReadAuthorityEnv(t)
 	const bodyBytes = 1 << 20
@@ -444,21 +512,15 @@ func TestScaleDocumentReadAuthorityWorkBudget(t *testing.T) {
 		viewers := []policyFixturePrincipal{d.principals[0], d.principals[2]}
 		for _, principal := range viewers {
 			for _, path := range []string{"/api/documents/" + d.public + "/comments", "/api/documents/" + d.public + "/history?limit=1"} {
-				old := serveDocumentReadAuthority(t, d.policyDifferentialFixture, false, principal.user, nil, path)
-				current := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, principal.user, nil, path)
-				if old.code != http.StatusOK || !sameDocumentReadAuthorityResponse(old, current) {
-					t.Fatalf("principal=%s path=%s status=%d/%d", principal.name, path, old.code, current.code)
+				current := serveDocumentReadAuthority(t, d.policyDifferentialFixture, principal.user, nil, path)
+				maxSQL, maxHeld := 8, 3<<20
+				if strings.Contains(path, "/history") {
+					maxSQL, maxHeld = 40, 5<<20
 				}
-				// The response is small, and the work held when it is written
-				// no longer carries the current body.
-				if len(current.body) > 64<<10 || old.held-current.held < bodyBytes {
-					t.Fatalf("principal=%s path=%s response=%d held before=%d after=%d (body %d)", principal.name, path, len(current.body), old.held, current.held, bodyBytes)
+				if current.code != http.StatusOK || len(current.body) > 64<<10 || current.held > maxHeld || current.statements > maxSQL {
+					t.Fatalf("principal=%s path=%s status=%d response=%d held=%d SQL=%d", principal.name, path, current.code, len(current.body), current.held, current.statements)
 				}
-				history := strings.Contains(path, "/history")
-				if current.statements > old.statements || history && current.statements >= old.statements || current.allocated >= old.allocated {
-					t.Fatalf("principal=%s path=%s statements %d -> %d allocated %d -> %d", principal.name, path, old.statements, current.statements, old.allocated, current.allocated)
-				}
-				t.Logf("principal=%s path=%s statements=%d->%d authority=%d->%d held=%d->%d allocated=%d->%d", principal.name, path, old.statements, current.statements, old.authority, current.authority, old.held, current.held, old.allocated, current.allocated)
+				t.Logf("principal=%s path=%s SQL=%d authority=%d held=%d allocated=%d", principal.name, path, current.statements, current.authority, current.held, current.allocated)
 			}
 		}
 		// The authorization reads behind both routes select the document's
@@ -482,7 +544,7 @@ func TestScaleDocumentReadAuthorityWorkBudget(t *testing.T) {
 		team := d.policyDifferentialFixture.public
 		visible := 3 // the public, linked and archived-only seeds below
 		list := "/api/documents?archived=all&teamId=" + team
-		type cost struct{ old, current, oldAuthority, currentAuthority int }
+		type cost struct{ statements, authority int }
 		costs := map[string]cost{}
 		for _, target := range []int{3, 8, 32} {
 			if err := repo.MutateWorkspace(t.Context(), d.data.Workspace.URLKey, "document_authority.budget", "", nil, func(data *domain.Bootstrap) error {
@@ -498,18 +560,17 @@ func TestScaleDocumentReadAuthorityWorkBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, principal := range viewers {
-				old := serveDocumentReadAuthority(t, d.policyDifferentialFixture, false, principal.user, nil, list)
-				current := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, principal.user, nil, list)
+				current := serveDocumentReadAuthority(t, d.policyDifferentialFixture, principal.user, nil, list)
 				var items []json.RawMessage
-				if old.code != http.StatusOK || !sameDocumentReadAuthorityResponse(old, current) || json.Unmarshal(current.body, &items) != nil || len(items) != target {
-					t.Fatalf("principal=%s list of %d: status=%d/%d items=%d", principal.name, target, old.code, current.code, len(items))
+				if current.code != http.StatusOK || json.Unmarshal(current.body, &items) != nil || len(items) != target {
+					t.Fatalf("principal=%s list of %d: status=%d items=%d", principal.name, target, current.code, len(items))
 				}
-				spent := cost{old.statements, current.statements, old.authority, current.authority}
-				if previous, ok := costs[principal.user.ID]; ok && (spent.current != previous.current || spent.currentAuthority != previous.currentAuthority) {
-					t.Fatalf("principal=%s list SQL grew with its items: %d (%d authority) for %d documents", principal.name, spent.current, spent.currentAuthority, target)
+				spent := cost{current.statements, current.authority}
+				if previous, ok := costs[principal.user.ID]; ok && spent != previous {
+					t.Fatalf("principal=%s list SQL grew with its items: %d (%d authority) for %d documents", principal.name, spent.statements, spent.authority, target)
 				}
 				costs[principal.user.ID] = spent
-				t.Logf("principal=%s list documents=%d statements=%d->%d authority=%d->%d allocated=%d->%d", principal.name, target, old.statements, current.statements, old.authority, current.authority, old.allocated, current.allocated)
+				t.Logf("principal=%s list documents=%d SQL=%d authority=%d allocated=%d", principal.name, target, current.statements, current.authority, current.allocated)
 			}
 		}
 	}
@@ -574,53 +635,49 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 		changes := map[string]func(){"revoked": func() { setGrant(false) }, "unrelated": unrelated}
 		for _, path := range []string{"/api/documents/" + d.granted + "/comments", "/api/documents/" + d.granted + "/history", "/api/documents"} {
 			for name, change := range changes {
-				responses := map[bool][2]documentReadAuthorityCall{}
-				for _, current := range []bool{false, true} {
-					reset()
-					fired := false
-					hook := func() {
-						if !fired {
-							fired = true
-							change()
-						}
-					}
-					if path == "/api/documents" {
-						documentListEncodedHook = hook
-					} else {
-						documentReadPreparedHook = hook
-					}
-					during := serveDocumentReadAuthority(t, d.policyDifferentialFixture, current, viewer.user, nil, path)
-					documentListEncodedHook, documentReadPreparedHook = nil, nil
+				reset()
+				fired := false
+				hook := func() {
 					if !fired {
-						// The previous history read had no check after its
-						// auxiliary read; it answered from before the change.
-						if current || !strings.HasSuffix(path, "/history") {
-							t.Fatalf("path=%s change=%s current=%t: the change never ran", path, name, current)
-						}
+						fired = true
 						change()
 					}
-					after := serveDocumentReadAuthority(t, d.policyDifferentialFixture, current, viewer.user, nil, path)
-					responses[current] = [2]documentReadAuthorityCall{during, after}
-					t.Logf("path=%s change=%s current=%t during=%d after=%d", path, name, current, during.code, after.code)
-				}
-				old, current := responses[false], responses[true]
-				// After the change both paths answer alike.
-				if !sameDocumentReadAuthorityResponse(old[1], current[1]) {
-					t.Fatalf("path=%s change=%s: answers after the change differ %d/%d", path, name, old[1].code, current[1].code)
 				}
 				if path == "/api/documents" {
-					// Nothing prepared before the change is published.
-					if current[0].code == http.StatusOK || !sameDocumentReadAuthorityResponse(old[0], current[0]) {
-						t.Fatalf("list change=%s during response: %d/%d %s", name, old[0].code, current[0].code, current[0].body)
+					documentListEncodedHook = hook
+				} else {
+					documentReadPreparedHook = hook
+				}
+				during := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, nil, path)
+				documentListEncodedHook, documentReadPreparedHook = nil, nil
+				if !fired {
+					t.Fatalf("path=%s change=%s did not reach the response hook", path, name)
+				}
+				if path == "/api/documents" {
+					if name == "revoked" {
+						if during.code != http.StatusServiceUnavailable || during.header.Get("Retry-After") == "" || bytes.Contains(during.body, []byte(d.granted)) {
+							t.Fatalf("revoked list published its stale response: %d", during.code)
+						}
+					} else if during.code != http.StatusOK || !bytes.Contains(during.body, []byte(d.granted)) {
+						t.Fatalf("unrelated write invalidated the authorized directory: %d", during.code)
+					}
+					// A new request on this isolated probe needs the current installed source.
+					if err := d.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+						t.Fatal(err)
+					}
+					after := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, nil, path)
+					if after.code != http.StatusOK || bytes.Contains(after.body, []byte(d.granted)) != (name != "revoked") {
+						t.Fatalf("list after %s: status=%d, document visible=%t", name, after.code, bytes.Contains(after.body, []byte(d.granted)))
 					}
 					continue
 				}
-				// A change during preparation answers as a request after it.
-				if !sameDocumentReadAuthorityResponse(current[0], current[1]) {
-					t.Fatalf("path=%s change=%s: during=%d %s after=%d %s", path, name, current[0].code, current[0].body, current[1].code, current[1].body)
+				after := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, nil, path)
+				want := http.StatusOK
+				if name == "revoked" {
+					want = http.StatusForbidden
 				}
-				if name == "revoked" && current[0].code == http.StatusOK || name == "unrelated" && (current[0].code != http.StatusOK || !sameDocumentReadAuthorityResponse(old[0], current[0])) {
-					t.Fatalf("path=%s change=%s: before=%d after=%d", path, name, old[0].code, current[0].code)
+				if during.code != want || !sameDocumentReadAuthorityResponse(during, after) {
+					t.Fatalf("path=%s change=%s during=%d after=%d want=%d", path, name, during.code, after.code, want)
 				}
 			}
 		}
@@ -634,7 +691,7 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 				}
 			}
 			key := &domain.APIKey{ID: "document-authority-key", Scopes: []string{"read"}}
-			during := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer.user, key, "/api/documents/"+d.granted+tail)
+			during := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, key, "/api/documents/"+d.granted+tail)
 			documentReadPreparedHook = nil
 			if !fired || during.code != http.StatusServiceUnavailable || during.header.Get("Retry-After") == "" {
 				t.Fatalf("%s: an epoch change with a key must be retryable, got %d %s", tail, during.code, during.body)
@@ -729,22 +786,20 @@ func TestScaleDocumentReadAuthorityStaleInstalledSource(t *testing.T) {
 			}
 			return read.Origin(), granted, nil
 		}
-		// The response: both comparison modes, both routes.
+		// The response from both routes.
 		paths := []string{"/api/documents/" + d.granted + "/comments", "/api/documents/" + d.granted + "/history"}
 		answer := func(phase string, want int) {
 			t.Helper()
 			for _, path := range paths {
-				for _, current := range []bool{false, true} {
-					call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, current, viewer.user, nil, path)
-					if call.code != want {
-						t.Fatalf("%s path=%s current=%t: %d %s, want %d", phase, path, current, call.code, call.body, want)
-					}
-					if want != http.StatusOK && (bytes.Contains(call.body, []byte("Comment 0 on")) || bytes.Contains(call.body, []byte("First version"))) {
-						t.Fatalf("%s path=%s current=%t answered document data: %s", phase, path, current, call.body)
-					}
-					if want == http.StatusServiceUnavailable && call.header.Get("Retry-After") == "" {
-						t.Fatalf("%s path=%s current=%t: a refusal without Retry-After", phase, path, current)
-					}
+				call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, nil, path)
+				if call.code != want {
+					t.Fatalf("%s path=%s: %d %s, want %d", phase, path, call.code, call.body, want)
+				}
+				if want != http.StatusOK && (bytes.Contains(call.body, []byte("Comment 0 on")) || bytes.Contains(call.body, []byte("First version"))) {
+					t.Fatalf("%s path=%s answered document data: %s", phase, path, call.body)
+				}
+				if want == http.StatusServiceUnavailable && call.header.Get("Retry-After") == "" {
+					t.Fatalf("%s path=%s: a refusal without Retry-After: %s", phase, path, call.body)
 				}
 			}
 		}
@@ -792,7 +847,7 @@ func TestScaleDocumentReadAuthorityStaleInstalledSource(t *testing.T) {
 					d.probe.RefuseDocumentCanonicalHydrationForTesting(true)
 				}
 			}
-			call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, true, viewer.user, nil, path)
+			call := serveDocumentReadAuthority(t, d.policyDifferentialFixture, viewer.user, nil, path)
 			documentReadPreparedHook = nil
 			if canonicalGrant() {
 				t.Fatal("the canonical store still holds the revoked grant")

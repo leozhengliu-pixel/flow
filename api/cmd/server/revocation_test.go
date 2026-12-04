@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 
 func TestScaleQueuedAndReplayedDocumentRevocation(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -34,18 +32,8 @@ func TestScaleQueuedAndReplayedDocumentRevocation(t *testing.T) {
 		authRequest[any](t, f.admin, "DELETE", f.host.URL+"/api/documents/p17-revoked/permissions/p17-grant", nil, workspace, http.StatusNoContent)
 		request := httptest.NewRequest("GET", "/api/realtime/events?workspace="+workspace, nil)
 		request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, user))
-		t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
-		projected, visible, err := f.service.pagedRealtimeEvent(request, queued)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := httptest.NewRecorder()
-		if visible {
-			writeSSE(want, projected, f.service.realtime.node)
-		}
-		t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
 		got := httptest.NewRecorder()
-		if !f.service.writeRealtimeBatch(got, request, subscriber, []domain.RealtimeEvent{queued}, false, 0) || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) || bytes.Contains(got.Body.Bytes(), []byte("p17-hidden")) {
+		if !f.service.writeRealtimeBatch(got, request, subscriber, []domain.RealtimeEvent{queued}, false, 0) || got.Body.Len() != 0 {
 			t.Fatal("queued document event reused revoked permissions")
 		}
 		stop()
@@ -55,12 +43,9 @@ func TestScaleQueuedAndReplayedDocumentRevocation(t *testing.T) {
 		defer stopReplay()
 		replayed := <-replay.channel
 		got = httptest.NewRecorder()
-		if !f.service.writeRealtimeBatch(got, request, replay, []domain.RealtimeEvent{replayed}, false, 0) || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+		if !f.service.writeRealtimeBatch(got, request, replay, []domain.RealtimeEvent{replayed}, false, 0) || got.Body.Len() != 0 {
 			t.Fatal("replay reused pre-revocation document permissions")
 		}
-		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_DOCUMENT_RECORDS", mode)
-			authRequest[any](t, member, "GET", f.host.URL+"/api/documents/p17-revoked", nil, workspace, http.StatusNotFound)
-		}
+		authRequest[any](t, member, "GET", f.host.URL+"/api/documents/p17-revoked", nil, workspace, http.StatusNotFound)
 	}
 }

@@ -21,7 +21,7 @@ func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteS
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)

@@ -193,7 +193,6 @@ func documentLinkMutationScope(ctx context.Context, id string, issueIDs ...*stri
 }
 
 func documentScope(ctx context.Context, id string, linkedIssue bool, issueIDs ...*string) context.Context {
-	ctx = documentRecordScope(ctx, id)
 	return store.WithMutationScope(ctx, store.MutationScope{IssueIDs: scopeIDs(issueIDs...), Resolve: func(data domain.Bootstrap) store.MutationScope {
 		if document, err := documentByID(&data, id); err == nil {
 			scope := store.MutationScope{Resources: []string{document.ID}}

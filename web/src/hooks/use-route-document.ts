@@ -1,9 +1,8 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
-import { getDocument } from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { syncClientFor, SyncResetRequired } from '@/lib/sync-client'
-import { loadResourceComments, loadResourceDocument, resourceTrashedDocument, resourceWindowEnabled } from '@/lib/resource-window-adapters'
+import { loadResourceComments, loadResourceDocument, resourceTrashedDocument } from '@/lib/resource-window-adapters'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
 
@@ -30,11 +29,10 @@ export function useRouteDocument({ data, slugId, found, setData }: {
   const workspaceKey = data?.workspace.urlKey
   const latestData = useLatestRef(data)
   const client = syncClientFor(data)
-  const candidate = data?.documents?.find(item => item.id === slugId || item.slugId === slugId) ?? (slugId ? findDocumentBySlugSuffix(data?.documents ?? [], slugId) : undefined) ?? (slugId && resourceWindowEnabled('trash') ? resourceTrashedDocument(data?.trash, slugId)?.document : undefined)
+  const candidate = data?.documents?.find(item => item.id === slugId || item.slugId === slugId) ?? (slugId ? findDocumentBySlugSuffix(data?.documents ?? [], slugId) ?? resourceTrashedDocument(data?.trash, slugId)?.document : undefined)
   const candidateId = candidate?.id
   const record = candidate && client?.get({ kind: 'document', id: candidate.id })
-  const windows = resourceWindowEnabled('documents') || resourceWindowEnabled('trash')
-  const commentScope = windows && candidateId && !candidate?.deletedAt ? JSON.stringify([data?.workspace.id, data?.viewer.id, data?.sync?.authzEpoch, candidateId]) : undefined
+  const commentScope = candidateId && !candidate?.deletedAt ? JSON.stringify([data?.workspace.id, data?.viewer.id, data?.sync?.authzEpoch, candidateId]) : undefined
   useEffect(() => {
     if (!commentScope || !workspaceKey || !candidateId) return
     const snapshot = latestData.current!
@@ -60,10 +58,7 @@ export function useRouteDocument({ data, slugId, found, setData }: {
     const controller = new AbortController()
     let active = true
     const { signal } = controller
-    const request = windows
-      ? loadResourceDocument(snapshot, slug, signal)
-      : (client ? client.loadDocument(slug, signal) : getDocument(slug, signal, snapshot.workspace.urlKey)).then(document => ({ document, entry: undefined }))
-    request.then(({ document, entry }) => {
+    loadResourceDocument(snapshot, slug, signal).then(({ document, entry }) => {
       if (!active || client?.disposed) return
       // A deleted document is opened from the trash, which the workspace data lists; one this tab has not seen is not found.
       if (document.deletedAt && !entry) { setResult({ key: wanted, state: 'missing' }); return }
@@ -80,7 +75,7 @@ export function useRouteDocument({ data, slugId, found, setData }: {
       if (active && !controller.signal.aborted && !client?.disposed) setResult({ key: wanted, state: 'missing' })
     })
     return () => { active = false; controller.abort() }
-  }, [wanted, setData, client, slugId, candidateId, data?.workspace.id, data?.viewer.id, windows, latestData])
+  }, [wanted, setData, client, slugId, candidateId, data?.workspace.id, data?.viewer.id, latestData])
   if (!wanted) return undefined
   return result?.key === wanted ? result.state : 'loading'
 }

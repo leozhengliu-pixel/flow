@@ -348,7 +348,7 @@ func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	run := func(name string, test func(*testing.T, *checkpointHTTPFixture)) {
 		t.Run(name, func(t *testing.T) {
 			test(t, newCheckpointHTTPFixture(t))

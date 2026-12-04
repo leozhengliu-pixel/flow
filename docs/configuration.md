@@ -3087,10 +3087,15 @@ Cursor checkpoints do not serialize workspace snapshots into localStorage.
 
 Remove `VITE_SYNC_V2`, `VITE_APPLIED_REALTIME_CURSOR`,
 `VITE_BOUNDED_BROWSER_CACHE`, `VITE_PROJECT_QUERY_WINDOWS`,
-`VITE_INITIATIVE_QUERY_WINDOWS`, `VITE_PEOPLE_WINDOWS` and
-`VITE_PICKER_WINDOWS` from web build environments. The browser negotiates
+`VITE_INITIATIVE_QUERY_WINDOWS`, `VITE_PEOPLE_WINDOWS`, `VITE_PICKER_WINDOWS`,
+`VITE_DOCUMENT_WINDOWS` and `VITE_TRASH_WINDOWS` from web build environments. The browser negotiates
 server capabilities, resumes realtime from its last applied event, and keeps
 navigation snapshots and issue details within their cache budgets.
+
+Remove `FLOW_RECORD_ACCESS`, `FLOW_PRESENCE_MINIMAL`, `FLOW_DOCUMENT_RECORDS`,
+`FLOW_TRASH_RECORDS` and `FLOW_DOCUMENT_RECORD_VERIFY` from API environments.
+Keep the checkpoint acceptance setting in YAML or Helm as described in
+[Document checkpoints](document-checkpoints.md).
 
 The local issue store needs a browser session, a covered record journal and
 current workspace authority.

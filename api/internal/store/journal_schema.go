@@ -16,7 +16,9 @@ const recordJournalIdentitySchemaVersion = 29
 const recordJournalSchemaVersion = 33
 const sqliteJournalContentKeysVersion = 34
 const sqliteRecordJournalPolicyEpochVersion = 35
-const recordJournalScopedPolicyVersion = 43
+
+// Version 43 could mark either the policy or the webhook migration.
+const recordJournalScopedPolicyVersion = 45
 
 var errRecordJournalTriggerPermission = errors.New("record journal trigger permission denied")
 

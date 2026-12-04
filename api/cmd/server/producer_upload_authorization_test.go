@@ -134,7 +134,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 		pairs, leaf404s, earlierRefusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
 		for _, kind := range []string{"issue", "customer-request"} {
 			t.Run(kind, func(t *testing.T) {
-				for index, row := range []struct {
+				for _, row := range []struct {
 					name, filename string
 					foreign        bool
 				}{
@@ -146,7 +146,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 					{"foreign-workspace", "report%2Fpart.txt", true},
 				} {
 					t.Run(row.name, func(t *testing.T) {
-						t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 						for _, method := range []string{http.MethodGet, http.MethodHead} {
 							t.Run(method, func(t *testing.T) {
 								for _, phase := range []string{"warm", "reloaded"} {

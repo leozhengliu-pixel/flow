@@ -291,7 +291,7 @@ func TestKeyTeamScopeWorkspaceDocuments(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)
 		documents := []string{"tsc-doc-ws", "tsc-doc-inherited-pub", "tsc-doc-inherited-priv"}

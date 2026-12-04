@@ -379,12 +379,12 @@
     "listDocuments": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "The bounded representation is completely handled by the owned directory branch in serveDocumentRecordList before workspaceData can run. The literal off branches retain the existing accessors, complete document/version output, team/archive/query predicates and stable UpdatedAt ordering. One exact 1,500-case HTTP table passed across off/on record mode, warm/reloaded/uncertified sources and principal/key classes; the shared directory has persistent SQLite count2 and race ownership/search/revision/authority proof.",
+      "reason": "Bounded stores return through the owned directory before workspaceData can run. The unbounded store retains the existing accessors, full document and version output, team, archive and search predicates, and stable UpdatedAt ordering.",
       "accessors": [
         "workspaceData"
       ],
       "temperature": "hot",
-      "temperatureReason": "Normal GET /api/documents list, including legacy fallback when record-read mode is off/shadow.",
+      "temperatureReason": "Normal GET /api/documents list, including the unbounded directory.",
       "callers": [
         "GET /api/documents (server/main.go)"
       ]

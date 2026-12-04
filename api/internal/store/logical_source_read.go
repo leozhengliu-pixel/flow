@@ -89,7 +89,7 @@ const metadataLogicalSlideBytes = 64 << 10
 // copy of bytes the traversal reads anyway, dropped with the cursor; a chunk
 // no child was given is refilled in place (metadataLogicalWindow.lent).
 func (c *metadataLogicalCursor) slide(size int) bool {
-	if c.node.source == nil || c.node.size <= metadataLogicalWindowBytes || size > metadataLogicalSlideBytes/4 {
+	if c.node.sparse || c.node.source == nil || c.node.size <= metadataLogicalWindowBytes || size > metadataLogicalSlideBytes/4 {
 		return false
 	}
 	end := min(c.node.offset+c.node.size, c.offset+metadataLogicalSlideBytes)

@@ -27,7 +27,7 @@ func (w *blockedProjectionWriter) Write(p []byte) (int, error) {
 func TestLegacyBootstrapAndResourceShareProjectionBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	repo := pulseTestRepo(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	_, token, err := repo.Login(t.Context(), "admin@example.test", "test-password")

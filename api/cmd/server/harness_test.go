@@ -167,7 +167,7 @@ func (fx *harnessFixture) run(t *testing.T, label string, rows []harnessRow, con
 
 // runPart runs the rows whose index is part modulo parts, so a long table
 // runs in several top-level tests that the CI shards spread. A row keeps its
-// index in the whole table (and so its FLOW_RECORD_ACCESS mode), and only the
+// index in the whole table, and only the
 // controls of the selected rows apply.
 func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow, controls []harnessControl, part, parts int) {
 	t.Helper()
@@ -216,7 +216,7 @@ func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow,
 			continue
 		}
 		t.Run(item.name, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 			for _, phase := range []string{"warm", "reloaded"} {
 				t.Run(phase, func(t *testing.T) {
 					// The mux leaves below are read-only. Give each row and

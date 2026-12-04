@@ -1,29 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
-
-func recordAccessMode() string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_RECORD_ACCESS"))) {
-	case "shadow":
-		return "shadow"
-	case "off", "0", "false":
-		return "off"
-	default:
-		return "on"
-	}
-}
 
 func recordAccessRoute(r *http.Request) (kind, ref string, ok bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -56,7 +41,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 		if result.bounded {
 			result.release()
 		}
-		point := s.pointRoute(r) && kind == "projects" && recordAccessMode() == "on" && !strings.Contains(ref, "/") && (attempt == 0 || key != nil)
+		point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/") && (attempt == 0 || key != nil)
 		if point {
 			result.owner, result.access, result.err = s.store.BeginPointProjectRead(r.Context(), workspace, userID, key, ref)
 		}
@@ -93,25 +78,8 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 	return result
 }
 
-func logRecordAccessDifference(r *http.Request, stage string) {
-	// Do not log bodies, identifiers, actors, scopes or credential material.
-	kind, _, _ := recordAccessRoute(r)
-	slog.Warn("record access shadow difference", "kind", kind, "stage", stage)
-}
-
-func (s *server) shadowResourceAuthorization(r *http.Request, workspace, userID string, allowed bool) bool {
-	result := s.requestResourceRead(r, workspace, userID)
-	defer result.releaseUnscoped()
-	if result.err != nil || result.allowed != allowed {
-		logRecordAccessDifference(r, "authorization")
-	}
-	return allowed
-}
-
-// The legacy handler remains the shadow oracle, including wire null/empty
-// distinctions. Auth-disabled fixtures retain their existing unfiltered path.
 func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind string) bool {
-	if s.authDisabled || recordAccessMode() == "off" {
+	if s.authDisabled {
 		return false
 	}
 	if _, _, ok := recordAccessRoute(r); !ok {
@@ -119,9 +87,6 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 	}
 	result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
 	defer result.releaseUnscoped()
-	if recordAccessMode() == "shadow" {
-		return false
-	}
 	if result.err != nil {
 		if !writeAuthorizationReadFailure(w, r, result.err) {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
@@ -143,28 +108,4 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		writeJSON(w, http.StatusOK, item)
 	}
 	return true
-}
-
-func (s *server) shadowResourceRecord(r *http.Request, kind string, item any) {
-	if s.authDisabled || recordAccessMode() != "shadow" {
-		return
-	}
-	if _, _, ok := recordAccessRoute(r); !ok {
-		return
-	}
-	result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
-	defer result.releaseUnscoped()
-	var candidate any
-	if kind == "projects" && len(result.data.Projects) == 1 {
-		candidate = result.data.Projects[0]
-	}
-	if kind == "initiatives" && len(result.data.Initiatives) == 1 {
-		candidate = result.data.Initiatives[0]
-	}
-	// JSON omits Go-only fields, sorts map keys and preserves null/empty.
-	legacy, legacyErr := json.Marshal(item)
-	current, currentErr := json.Marshal(candidate)
-	if result.err != nil || legacyErr != nil || currentErr != nil || !bytes.Equal(legacy, current) {
-		logRecordAccessDifference(r, "record")
-	}
 }

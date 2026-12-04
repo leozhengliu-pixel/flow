@@ -2,23 +2,22 @@ package main
 
 import "testing"
 
-// Reuse the wave-one oracle so changing its epoch cannot silently weaken
-// any of the permission/field-redaction cases it proved equivalent.
+// Pin the resource permissions and field redaction across journal epochs.
 func TestScalePermissionDifferentialPermission(t *testing.T) {
 	for _, mode := range []string{"shadow", "on", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			TestScalePermissionDifferentialResourceAccess(t)
+			TestScaleResourceAccessGolden(t)
 		})
 	}
 }
 
 func TestScaleQueuedAndReplayRevocationPermission(t *testing.T) {
-	TestScaleRequestAuthorizationMatchesLegacyDuringRevocation(t)
+	TestScaleResourceReadHandoffRevocation(t)
 }
 
 func TestScalePeerCompatibilityPermission(t *testing.T) {
-	TestScalePeerCompatibilityResourceAccess(t)
+	TestScaleResourceAccessPeerRevocation(t)
 }
 
 func TestScaleSharedEpochKeepsPrincipalScopes(t *testing.T) {

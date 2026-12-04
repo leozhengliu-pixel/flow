@@ -128,30 +128,24 @@ func TestScaleActivationPointResourceAuthorizationBudget(t *testing.T) {
 
 	restore := store.SetMetadataWorkRetryWaitForTesting(50 * time.Millisecond)
 	defer restore()
-	for _, mode := range []string{"on", "off", "shadow"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_ACCESS", mode)
-			for _, tc := range []struct{ method, path string }{
-				{http.MethodGet, project}, {http.MethodHead, initiative}, {http.MethodGet, project + "/relations"},
-			} {
-				release := holdLoadErrorsWork(t, repo, 1<<20)
-				busy := resourceAuthorizationRequest(t, stage, workspace, tc.method, tc.path, "")
-				release()
-				if retry := busy.Header().Get("Retry-After"); busy.Code != http.StatusServiceUnavailable || retry != "2" {
-					t.Fatalf("%s %s with held work returned %d, Retry-After=%q", tc.method, tc.path, busy.Code, retry)
-				}
-				if ok := resourceAuthorizationRequest(t, stage, workspace, tc.method, tc.path, ""); ok.Code != http.StatusOK {
-					t.Fatalf("%s %s after release returned %d", tc.method, tc.path, ok.Code)
-				}
-			}
-			denied := resourceAuthorizationRequest(t, stage, workspace, http.MethodGet, "/api/projects/unavailable-project", "")
-			if denied.Code != http.StatusForbidden || denied.Header().Get("Retry-After") != "" {
-				t.Fatalf("unavailable project returned %d, Retry-After=%q", denied.Code, denied.Header().Get("Retry-After"))
-			}
-		})
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, project}, {http.MethodHead, initiative}, {http.MethodGet, project + "/relations"},
+	} {
+		release := holdLoadErrorsWork(t, repo, 1<<20)
+		busy := resourceAuthorizationRequest(t, stage, workspace, tc.method, tc.path, "")
+		release()
+		if retry := busy.Header().Get("Retry-After"); busy.Code != http.StatusServiceUnavailable || retry != "2" {
+			t.Fatalf("%s %s with held work returned %d, Retry-After=%q", tc.method, tc.path, busy.Code, retry)
+		}
+		if ok := resourceAuthorizationRequest(t, stage, workspace, tc.method, tc.path, ""); ok.Code != http.StatusOK {
+			t.Fatalf("%s %s after release returned %d", tc.method, tc.path, ok.Code)
+		}
+	}
+	denied := resourceAuthorizationRequest(t, stage, workspace, http.MethodGet, "/api/projects/unavailable-project", "")
+	if denied.Code != http.StatusForbidden || denied.Header().Get("Retry-After") != "" {
+		t.Fatalf("unavailable project returned %d, Retry-After=%q", denied.Code, denied.Header().Get("Retry-After"))
 	}
 	t.Run("record-handler", func(t *testing.T) {
-		t.Setenv("FLOW_RECORD_ACCESS", "on")
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user)))
 		})

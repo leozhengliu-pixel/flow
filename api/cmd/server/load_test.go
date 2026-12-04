@@ -16,7 +16,7 @@ func TestScaleSlowConnectionsLoad(t *testing.T) {
 	if os.Getenv("FLOW_P06_LOAD") != "1" {
 		t.Skip("set FLOW_P06_LOAD=1 for the two-minute transport load")
 	}
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "on")
+
 	s := &server{store: pulseTestRepo(t), uploadPath: t.TempDir(), authDisabled: true}
 	handler := newHandler(s)
 	heartbeat := func(index int) time.Duration {

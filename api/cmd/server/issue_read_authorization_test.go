@@ -22,7 +22,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	t.Run("label-only-hook-and-literal-denial-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			if !issueLabelPointRequest(httptest.NewRequest(method, "/api/issue-labels/missing", nil)) {
@@ -258,7 +258,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 										}
 									}
 								} else {
-									recordSQL(recordAccessMode()+" "+method+" "+row.name, legacyStatements, statements)
+									recordSQL(""+method+" "+row.name, legacyStatements, statements)
 									if !reflect.DeepEqual(want, got) {
 										release()
 										t.Fatalf("ordinary legacy read or label authorization differs: literal=%+v bounded=%+v", want, got)
@@ -316,7 +316,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 					if !source.BoundedMetadataEnabled() {
 						want, legacyStatements = got, statements
 					} else {
-						recordSQL(recordAccessMode()+" GET issue-suggestions feature-off", legacyStatements, statements)
+						recordSQL("GET issue-suggestions feature-off", legacyStatements, statements)
 						if !reflect.DeepEqual(want, got) {
 							release()
 							t.Fatalf("feature-off refusal differs: literal=%+v bounded=%+v", want, got)

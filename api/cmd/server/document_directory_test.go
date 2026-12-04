@@ -73,31 +73,28 @@ func TestScaleDocumentDirectoryHTTPTable(t *testing.T) {
 			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 				t.Fatal(err)
 			}
-			for _, mode := range []string{"off", "on"} {
-				t.Setenv("FLOW_DOCUMENT_RECORDS", mode)
-				for _, principal := range f.principals {
-					for _, key := range keys {
-						for _, query := range queries {
-							serve := func(service *server) *httptest.ResponseRecorder {
-								r := f.literalRequest(principal.user, key, nil)
-								r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, "/api/documents", query
-								w := httptest.NewRecorder()
-								service.listDocuments(w, r)
-								return w
-							}
-							want, got := serve(&server{store: repo}), serve(&server{store: f.probe})
-							var before, after any
-							beforeErr, afterErr := json.Unmarshal(want.Body.Bytes(), &before), json.Unmarshal(got.Body.Bytes(), &after)
-							a, _ := json.Marshal(before)
-							b, _ := json.Marshal(after)
-							if want.Code != got.Code || beforeErr != nil || afterErr != nil || string(a) != string(b) {
-								t.Fatalf("list differential state=%s mode=%s principal=%s key=%+v query=%s status=%d/%d\nliteral=%s\nbounded=%s", state, mode, principal.user.ID, key, query, want.Code, got.Code, a, b)
-							}
-							if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
-								t.Fatal("list retained output work or decoded complete metadata")
-							}
-							cases++
+			for _, principal := range f.principals {
+				for _, key := range keys {
+					for _, query := range queries {
+						serve := func(service *server) *httptest.ResponseRecorder {
+							r := f.literalRequest(principal.user, key, nil)
+							r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, "/api/documents", query
+							w := httptest.NewRecorder()
+							service.listDocuments(w, r)
+							return w
 						}
+						want, got := serve(&server{store: repo}), serve(&server{store: f.probe})
+						var before, after any
+						beforeErr, afterErr := json.Unmarshal(want.Body.Bytes(), &before), json.Unmarshal(got.Body.Bytes(), &after)
+						a, _ := json.Marshal(before)
+						b, _ := json.Marshal(after)
+						if want.Code != got.Code || beforeErr != nil || afterErr != nil || string(a) != string(b) {
+							t.Fatalf("list differential state=%s principal=%s key=%+v query=%s status=%d/%d\nliteral=%s\nbounded=%s", state, principal.user.ID, key, query, want.Code, got.Code, a, b)
+						}
+						if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
+							t.Fatal("list retained output work or decoded complete metadata")
+						}
+						cases++
 					}
 				}
 			}
@@ -178,7 +175,6 @@ func TestScaleDocumentDirectoryUnknownDevelopmentWorkspace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		r := f.literalRequest(f.data.Viewer, nil, nil)

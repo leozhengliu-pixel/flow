@@ -83,7 +83,7 @@ func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -216,7 +216,7 @@ func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -340,7 +340,7 @@ func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -825,7 +825,7 @@ func TestColdAuthenticationPermissionMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := authMatrixSeed(t, repo)

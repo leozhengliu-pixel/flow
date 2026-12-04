@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,13 +105,8 @@ func TestScaleMinimalPresenceCompatibilityAndNoRosterScan(t *testing.T) {
 	host := httptest.NewServer(newHandler(s))
 	defer host.Close()
 	input := map[string]any{"clientId": "minimal", "route": "/test-workspace/inbox"}
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "off")
-	if status, body := scalePresenceRequest(t, host.Client(), host.URL, "test-workspace", input, true, ""); status != 200 || len(body) == 0 {
-		t.Fatalf("flag-off response status=%d bytes=%d", status, len(body))
-	}
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "on")
 	if status, body := scalePresenceRequest(t, host.Client(), host.URL, "test-workspace", input, false, ""); status != 200 || len(body) == 0 {
-		t.Fatal("old client lost its roster")
+		t.Fatal("headerless heartbeat lost its roster")
 	}
 	s.realtime.mu.Lock()
 	s.realtime.presence["test-workspace"]["expired-sentinel"] = domain.Presence{ClientID: "expired-sentinel", LastSeenAt: time.Now().Add(-2 * presenceTTL)}
@@ -134,24 +128,17 @@ func TestScaleMinimalPresenceCompatibilityAndNoRosterScan(t *testing.T) {
 	}
 }
 
-func TestScaleMinimalPresenceDefaultsOn(t *testing.T) {
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "")
+func TestScaleMinimalPresenceNegotiation(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/realtime/presence", nil)
-	if minimalPresenceRequest(r) {
-		t.Fatal("legacy caller negotiated no header")
-	}
-	r.Header.Set("X-Flow-Presence", "minimal")
-	if !minimalPresenceRequest(r) {
-		t.Fatal("minimal negotiation is off by default")
-	}
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "off")
-	if minimalPresenceRequest(r) {
-		t.Fatal("rollback ignored")
+	for header, want := range map[string]bool{"": false, "roster": false, "minimal": true, " Minimal ": true} {
+		r.Header.Set("X-Flow-Presence", header)
+		if got := minimalPresenceRequest(r); got != want {
+			t.Errorf("X-Flow-Presence %q: minimal=%t, want %t", header, got, want)
+		}
 	}
 }
 
-func TestScalePresencePermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_PRESENCE_MINIMAL", "on")
+func TestScalePresencePermissionGolden(t *testing.T) {
 	f := newRealtimePolicyFixture(t)
 	base, workspace := f.host.URL, "test-workspace"
 	issue := authRequest[domain.Issue](t, f.admin, "POST", base+"/api/issues", map[string]any{"title": "Private presence", "teamId": f.private.ID}, workspace, 201)
@@ -175,17 +162,20 @@ func TestScalePresencePermissionDifferential(t *testing.T) {
 		issueID    string
 		documentID string
 		secret     string
+		status     int
 	}
 	cases := []scenario{
-		{name: "admin", client: f.admin, issueID: issue.ID},
-		{name: "admin outside private team", client: adminOutside, issueID: issue.ID},
-		{name: "member", client: f.insider, issueID: issue.ID},
-		{name: "guest explicit grant", client: f.guest, issueID: issue.ID},
-		{name: "private outsider", client: f.outsider, issueID: issue.ID},
-		{name: "sub-team inheritance", client: f.insider, issueID: childIssue.ID},
-		{name: "cross workspace", client: f.outsider, workspace: "p06-other", issueID: issue.ID},
-		{name: "old document slug", client: f.admin, documentID: document.SlugID},
+		{name: "admin", client: f.admin, issueID: issue.ID, status: 200},
+		{name: "admin outside private team", client: adminOutside, issueID: issue.ID, status: 403},
+		{name: "member", client: f.insider, issueID: issue.ID, status: 200},
+		{name: "guest explicit grant", client: f.guest, issueID: issue.ID, status: 200},
+		{name: "private outsider", client: f.outsider, issueID: issue.ID, status: 403},
+		{name: "sub-team inheritance", client: f.insider, issueID: childIssue.ID, status: 200},
+		{name: "cross workspace", client: f.outsider, workspace: "p06-other", issueID: issue.ID, status: 403},
+		{name: "old document slug", client: f.admin, documentID: document.SlugID, status: 403},
+		{name: "canonical document ID", client: f.admin, documentID: document.ID, status: 200},
 	}
+	var unrestrictedKeyID, unrestrictedSecret string
 	for _, policy := range []struct {
 		name, restriction string
 		teams             []string
@@ -214,7 +204,14 @@ func TestScalePresencePermissionDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		cases = append(cases, scenario{name: "key " + policy.name, client: &http.Client{}, secret: key.Secret, issueID: issue.ID})
+		status := http.StatusOK
+		if policy.restriction == "selected" && len(policy.teams) == 0 {
+			status = http.StatusForbidden
+		}
+		if policy.restriction == "all" {
+			unrestrictedKeyID, unrestrictedSecret = key.Key.ID, key.Secret
+		}
+		cases = append(cases, scenario{name: "key " + policy.name, client: f.host.Client(), secret: key.Secret, issueID: issue.ID, status: status})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,36 +219,62 @@ func TestScalePresencePermissionDifferential(t *testing.T) {
 			if key == "" {
 				key = workspace
 			}
-			input := map[string]any{"clientId": "p06-differential", "issueId": tc.issueID, "documentId": tc.documentID, "route": "/presence"}
-			legacy, legacyBody := scalePresenceRequest(t, tc.client, base, key, input, false, tc.secret)
+			clientID := "p06-" + strings.ReplaceAll(tc.name, " ", "-")
+			input := map[string]any{"clientId": clientID, "issueId": tc.issueID, "documentId": tc.documentID, "route": "/presence"}
+			// The first use of a bearer key records activity after the roster
+			// response. Follow it immediately with a minimal heartbeat.
+			rosterStatus, rosterBody := scalePresenceRequest(t, tc.client, base, key, input, false, tc.secret)
+			if rosterStatus != tc.status {
+				t.Fatalf("roster status=%d, want %d: %s", rosterStatus, tc.status, rosterBody)
+			}
+			input["route"] = "/presence/updated"
 			minimal, body := scalePresenceRequest(t, tc.client, base, key, input, true, tc.secret)
-			if legacy != 200 {
-				if minimal != legacy {
-					t.Fatalf("authorization changed: old=%d minimal=%d", legacy, minimal)
+			if tc.status != http.StatusOK {
+				if minimal != tc.status {
+					t.Fatalf("minimal status=%d, want %d: %s", minimal, tc.status, body)
+				}
+				for _, item := range f.srv.realtime.snapshotPresence(key) {
+					if item.ClientID == clientID {
+						t.Fatal("refused heartbeat published presence")
+					}
 				}
 				return
 			}
-			if minimal != 204 || len(body) != 0 {
-				t.Fatalf("old=%d minimal=%d bytes=%d", legacy, minimal, len(body))
+			if minimal != http.StatusNoContent || len(body) != 0 {
+				t.Fatalf("minimal status=%d body=%s", minimal, body)
 			}
-			// The old adapter must still return exactly the same fields after
-			// a minimal touch. Only lastSeenAt is expected to advance.
-			_, updated := scalePresenceRequest(t, tc.client, base, key, input, false, tc.secret)
-			normalize := func(raw []byte) []byte {
-				var roster []domain.Presence
-				if json.Unmarshal(raw, &roster) != nil {
-					t.Fatal("invalid legacy roster")
+			assertEntry := func(roster []domain.Presence, route string) domain.Presence {
+				t.Helper()
+				for _, item := range roster {
+					if item.ClientID == clientID && item.IssueID == tc.issueID && item.DocumentID == tc.documentID && item.Route == route && !item.LastSeenAt.IsZero() && item.User.ID != "" {
+						return item
+					}
 				}
-				for i := range roster {
-					roster[i].LastSeenAt = time.Time{}
-				}
-				slices.SortFunc(roster, func(a, b domain.Presence) int { return bytes.Compare([]byte(a.ClientID), []byte(b.ClientID)) })
-				encoded, _ := json.Marshal(roster)
-				return encoded
+				t.Fatalf("roster missing %s at %s", clientID, route)
+				return domain.Presence{}
 			}
-			if !bytes.Equal(normalize(legacyBody), normalize(updated)) {
-				t.Fatal("legacy roster fields changed after minimal heartbeat")
+			prior := assertEntry(decodeInto[[]domain.Presence](t, rosterBody), "/presence")
+			current := assertEntry(f.srv.realtime.snapshotPresence(key), "/presence/updated")
+			if prior.User.ID != current.User.ID || current.LastSeenAt.Before(prior.LastSeenAt) {
+				t.Fatal("minimal heartbeat changed the actor or moved the clock backwards")
 			}
 		})
+	}
+	waitForEvents(t, func() bool {
+		for _, event := range f.insiderSSE.find("presence.updated") {
+			if bytes.Contains(event.Payload, []byte(`"clientId":"p06-member"`)) && bytes.Contains(event.Payload, []byte(`/presence/updated`)) {
+				return true
+			}
+		}
+		return false
+	})
+	for _, event := range f.outsiderSSE.find("presence.updated") {
+		if bytes.Contains(event.Payload, []byte(issue.ID)) {
+			t.Fatal("presence delivery exposed the private issue")
+		}
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, base+"/api/api-keys/"+unrestrictedKeyID, nil, workspace, http.StatusNoContent)
+	if status, _ := scalePresenceRequest(t, f.host.Client(), base, workspace, map[string]any{"clientId": "revoked", "issueId": issue.ID}, true, unrestrictedSecret); status != http.StatusUnauthorized {
+		t.Fatalf("revoked key heartbeat status=%d", status)
 	}
 }

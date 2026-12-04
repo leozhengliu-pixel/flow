@@ -294,8 +294,12 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 			scope := store.MetadataRecordScope{Fields: documentRecordReadFields}
 			if !trashOnly {
 				if doc, err := scaleDocumentByRef(&source, ref); err == nil {
-					scope = documentRecordRequirements(source, *doc, nil)
-					scope.Fields = documentRecordReadFields
+					scope.Read = append(scope.Read, store.RecordKey{Kind: "documents", ID: doc.ID})
+					for _, project := range source.Projects {
+						if slices.Contains(doc.ProjectIDs, project.ID) || slices.ContainsFunc(project.Resources, func(item domain.ProjectResource) bool { return item.ID == doc.ID }) {
+							scope.Read = append(scope.Read, store.RecordKey{Kind: "projects", ID: project.ID})
+						}
+					}
 				}
 			}
 			exact := slices.ContainsFunc(source.Trash, func(entry domain.TrashEntry) bool {

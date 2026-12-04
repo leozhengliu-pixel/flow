@@ -78,31 +78,28 @@ func scaleMeasureRequestCosts(t *testing.T) {
 		for driver, repo := range scaleServerTestStores(t) {
 			t.Run(fmt.Sprintf("%s/body%d", driver, scale), func(t *testing.T) {
 				f := scaleSmallReadFixture(t, repo, scale)
-				for _, mode := range []string{"off", "on"} {
-					t.Setenv("FLOW_RECORD_ACCESS", mode)
-					for _, path := range []string{"/api/projects/p03-target", "/api/initiatives/p03-initiative"} {
-						t.Run(mode+path, func(t *testing.T) {
-							queries, resolves := scaleSQLStatements(t, f, path)
-							var failure string
-							result := testing.Benchmark(func(b *testing.B) {
-								for range b.N {
-									w := httptest.NewRecorder()
-									f.host.Config.Handler.ServeHTTP(w, scaleSmallReadRequest(f, path))
-									if w.Code != http.StatusOK {
-										failure = fmt.Sprintf("GET %s: %d %s", path, w.Code, w.Body)
-										b.Fatal(failure)
-									}
+				for _, path := range []string{"/api/projects/p03-target", "/api/initiatives/p03-initiative"} {
+					t.Run(path, func(t *testing.T) {
+						queries, resolves := scaleSQLStatements(t, f, path)
+						var failure string
+						result := testing.Benchmark(func(b *testing.B) {
+							for range b.N {
+								w := httptest.NewRecorder()
+								f.host.Config.Handler.ServeHTTP(w, scaleSmallReadRequest(f, path))
+								if w.Code != http.StatusOK {
+									failure = fmt.Sprintf("GET %s: %d %s", path, w.Code, w.Body)
+									b.Fatal(failure)
 								}
-							})
-							t.Logf("driver=%s mode=%s body_scale=%d route=%s sql/request=%d resolves/request=%d %s %s", driver, mode, scale, path, len(queries), resolves, result.String(), result.MemString())
-							if result.N == 0 {
-								t.Fatalf("measurement did not run: %s", failure)
-							}
-							if mode == "on" && result.AllocedBytesPerOp() > 2<<20 {
-								t.Fatalf("small detail allocated %d bytes, budget is 2 MiB", result.AllocedBytesPerOp())
 							}
 						})
-					}
+						t.Logf("driver=%s body_scale=%d route=%s sql/request=%d resolves/request=%d %s %s", driver, scale, path, len(queries), resolves, result.String(), result.MemString())
+						if result.N == 0 {
+							t.Fatalf("measurement did not run: %s", failure)
+						}
+						if result.AllocedBytesPerOp() > 2<<20 {
+							t.Fatalf("small detail allocated %d bytes, budget is 2 MiB", result.AllocedBytesPerOp())
+						}
+					})
 				}
 			})
 		}
@@ -114,7 +111,6 @@ func TestScaleRequestSQLBudget(t *testing.T) {
 		for driver, repo := range scaleServerTestStores(t) {
 			t.Run(fmt.Sprintf("%s/body%d", driver, scale), func(t *testing.T) {
 				f := scaleSmallReadFixture(t, repo, scale)
-				t.Setenv("FLOW_RECORD_ACCESS", "off")
 				member, _ := resourceAccessScaleJoin(t, f, "P03 cost member", fmt.Sprintf("p03-cost-%d@example.com", time.Now().UnixNano()), "member", f.data.Teams[0].ID)
 				for _, state := range []string{"canonical", "installed"} {
 					if state == "installed" {
@@ -129,13 +125,10 @@ func TestScaleRequestSQLBudget(t *testing.T) {
 						viewer := f
 						viewer.admin = client.http
 						for _, path := range []string{"/api/projects/p03-target", "/api/initiatives/p03-initiative"} {
-							t.Setenv("FLOW_RECORD_ACCESS", "off")
-							legacy, _ := scaleSQLStatements(t, viewer, path)
-							t.Setenv("FLOW_RECORD_ACCESS", "on")
-							enabled, resolves := scaleSQLStatements(t, viewer, path)
-							t.Logf("principal=%s state=%s route=%s legacy_sql=%d on_sql=%d resolves=%d", client.name, state, path, len(legacy), len(enabled), resolves)
-							if resolves != 1 || len(enabled) > len(legacy)+1 {
-								t.Fatalf("state=%s route=%s: on SQL=%d, legacy=%d, resolves=%d; statements=%q", state, path, len(enabled), len(legacy), resolves, enabled)
+							statements, resolves := scaleSQLStatements(t, viewer, path)
+							t.Logf("principal=%s state=%s route=%s sql=%d resolves=%d", client.name, state, path, len(statements), resolves)
+							if resolves != 1 || len(statements) > 25 {
+								t.Fatalf("state=%s route=%s: SQL=%d, resolves=%d; statements=%q", state, path, len(statements), resolves, statements)
 							}
 						}
 					}

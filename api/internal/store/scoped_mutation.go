@@ -204,10 +204,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
-		ctx, callback, documentRecords := prepareDocumentRecordMutation(ctx, stored, eventType, payload, mutate)
 		var portfolioRecords MetadataRecordScope
 		narrowPortfolio := false
-		if portfolioWrite && !documentRecords && RecordHydrationEnabled(ctx) && !metadataRecordVerificationEnabled(ctx) {
+		if portfolioWrite && RecordHydrationEnabled(ctx) && !metadataRecordVerificationEnabled(ctx) {
 			portfolioRecords, narrowPortfolio = legacyPortfolioRecords(ctx, stored, eventType)
 		}
 		discussionOnly := IsIssueDiscussionMutation(ctx)
@@ -216,9 +215,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if narrowPortfolio {
 			traceStart(ctx, "scoped portfolio records")
 			current = metadataRecordSnapshot(stored, portfolioRecords, metadataRecordFields(portfolioRecords))
-		} else if documentRecords {
-			selectedFields, _ := metadataFieldsFromContext(ctx)
-			current = metadataRecordFieldSnapshot(ctx, stored, selectedFields)
 		} else if narrowMutationInputs() && discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
 			fields = discussionCallbackFields
 			current = metadataFieldSnapshot(stored, fields)
@@ -385,12 +381,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			restoreUnlistedMetadata(&current, stored, fields)
 			fields = nil
 		} else {
-			aggregateID, err = callback(&next)
+			aggregateID, err = mutate(&next)
 		}
 		next.CollaborationUpdates = nil
-		if documentRecords {
-			restoreUnlistedMetadata(&current, stored, nil)
-		}
 		if len(fields) > 0 {
 			restoreUnlistedMetadata(&current, stored, fields)
 			restoreUnlistedMetadata(&next, stored, fields)

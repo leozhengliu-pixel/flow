@@ -214,12 +214,10 @@ generation behind the stored stamp is reloaded first, as the scoped
 writer reloads it; a single server leaves it to the scoped writer, which
 merges its installed generation into the stored rows.
 
-In tests every resident edit also runs through the scoped writer up to
-its commit: the callback input, previous values, realtime payload, SQL
-state (records, search documents, blobs, content records, root, account)
-and next generation must be identical. `TestDocumentPointWriteDifferential`
-compares the installed images, stored rows, journal, domain events and
-realtime events of the same edits made by both writers.
+`TestDocumentPointWriteGolden` checks the results of the original edit
+sequence, including linked project resources, authors, versions and stored
+rows. The HTTP receipt tests check the response and committed revision
+across a SQL reload.
 
 The HTTP editor uses a separate commit mode for title and body saves in
 bounded workspaces. A changed collaborative state reads former-member

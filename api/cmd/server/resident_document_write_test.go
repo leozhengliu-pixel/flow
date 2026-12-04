@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -59,7 +60,7 @@ func (r scaleResidentFixture) edit(source *store.SQLiteStore, user domain.User, 
 	return scaleDocRoutesServe(r.policyDifferentialFixture, source, r.tokens[user.ID], user, key, http.MethodPatch, "/api/documents/"+id, body)
 }
 
-func scaleResidentStats() (made, verified int64, fallbacks map[string]int64) {
+func scaleResidentStats() (made int64, fallbacks map[string]int64) {
 	stats := store.ResidentWriteStatsForTesting()
 	fallbacks = map[string]int64{}
 	for key, value := range stats {
@@ -67,27 +68,25 @@ func scaleResidentStats() (made, verified int64, fallbacks map[string]int64) {
 			fallbacks[reason] = value
 		}
 	}
-	return stats["made"], stats["verified"], fallbacks
+	return stats["made"], fallbacks
 }
 
-// TestScaleResidentDocumentWrite: with bounded metadata on, sequential
-// edits of a document by one principal are made from the resident image
-// once the installed generation is current, and every one of them is
-// verified against the scoped image writer (callback input, previous values,
-// realtime payload, stored rows and next generation identical; see
-// resident_write_verify.go). Title, content and archive edits,
-// edits that rewrite a linked project's resource, and API key edits are
-// covered; the stored documents are the edits'.
-func TestScaleResidentDocumentWrite(t *testing.T) {
+func TestScaleResidentDocumentWriteReceipts(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
 		admin, member := r.data.Viewer, r.principals[1].user
 		key := &domain.APIKey{ID: idgen.New("resident-key-"), Scopes: []string{"read", "write", "admin"}, TeamRestriction: "all"}
-		madeBefore, verifiedBefore, _ := scaleResidentStats()
+		madeBefore, _ := scaleResidentStats()
+		var realtime []domain.RealtimeEvent
+		r.probe.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+			if event.Type == "document.updated" {
+				realtime = append(realtime, event)
+			}
+		})
 		steps := []struct {
 			user domain.User
 			key  *domain.APIKey
@@ -109,22 +108,68 @@ func TestScaleResidentDocumentWrite(t *testing.T) {
 			{admin, key, r.plain, map[string]any{"title": "Plain by key again"}},
 			{admin, nil, r.plain, map[string]any{"title": "Plain 4", "expectedVersion": 1}},
 		}
+		versions := map[string]int64{r.plain: 1, r.linked: 1}
+		last := map[string]domain.Document{}
 		for index, step := range steps {
 			outcome := r.edit(r.probe, step.user, step.key, step.id, step.body)
-			want := http.StatusOK
 			if _, conflict := step.body["expectedVersion"]; conflict {
-				want = http.StatusConflict
+				if outcome.code != http.StatusConflict || len(realtime) != index {
+					t.Fatalf("step %d: stale edit status=%d events=%d", index, outcome.code, len(realtime))
+				}
+				continue
 			}
-			if outcome.code != want {
-				t.Fatalf("step %d %v = %d %s, want %d", index, step.body, outcome.code, outcome.body, want)
+			if outcome.code != http.StatusOK {
+				t.Fatalf("step %d: status=%d %.300s", index, outcome.code, outcome.body)
 			}
+			versions[step.id]++
+			doc := decodeInto[domain.Document](t, []byte(outcome.body))
+			if doc.ID != step.id || doc.Version != versions[step.id] || doc.Creator.ID != admin.ID || doc.UpdatedBy == nil || doc.UpdatedBy.ID != step.user.ID {
+				t.Fatalf("step %d: wrong document, version or authors: %s v%d creator=%s editor=%+v", index, doc.ID, doc.Version, doc.Creator.ID, doc.UpdatedBy)
+			}
+			if title, changed := step.body["title"]; changed && doc.Title != title || step.body["archived"] != nil && (doc.ArchivedAt != nil) != step.body["archived"] {
+				t.Fatalf("step %d: title=%q archived=%v", index, doc.Title, doc.ArchivedAt != nil)
+			}
+			if content, changed := step.body["content"]; changed && doc.Content != content {
+				t.Fatalf("step %d: wrong saved body", index)
+			}
+			if len(realtime) != index+1 {
+				t.Fatalf("step %d: committed event count=%d", index, len(realtime))
+			}
+			event := realtime[index]
+			if event.ID == "" || event.AggregateID != step.id || event.ActorID != step.user.ID || event.CreatedAt.IsZero() || index > 0 && event.CreatedAt.Before(realtime[index-1].CreatedAt) {
+				t.Fatalf("step %d: wrong event identity, actor or commit order", index)
+			}
+			var payload struct{ Entity domain.Document }
+			if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.Entity.ID != doc.ID || payload.Entity.Version != doc.Version || payload.Entity.Title != doc.Title {
+				t.Fatalf("step %d: wrong committed event, err=%v", index, err)
+			}
+			last[step.id] = doc
 		}
-		made, verified, fallbacks := scaleResidentStats()
-		t.Logf("resident writes made=%d verified=%d fallbacks=%v images=%v decode=%v", made-madeBefore, verified-verifiedBefore, fallbacks,
-			store.ResidentImageStatsForTesting(), store.ColdDecodeCacheStatsForTesting())
+		made, fallbacks := scaleResidentStats()
 		// Every successful edit is resident (the conflict makes none).
-		if made-madeBefore < int64(len(steps))-1 || verified-verifiedBefore < made-madeBefore {
-			t.Fatalf("resident writes made=%d verified=%d of %d edits (fallbacks %v)", made-madeBefore, verified-verifiedBefore, len(steps), fallbacks)
+		if made-madeBefore != int64(len(steps))-1 {
+			t.Fatalf("resident writes made=%d of %d edits (fallbacks %v)", made-madeBefore, len(steps), fallbacks)
+		}
+		for id, expected := range last {
+			stored := mustDocument(t, repo, r.workspace, id)
+			if stored.Version != expected.Version || stored.Title != expected.Title || stored.Content != expected.Content || stored.UpdatedBy == nil || stored.UpdatedBy.ID != expected.UpdatedBy.ID {
+				t.Fatalf("SQL reload lost the receipt for %s v%d", id, expected.Version)
+			}
+			events, err := repo.Events(t.Context(), id)
+			if err != nil || len(events) != int(stored.Version-1) {
+				t.Fatalf("%s committed events=%d err=%v, want %d", id, len(events), err, stored.Version-1)
+			}
+			var publishedIDs []string
+			for _, event := range realtime {
+				if event.AggregateID == id {
+					publishedIDs = append(publishedIDs, event.ID)
+				}
+			}
+			for i, event := range events {
+				if event.ID != publishedIDs[i] || event.Type != "document.updated" || event.AggregateID != id {
+					t.Fatalf("%s commit %d differs from its published event: %s", id, i, event.ID)
+				}
+			}
 		}
 		plain := mustDocument(t, repo, r.workspace, r.plain)
 		if plain.Title != "Plain by key again" || plain.ArchivedAt != nil || plain.Icon != "book" || !strings.HasPrefix(plain.Content, "new body") {
@@ -151,7 +196,7 @@ func TestScaleResidentDocumentWriteStale(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
 		admin := r.data.Viewer
@@ -165,11 +210,11 @@ func TestScaleResidentDocumentWriteStale(t *testing.T) {
 		if outcome := r.edit(repo, admin, nil, r.linked, map[string]any{"title": "Linked elsewhere"}); outcome.code != http.StatusOK {
 			t.Fatalf("other server edit = %d %s", outcome.code, outcome.body)
 		}
-		_, _, before := scaleResidentStats()
+		_, before := scaleResidentStats()
 		if outcome := r.edit(r.probe, admin, nil, r.plain, map[string]any{"title": "After a stale generation"}); outcome.code != http.StatusOK {
 			t.Fatalf("edit on a stale generation = %d %s", outcome.code, outcome.body)
 		}
-		_, _, after := scaleResidentStats()
+		_, after := scaleResidentStats()
 		if after["generation behind the stored stamp"] <= before["generation behind the stored stamp"] {
 			t.Fatalf("the edit on a stale generation did not fall back: %v", after)
 		}
@@ -190,13 +235,13 @@ func TestScaleResidentDocumentWriteStale(t *testing.T) {
 				t.Errorf("other server edit in the window = %d %s", outcome.code, outcome.body)
 			}
 		})
-		_, _, before = scaleResidentStats()
+		_, before = scaleResidentStats()
 		outcome := r.edit(r.probe, admin, nil, r.plain, map[string]any{"title": "After the window"})
 		restore()
 		if outcome.code != http.StatusOK {
 			t.Fatalf("edit raced by another server = %d %s", outcome.code, outcome.body)
 		}
-		_, _, after = scaleResidentStats()
+		_, after = scaleResidentStats()
 		if !raced || after["stored stamp moved"] <= before["stored stamp moved"] {
 			t.Fatalf("the raced edit did not fall back at its commit (raced=%v): %v", raced, after)
 		}
@@ -224,7 +269,7 @@ func TestScaleResidentDocumentWriteConcurrent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
 		admin := r.data.Viewer

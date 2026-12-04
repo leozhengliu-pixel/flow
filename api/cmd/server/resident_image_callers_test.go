@@ -13,7 +13,7 @@ import (
 // of them runs with bounded metadata off; this pins that: each call (or
 // method value) of them in this package must be flag-off-only by the server compatibility wrapper
 // rules, or sit in a function only flag-off-only references reach.
-var flagOffAccessors = []string{"AccountCollections", "MetadataRecord", "TrashRecordHeader", "OAuthApplicationsWithLogo"}
+var flagOffAccessors = []string{"AccountCollections", "MetadataRecord", "OAuthApplicationsWithLogo"}
 
 // flagOnReachable answers the package functions that can run
 // with bounded metadata on: every function no reference names (entries such

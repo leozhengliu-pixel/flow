@@ -67,6 +67,6 @@ func TestScaleMeasurementsRecordSelectionMeasurement(t *testing.T) {
 		}
 		elapsed := time.Since(start)
 		runtime.ReadMemStats(&after)
-		t.Logf("%s mode=%s journal=%s bytes/op=%d allocs/op=%d sql/op=%.1f us/op=%d", operation.name, os.Getenv("FLOW_DOCUMENT_RECORDS"), os.Getenv("FLOW_RECORD_JOURNAL"), (after.TotalAlloc-before.TotalAlloc)/10, (after.Mallocs-before.Mallocs)/10, float64(statements.Load())/10, elapsed.Microseconds()/10)
+		t.Logf("%s journal=%s bytes/op=%d allocs/op=%d sql/op=%.1f us/op=%d", operation.name, os.Getenv("FLOW_RECORD_JOURNAL"), (after.TotalAlloc-before.TotalAlloc)/10, (after.Mallocs-before.Mallocs)/10, float64(statements.Load())/10, elapsed.Microseconds()/10)
 	}
 }

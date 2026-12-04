@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,8 +14,6 @@ import (
 
 func TestScalePermissionMatrixPointAuthorization(t *testing.T) {
 	documentReadAuthorityEnv(t)
-	defer completeDocumentAuthorizationReads.Store(false)
-	defer completeIssueWriteReads.Store(false)
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) { checkPointAuthorizationMatrix(t, repo) })
 	}
@@ -112,35 +110,40 @@ func checkPointAuthorizationMatrix(t *testing.T, repo *store.SQLiteStore) {
 		{"move-issue-to-private-team", http.MethodPatch, issues + publicIssue, map[string]any{"teamId": privateTeam}},
 		{"issue-private-project-target", http.MethodPatch, issues + publicIssue, map[string]any{"projectId": d.prefix + "project-private"}},
 	}
-	compare := func(t *testing.T, user domain.User, key *domain.APIKey, route documentAuthRoutesRoute) bool {
-		t.Helper()
-		completeDocumentAuthorizationReads.Store(true)
-		completeIssueWriteReads.Store(true)
-		before, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, sessions[user.ID], route.method, route.path, route.body, false)
-		completeDocumentAuthorizationReads.Store(false)
-		completeIssueWriteReads.Store(false)
-		after, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, sessions[user.ID], route.method, route.path, route.body, false)
-		if !reflect.DeepEqual(before, after) {
-			t.Fatalf("authorization changed: before=%d %s after=%d %s", before.Code, before.Body, after.Code, after.Body)
-		}
-		return after.Code == http.StatusNoContent
-	}
-	controls := map[string]bool{
-		"admin/session/save": true, "member-private-outsider/session/estimate": true,
-		"member-private-outsider/session/private-comments": false, "sub-team-inheritance/session/inherited-comments": true,
-		"guest-explicit/session/add-granted-comment": true, "guest-explicit/session/estimate-child": true,
-		"admin/unrestricted/estimate-alias": true, "admin/selected-set/estimate": true, "admin/selected-set/estimate-private": false,
-		"admin/selected-empty/open-comments": false, "suspended/session/save": false, "removed/session/estimate": false,
-		"admin/session/link-existing-project-alias": true,
-	}
+	const documentScope = "save link-project open-comments history subscribers link-existing-project-alias"
+	const issueScope = "estimate estimate-alias issue-targets issue-suspended-assignee issue-removed-assignee"
+	const privateDocuments = "link-private-project change-teams private-comments inherited-comments delete"
 	documentAuthRoutesCredentials(f, func(name string, user domain.User, key *domain.APIKey) {
+		principal, credential, _ := strings.Cut(name, "/")
+		allowed, all := "", false
+		switch {
+		case principal == "suspended" || principal == "removed" || credential == "selected-empty":
+		case credential == "selected-set" || credential == "app":
+			allowed = documentScope
+			if principal != "sub-team-inheritance" {
+				allowed += " " + issueScope
+			}
+		case principal == "admin":
+			all = true
+		case principal == "sub-team-inheritance":
+			allowed = documentScope + " " + privateDocuments + " estimate-private"
+		default:
+			allowed = documentScope + " " + issueScope + " permissions"
+			if principal == "admin-private-outsider" || principal == "guest-explicit" {
+				allowed += " add-granted-comment"
+			}
+			if principal == "guest-explicit" {
+				allowed += " estimate-private estimate-child issue-parent"
+			}
+		}
+		expected := strings.Fields(allowed)
 		for _, route := range routes {
-			cell := name + "/" + route.name
-			t.Run(cell, func(t *testing.T) {
-				allowed := compare(t, user, key, route)
-				if want, ok := controls[cell]; ok && allowed != want {
-					t.Fatalf("fixture control allowed=%v, want %v", allowed, want)
+			t.Run(name+"/"+route.name, func(t *testing.T) {
+				want := http.StatusForbidden
+				if all || slices.Contains(expected, route.name) {
+					want = http.StatusNoContent
 				}
+				checkDocumentAuthorization(t, f, sessions[user.ID], user, key, false, route, want)
 			})
 		}
 	})
@@ -156,9 +159,11 @@ func checkPointAuthorizationMatrix(t *testing.T, repo *store.SQLiteStore) {
 			t.Fatal(err)
 		}
 		for _, route := range []documentAuthRoutesRoute{routes[0], routes[4], routes[12]} {
-			if got := compare(t, member, nil, route); got != verified {
-				t.Errorf("%s allowed=%v with MFA verified=%v", route.name, got, verified)
+			want := http.StatusForbidden
+			if verified {
+				want = http.StatusNoContent
 			}
+			checkDocumentAuthorization(t, f, sessions[member.ID], member, nil, false, route, want)
 		}
 	}
 	read, err := f.probe.BeginIssueWriteAuthorizationRead(t.Context(), member.ID, nil, store.IssueWriteAuthorizationRequest{

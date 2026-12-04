@@ -83,7 +83,6 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -232,7 +231,7 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 		})
 		t.Run("retry-release", func(t *testing.T) {
 			const principalQuery = "FROM workspace_memberships m JOIN auth_users"
-			const liveEpochQuery = "FROM workspace_states w CROSS JOIN record_journal_mode"
+			const pointStampQuery = "FROM workspace_states CROSS JOIN record_journal_mode"
 			mutated, retried := false, false
 			var mutationErr error
 			var resolveBytes, heldBefore, heldAtRetry int
@@ -242,8 +241,9 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 				if !mutated && strings.Contains(query, principalQuery) {
 					resolveBytes = used
 				}
-				if !mutated && resolveBytes > 0 && used > resolveBytes && strings.Contains(query, liveEpochQuery) {
-					// Advance the epoch after detail is charged and keep the caller's grant intact.
+				// The final point stamp check runs with the detail charged. Advance
+				// the policy epoch without changing the caller's grant.
+				if !mutated && resolveBytes > 0 && used >= resolveBytes && strings.Contains(query, pointStampQuery) {
 					mutated, heldBefore = true, used
 					mutationErr = repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.principals[4].user.ID, "admin")
 				}
@@ -262,7 +262,9 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 			}))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, request)
-			if mutationErr != nil || !mutated || !retried || heldBefore <= resolveBytes || heldAtRetry != resolveBytes || w.Code != http.StatusOK {
+			// The retry's policy lookup has its own allowance of the same size.
+			// Only that allowance should remain after the point read was closed.
+			if mutationErr != nil || !mutated || !retried || heldBefore < resolveBytes || heldAtRetry != resolveBytes || w.Code != http.StatusOK {
 				t.Fatalf("retry ownership changed: mutation=%v triggered=%t retried=%t bytes=%d/%d resolve=%d status=%d body-bytes=%d", mutationErr, mutated, retried, heldBefore, heldAtRetry, resolveBytes, w.Code, w.Body.Len())
 			}
 			scaleResourceRequestReleased(t, f.probe, handoff, owner)
@@ -271,12 +273,7 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run("direct-terminals", func(t *testing.T) {
-			for _, operation := range []string{"authorization", "denied-authorization", "handler", "shadow-authorization", "shadow-handler"} {
-				mode := "on"
-				if strings.HasPrefix(operation, "shadow") {
-					mode = "shadow"
-				}
-				t.Setenv("FLOW_RECORD_ACCESS", mode)
+			for _, operation := range []string{"authorization", "denied-authorization", "handler"} {
 				request := f.literalRequest(f.data.Viewer, nil, nil)
 				request.Method, request.URL.Path = http.MethodGet, "/api/projects/"+projectID
 				request.SetPathValue("id", projectID)
@@ -296,12 +293,6 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 					if !service.serveResourceRead(w, request, "projects") || w.Code != http.StatusOK {
 						t.Fatal("direct detail handler refused target")
 					}
-				case "shadow-authorization":
-					if !service.shadowResourceAuthorization(request, workspace, f.data.Viewer.ID, true) {
-						t.Fatal("shadow changed legacy authorization")
-					}
-				case "shadow-handler":
-					service.shadowResourceRecord(request, "projects", domain.Project{ID: projectID})
 				}
 				handoff, _ := request.Context().Value(resourceReadHandoffKey{}).(*resourceReadHandoff)
 				scaleResourceRequestReleased(t, f.probe, handoff, nil)
@@ -317,7 +308,6 @@ func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -403,18 +393,17 @@ func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 				}
 			}
 		}
-		t.Setenv("FLOW_RECORD_ACCESS", "off")
 		request := f.literalRequest(f.data.Viewer, nil, nil)
 		request.Method, request.URL.Path = http.MethodGet, "/api/projects/"+prefix+"project"
 		original := request.Context()
-		if (&server{store: repo}).serveResourceRead(httptest.NewRecorder(), request, "projects") || request.Context() != original {
-			t.Fatal("literal off handler changed its input context")
+		if (&server{store: repo, authDisabled: true}).serveResourceRead(httptest.NewRecorder(), request, "projects") || request.Context() != original {
+			t.Fatal("auth-disabled handler changed its input context")
 		}
 		cancelled, cancel := context.WithCancel(original)
 		cancel()
 		request = request.WithContext(cancelled)
-		if (&server{store: repo}).serveResourceRead(httptest.NewRecorder(), request, "projects") || request.Context() != cancelled || !errors.Is(request.Context().Err(), context.Canceled) {
-			t.Fatal("literal off handler changed cancellation")
+		if (&server{store: repo, authDisabled: true}).serveResourceRead(httptest.NewRecorder(), request, "projects") || request.Context() != cancelled || !errors.Is(request.Context().Err(), context.Canceled) {
+			t.Fatal("auth-disabled handler changed cancellation")
 		}
 	}
 }

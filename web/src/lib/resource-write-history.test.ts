@@ -3,19 +3,16 @@ import { updateDocument } from '@/lib/api'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/lib/api-client', async original => ({ ...await original<object>(), request: api.request }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
+afterEach(() => { vi.resetAllMocks() })
 
-it('preserves the flag-off PATCH and opts into headers without filling an omitted body', async () => {
+it('requests version headers without filling an omitted document body', async () => {
   api.request.mockResolvedValue({})
   const input = { title: 'Renamed' }
   await updateDocument('doc', input)
-  const legacy = api.request.mock.calls[0]
-  expect(legacy[0]).toBe('/api/documents/doc')
-  expect(JSON.parse(legacy[1].body)).toEqual(input)
-  vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
-  await updateDocument('doc', input)
-  expect(api.request.mock.calls[1][0]).toBe('/api/documents/doc?history=summary')
-  expect(api.request.mock.calls[1][1]).toEqual(legacy[1])
+  const [[path, init]] = api.request.mock.calls
+  expect(path).toBe('/api/documents/doc?history=summary')
+  expect(init.method).toBe('PATCH')
+  expect(JSON.parse(init.body)).toEqual(input)
 })
 
 it('keeps the workspace where a queued write was requested', async () => {

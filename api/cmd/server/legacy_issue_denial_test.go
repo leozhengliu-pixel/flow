@@ -22,7 +22,7 @@ func TestEmptyLegacyIssueAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	type outcome struct {
 		Allowed bool
 		Status  int

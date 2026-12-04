@@ -111,116 +111,113 @@ func TestScalePublicResourceRecordHandlerDifferential(t *testing.T) {
 			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 				t.Fatal(err)
 			}
-			for _, mode := range []string{"", "on", "off", "shadow"} {
-				t.Setenv("FLOW_RECORD_ACCESS", mode)
-				for _, principal := range cases {
-					for _, resource := range []struct {
-						kind string
-						refs []string
-					}{
-						{"projects", []string{prefix + "project", "point-project-000000000031", prefix + "old-project", "m2-unrelated", "missing"}},
-						{"initiatives", []string{prefix + "initiative", "point-initiative-000000000032", prefix + "old-initiative", prefix + "secret", "missing"}},
-					} {
-						refs := resource.refs
-						if principal.authorize {
-							ref := prefix + "gate-project-alias"
-							if resource.kind == "initiatives" {
-								ref = prefix + "gate-initiative-alias"
-							}
-							refs = []string{ref}
+			for _, principal := range cases {
+				for _, resource := range []struct {
+					kind string
+					refs []string
+				}{
+					{"projects", []string{prefix + "project", "point-project-000000000031", prefix + "old-project", "m2-unrelated", "missing"}},
+					{"initiatives", []string{prefix + "initiative", "point-initiative-000000000032", prefix + "old-initiative", prefix + "secret", "missing"}},
+				} {
+					refs := resource.refs
+					if principal.authorize {
+						ref := prefix + "gate-project-alias"
+						if resource.kind == "initiatives" {
+							ref = prefix + "gate-initiative-alias"
 						}
-						for _, ref := range refs {
-							serve := func(selected *store.SQLiteStore) *scalePublicResourceRecordWriter {
-								service := &server{store: selected, authDisabled: principal.development}
-								r := f.literalRequest(principal.user, principal.key, nil)
-								r.Method, r.URL.Path = http.MethodGet, "/api/"+resource.kind+"/"+ref
-								r.SetPathValue("id", ref)
-								r.Header.Set("X-Workspace-Key", principal.workspace)
-								r.SetPathValue("workspaceKey", principal.workspace)
-								r.SetPathValue("workspace", principal.workspace)
-								if principal.cancelled {
-									ctx, cancel := context.WithCancel(r.Context())
-									cancel()
-									r = r.WithContext(ctx)
+						refs = []string{ref}
+					}
+					for _, ref := range refs {
+						serve := func(selected *store.SQLiteStore) *scalePublicResourceRecordWriter {
+							service := &server{store: selected, authDisabled: principal.development}
+							r := f.literalRequest(principal.user, principal.key, nil)
+							r.Method, r.URL.Path = http.MethodGet, "/api/"+resource.kind+"/"+ref
+							r.SetPathValue("id", ref)
+							r.Header.Set("X-Workspace-Key", principal.workspace)
+							r.SetPathValue("workspaceKey", principal.workspace)
+							r.SetPathValue("workspace", principal.workspace)
+							if principal.cancelled {
+								ctx, cancel := context.WithCancel(r.Context())
+								cancel()
+								r = r.WithContext(ctx)
+							}
+							if principal.gateRefused {
+								r = r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{gate: &metadataReadGate{}, retryAfter: time.Second}))
+							}
+							queries, teamQueries, canonicalQueries := 0, 0, 0
+							r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+								queries++
+								if strings.Contains(query, "field='teams'") {
+									teamQueries++
 								}
-								if principal.gateRefused {
-									r = r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{gate: &metadataReadGate{}, retryAfter: time.Second}))
+								if strings.Contains(query, "field='projectStatuses'") || strings.Contains(query, "field='users'") {
+									canonicalQueries++
 								}
-								queries, teamQueries, canonicalQueries := 0, 0, 0
-								r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
-									queries++
-									if strings.Contains(query, "field='teams'") {
-										teamQueries++
-									}
-									if strings.Contains(query, "field='projectStatuses'") || strings.Contains(query, "field='users'") {
-										canonicalQueries++
-									}
-								}))
+							}))
+							if selected.BoundedMetadataEnabled() {
+								var close func()
+								r, close = beginRequestResourceReads(r)
+								defer close()
+							}
+							if principal.handoff {
+								var data domain.Bootstrap
 								if selected.BoundedMetadataEnabled() {
-									var close func()
-									r, close = beginRequestResourceReads(r)
-									defer close()
-								}
-								if principal.handoff {
-									var data domain.Bootstrap
-									if selected.BoundedMetadataEnabled() {
-										access, err := selected.ResolveAccess(r.Context(), workspace, principal.user.ID, principal.key)
-										if err != nil {
-											t.Fatal(err)
-										}
-										read, err := selected.BeginProjectedInstalledResourcePointRead(r.Context(), access, resource.kind, ref)
-										if err != nil || !registerRequestReadClose(r.Context(), read.Close) {
-											t.Fatal("could not own the existing handoff", err)
-										}
-										data = read.Data
-									} else {
-										var err error
-										data, err = selected.PagedWorkspaceMetadata(r.Context(), workspace, principal.user.ID)
-										if err != nil {
-											t.Fatal(err)
-										}
+									access, err := selected.ResolveAccess(r.Context(), workspace, principal.user.ID, principal.key)
+									if err != nil {
+										t.Fatal(err)
 									}
-									for index := range data.Projects {
-										data.Projects[index].Name = "Earlier handed-off project"
+									read, err := selected.BeginProjectedInstalledResourcePointRead(r.Context(), access, resource.kind, ref)
+									if err != nil || !registerRequestReadClose(r.Context(), read.Close) {
+										t.Fatal("could not own the existing handoff", err)
 									}
-									for index := range data.Initiatives {
-										data.Initiatives[index].Name = "Earlier handed-off initiative"
-									}
-									handOffPagedMetadata(r, workspace, principal.user.ID, data)
-								}
-								w := &scalePublicResourceRecordWriter{ResponseRecorder: httptest.NewRecorder(), repo: selected}
-								if principal.authorize && !service.authorizeWorkspaceRequest(w, r, principal.user) {
-									w.sql, w.team, w.canonical = queries, teamQueries, canonicalQueries
-									return w
-								}
-								if resource.kind == "projects" {
-									service.getProjectRecord(w, r)
+									data = read.Data
 								} else {
-									service.getInitiativeRecord(w, r)
+									var err error
+									data, err = selected.PagedWorkspaceMetadata(r.Context(), workspace, principal.user.ID)
+									if err != nil {
+										t.Fatal(err)
+									}
 								}
-								w.sql = queries
-								w.team = teamQueries
-								w.canonical = canonicalQueries
+								for index := range data.Projects {
+									data.Projects[index].Name = "Earlier handed-off project"
+								}
+								for index := range data.Initiatives {
+									data.Initiatives[index].Name = "Earlier handed-off initiative"
+								}
+								handOffPagedMetadata(r, workspace, principal.user.ID, data)
+							}
+							w := &scalePublicResourceRecordWriter{ResponseRecorder: httptest.NewRecorder(), repo: selected}
+							if principal.authorize && !service.authorizeWorkspaceRequest(w, r, principal.user) {
+								w.sql, w.team, w.canonical = queries, teamQueries, canonicalQueries
 								return w
 							}
-							want, got := serve(repo), serve(f.probe)
-							if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("Retry-After") != want.Header().Get("Retry-After") || got.Body.String() != want.Body.String() {
-								t.Fatalf("state=%s mode=%q principal=%s resource=%s/%s\nwant=%d %s\n got=%d %s", state, mode, principal.name, resource.kind, ref, want.Code, want.Body.String(), got.Code, got.Body.String())
+							if resource.kind == "projects" {
+								service.getProjectRecord(w, r)
+							} else {
+								service.getInitiativeRecord(w, r)
 							}
-							if got.Code == http.StatusOK && got.held == 0 {
-								t.Fatal("public resource output was released before encoding")
-							}
-							if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
-								t.Fatal("public resource handler retained admission or decoded full metadata")
-							}
-							if principal.authorize {
-								t.Logf("state=%s mode=%q kind=%s selected hidden exact/visible alias authorization legacy=%d bounded=%d", state, mode, resource.kind, want.Code, got.Code)
-							}
-							if principal.name == "admin-private-outsider" && (ref == prefix+"project" || ref == prefix+"initiative") {
-								t.Logf("state=%s mode=%q kind=%s SQL_off=%d SQL_bounded=%d team_policy_off=%d team_policy_bounded=%d canonical_actor_status_off=%d canonical_actor_status_bounded=%d", state, mode, resource.kind, want.sql, got.sql, want.team, got.team, want.canonical, got.canonical)
-							}
-							comparisons++
+							w.sql = queries
+							w.team = teamQueries
+							w.canonical = canonicalQueries
+							return w
 						}
+						want, got := serve(repo), serve(f.probe)
+						if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("Retry-After") != want.Header().Get("Retry-After") || got.Body.String() != want.Body.String() {
+							t.Fatalf("state=%s principal=%s resource=%s/%s\nwant=%d %s\n got=%d %s", state, principal.name, resource.kind, ref, want.Code, want.Body.String(), got.Code, got.Body.String())
+						}
+						if got.Code == http.StatusOK && got.held == 0 {
+							t.Fatal("public resource output was released before encoding")
+						}
+						if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
+							t.Fatal("public resource handler retained admission or decoded full metadata")
+						}
+						if principal.authorize {
+							t.Logf("state=%s kind=%s selected hidden exact/visible alias authorization legacy=%d bounded=%d", state, resource.kind, want.Code, got.Code)
+						}
+						if principal.name == "admin-private-outsider" && (ref == prefix+"project" || ref == prefix+"initiative") {
+							t.Logf("state=%s kind=%s SQL_off=%d SQL_bounded=%d team_policy_off=%d team_policy_bounded=%d canonical_actor_status_off=%d canonical_actor_status_bounded=%d", state, resource.kind, want.sql, got.sql, want.team, got.team, want.canonical, got.canonical)
+						}
+						comparisons++
 					}
 				}
 			}
@@ -236,7 +233,6 @@ func TestScalePublicResourceRecordNULIdentityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-point-nul-")

@@ -82,7 +82,7 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 	}
 	// The budget measures the production path, not the reference run the
 	// tests otherwise make of every resident write.
-	t.Cleanup(store.SetResidentWriteVerifyForTesting(false))
+
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	open := func(mode string) *store.SQLiteStore {
 		t.Setenv("FLOW_BOUNDED_METADATA", mode)

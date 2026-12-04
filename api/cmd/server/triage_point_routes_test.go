@@ -13,7 +13,7 @@ import (
 
 func TestScaleQueuedTriageRefresh(t *testing.T) {
 	documentReadAuthorityEnv(t)
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	for _, repo := range scaleServerTestStores(t) {
 		f := seedExtendedPointFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

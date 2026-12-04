@@ -5,11 +5,11 @@
     "requestResourceRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded resource access project/initiative detail requests use an owned ResourceRead, retain its native source and output allowance through the outer authenticated response, and release discarded retry readers before resolving the next principal. Direct terminal invocations release locally. The original flag-off ResourceReadMetadata branch and credential-bound handoff identity remain unchanged. Resource Request tests checks blocked encoding, cancellation, panic, denial, retry, direct terminals, source/byte ownership, off context forwarding and warm/reloaded/canonical HTTP output.",
+      "reason": "Authenticated project and initiative detail requests use record authorization. The bounded ResourceRead retains its source and output allowance through the response. Retries release discarded readers, and direct terminal calls release their own readers. The unbounded store still uses ResourceReadMetadata with the same credential-bound handoff. Tests cover blocked encoding, cancellation, panic, denial, retry, direct terminals and warm, reloaded and canonical output.",
       "accessors": ["BeginResourceRead"],
       "temperature": "hot",
       "temperatureReason": "Per-request project and initiative detail authorization and response handoff.",
-      "callers": ["server/server.resourceAllowed", "server/server.serveResourceRead", "server/server.shadowResourceAuthorization", "server/server.shadowResourceRecord"]
+      "callers": ["server/server.resourceAllowed", "server/server.serveResourceRead"]
     }
   }
 }

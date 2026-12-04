@@ -22,7 +22,7 @@ import (
 func TestMembershipAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	type route struct{ method, path string }
 	routes := []route{
 		{http.MethodGet, "/api/issues"}, {http.MethodHead, "/api/issues"},
@@ -327,7 +327,7 @@ func TestMembershipAuthorization(t *testing.T) {
 											literalSuccesses++
 										}
 									} else {
-										recordSQL(recordAccessMode()+" "+row.method+" "+row.path+" "+cell, legacyStatements, statements)
+										recordSQL(""+row.method+" "+row.path+" "+cell, legacyStatements, statements)
 										if !reflect.DeepEqual(want, got) {
 											release()
 											t.Fatalf("membership authorization differs: literal=%+v bounded=%+v", want, got)

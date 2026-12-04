@@ -10,16 +10,14 @@ import type { DocumentRevision, FlowDocument } from '@/types/flow'
 const api = vi.hoisted(() => ({ request: vi.fn(), fetchDocumentRevisions: vi.fn() }))
 vi.mock('@/lib/api-client', async original => ({ ...await original<object>(), request: api.request }))
 vi.mock('@/lib/api', async original => ({ ...await original<object>(), fetchDocumentRevisions: api.fetchDocumentRevisions }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
+afterEach(() => { vi.resetAllMocks() })
 const data = makeBootstrap()
 const revisions: DocumentRevision[] = Array.from({ length: 100 }, (_, index) => ({ id: `version-${index}`, documentId: 'doc', title: `Version ${index}`, content: '', author: data.viewer, createdAt: '2026-11-11T12:00:00Z', _bodyOmitted: true }))
 const document = { id: 'doc', title: 'Current', content: 'Current body', revisions } as FlowDocument
 const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} account={null} session={null}>{children}</WorkspaceStoreProvider>
-const enable = () => { vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true') }
 const body = (id: string) => ({ ...revisions.find(revision => revision.id === id)!, content: `Body for ${id}`, _bodyOmitted: undefined })
 
 it('reads one selected version and only its comparison neighbor, keeping 100 headers', async () => {
-  enable()
   api.request.mockImplementation(async (url: string) => body(url.split('/').at(-1)!))
   const view = renderHook(({ selectedId, highlight }) => useLoadedRevisions(document, true, { selectedId, highlight }), { wrapper, initialProps: { selectedId: 'version-50', highlight: false } })
   await waitFor(() => expect(view.result.current.revisions[50].content).toBe('Body for version-50'))
@@ -34,7 +32,6 @@ it('reads one selected version and only its comparison neighbor, keeping 100 hea
 })
 
 it('cancels superseded version reads and releases all bodies on close', async () => {
-  enable()
   let finish!: (value: unknown) => void
   api.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue(body('version-2'))
   const view = renderHook(({ selectedId, enabled }) => useLoadedRevisions(document, enabled, { selectedId, highlight: false }), { wrapper, initialProps: { selectedId: 'version-1', enabled: true } })
@@ -50,7 +47,6 @@ it('cancels superseded version reads and releases all bodies on close', async ()
 })
 
 it('falls back once to old history transport without treating a denied version as absent', async () => {
-  enable()
   api.request.mockRejectedValue(new ApiError('old replica', 404))
   api.fetchDocumentRevisions.mockResolvedValue([body('version-50')])
   const old = renderHook(() => useLoadedRevisions(document, true, { selectedId: 'version-50', highlight: false }), { wrapper })

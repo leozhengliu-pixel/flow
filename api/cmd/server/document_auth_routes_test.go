@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -24,7 +23,7 @@ func documentAuthRoutesInWrapper() bool {
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		if strings.HasSuffix(frame.Function, "(*SQLiteStore).SelectedDocumentMetadata") || strings.HasSuffix(frame.Function, "(*SQLiteStore).TrashRecordHeader") {
+		if strings.HasSuffix(frame.Function, "(*SQLiteStore).SelectedDocumentMetadata") {
 			return true
 		}
 		if !more {
@@ -39,11 +38,9 @@ type documentAuthRoutesOutcome struct {
 	Body   []byte
 }
 
-// authorize runs the real workspace authorization (session
-// cookies through authenticate, credentials and development mode directly)
-// and answers 204 when the request would reach its handler. The COLD
-// handlers themselves are not run: only the authorization that reaches the
-// wrappers is compared. It returns the statements run inside a wrapper.
+// documentAuthRoutesAuthorize runs workspace authorization and answers 204
+// when a request would reach its handler. It also checks that the bounded
+// authorizer leaves metadata work with no outstanding owner.
 func documentAuthRoutesAuthorize(t *testing.T, f policyDifferentialFixture, source *store.SQLiteStore, user domain.User, key *domain.APIKey, token, method, path string, body any, development bool) (documentAuthRoutesOutcome, int) {
 	t.Helper()
 	var request *http.Request
@@ -80,7 +77,7 @@ func documentAuthRoutesAuthorize(t *testing.T, f policyDifferentialFixture, sour
 	}()
 	if source.BoundedMetadataEnabled() {
 		if inWrapper != 0 {
-			t.Fatalf("%s %s ran %d statements inside a closed wrapper with the flag on", method, path, inWrapper)
+			t.Fatalf("%s %s ran %d statements inside the unbounded wrapper", method, path, inWrapper)
 		}
 		if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes {
 			t.Fatalf("%s %s leaked retained work or decoded the complete workspace", method, path)
@@ -220,96 +217,51 @@ func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
 			{"read-initiative", http.MethodGet, "/api/initiatives/sw284-private-initiative", nil},
 			{"read-missing", http.MethodGet, "/api/initiatives/sw284-missing", nil},
 		}
-		compare := func(t *testing.T, user domain.User, key *domain.APIKey, development bool, route documentAuthRoutesRoute) (allowed bool) {
-			t.Helper()
-			token := sessions[user.ID]
-			literal, selected := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
-			bounded, queries := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
-			if bounded.Code != literal.Code || queries != 0 {
-				t.Fatalf("%s %s: bounded status=%d selected status=%d selector queries=%d", route.method, route.path, bounded.Code, literal.Code, queries)
-			}
-			if !development && route.method != http.MethodGet && route.method != http.MethodHead && literal.Code == http.StatusNoContent && selected == 0 {
-				t.Fatalf("%s %s did not reach the portfolio selector", route.method, route.path)
-			}
-			switch route.name {
-			case "delete-missing", "read-missing":
-				if !development && literal.Code == http.StatusNoContent {
-					t.Fatalf("%s authorized a missing resource", route.name)
-				}
-			case "edit-private", "edit-private-initiative", "relation-create", "relation-update", "initiative-relation-create":
-				if key != nil && key.TeamRestriction == "selected" && literal.Code == http.StatusNoContent {
-					t.Fatalf("%s escaped the credential's public team scope", route.name)
-				}
-			}
-			return literal.Code == http.StatusNoContent
-		}
-		allowed := 0
+		routes := append(writes, reads...)
+		const public = "edit-public edit-archived edit-teamless comment relation-delete-open read-public"
+		const private = "create-project edit-private edit-old-slug edit-slug relation-create relation-update create-initiative edit-initiative edit-private-initiative initiative-relation-create initiative-relation-delete read-private read-old-slug read-initiative"
 		documentAuthRoutesCredentials(f, func(name string, user domain.User, key *domain.APIKey) {
 			t.Run(name, func(t *testing.T) {
-				for _, route := range writes {
-					if compare(t, user, key, false, route) {
-						allowed++
+				principal, credential, _ := strings.Cut(name, "/")
+				allowed := public
+				if credential == "selected-empty" {
+					allowed = "edit-teamless"
+				}
+				if principal != "guest-explicit" {
+					allowed += " delete-empty-initiative"
+				}
+				if principal == "admin" || principal == "sub-team-inheritance" {
+					switch credential {
+					case "session", "unrestricted":
+						allowed += " " + private
+					case "selected-set", "app":
+						allowed += " edit-slug"
 					}
 				}
-				for _, mode := range []string{"on", "shadow", "off"} {
-					t.Setenv("FLOW_RECORD_ACCESS", mode)
-					for _, route := range reads {
-						compare(t, user, key, false, route)
+				for _, route := range routes {
+					want := http.StatusForbidden
+					if slices.Contains(strings.Fields(allowed), route.name) {
+						want = http.StatusNoContent
 					}
+					checkDocumentAuthorization(t, f, sessions[user.ID], user, key, false, route, want)
 				}
 			})
 		})
-		if allowed == 0 {
-			t.Fatal("the portfolio matrix must include allowed writes")
-		}
 		t.Run("development", func(t *testing.T) {
-			for _, route := range append(slices.Clone(writes), reads...) {
-				compare(t, f.data.Viewer, nil, true, route)
+			for _, route := range routes {
+				checkDocumentAuthorization(t, f, "", f.data.Viewer, nil, true, route, http.StatusNoContent)
 			}
 		})
 	}
 }
 
-// TestTrashRestoreHeaderDifferential drives the trash restore
-// authorization, the only caller of the resident trash header, for document,
-// private document, project and release-pipeline entries and for paths of
-// the restore shape the mux does not bind. With the flag on the resident copy
-// holds no trash, so the header lookup never selected; the bounded answer is
-// the FLOW_TRASH_RECORDS=off answer, no statement runs inside the wrappers
-// and the workspace is never decoded. With the flag off the header still
-// serves the record mode with the flags-off answer.
-func TestTrashRestoreHeaderDifferential(t *testing.T) {
+func TestTrashRestoreAuthorizationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		_, sessions := documentAuthRoutesSeed(t, f, repo)
-		workspace := f.data.Workspace.URLKey
-		for _, id := range []string{"sw284-trash-document", "sw284-trash-secret", "sw284-trash-project", "sw284-trash-pipeline"} {
-			literal, found := repo.TrashRecordHeader(workspace, id)
-			if !found || literal.Payload != nil || literal.Links != nil {
-				t.Fatalf("literal header %s found=%t payload=%s links=%v", id, found, literal.Payload, literal.Links)
-			}
-			// The bounded resident copy is policy only: before this change
-			// the bounded lookup never selected, which is what it now skips.
-			if _, found := f.probe.TrashRecordHeader(workspace, id); found {
-				t.Fatalf("bounded resident copy holds trash entry %s", id)
-			}
-			// TrashSnapshot no longer reads the resident copy with the flag
-			// on: it serves the trash from the legacy view, as the
-			// literal store does.
-			ids := func(entries []domain.TrashEntry) []string {
-				result := []string{}
-				for _, entry := range entries {
-					result = append(result, entry.ID)
-				}
-				return result
-			}
-			if literal, bounded := ids(repo.TrashSnapshot(workspace)), ids(f.probe.TrashSnapshot(workspace)); !reflect.DeepEqual(literal, bounded) {
-				t.Fatalf("bounded trash snapshot %v, literal %v", bounded, literal)
-			}
-		}
 		routes := []documentAuthRoutesRoute{
 			{"restore-document", http.MethodPost, "/api/trash/sw284-trash-document/restore", nil},
 			{"restore-secret", http.MethodPost, "/api/trash/sw284-trash-secret/restore", nil},
@@ -320,41 +272,29 @@ func TestTrashRestoreHeaderDifferential(t *testing.T) {
 			{"get-restore-shape", http.MethodGet, "/api/trash/sw284-trash-document/restore", nil},
 			{"purge-document", http.MethodDelete, "/api/trash/sw284-trash-document", nil},
 		}
-		compare := func(t *testing.T, user domain.User, key *domain.APIKey, development bool, route documentAuthRoutesRoute) bool {
-			t.Helper()
-			token := sessions[user.ID]
-			t.Setenv("FLOW_TRASH_RECORDS", "off")
-			literal, _ := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
-			bounded, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
-			t.Setenv("FLOW_TRASH_RECORDS", "on")
-			literalRecords, _ := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
-			boundedRecords, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
-			t.Setenv("FLOW_TRASH_RECORDS", "off")
-			if !reflect.DeepEqual(bounded, boundedRecords) {
-				t.Fatalf("%s %s: bounded answer depends on FLOW_TRASH_RECORDS: off=%d %s on=%d %s", route.method, route.path, bounded.Code, bounded.Body, boundedRecords.Code, boundedRecords.Body)
-			}
-			if !reflect.DeepEqual(literal, literalRecords) {
-				t.Fatalf("%s %s: literal answer depends on FLOW_TRASH_RECORDS: off=%d %s on=%d %s", route.method, route.path, literal.Code, literal.Body, literalRecords.Code, literalRecords.Body)
-			}
-			return literal.Code == http.StatusNoContent
-		}
-		allowed := 0
 		documentAuthRoutesCredentials(f, func(name string, user domain.User, key *domain.APIKey) {
 			t.Run(name, func(t *testing.T) {
 				for _, route := range routes {
-					if compare(t, user, key, false, route) {
-						allowed++
+					want := http.StatusNoContent
+					if route.name == "restore-pipeline" && !strings.HasPrefix(name, "admin") {
+						want = http.StatusForbidden
 					}
+					checkDocumentAuthorization(t, f, sessions[user.ID], user, key, false, route, want)
 				}
 			})
 		})
-		if allowed == 0 {
-			t.Fatal("no literal restore authorization was allowed; the differential compared only refusals")
-		}
 		t.Run("development", func(t *testing.T) {
 			for _, route := range routes {
-				compare(t, f.data.Viewer, nil, true, route)
+				checkDocumentAuthorization(t, f, "", f.data.Viewer, nil, true, route, http.StatusNoContent)
 			}
 		})
+	}
+}
+
+func checkDocumentAuthorization(t *testing.T, f policyDifferentialFixture, token string, user domain.User, key *domain.APIKey, development bool, route documentAuthRoutesRoute, want int) {
+	t.Helper()
+	got, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
+	if got.Code != want || want == http.StatusNoContent && len(got.Body) != 0 {
+		t.Fatalf("%s status=%d, want %d: %.300s", route.name, got.Code, want, got.Body)
 	}
 }

@@ -1,39 +1,16 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
 )
 
-func TestScaleMutationSideEffectsDifferentialSideEffects(t *testing.T) {
+func TestScaleDocumentSideEffectsGolden(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORD_VERIFY", "off")
-	legacy := scaleSideEffects(t, "off")
-	selected := scaleSideEffects(t, "on")
-	compareMutationLists(t, "document realtime", selected.events, legacy.events)
-	compareMutationLists(t, "document webhook", selected.webhooks, legacy.webhooks)
-	for key, value := range legacy.state {
-		if selected.state[key] != value {
-			t.Errorf("canonical document mutation state differs: %s", key)
-		}
-	}
-	if !reflect.DeepEqual(legacy.state, selected.state) {
-		t.Fatal("selected writes changed canonical SQL or side effects")
-	}
-}
-
-func scaleSideEffects(t *testing.T, mode string) mutationScriptResult {
-	t.Helper()
-	t.Setenv("FLOW_DOCUMENT_RECORDS", mode)
-	t.Setenv("FLOW_TRASH_RECORDS", mode)
 	db := newScaleDatabase(t)
 	handler := db.handler(t, true)
 	initial, _ := db.repo.BootstrapFor(db.key)
@@ -67,81 +44,55 @@ func scaleSideEffects(t *testing.T, mode string) mutationScriptResult {
 	if entry < 0 {
 		t.Fatal("document was not trashed")
 	}
-	requestJSON[domain.Document](t, handler, "POST", "/api/trash/"+data.Trash[entry].ID+"/restore", nil, http.StatusOK)
+	trashID := data.Trash[entry].ID
+	requestJSON[domain.Document](t, handler, "POST", "/api/trash/"+trashID+"/restore", nil, http.StatusOK)
 	data, _ = db.repo.BootstrapFor(db.key)
-	pairs := []string{document.SlugID, "p17-original-slug", saved.SlugID, "p17-edited-slug", document.ID, "p17-document", project.ID, "p17-project", root.ID, "p17-root", reply.ID, "p17-reply", db.key, "p17-workspace", db.workspaceID, "p17-workspace-id"}
-	for i, user := range db.users {
-		pairs = append(pairs, user.ID, fmt.Sprintf("p17-user-%d", i), user.Email, fmt.Sprintf("p17-user-%d@example.test", i))
-	}
-	teamIDs := []string{}
-	for id := range initial.TeamSettings {
-		if mutationNanoID.MatchString(id) {
-			teamIDs = append(teamIDs, id)
-		}
-	}
-	slices.Sort(teamIDs)
-	for i, id := range teamIDs {
-		pairs = append(pairs, id, fmt.Sprintf("p17-fixture-team-%d", i))
-	}
-	identities := strings.NewReplacer(pairs...)
-	normalize := func(raw []byte) string { return scaleNormalize([]byte(identities.Replace(string(raw)))) }
-	result := mutationScriptResult{state: map[string]string{}}
+
+	var documentEvents []string
 	for _, event := range events {
-		result.events = append(result.events, event.Type+" "+normalize([]byte(event.AggregateID))+" "+normalize(event.Payload))
+		if event.AggregateID == document.ID {
+			documentEvents = append(documentEvents, event.Type)
+		}
 	}
-	previous := false
+	var documentWrites []string
+	for _, kind := range documentEvents {
+		switch kind {
+		case "document.created", "document.updated", "document.comment_created", "document.comment_reaction_toggled", "document.comment_thread_subscription", "document.deleted":
+			documentWrites = append(documentWrites, kind)
+		}
+	}
+	if want := []string{"document.created", "document.comment_created", "document.comment_created", "document.comment_reaction_toggled", "document.comment_thread_subscription", "document.updated", "document.deleted"}; !slices.Equal(documentWrites, want) {
+		t.Fatalf("document realtime writes %v, want %v", documentWrites, want)
+	}
+	updates := 0
 	for _, event := range webhooks {
-		result.webhooks = append(result.webhooks, event.Type+" "+normalize([]byte(event.AggregateID))+" "+normalize(event.Payload)+" "+normalize(event.PreviousValues))
-		previous = previous || event.Type == "document.updated" && len(event.PreviousValues) > 0
-	}
-	if !previous || len(data.Notifications) == 0 || len(data.NotificationDeliveries) == 0 {
-		t.Fatal("differential fixture did not exercise webhook previous values and notification deliveries")
-	}
-	for key, value := range map[string]any{"documents": data.Documents, "projects": data.Projects, "trash": data.Trash, "comments": data.Comments, "notifications": data.Notifications, "deliveries": data.NotificationDeliveries, "audit": data.AuditLog, "favorites": data.Favorites, "subscriptions": data.Subscriptions, "threads": data.ThreadSubscriptions} {
-		raw, _ := json.Marshal(value)
-		result.state[key] = normalize(raw)
-	}
-	for name, query := range map[string]string{
-		"rootSQL":     "SELECT data FROM workspace_states WHERE workspace_key=?",
-		"metadataSQL": "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key",
-		"contentSQL":  "SELECT kind,resource_id,id,data FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,created_at,id",
-		"searchSQL":   "SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? ORDER BY field,record_key",
-		"eventsSQL":   "SELECT event_type,aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? ORDER BY created_at,id",
-		"auditSQL":    "SELECT action,resource_type,resource_id,actor,user_id,metadata,result FROM audit_events WHERE workspace_id=? ORDER BY seq",
-	} {
-		arg := db.key
-		if name == "eventsSQL" || name == "auditSQL" {
-			arg = db.workspaceID
+		if event.AggregateID != document.ID || event.Type != "document.updated" {
+			continue
 		}
-		rows := db.query(t, query, arg)
-		columns, err := rows.Columns()
-		if err != nil {
-			t.Fatal(err)
+		updates++
+		if !json.Valid(event.PreviousValues) || len(event.PreviousValues) <= 2 || event.ActorID != db.users[0].ID {
+			t.Fatal("edit webhook lost its previous values or author")
 		}
-		records := [][]string{}
-		for rows.Next() {
-			values := make([]sql.NullString, len(columns))
-			args := make([]any, len(columns))
-			for i := range values {
-				args[i] = &values[i]
-			}
-			if err := rows.Scan(args...); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			record := make([]string, len(columns))
-			for i, value := range values {
-				record[i] = normalize([]byte(value.String))
-			}
-			records = append(records, record)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := json.Marshal(records)
-		result.state[name] = string(raw)
 	}
-	return result
+	if updates != 1 || !slices.ContainsFunc(events, func(event domain.RealtimeEvent) bool {
+		return event.Type == "trash.restored" && event.AggregateID == trashID
+	}) {
+		t.Fatalf("missing edit webhook or restore event: edits=%d", updates)
+	}
+	if !slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
+		return item.RecipientID == db.users[1].ID && item.SourceID == document.ID
+	}) || !slices.ContainsFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool {
+		return item.RecipientID == db.users[1].ID && item.Channel == "push"
+	}) {
+		t.Fatal("document edit lost notification or push delivery intents")
+	}
+	persisted := mustDocument(t, db.repo, db.key, document.ID)
+	if persisted.ID != document.ID || persisted.Title != saved.Title || persisted.Content != saved.Content || persisted.Version <= saved.Version || len(persisted.Revisions) != len(saved.Revisions) {
+		t.Fatal("restored document differs from the saved record")
+	}
+	if !slices.ContainsFunc(data.Comments[document.ID], func(comment domain.Comment) bool {
+		return comment.ID == reply.ID && comment.ParentID != nil && *comment.ParentID == root.ID && comment.User.ID == db.users[0].ID
+	}) {
+		t.Fatal("restored reply lost its parent or author")
+	}
 }

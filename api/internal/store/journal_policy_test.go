@@ -37,9 +37,11 @@ func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
 			defer previous.Close()
 			ws := createCaptureWorkspace(t, previous)
 			const trigger = "flow_rj_workspace_metadata_records_update"
+			if _, err := previous.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, recordJournalScopedPolicyVersion); err != nil {
+				t.Fatal(err)
+			}
 			for _, query := range []string{
 				`INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) SELECT workspace_key,'documents','upgrade-doc',0,'{"id":"upgrade-doc","title":"Before"}' FROM workspace_states`,
-				`DELETE FROM schema_migrations WHERE version=43`,
 				`DROP TRIGGER ` + trigger,
 				`CREATE TRIGGER ` + trigger + ` AFTER UPDATE ON workspace_metadata_records FOR EACH ROW
 				 BEGIN IF NEW.field='documents' AND NEW.data<>OLD.data THEN

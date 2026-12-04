@@ -106,7 +106,7 @@ func TestScaleRecordReadsBypassSaturatedProjectionGate(t *testing.T) {
 	// Point reads and the project list bypass the full projection gate in legacy mode.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := admissionScaleFixture(t)
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	gate := f.service.projectionGate
 	servedBefore, rejectedBefore := gate.served.Load(), gate.rejected.Load()
 	gate.wait = time.Millisecond

@@ -20,8 +20,8 @@ and off.
 | Controls | Reason to keep |
 | --- | --- |
 | `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL` | The deployment guide documents these together. Bounded activation and the flag-off rollback path depend on their selected modes. |
-| `FLOW_METADATA_CATALOG`, `FLOW_RECORD_PEER_SYNC`, `FLOW_RECORD_ACCESS`, `FLOW_PRESENCE_MINIMAL` | Startup, peer and read paths still inspect the deployment environment. The catalog override inside `server metadata-prepare` applies only to that command. |
-| `FLOW_NARROW_MUTATION_INPUTS`, `FLOW_DOCUMENT_RECORD_VERIFY`, `FLOW_DOCUMENT_RECORDS`, `FLOW_TRASH_RECORDS` | These select read, write or verification paths at runtime, including comparisons and flag-off paths. |
+| `FLOW_METADATA_CATALOG`, `FLOW_RECORD_PEER_SYNC` | Startup and peer paths still inspect the deployment environment. The catalog override inside `server metadata-prepare` applies only to that command. |
+| `FLOW_NARROW_MUTATION_INPUTS` | This selects mutation inputs at runtime. |
 | COLD and SQLite snapshot settings, metadata budgets and observation intervals | These can affect admission, performance, or diagnostics even when routing and responses match the defaults. |
 
 ## Environment Inventory
@@ -84,14 +84,12 @@ Every listed setting remains available for a separate product decision.
 **Without an exact name in the deployment guide**
 
 - `FLOW_BOUNDED_METADATA_STATS_INTERVAL`, `FLOW_COLD_DECODE_CACHE_BYTES`, `FLOW_COLD_DECODE_CACHE_IDLE`, `FLOW_COLD_PROJECTION_CONCURRENCY`, `FLOW_COLD_QUEUE_LIMIT`
-- `FLOW_COLD_QUEUE_TIMEOUT`, `FLOW_COLD_SLOTS`, `FLOW_COLD_VIEW_LANES`, `FLOW_DATABASE_URL_FILE`, `FLOW_DOCUMENT_RECORDS`
-- `FLOW_DOCUMENT_RECORD_VERIFY`, `FLOW_METADATA_CATALOG`
+- `FLOW_COLD_QUEUE_TIMEOUT`, `FLOW_COLD_SLOTS`, `FLOW_COLD_VIEW_LANES`, `FLOW_DATABASE_URL_FILE`, `FLOW_METADATA_CATALOG`
 - `FLOW_METADATA_POLICY_BYTES`, `FLOW_METADATA_READ_CONCURRENCY`, `FLOW_METADATA_READ_QUEUE_LIMIT`, `FLOW_METADATA_READ_QUEUE_TIMEOUT`, `FLOW_METADATA_READ_WRITE_TIMEOUT`
 - `FLOW_METADATA_SOURCE_BYTES`, `FLOW_METADATA_WORK_BYTES`, `FLOW_NARROW_MUTATION_INPUTS`
-- `FLOW_PRESENCE_MINIMAL`, `FLOW_REALTIME_BUDGET_BYTES`, `FLOW_RECORD_ACCESS`, `FLOW_RECORD_PEER_SYNC`
+- `FLOW_REALTIME_BUDGET_BYTES`, `FLOW_RECORD_PEER_SYNC`
 - `FLOW_RECORD_SPOOL_MAX_BYTES`, `FLOW_REDIS_URL_FILE`, `FLOW_REDIS_USERNAME_FILE`, `FLOW_RESOURCE_READ_CONCURRENCY`, `FLOW_RESOURCE_READ_QUEUE_LIMIT`
 - `FLOW_RESOURCE_READ_QUEUE_TIMEOUT`
-- `FLOW_TRASH_RECORDS`
 
 ### Authentication and identity
 

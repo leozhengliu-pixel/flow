@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,16 +84,11 @@ func normalizeDocRoutesBody(raw string) string {
 	return string(out)
 }
 
-// TestScaleDocRoutesDifferential compares GET /api/documents/{id},
-// PATCH /api/documents/{id} (allowed, refused, conflicting, missing) and
-// PATCH /api/projects/{id} with the flag on against the literal flag-off
-// answer for every principal and credential: same status and same body. A
-// refused edit must also write nothing.
-func TestScaleDocRoutesDifferential(t *testing.T) {
+func TestScaleDocRoutesGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("docroutes-")
@@ -142,83 +138,127 @@ func TestScaleDocRoutesDifferential(t *testing.T) {
 			{ID: prefix + "readonly", Scopes: []string{"read"}, TeamRestriction: "all"},
 		}
 		refs := []string{"team", "editor", "private", "workspace", "inherited", "missing"}
-		cases, refused := 0, 0
-		compare := func(label string, user domain.User, key *domain.APIKey, method, path string, body any) scaleDocRoutesOutcome {
+		visible := map[string][]string{
+			"admin-private-outsider":  {"team", "editor", "workspace"},
+			"admin":                   {"team", "editor", "private", "workspace", "inherited"},
+			"member-private-outsider": {"team", "editor", "workspace"},
+			"guest-explicit":          {"team", "editor", "workspace"},
+			"sub-team-inheritance":    {"private", "workspace", "inherited"},
+		}
+		state := "warm"
+		check := func(user domain.User, key *domain.APIKey, method, path string, body any, want int) scaleDocRoutesOutcome {
 			t.Helper()
-			want := serve(repo, user, key, method, path, body)
 			got := serve(f.probe, user, key, method, path, body)
-			if want != got {
-				t.Fatalf("%s differs for %s key=%+v\nliteral=%d %s\nbounded=%d %s", label, user.ID, key, want.code, want.body, got.code, got.body)
+			if got.code != want {
+				name := "session"
+				if key != nil {
+					name = strings.TrimPrefix(key.ID, prefix)
+				}
+				t.Fatalf("%s/%s/%s %s %s returned %d, want %d", state, user.DisplayName, name, method, strings.ReplaceAll(path, prefix, ""), got.code, want)
 			}
-			cases++
 			return got
 		}
-		// Reads and refused/conflicting edits never change the documents, so
-		// the literal and bounded answers see identical state.
-		for _, principal := range f.principals {
-			for _, key := range keys {
-				for _, ref := range refs {
-					id := prefix + ref
-					compare("detail", principal.user, key, http.MethodGet, "/api/documents/"+id, nil)
-					outcome := compare("conflicting edit", principal.user, key, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": "Conflict", "expectedVersion": 99})
-					if outcome.code == http.StatusForbidden {
-						refused++
+		for _, state = range []string{"warm", "reloaded"} {
+			if state == "reloaded" {
+				if err := f.probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, principal := range f.principals {
+				for _, key := range keys {
+					for _, ref := range refs {
+						id := prefix + ref
+						// Reload adds an explicit owner grant to the seeded legacy rows.
+						creatorGrant := state == "reloaded" && principal.user.ID == f.data.Viewer.ID && (ref == "private" || ref == "inherited")
+						// With an explicit ACL, the inherited-only document needs a grant or a filing team.
+						legacyInheritance := state == "warm" || ref != "inherited" || principal.name != "sub-team-inheritance"
+						readable := creatorGrant || legacyInheritance && slices.Contains(visible[principal.name], ref)
+						if key != nil && key.TeamRestriction == "selected" {
+							readable = readable && len(key.TeamIDs) != 0 && (ref == "team" || ref == "editor")
+						}
+						status := http.StatusNotFound
+						if readable {
+							status = http.StatusOK
+						}
+						result := check(principal.user, key, http.MethodGet, "/api/documents/"+id, nil, status)
+						if readable {
+							doc := decodeInto[domain.Document](t, []byte(result.body))
+							if doc.ID != id || doc.Version != 3 || doc.Content != "body" || doc.Creator.ID != f.data.Viewer.ID {
+								t.Fatalf("%s lost document identity, version, body or creator", ref)
+							}
+							if creatorGrant && !slices.ContainsFunc(doc.Permissions, func(p domain.DocumentPermission) bool {
+								return p.SubjectType == "user" && p.SubjectID == doc.Creator.ID && p.Role == "owner"
+							}) {
+								t.Fatalf("%s reload lost the creator grant", ref)
+							}
+							if ref == "team" {
+								links := []string{prefix + "project"}
+								if key == nil || key.TeamRestriction == "all" {
+									links = append(links, prefix+"listed")
+								}
+								if !slices.Equal(doc.ProjectIDs, links) {
+									t.Errorf("%s team document links=%v, want %v", principal.name, doc.ProjectIDs, links)
+								}
+							}
+						}
+						status = http.StatusForbidden
+						if readable && (principal.name == "admin" || principal.name == "admin-private-outsider") {
+							status = http.StatusConflict
+						}
+						result = check(principal.user, key, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": "Conflict", "expectedVersion": 99}, status)
+						if status == http.StatusConflict {
+							receipt := decodeInto[struct {
+								Code    string
+								Current domain.Document
+							}](t, []byte(result.body))
+							if receipt.Code != "VERSION_CONFLICT" || receipt.Current.ID != id || receipt.Current.Version != 3 {
+								t.Fatalf("%s unexpected conflict receipt: %.300s", ref, result.body)
+							}
+						}
 					}
 				}
 			}
 		}
-		if refused == 0 {
-			t.Fatal("no edit was refused: the fixture does not exercise the refusal")
-		}
-		// PATCH /api/projects/{id} (a COLD route with the flag on): the same
-		// answers for every principal and credential, refused and conflicting
-		// or no-op edits changing nothing.
 		for _, principal := range f.principals {
 			for _, key := range keys {
-				compare("project edit", principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "before"})
-				compare("project missing", principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"nope", map[string]any{"summary": "x"})
-				compare("project invalid", principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"statusId": prefix + "nostatus"})
+				status, invalid := http.StatusOK, http.StatusBadRequest
+				if key != nil && key.TeamRestriction == "selected" && len(key.TeamIDs) == 0 {
+					status, invalid = http.StatusForbidden, http.StatusForbidden
+				}
+				check(principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "before"}, status)
+				check(principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"nope", map[string]any{"summary": "x"}, http.StatusForbidden)
+				check(principal.user, key, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"statusId": prefix + "nostatus"}, invalid)
 			}
 		}
-		// A refused edit writes nothing, in either mode.
-		before, _ := repo.BootstrapFor(workspace)
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			for _, principal := range f.principals {
-				serve(source, principal.user, nil, http.MethodPatch, "/api/documents/"+prefix+"team", map[string]any{"title": "Refused " + principal.name})
-			}
-		}
-		after, _ := repo.BootstrapFor(workspace)
-		for index := range before.Documents {
-			if before.Documents[index].ID == prefix+"private" && after.Documents[index].Title != before.Documents[index].Title {
-				t.Fatal("an unrelated document changed")
-			}
-		}
-		// Allowed edits: the same status and the same resulting document.
+		// Pin the version and author across an allowed edit or refusal and a SQL reload.
 		for _, principal := range f.principals {
 			id := prefix + "editor"
+			before := mustDocument(t, repo, workspace, id)
 			title := "Edited by " + principal.name
-			want := serve(repo, principal.user, nil, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": title})
-			wantDoc := mustDocument(t, repo, workspace, id)
-			serve(repo, f.data.Viewer, nil, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": "Reset"})
-			got := serve(f.probe, principal.user, nil, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": title})
-			gotDoc := mustDocument(t, repo, workspace, id)
-			serve(repo, f.data.Viewer, nil, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": "Reset"})
-			if want.code != got.code || wantDoc.Title != gotDoc.Title {
-				t.Fatalf("allowed edit differs for %s: literal=%d %q bounded=%d %q", principal.name, want.code, wantDoc.Title, got.code, gotDoc.Title)
+			status := http.StatusForbidden
+			if principal.name == "admin" || principal.name == "admin-private-outsider" {
+				status = http.StatusOK
+			}
+			check(principal.user, nil, http.MethodPatch, "/api/documents/"+id, map[string]any{"title": title}, status)
+			got := mustDocument(t, repo, workspace, id)
+			if status == http.StatusOK {
+				if got.Title != title || got.Version != before.Version+1 || got.Creator.ID != f.data.Viewer.ID || got.UpdatedBy == nil || got.UpdatedBy.ID != principal.user.ID {
+					t.Fatalf("%s edit lost its title, authors or version", principal.name)
+				}
+			} else if got.Title != before.Title || got.Version != before.Version {
+				t.Fatalf("%s refused edit committed", principal.name)
 			}
 		}
 		for _, principal := range f.principals {
-			literal := serve(repo, principal.user, nil, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "by " + principal.name})
-			wantProject := mustProject(t, repo, workspace, prefix+"project")
-			serve(repo, f.data.Viewer, nil, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "reset"})
-			bounded := serve(f.probe, principal.user, nil, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "by " + principal.name})
-			gotProject := mustProject(t, repo, workspace, prefix+"project")
-			serve(repo, f.data.Viewer, nil, http.MethodPatch, "/api/projects/"+prefix+"project", map[string]any{"summary": "reset"})
-			if literal != bounded || wantProject.Summary != gotProject.Summary {
-				t.Fatalf("project edit differs for %s: literal=%d %s %q bounded=%d %s %q", principal.name, literal.code, literal.body, wantProject.Summary, bounded.code, bounded.body, gotProject.Summary)
+			id, summary := prefix+"project", "by "+principal.name
+			check(principal.user, nil, http.MethodPatch, "/api/projects/"+id, map[string]any{"summary": summary}, http.StatusOK)
+			if got := mustProject(t, repo, workspace, id); got.Summary != summary || !slices.Equal(got.TeamIDs, []string{f.public}) {
+				t.Fatalf("%s project edit did not persist its summary and team", principal.name)
 			}
 		}
-		t.Logf("document route cases=%d refused=%d", cases, refused)
+		if got := mustDocument(t, repo, workspace, prefix+"private"); got.Title != "Private document" || got.Version != 3 {
+			t.Fatal("a refused or conflicting edit changed the private document")
+		}
 	}
 }
 

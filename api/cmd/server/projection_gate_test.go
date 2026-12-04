@@ -20,7 +20,7 @@ import (
 func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	// These routes only build a full projection in legacy mode.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+
 	repo := pulseTestRepo(t)
 	gate := newMetadataReadGate(1, 0, 50*time.Millisecond, 0)
 	host := httptest.NewServer(newHandler(&server{store: repo, uploadPath: t.TempDir(), projectionGate: gate}))

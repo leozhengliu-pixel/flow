@@ -120,7 +120,6 @@ import {
   uploadAttachment,
   type AttachmentUploadOptions,
   ApiError,
-  getDocument,
   listDocumentComments,
   listDocumentDrafts,
   listIssueRecords,
@@ -390,7 +389,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadLocalIssueVisit, type Lo
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
-import { documentBodyLoaded, fetchResourceSurfaceBootstrap, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowEnabled, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { documentBodyLoaded, fetchResourceSurfaceBootstrap, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import type { RealtimeEvent } from '@/types/flow'
@@ -859,10 +858,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [requestedWorkspaceKey, localStartup]);
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
-  // Search already has the workspace directory. On the compatibility path the point read supplies the document.
-  const reuseSearchDirectory = searchDocumentRoute && !snapshotUnconfirmed && !data?.resourceDetailsOmitted && !data?.sync &&
-    !resourceWindowEnabled('documents') && !resourceWindowEnabled('trash');
-  const syncSurface = reuseSearchDirectory ? undefined : resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
+  const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
   const localIssueRoute = localStoreRoute(route);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
@@ -1793,31 +1789,38 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(COMMENT_ACTION_RESOLVED, resolved);
     return () => window.removeEventListener(COMMENT_ACTION_RESOLVED, resolved);
   }, []);
+  // Show the search result canvas while the destination negotiates its read scope.
+  const searchDocumentPending = route.kind === 'document' && searchDocumentRoute && (
+    snapshotUnconfirmed || useSyncSurface && loadedBootstrapRequestKey.current !== syncBootstrapRequestKey(
+      bootstrapRequestKey(searchDocumentRoute.viewerId, route.workspaceSlug), useSyncSurface,
+    )
+  );
+  const documentSlug = route.kind === 'document' && !searchDocumentPending ? route.documentSlugId : undefined;
   const documentCandidate =
-    route.kind === "document"
+    documentSlug
       ? (data?.documents.find(
           (document) =>
-            document.slugId === route.documentSlugId ||
-            document.id === route.documentSlugId,
+            document.slugId === documentSlug ||
+            document.id === documentSlug,
         ) ??
           // Slugs follow the title but keep their trailing hex suffix, so links made before a rename still resolve.
-          findDocumentBySlugSuffix(data?.documents ?? [], route.documentSlugId)) ||
+          findDocumentBySlugSuffix(data?.documents ?? [], documentSlug)) ||
         null
       : null;
   const documentCompleteness = documentCandidate && syncClient?.get({ kind: 'document', id: documentCandidate.id })?.completeness;
   const selectedDocument = documentCandidate && documentCompleteness !== 'deleted' && (
     hasCreatedDocumentBody(documentCandidate) ||
-    (!data?.resourceDetailsOmitted || syncClient && resourceWindowEnabled('documents')) &&
+    (!data?.resourceDetailsOmitted || syncClient) &&
       (!syncClient || documentCompleteness === 'detail' || documentCompleteness === 'stale' && syncClient.getDetail({ kind: 'document', id: documentCandidate.id }))
   ) ? documentCandidate : null;
   const selectedDocumentId = selectedDocument?.id;
   useEffect(() => selectedDocumentId && syncClient ? syncClient.retainDetail({ kind: 'document', id: selectedDocumentId }) : undefined, [selectedDocumentId, syncClient]);
   // A deleted document stays on its URL (read-only, restorable) while it is in the trash.
-  const trashedDocument = !selectedDocument && (!data?.resourceDetailsOmitted || syncClient && resourceWindowEnabled('trash')) && route.kind === "document" ? resourceTrashedDocument(data?.trash, route.documentSlugId) : undefined;
-  const trashBodyLoaded = !resourceWindowEnabled('documents') && !resourceWindowEnabled('trash') || data && trashedDocument && documentBodyLoaded(data, trashedDocument.document);
+  const trashedDocument = documentSlug && !selectedDocument && (!data?.resourceDetailsOmitted || syncClient) ? resourceTrashedDocument(data?.trash, documentSlug) : undefined;
+  const trashBodyLoaded = data && trashedDocument && documentBodyLoaded(data, trashedDocument.document);
   const pageDocument = selectedDocument ?? (trashBodyLoaded ? trashedDocument?.document : undefined) ?? null;
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
-  const routeDocument = useRouteDocument({ data, slugId: route.kind === "document" ? route.documentSlugId : undefined, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
+  const routeDocument = useRouteDocument({ data, slugId: documentSlug, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
   const openingSearchDocument = !snapshotUnconfirmed && routeDocument !== 'missing' ? searchDocumentRoute?.document : undefined;
   useEffect(() => {
     if (searchDocument && !searchDocumentRoute) setSearchDocument(undefined);
@@ -6534,9 +6537,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 setData(current => mine(current) ? upsertDocument(current, saved) : current);
                 return;
               }
-              if (trashedDocument && syncClient && (resourceWindowEnabled('documents') || resourceWindowEnabled('trash'))) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
+              if (trashedDocument && syncClient) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
               const [document, comments] = await Promise.all([
-                (resourceWindowEnabled('documents') || resourceWindowEnabled('trash') ? fetchResourceDocument(workspaceKey, documentId, syncClient?.requestSignal() ?? new AbortController().signal) : getDocument(documentId)).catch(error => { if (inaccessibleResource(error)) return null; throw error; }),
+                fetchResourceDocument(workspaceKey, documentId, syncClient?.requestSignal() ?? new AbortController().signal).catch(error => { if (inaccessibleResource(error)) return null; throw error; }),
                 listDocumentComments(documentId).catch(() => undefined),
               ]);
               if (!mine(dataRef.current)) return;

@@ -190,7 +190,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 		}
 		pairs, successes, refusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
 		privateAdminAllows, partialSetPublicAllows, partialSetPrivateDenials := 0, 0, 0
-		for index, row := range []struct {
+		for _, row := range []struct {
 			name, kind, ref, approval, gate string
 			encoded, foreign                bool
 		}{
@@ -222,7 +222,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 			{"workspace-team-empty-ref", "teams", workspace + "/teams/", "", "missing-row", false, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw332_policy", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.TeamCreatePermission = "members"
 					if row.gate == "team-admins" {

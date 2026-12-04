@@ -18,7 +18,7 @@ func TestScaleUnmigratedDocumentHandlersKeepCompleteInputs(t *testing.T) {
 
 func TestScaleDevelopmentReadUsesTheDefaultWorkspace(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
+
 	db := newScaleDatabase(t)
 	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: "p17-default", Title: "Default workspace", Creator: data.Viewer})

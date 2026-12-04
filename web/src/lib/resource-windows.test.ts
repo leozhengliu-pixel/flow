@@ -3,17 +3,17 @@ import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { SyncClient } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
-import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, resourceDocumentForAction, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowEnabled, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, resourceDocumentForAction, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), fetchSyncChanges: vi.fn(), fetchSyncRecords: vi.fn(), fetchSyncBatch: vi.fn(), fetchBootstrap: vi.fn(), getDocument: vi.fn(), request: vi.fn() }))
 vi.mock('@/lib/api', () => api)
 vi.mock('@/lib/api-client', async importOriginal => ({ ...await importOriginal<object>(), request: api.request }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
+afterEach(() => { vi.resetAllMocks() })
 
 const document = { id: 'doc', slugId: 'current-0123456789ab', title: 'Document', content: 'Saved body', contentState: '{"type":"doc"}', creator: makeBootstrap().viewer, revisions: [], projectIds: [], teamIds: [], subscriberIds: [], favorite: false, createdAt: '2026-11-12', updatedAt: '2026-11-12' } satisfies FlowDocument
 function fixture(core = makeBootstrap()) {
-  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2'], collections: { document: { revision: '1', complete: false } } }
+  const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2', 'resource-windows'], collections: { document: { revision: '1', complete: false } } }
   const page = vi.fn(), batch = vi.fn(), changes = vi.fn()
   const client = new SyncClient(manifest, core.workspace.urlKey, { page, batch, changes })
   return { client, manifest, page, batch, changes }
@@ -22,7 +22,6 @@ const row = (id: string, completeness: SyncRecord['completeness'] = 'summary'): 
 
 describe('resource windows', () => {
   it('restarts initialization with fresh authority after a directory epoch changes', async () => {
-    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     let manifests = 0
     let staleSignal: AbortSignal | undefined
     api.request.mockImplementation(async (path: string, options: { signal?: AbortSignal }) => {
@@ -71,11 +70,9 @@ describe('resource windows', () => {
     expect(api.request.mock.calls.filter(([path]) => path.startsWith('/api/sync/records'))).toHaveLength(manifests)
   })
 
-  it('negotiates people windows independently of the document and trash switches', () => {
-    for (const surface of ['documents', 'trash'] as const) expect(resourceWindowEnabled(surface)).toBe(false)
-    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
-    expect(resourceWindowEnabled('documents')).toBe(true)
+  it('selects authorized windows for document, trash and people directories', () => {
     expect(resourceSyncSurface({ kind: 'team-documents', workspaceSlug: 'workspace', teamKey: 'ENG' })).toBe('document-directory')
+    expect(resourceSyncSurface({ kind: 'team-archive', workspaceSlug: 'workspace', teamKey: 'ENG', tab: 'recently-deleted-documents' })).toBe('trash-directory')
     expect(resourceSyncSurface({ kind: 'workspace-members', workspaceSlug: 'workspace' })).toBe('people-directory')
   })
 
@@ -102,7 +99,7 @@ describe('resource windows', () => {
 
   it('preserves the authorized compatibility directory when the resource capability is absent', async () => {
     const data = makeBootstrap()
-    api.request.mockResolvedValue(fixture(data).manifest)
+    api.request.mockResolvedValue({ ...fixture(data).manifest, capabilities: ['sync-v2'] })
     expect(await fetchResourceSurfaceBootstrap('workspace', 'people-directory', async () => data)).toBe(data)
     expect(api.request).toHaveBeenCalledOnce()
   })
@@ -188,7 +185,6 @@ describe('resource windows', () => {
   })
 
   it('hydrates a summary for copy, duplicate and template actions through the shared loader', async () => {
-    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const { client, batch } = fixture()
     client.install([row(document.id)])
     batch.mockResolvedValue({ items: [row(document.id, 'detail')], authzEpoch: 'epoch' })
@@ -201,7 +197,6 @@ describe('resource windows', () => {
   })
 
   it('uses the complete detail endpoint when a legal body is omitted from a bounded batch', async () => {
-    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const { client, batch } = fixture()
     client.install([row(document.id)])
     batch.mockResolvedValue({ items: [{ key: { kind: 'document', id: document.id }, version: '1', completeness: 'omitted' }], authzEpoch: 'epoch' })
@@ -219,15 +214,17 @@ describe('resource windows', () => {
   it('falls back against old servers without inventing an empty directory', async () => {
     const legacy = vi.fn().mockResolvedValue(makeBootstrap())
     const { manifest } = fixture()
-    api.fetchSyncManifest.mockResolvedValue({ ...manifest, capabilities: [] })
+    api.request.mockResolvedValue({ ...manifest, capabilities: [] })
     expect(await fetchResourceSurfaceBootstrap('workspace', 'document-directory', legacy)).toBe(await legacy.mock.results[0].value)
     expect(api.fetchSyncRecords).not.toHaveBeenCalled()
   })
 
   it('requires complete relationship sets before using the new directory', async () => {
-    const { manifest } = fixture(makeBootstrap({ projects: undefined }))
-    api.fetchSyncManifest.mockResolvedValue(manifest)
-    api.fetchSyncChanges.mockResolvedValue({ next: '1', head: '1', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false })
+    const { manifest } = fixture()
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/sync/manifest')) return { ...manifest, capabilities: ['resource-windows'] }
+      return { items: [{ omitted: true }], revision: '1', authzEpoch: 'epoch' }
+    })
     const legacy = vi.fn().mockResolvedValue(makeBootstrap())
     await fetchResourceSurfaceBootstrap('workspace', 'document-directory', legacy)
     expect(legacy).toHaveBeenCalledTimes(1)
@@ -235,7 +232,6 @@ describe('resource windows', () => {
   })
 
   it('reads only the targeted trash entry for a deleted document without clearing its body', async () => {
-    vi.stubEnv('VITE_TRASH_WINDOWS', 'true')
     const { client } = fixture()
     const deleted = { ...document, deletedAt: '2026-11-12' }
     const entry = { id: 'trash', resourceType: 'document', resourceId: document.id, title: document.title, payload: deleted, deletedBy: document.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12', links: { favorites: ['keep'] } }
@@ -251,7 +247,6 @@ describe('resource windows', () => {
   })
 
   it('recognizes a trash payload body even when the stored snapshot predates its deletedAt marker', () => {
-    vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
     const { client } = fixture()
     const entry = { id: 'trash', resourceType: 'document', resourceId: document.id, title: document.title, payload: document, deletedBy: document.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12' }
     const data = { ...client.adapt(), trash: [entry] }
@@ -263,7 +258,6 @@ describe('resource windows', () => {
   })
 
   it('hydrates a partial trash payload rather than leaving a deleted direct link loading', async () => {
-    vi.stubEnv('VITE_TRASH_WINDOWS', 'true')
     const { client } = fixture()
     const entry = { id: 'trash', resourceType: 'document', resourceId: document.id, title: document.title, payload: { id: document.id, slugId: document.slugId }, deletedBy: document.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12' }
     api.getDocument.mockResolvedValue({ ...document, deletedAt: entry.deletedAt })

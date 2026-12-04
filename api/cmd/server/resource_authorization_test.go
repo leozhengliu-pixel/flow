@@ -197,27 +197,26 @@ func TestPointResourceAuthorization(t *testing.T) {
 				foreign, missing            bool
 				public, unscoped, collision bool
 			}{
-				{name: "project-detail", kind: "projects", ref: project, mode: "off", public: true},
-				{name: "project-old-slug", kind: "projects", ref: prefix + "project-old", mode: "shadow", public: true},
-				{name: "project-exact-before-old", kind: "projects", ref: prefix + "project-collision", mode: "off", collision: true},
-				{name: "initiative-old-slug", kind: "initiatives", ref: prefix + "initiative-old", mode: "off", public: true},
-				{name: "initiative-exact-before-old", kind: "initiatives", ref: prefix + "initiative-collision", mode: "shadow", collision: true},
-				{name: "project-hidden-relations", kind: "projects", ref: project, tail: "/relations", mode: "on", public: true},
-				{name: "initiative-hidden-relations", kind: "initiatives", ref: initiative, tail: "/relations", mode: "off", public: true},
-				{name: "project-old-updates", kind: "projects", ref: prefix + "project-old", tail: "/updates", mode: "shadow", public: true},
-				{name: "initiative-old-updates", kind: "initiatives", ref: prefix + "initiative-old", tail: "/updates", mode: "on", public: true},
-				{name: "private-project", kind: "projects", ref: "m2-unrelated", mode: "on"},
-				{name: "private-initiative", kind: "initiatives", ref: prefix + "private-initiative", tail: "/updates", mode: "off"},
-				{name: "inherited-project", kind: "projects", ref: prefix + "inherited", tail: "/relations", mode: "shadow"},
-				{name: "unscoped-initiative", kind: "initiatives", ref: prefix + "unscoped-initiative", mode: "shadow", unscoped: true},
-				{name: "unscoped-project", kind: "projects", ref: prefix + "unscoped", mode: "off", unscoped: true},
-				{name: "missing-project", kind: "projects", ref: prefix + "missing", tail: "/updates", mode: "off", missing: true},
-				{name: "missing-initiative", kind: "initiatives", ref: prefix + "missing", tail: "/relations", mode: "shadow", missing: true},
-				{name: "foreign-project", kind: "projects", ref: project, mode: "on", foreign: true},
-				{name: "foreign-initiative", kind: "initiatives", ref: initiative, tail: "/updates", mode: "off", foreign: true},
+				{name: "project-detail", kind: "projects", ref: project, public: true},
+				{name: "project-old-slug", kind: "projects", ref: prefix + "project-old", public: true},
+				{name: "project-exact-before-old", kind: "projects", ref: prefix + "project-collision", collision: true},
+				{name: "initiative-old-slug", kind: "initiatives", ref: prefix + "initiative-old", public: true},
+				{name: "initiative-exact-before-old", kind: "initiatives", ref: prefix + "initiative-collision", collision: true},
+				{name: "project-hidden-relations", kind: "projects", ref: project, tail: "/relations", public: true},
+				{name: "initiative-hidden-relations", kind: "initiatives", ref: initiative, tail: "/relations", public: true},
+				{name: "project-old-updates", kind: "projects", ref: prefix + "project-old", tail: "/updates", public: true},
+				{name: "initiative-old-updates", kind: "initiatives", ref: prefix + "initiative-old", tail: "/updates", public: true},
+				{name: "private-project", kind: "projects", ref: "m2-unrelated"},
+				{name: "private-initiative", kind: "initiatives", ref: prefix + "private-initiative", tail: "/updates"},
+				{name: "inherited-project", kind: "projects", ref: prefix + "inherited", tail: "/relations"},
+				{name: "unscoped-initiative", kind: "initiatives", ref: prefix + "unscoped-initiative", unscoped: true},
+				{name: "unscoped-project", kind: "projects", ref: prefix + "unscoped", unscoped: true},
+				{name: "missing-project", kind: "projects", ref: prefix + "missing", tail: "/updates", missing: true},
+				{name: "missing-initiative", kind: "initiatives", ref: prefix + "missing", tail: "/relations", missing: true},
+				{name: "foreign-project", kind: "projects", ref: project, foreign: true},
+				{name: "foreign-initiative", kind: "initiatives", ref: initiative, tail: "/updates", foreign: true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					t.Setenv("FLOW_RECORD_ACCESS", row.mode)
 					for _, method := range []string{http.MethodGet, http.MethodHead} {
 						t.Run(method, func(t *testing.T) {
 							f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {

@@ -193,125 +193,120 @@ func TestScaleAPIKeyTeamScopeReferencesAndCounts(t *testing.T) {
 			} {
 				t.Run(spec.name, func(t *testing.T) {
 					secret, key := apiKeyScopeCredential(t, f, spec.actor, spec.restriction, spec.teams, spec.scopes)
-					for _, mode := range []string{"off", "shadow", "on"} {
-						t.Run(mode, func(t *testing.T) {
-							t.Setenv("FLOW_RECORD_ACCESS", mode)
-							var bootstrap domain.Bootstrap
-							read(secret, "/api/bootstrap", &bootstrap)
-							if spec.restricted {
-								for _, item := range bootstrap.Issues {
-									raw, _ := json.Marshal(item)
-									if strings.Contains(string(raw), "scope-hidden-") {
-										t.Error("streamed issue restores hidden references")
-									}
-								}
-								for _, item := range bootstrap.Notifications {
-									if item.ID == "scope-hidden-notification" {
-										t.Error("streamed notification is outside the key's teams")
-									}
-								}
+					var bootstrap domain.Bootstrap
+					read(secret, "/api/bootstrap", &bootstrap)
+					if spec.restricted {
+						for _, item := range bootstrap.Issues {
+							raw, _ := json.Marshal(item)
+							if strings.Contains(string(raw), "scope-hidden-") {
+								t.Error("streamed issue restores hidden references")
 							}
-							if spec.restricted {
-								for _, user := range append(slices.Clone(bootstrap.Users), bootstrap.Viewer) {
-									if slices.Contains(user.AppTeamIDs, "scope-private") {
-										t.Error("application user exposes teams outside the key")
-									}
-								}
+						}
+						for _, item := range bootstrap.Notifications {
+							if item.ID == "scope-hidden-notification" {
+								t.Error("streamed notification is outside the key's teams")
 							}
-							if spec.empty {
-								if len(bootstrap.Projects)+len(bootstrap.Issues)+len(bootstrap.Cycles)+len(bootstrap.Documents)+len(bootstrap.Initiatives) != 0 {
-									t.Fatal("selected-empty retains team resources")
-								}
-							} else {
-								project := bootstrap.Projects[slices.IndexFunc(bootstrap.Projects, func(p domain.Project) bool { return p.ID == "scope-project" })]
-								count := 2
-								if spec.restricted {
-									count = 1
-								}
-								assertAPIKeyScopeProject(t, project, spec.restricted, spec.initiatives, count)
+						}
+					}
+					if spec.restricted {
+						for _, user := range append(slices.Clone(bootstrap.Users), bootstrap.Viewer) {
+							if slices.Contains(user.AppTeamIDs, "scope-private") {
+								t.Error("application user exposes teams outside the key")
 							}
-							for _, path := range []string{"/api/projects/scope-project", "/api/projects/scope-old-project", "/api/projects/stale-0123456789ab"} {
-								response := resourceAccessScaleRead(t, f, nil, secret, http.MethodGet, path, f.data.Workspace.URLKey)
-								if spec.empty {
-									if response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
-										t.Fatal("selected-empty reads a project")
-									}
-									continue
-								}
-								var project domain.Project
-								if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &project) != nil {
-									t.Fatalf("detail status=%d", response.Code)
-								}
-								assertAPIKeyScopeProject(t, project, spec.restricted, spec.initiatives, 0)
+						}
+					}
+					if spec.empty {
+						if len(bootstrap.Projects)+len(bootstrap.Issues)+len(bootstrap.Cycles)+len(bootstrap.Documents)+len(bootstrap.Initiatives) != 0 {
+							t.Fatal("selected-empty retains team resources")
+						}
+					} else {
+						project := bootstrap.Projects[slices.IndexFunc(bootstrap.Projects, func(p domain.Project) bool { return p.ID == "scope-project" })]
+						count := 2
+						if spec.restricted {
+							count = 1
+						}
+						assertAPIKeyScopeProject(t, project, spec.restricted, spec.initiatives, count)
+					}
+					for _, path := range []string{"/api/projects/scope-project", "/api/projects/scope-old-project", "/api/projects/stale-0123456789ab"} {
+						response := resourceAccessScaleRead(t, f, nil, secret, http.MethodGet, path, f.data.Workspace.URLKey)
+						if spec.empty {
+							if response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
+								t.Fatal("selected-empty reads a project")
 							}
-							for _, path := range []string{"/api/projects?first=100", "/api/initiatives?first=100", "/api/documents?first=100", "/api/cycles?first=100", "/api/issues?first=100", "/api/issue-records/bootstrap"} {
-								if path == "/api/initiatives?first=100" && !spec.initiatives {
-									continue
-								}
-								var result any
-								read(secret, path, &result)
-								raw, _ := json.Marshal(result)
-								if spec.restricted && strings.Contains(string(raw), "scope-hidden-") {
-									t.Errorf("%s leaks a hidden reference", path)
-								}
+							continue
+						}
+						var project domain.Project
+						if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &project) != nil {
+							t.Fatalf("detail status=%d", response.Code)
+						}
+						assertAPIKeyScopeProject(t, project, spec.restricted, spec.initiatives, 0)
+					}
+					for _, path := range []string{"/api/projects?first=100", "/api/initiatives?first=100", "/api/documents?first=100", "/api/cycles?first=100", "/api/issues?first=100", "/api/issue-records/bootstrap"} {
+						if path == "/api/initiatives?first=100" && !spec.initiatives {
+							continue
+						}
+						var result any
+						read(secret, path, &result)
+						raw, _ := json.Marshal(result)
+						if spec.restricted && strings.Contains(string(raw), "scope-hidden-") {
+							t.Errorf("%s leaks a hidden reference", path)
+						}
+					}
+					var directory projectCustomerPage
+					read(secret, "/api/projects?includeTotal=true&limit=100", &directory)
+					wantTotal := int64(3)
+					if spec.restricted {
+						wantTotal = 2
+					}
+					if spec.empty {
+						wantTotal = 0
+					}
+					if directory.Total != wantTotal {
+						t.Errorf("directory total=%d, want %d", directory.Total, wantTotal)
+					}
+					if spec.restricted {
+						if len(directory.CustomerSummaries) != 0 {
+							t.Error("directory counts private issue demand")
+						}
+						raw, _ := json.Marshal(directory)
+						if strings.Contains(string(raw), "scope-hidden-") {
+							t.Error("directory rows or customer demand leak")
+						}
+					}
+					if !spec.empty {
+						for _, path := range []string{"/api/projects/scope-project/updates", "/api/initiatives/scope-initiative/updates"} {
+							if strings.Contains(path, "/initiatives/") && !spec.initiatives {
+								continue
 							}
-							var directory projectCustomerPage
-							read(secret, "/api/projects?includeTotal=true&limit=100", &directory)
-							wantTotal := int64(3)
-							if spec.restricted {
-								wantTotal = 2
+							var updates any
+							read(secret, path, &updates)
+							raw, _ := json.Marshal(updates)
+							if spec.restricted && strings.Contains(string(raw), "scope-hidden-") {
+								t.Error("update diff leaks hidden references")
 							}
-							if spec.empty {
-								wantTotal = 0
+							if spec.restricted && strings.Contains(path, "/projects/") && strings.Contains(string(raw), "progressSince") {
+								t.Error("update diff leaks aggregate progress")
 							}
-							if directory.Total != wantTotal {
-								t.Errorf("directory total=%d, want %d", directory.Total, wantTotal)
-							}
-							if spec.restricted {
-								if len(directory.CustomerSummaries) != 0 {
-									t.Error("directory counts private issue demand")
-								}
-								raw, _ := json.Marshal(directory)
-								if strings.Contains(string(raw), "scope-hidden-") {
-									t.Error("directory rows or customer demand leak")
-								}
-							}
-							if !spec.empty {
-								for _, path := range []string{"/api/projects/scope-project/updates", "/api/initiatives/scope-initiative/updates"} {
-									if strings.Contains(path, "/initiatives/") && !spec.initiatives {
-										continue
-									}
-									var updates any
-									read(secret, path, &updates)
-									raw, _ := json.Marshal(updates)
-									if spec.restricted && strings.Contains(string(raw), "scope-hidden-") {
-										t.Error("update diff leaks hidden references")
-									}
-									if spec.restricted && strings.Contains(path, "/projects/") && strings.Contains(string(raw), "progressSince") {
-										t.Error("update diff leaks aggregate progress")
-									}
-								}
-								var cycle domain.Cycle
-								read(secret, "/api/cycles/scope-cycle", &cycle)
-								wantCapacity := 2.0
-								if spec.restricted {
-									wantCapacity = 1
-								}
-								if cycle.CapacityAutomatic != wantCapacity {
-									t.Errorf("cycle capacity=%g, want %g", cycle.CapacityAutomatic, wantCapacity)
-								}
-								var document domain.Document
-								read(secret, "/api/documents/scope-document", &document)
-								if spec.restricted && (document.IssueID != "" || document.IssueTeamID != "" || slices.Contains(document.InheritedTeamIDs, "scope-private") || slices.Contains(document.TeamIDs, "scope-private") || slices.Contains(document.ProjectIDs, "scope-hidden-project")) {
-									t.Error("document links leak")
-								}
-								var issue domain.Issue
-								read(secret, "/api/issue-records/scope-issue", &issue)
-								if spec.restricted && (issue.ParentID != nil || issue.Project != nil || issue.ProjectMilestoneID != nil || issue.CycleID != nil || slices.Contains(issue.SubIssueIDs, "scope-hidden-issue") || len(issue.Relations) != 0) {
-									t.Error("issue links leak")
-								}
-							}
-						})
+						}
+						var cycle domain.Cycle
+						read(secret, "/api/cycles/scope-cycle", &cycle)
+						wantCapacity := 2.0
+						if spec.restricted {
+							wantCapacity = 1
+						}
+						if cycle.CapacityAutomatic != wantCapacity {
+							t.Errorf("cycle capacity=%g, want %g", cycle.CapacityAutomatic, wantCapacity)
+						}
+						var document domain.Document
+						read(secret, "/api/documents/scope-document", &document)
+						if spec.restricted && (document.IssueID != "" || document.IssueTeamID != "" || slices.Contains(document.InheritedTeamIDs, "scope-private") || slices.Contains(document.TeamIDs, "scope-private") || slices.Contains(document.ProjectIDs, "scope-hidden-project")) {
+							t.Error("document links leak")
+						}
+						var issue domain.Issue
+						read(secret, "/api/issue-records/scope-issue", &issue)
+						if spec.restricted && (issue.ParentID != nil || issue.Project != nil || issue.ProjectMilestoneID != nil || issue.CycleID != nil || slices.Contains(issue.SubIssueIDs, "scope-hidden-issue") || len(issue.Relations) != 0) {
+							t.Error("issue links leak")
+						}
 					}
 					ctx, finish := beginMetadataOutputReads(t.Context())
 					defer finish()

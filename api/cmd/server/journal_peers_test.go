@@ -21,11 +21,10 @@ func TestScaleCanonicalWriterAndBoundedReplica(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	peers.stopListening(0)
 	peers.stopListening(1)
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
-	t.Setenv("FLOW_TRASH_RECORDS", "off")
+
 	doc := authRequest[domain.Document](t, f.admin, "POST", peers.first.URL+"/api/documents", map[string]any{"title": "P20 old writer", "content": "Original body", "teamIds": []string{f.data.Teams[0].ID}}, workspace, http.StatusCreated)
 	saved := authRequest[domain.Document](t, f.admin, "PATCH", peers.first.URL+"/api/documents/"+doc.ID, map[string]any{"title": "P20 renamed", "content": "Changed body"}, workspace, http.StatusOK)
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
+
 	read := authRequest[domain.Document](t, f.admin, "GET", peers.second.URL+"/api/documents/"+doc.SlugID+"?history=summary", nil, workspace, http.StatusOK)
 	if read.Content != saved.Content || read.Title != saved.Title || read.Revisions[0].Content != "" {
 		t.Fatal("bounded replica did not see the canonical edit or sent history bodies")
@@ -36,7 +35,7 @@ func TestScaleCanonicalWriterAndBoundedReplica(t *testing.T) {
 			t.Fatal("selected version changed across replicas")
 		}
 	}
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	authRequest[any](t, f.admin, "DELETE", peers.first.URL+"/api/documents/"+doc.ID, nil, workspace, http.StatusNoContent)
 	entry := authRequest[domain.TrashEntry](t, f.admin, "GET", peers.second.URL+"/api/resource-windows/trash?resourceId="+doc.ID, nil, workspace, http.StatusOK)
 	if entry.ResourceID != doc.ID || entry.Links != nil {

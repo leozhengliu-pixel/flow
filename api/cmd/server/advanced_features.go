@@ -138,7 +138,8 @@ func canEditDocument(role string) bool    { return documentRoleRank(role) >= 3 }
 func canCommentDocument(role string) bool { return documentRoleRank(role) >= 2 }
 
 func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
-	if s.serveDocumentRecordList(w, r) {
+	if s.store.BoundedMetadataEnabled() {
+		s.serveBoundedDocumentDirectoryList(w, r)
 		return
 	}
 	data := s.workspaceData(r)
@@ -3436,7 +3437,7 @@ func setDocumentSubscription(data *domain.Bootstrap, kind, id, userID string, su
 func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var restored any
-	err := s.store.MutateWorkspace(trashRecordRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound

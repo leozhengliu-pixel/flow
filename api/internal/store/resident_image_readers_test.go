@@ -817,8 +817,6 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 		"Flag-off legacy accessor: every server call is flag-off-only (server SW559 test); bounded callers use BeginAccountCollectionRead (server accountCollections)."},
 	"store/SQLiteStore.MetadataRecord": {"whole",
 		"Flag-off legacy accessor (realtime event policy, gated on BoundedMetadataEnabled); pinned by the server SW559 test."},
-	"store/SQLiteStore.TrashRecordHeader": {"Trash",
-		"Flag-off legacy accessor: documentTrashAuthorizationHeaders returns before it when bounded; pinned by the server SW559 test."},
 	"store/SQLiteStore.OAuthApplicationsWithLogo": {"OAuthApplications",
 		"Flag-off legacy accessor (icon resolution reads it only flag off); pinned by the server SW559 test."},
 	"store/SQLiteStore.AcceptInvitationWithChanges": {"Issues",

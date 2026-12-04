@@ -252,7 +252,7 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// The 34 core schema entries include public team routing for webhooks (43).
+	// The 34 core schema entries include public team routing for webhooks (44).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
 	want := 58
@@ -275,6 +275,47 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	}
 	if count != want {
 		t.Fatalf("schema migration count after reopen = %d, want %d", count, want)
+	}
+	for _, legacy := range []struct {
+		name, migration string
+		hasPublicTeams  bool
+	}{
+		{"policy", "scope record journal authorization epochs to policy changes", false},
+		{"webhook", "webhook public team routing", true},
+	} {
+		t.Run(legacy.name+"-at-version-43", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "flow.db")
+			old, err := OpenSQLiteTestFixture(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = old.Close() })
+			if _, err := old.db.Exec(`DELETE FROM schema_migrations WHERE version IN (44, ?)`, recordJournalScopedPolicyVersion); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := old.db.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES (43, ?, ?)`, legacy.migration, formatStoredTime(time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if !legacy.hasPublicTeams {
+				if _, err := old.db.Exec(`ALTER TABLE webhook_deliveries DROP COLUMN public_team_ids`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := old.Close(); err != nil {
+				t.Fatal(err)
+			}
+			upgraded, err := OpenSQLiteTestFixture(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upgraded.Close()
+			if err := upgraded.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != want+1 {
+				t.Fatalf("upgraded schema migration count = %d, want %d: %v", count, want+1, err)
+			}
+			if err := upgraded.db.QueryRow(`SELECT COUNT(public_team_ids) FROM webhook_deliveries`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

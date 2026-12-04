@@ -20,7 +20,7 @@ import (
 func TestHotCollectionAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	t.Run("exact-method-and-path-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, path := range []string{
@@ -262,7 +262,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 											want = got
 											legacyStatements = statements
 										} else {
-											recordSQL(recordAccessMode()+" "+method+" "+target+" binding="+item.binding, legacyStatements, statements)
+											recordSQL(""+method+" "+target+" binding="+item.binding, legacyStatements, statements)
 											if !reflect.DeepEqual(want, got) {
 												release()
 												t.Fatalf("collection authorization differs: literal=%+v bounded=%+v", want, got)
@@ -319,7 +319,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 					if !source.BoundedMetadataEnabled() {
 						want, legacyStatements = got, statements
 					} else {
-						recordSQL(recordAccessMode()+" GET /api/issue-suggestions feature-off", legacyStatements, statements)
+						recordSQL("GET /api/issue-suggestions feature-off", legacyStatements, statements)
 						if !reflect.DeepEqual(want, got) {
 							release()
 							t.Fatalf("feature-off refusal differs: literal=%+v bounded=%+v", want, got)

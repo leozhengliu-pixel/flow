@@ -15,7 +15,7 @@ func TestDocumentDirectorySigningFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
+
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "document-directory-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

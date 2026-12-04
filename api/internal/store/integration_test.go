@@ -100,11 +100,9 @@ func TestScaleResidentPointWriterMatchesLegacyRowsAndHooks(t *testing.T) {
 		t.Fatal("rejected point deletion committed a partial mutation")
 	}
 	called := false
-	document := WithDocumentRecordSelection(WithMutationScope(t.Context(), MutationScope{}), "on", func(domain.Bootstrap, string, any) (MetadataRecordScope, bool) {
-		return MetadataRecordScope{Fields: []string{"documents"}}, true
-	})
+	document := WithMutationScope(t.Context(), MutationScope{})
 	if err := probe.MutateWorkspace(document, workspace, "document.deleted", "unported", nil, func(*domain.Bootstrap) error { called = true; return nil }); !errors.Is(err, ErrBoundedMetadataCoverage) || called {
-		t.Fatalf("unported P17 selector bypassed the activation coverage: called=%v error=%v", called, err)
+		t.Fatalf("unported deletion bypassed the activation coverage: called=%v error=%v", called, err)
 	}
 }
 

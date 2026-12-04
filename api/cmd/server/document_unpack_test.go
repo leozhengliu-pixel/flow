@@ -149,8 +149,8 @@ func setDocumentBinaryTestEnvironment(t *testing.T, config store.DatabaseConfig,
 		"FLOW_AUTH_DISABLED": "false", "FLOW_DEV_AUTH_TOKENS": "true",
 		"FLOW_BOUNDED_METADATA": "on", "FLOW_RECORD_HYDRATION": "on", "FLOW_RECORD_JOURNAL": "on",
 		"FLOW_METADATA_WORK_BYTES": "3221225472", "FLOW_WORKSPACE_STATE_MAX_BYTES": "536870912",
-		"FLOW_DATABASE_MAX_TRANSACTION_BYTES": "1073741824", "FLOW_DOCUMENT_RECORDS": "off",
-		"FLOW_STORAGE_DRIVER": "local", "FLOW_STORAGE_LOCAL_PATH": filepath.Join(dir, "uploads"),
+		"FLOW_DATABASE_MAX_TRANSACTION_BYTES": "1073741824",
+		"FLOW_STORAGE_DRIVER":                 "local", "FLOW_STORAGE_LOCAL_PATH": filepath.Join(dir, "uploads"),
 	} {
 		t.Setenv(key, value)
 	}

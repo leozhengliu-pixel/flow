@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,8 +61,7 @@ func resourceAccessScaleRead(t *testing.T, f scalePlatformFixture, client *http.
 	return w
 }
 
-func TestScalePermissionDifferentialResourceAccess(t *testing.T) {
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+func TestScaleResourceAccessGolden(t *testing.T) {
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -167,79 +166,97 @@ func TestScalePermissionDifferentialResourceAccess(t *testing.T) {
 				paths = append(paths, "/api/initiatives/"+id)
 			}
 			paths = append(paths, "/api/projects/p03-open%2Fmissing")
-			// Exercise the certified installed-copy path as well as the
-			// canonical fallback used after credential telemetry writes.
-			if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
-				t.Fatal(err)
+			const privateMember = "200 200 200 200 200 200 200 200 200 403 403 200 200 403   200 200 200 200 200 200 200 200 200 200 200 403   404"
+			const outsider = "200 200 200 200 200 403 200 200 403 403 403 200 200 403   200 200 200 200 403 200 200 403 200 200 200 403   404"
+			const selectedPublic = "200 200 200 200 200 403 200 404 403 403 403 200 200 403   200 200 200 200 403 200 404 403 404 404 200 403   404"
+			const noScope = "401 401 401 401 401 401 401 401 401 401 401 401 401 401   401 401 401 401 401 401 401 401 401 401 401 401   401"
+			// The three groups are projects, initiatives and the escaped slash.
+			status := map[string]string{
+				"admin-member": privateMember, "admin-private-outsider": outsider, "member-private-outsider": outsider,
+				"guest-explicit-teams":       "200 200 200 200 200 200 200 200 403 403 403 200 200 403   403 403 403 403 403 403 403 403 403 403 403 403   404",
+				"subteam-inheritance":        privateMember,
+				"guest-explicit-issue-grant": "200 200 200 200 200 403 200 200 403 403 403 200 200 403   403 403 403 403 403 403 403 403 403 403 403 403   404",
+				"key-unrestricted":           privateMember,
+				"key-selected-set":           selectedPublic,
+				"key-selected-empty":         "403 403 403 403 403 403 403 404 403 403 403 403 404 403   403 403 403 403 403 403 404 403 403 404 404 403   403",
+				"key-legacy-nil-scopes":      privateMember,
+				"key-empty-scopes":           noScope,
+				"app-read":                   noScope,
+				"app-initiative-read":        selectedPublic,
 			}
-			for _, principal := range principals {
-				t.Run(principal.name, func(t *testing.T) {
-					for _, method := range []string{http.MethodGet, http.MethodHead} {
-						for _, path := range paths {
-							t.Setenv("FLOW_RECORD_ACCESS", "off")
-							old := resourceAccessScaleRead(t, f, principal.client, principal.token, method, path, workspace)
-							for _, mode := range []string{"on", "shadow", "off"} {
-								t.Setenv("FLOW_RECORD_ACCESS", mode)
-								got := resourceAccessScaleRead(t, f, principal.client, principal.token, method, path, workspace)
-								var oldJSON, gotJSON any
-								_ = json.Unmarshal(old.Body.Bytes(), &oldJSON)
-								_ = json.Unmarshal(got.Body.Bytes(), &gotJSON)
-								if got.Code != old.Code || !reflect.DeepEqual(gotJSON, oldJSON) {
-									t.Fatalf("%s %s mode=%s: got %d %s; legacy %d %s", method, path, mode, got.Code, got.Body, old.Code, old.Body)
-								}
-							}
+			check := func(t *testing.T, client *http.Client, token, row string) {
+				t.Helper()
+				codes := strings.Fields(row)
+				if len(codes) != len(paths) {
+					t.Fatalf("status row has %d outcomes for %d paths", len(codes), len(paths))
+				}
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					for i, path := range paths {
+						got := resourceAccessScaleRead(t, f, client, token, method, path, workspace)
+						if strconv.Itoa(got.Code) != codes[i] {
+							t.Errorf("%s %s: status %d, want %s", method, path, got.Code, codes[i])
+						}
+						if method != http.MethodGet || got.Code != http.StatusOK {
+							continue
+						}
+						want := path[strings.LastIndexByte(path, '/')+1:]
+						switch {
+						case i < 5:
+							want = "p03-open"
+						case want == "project-alias":
+							want = "p03-alias"
+						case i >= 14 && i < 18:
+							want = "p03-linked"
+						case want == "initiative-alias":
+							want = "p03-alias"
+						}
+						if want == "p03-alias" && (token == selected || token == appInitiatives) {
+							want = "p03-alias-selected"
+						}
+						if item := decodeInto[struct{ ID string }](t, got.Body.Bytes()); item.ID != want {
+							t.Errorf("%s resolved %q, want %q", path, item.ID, want)
 						}
 					}
-				})
+				}
 			}
-			for _, mode := range []string{"off", "shadow", "on"} {
-				t.Setenv("FLOW_RECORD_ACCESS", mode)
-				for _, path := range []string{"/api/projects/p03-secret", "/api/projects/p03-child", "/api/initiatives/p03-hidden"} {
-					if got := resourceAccessScaleRead(t, f, outsideAdmin, "", http.MethodGet, path, workspace); got.Code != http.StatusForbidden {
-						t.Fatalf("admin outside private team read %s: %d", path, got.Code)
+			for _, state := range []string{"warm", "reloaded"} {
+				if state == "reloaded" {
+					if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
+						t.Fatal(err)
 					}
 				}
-				got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", workspace)
-				project := decodeInto[domain.Project](t, got.Body.Bytes())
-				if got.Code != http.StatusOK || project.IssueCount != 0 || slices.Contains(project.DependencyIDs, "p03-secret") || len(project.Comments) != 1 || len(project.DescriptionRevisions) != 1 {
-					t.Fatal("project count, references or full detail changed")
+				for _, principal := range principals {
+					t.Run(state+"/"+principal.name, func(t *testing.T) {
+						check(t, principal.client, principal.token, status[principal.name])
+					})
 				}
-				if got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", "does-not-exist"); got.Code != http.StatusNotFound {
-					t.Fatalf("cross-workspace request: %d", got.Code)
-				}
-				if got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", otherWorkspace); got.Code != http.StatusForbidden {
-					t.Fatalf("existing foreign workspace: %d", got.Code)
-				}
+			}
+			got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", workspace)
+			project := decodeInto[domain.Project](t, got.Body.Bytes())
+			if got.Code != http.StatusOK || project.IssueCount != 0 || !slices.Equal(project.DependencyIDs, []string{"p03-mixed"}) || !slices.Equal(project.Initiatives, []string{"p03-hidden"}) || project.Lead == nil || project.Lead.ID != f.data.Viewer.ID || len(project.Comments) != 1 || project.Comments[0].Body != "Full body" || len(project.DescriptionRevisions) != 1 || project.DescriptionRevisions[0].Author.ID != f.data.Viewer.ID {
+				t.Fatalf("project status=%d count=%d dependencies=%v initiatives=%v lead=%v comments=%d revisions=%d", got.Code, project.IssueCount, project.DependencyIDs, project.Initiatives, project.Lead != nil, len(project.Comments), len(project.DescriptionRevisions))
+			}
+			got = resourceAccessScaleRead(t, f, nil, selected, http.MethodGet, "/api/projects/p03-open", workspace)
+			if project := decodeInto[domain.Project](t, got.Body.Bytes()); got.Code != http.StatusOK || len(project.Initiatives) != 0 || !slices.Equal(project.TeamIDs, []string{public}) {
+				t.Fatalf("selected project status=%d teams=%v initiatives=%v", got.Code, project.TeamIDs, project.Initiatives)
+			}
+			if got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", "does-not-exist"); got.Code != http.StatusNotFound {
+				t.Fatalf("cross-workspace request: %d", got.Code)
+			}
+			if got := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-open", otherWorkspace); got.Code != http.StatusForbidden {
+				t.Fatalf("existing foreign workspace: %d", got.Code)
 			}
 			if err := repo.SetTeamMembership(ctx, f.data.Workspace.ID, private, outsideAdminUser.ID, "member", true); err != nil {
 				t.Fatal(err)
 			}
 			t.Run("admin-after-private-team-grant", func(t *testing.T) {
-				for _, method := range []string{http.MethodGet, http.MethodHead} {
-					for _, path := range paths {
-						t.Setenv("FLOW_RECORD_ACCESS", "off")
-						old := resourceAccessScaleRead(t, f, outsideAdmin, "", method, path, workspace)
-						for _, mode := range []string{"on", "shadow", "off"} {
-							t.Setenv("FLOW_RECORD_ACCESS", mode)
-							got := resourceAccessScaleRead(t, f, outsideAdmin, "", method, path, workspace)
-							if got.Code != old.Code || got.Body.String() != old.Body.String() {
-								t.Fatalf("joined admin %s %s mode=%s differs from legacy", method, path, mode)
-							}
-						}
-					}
-				}
+				check(t, outsideAdmin, "", privateMember)
 			})
 		})
 	}
 }
 
-func TestScaleFlagAndNarrowRoutes(t *testing.T) {
-	for value, want := range map[string]string{"": "on", "unknown": "on", "shadow": "shadow", "on": "on", " ON ": "on", "off": "off", "0": "off", "false": "off"} {
-		t.Setenv("FLOW_RECORD_ACCESS", value)
-		if got := recordAccessMode(); got != want {
-			t.Fatalf("flag %q: %q, want %q", value, got, want)
-		}
-	}
+func TestScaleNarrowResourceRoutes(t *testing.T) {
 	for _, check := range []struct {
 		method, path string
 		want         bool
@@ -255,56 +272,49 @@ func TestScaleFlagAndNarrowRoutes(t *testing.T) {
 	}
 }
 
-func TestScaleRequestAuthorizationMatchesLegacyDuringRevocation(t *testing.T) {
-	// This compares the legacy projection's handoff with record access.
-	// The bounded point authorization instead checks access at the read.
+func TestScaleResourceReadHandoffRevocation(t *testing.T) {
+	// The unbounded store remains supported while residency can be disabled.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for name, repo := range scaleServerTestStores(t) {
-		for _, mode := range []string{"off", "on"} {
-			t.Run(name+"/"+mode, func(t *testing.T) {
-				t.Setenv("FLOW_RECORD_ACCESS", mode)
-				f := resourceAccessScaleFixture(t, repo)
-				workspace := f.data.Workspace.URLKey
-				ctx := context.Background()
-				err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p03.seeded", "", nil, func(data *domain.Bootstrap) error {
-					data.Teams = append(data.Teams, domain.Team{ID: "p03-revoke", Private: true})
-					data.TeamSettings["p03-revoke"] = domain.TeamSettings{TeamID: "p03-revoke", Access: "private"}
-					data.Projects = append(data.Projects, domain.Project{ID: "p03-revoke", TeamIDs: []string{"p03-revoke"}})
-					return nil
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				member, user := resourceAccessScaleJoin(t, f, "P03 revoke", fmt.Sprintf("p03-revoke-%d@example.com", time.Now().UnixNano()), "member", "p03-revoke")
-				r := httptest.NewRequest(http.MethodGet, "/api/projects/p03-revoke", nil)
-				r.SetPathValue("id", "p03-revoke")
-				r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user))
-				r.Header.Set("X-Workspace-Key", workspace)
-				r, release := beginRequestResourceReads(r)
-				defer release()
-				if !f.service.resourceAllowed(r, workspace, user.ID) {
-					t.Fatal("initial membership denied")
-				}
-				if err := repo.SetTeamMembership(ctx, f.data.Workspace.ID, "p03-revoke", user.ID, "member", false); err != nil {
-					t.Fatal(err)
-				}
-				w := httptest.NewRecorder()
-				f.service.getProjectRecord(w, r)
-				// Both paths finish the read already authorized in this request.
-				// The next request must observe the revoked membership.
-				if w.Code != http.StatusOK {
-					t.Fatalf("authorized request was re-resolved: %d %s", w.Code, w.Body)
-				}
-				if next := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-revoke", workspace); next.Code != http.StatusForbidden {
-					t.Fatalf("next request survived revocation: %d", next.Code)
-				}
-			})
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		workspace := f.data.Workspace.URLKey
+		ctx := context.Background()
+		err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p03.seeded", "", nil, func(data *domain.Bootstrap) error {
+			data.Teams = append(data.Teams, domain.Team{ID: "p03-revoke", Private: true})
+			data.TeamSettings["p03-revoke"] = domain.TeamSettings{TeamID: "p03-revoke", Access: "private"}
+			data.Projects = append(data.Projects, domain.Project{ID: "p03-revoke", TeamIDs: []string{"p03-revoke"}})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		member, user := resourceAccessScaleJoin(t, f, "P03 revoke", fmt.Sprintf("p03-revoke-%d@example.com", time.Now().UnixNano()), "member", "p03-revoke")
+		r := httptest.NewRequest(http.MethodGet, "/api/projects/p03-revoke", nil)
+		r.SetPathValue("id", "p03-revoke")
+		r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user))
+		r.Header.Set("X-Workspace-Key", workspace)
+		r, release := beginRequestResourceReads(r)
+		defer release()
+		if !f.service.resourceAllowed(r, workspace, user.ID) {
+			t.Fatal("initial membership denied")
+		}
+		if err := repo.SetTeamMembership(ctx, f.data.Workspace.ID, "p03-revoke", user.ID, "member", false); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		f.service.getProjectRecord(w, r)
+		// The handed-off read finishes the authorized request. A new read
+		// must observe the revoked membership.
+		if w.Code != http.StatusOK {
+			t.Fatalf("authorized request was re-resolved: %d %s", w.Code, w.Body)
+		}
+		if next := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-revoke", workspace); next.Code != http.StatusForbidden {
+			t.Fatalf("next request survived revocation: %d", next.Code)
 		}
 	}
 }
 
-func TestScalePeerCompatibilityResourceAccess(t *testing.T) {
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
+func TestScaleResourceAccessPeerRevocation(t *testing.T) {
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
 	admin := f.admin
@@ -314,17 +324,14 @@ func TestScalePeerCompatibilityResourceAccess(t *testing.T) {
 	project := authRequest[domain.Project](t, admin, http.MethodPost, peers.first.URL+"/api/projects", map[string]any{"name": "P03 peer project", "teamIds": []string{team.ID}}, workspace, http.StatusCreated)
 	member, user := resourceAccessScaleJoin(t, f, "P03 peer member", "p03-peer-member-"+suffix+"@example.com", "member", team.ID)
 	for _, name := range []string{"P03 peer first edit", "P03 peer second edit"} {
-		t.Setenv("FLOW_RECORD_ACCESS", "off")
 		authRequest[domain.Project](t, admin, http.MethodPatch, peers.first.URL+"/api/projects/"+project.ID, map[string]any{"name": name}, workspace, http.StatusOK)
-		old := authRequest[domain.Project](t, member, http.MethodGet, peers.first.URL+"/api/projects/"+project.ID, nil, workspace, http.StatusOK)
-		t.Setenv("FLOW_RECORD_ACCESS", "on")
-		got := authRequest[domain.Project](t, member, http.MethodGet, peers.second.URL+"/api/projects/"+project.ID, nil, workspace, http.StatusOK)
-		if !reflect.DeepEqual(got, old) {
-			t.Fatal("peer detail differs from the legacy writer's detail")
+		for _, origin := range []string{peers.first.URL, peers.second.URL} {
+			got := authRequest[domain.Project](t, member, http.MethodGet, origin+"/api/projects/"+project.ID, nil, workspace, http.StatusOK)
+			if got.ID != project.ID || got.Name != name || !slices.Equal(got.TeamIDs, []string{team.ID}) {
+				t.Fatalf("peer did not serve committed project %s %q", project.ID, name)
+			}
 		}
 	}
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
 	authRequest[any](t, admin, http.MethodPut, peers.first.URL+"/api/workspaces/"+workspace+"/teams/"+team.ID+"/members/"+user.ID, map[string]any{"member": false, "role": "member"}, "", http.StatusNoContent)
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
 	authRequest[any](t, member, http.MethodGet, peers.second.URL+"/api/projects/"+project.ID, nil, workspace, http.StatusForbidden)
 }

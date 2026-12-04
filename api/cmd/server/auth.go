@@ -815,22 +815,18 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		if ok && r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/trash/") {
-			if headers, selected := s.documentTrashAuthorizationHeaders(r, key); selected {
-				data.Trash = headers
-			} else {
-				repository := s.store
-				if repository.BoundedMetadataEnabled() {
-					var readErr error
-					repository, readErr = s.legacyColdAuthorizationRepository(r, false)
-					if readErr != nil {
-						if !writeAuthorizationReadFailure(w, r, readErr) {
-							respondMutation(w, readErr, http.StatusOK, nil)
-						}
-						return false
+			repository := s.store
+			if repository.BoundedMetadataEnabled() {
+				var readErr error
+				repository, readErr = s.legacyColdAuthorizationRepository(r, false)
+				if readErr != nil {
+					if !writeAuthorizationReadFailure(w, r, readErr) {
+						respondMutation(w, readErr, http.StatusOK, nil)
 					}
+					return false
 				}
-				data.Trash = repository.TrashSnapshot(key)
 			}
+			data.Trash = repository.TrashSnapshot(key)
 		}
 	}
 	if !ok {
@@ -1350,15 +1346,11 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 	if allowed, handled := s.projectPointAuthorization(r, workspace, userID); handled {
 		return allowed
 	}
-	if _, _, ok := recordAccessRoute(r); ok && recordAccessMode() != "off" {
-		if recordAccessMode() == "on" {
-			result := s.requestResourceRead(r, workspace, userID)
-			defer result.releaseUnscoped()
-			noteAuthorizationError(r, result.err)
-			return result.err == nil && result.allowed
-		}
-		allowed := s.resourceAllowedLegacy(r, workspace, userID)
-		return s.shadowResourceAuthorization(r, workspace, userID, allowed)
+	if _, _, ok := recordAccessRoute(r); ok {
+		result := s.requestResourceRead(r, workspace, userID)
+		defer result.releaseUnscoped()
+		noteAuthorizationError(r, result.err)
+		return result.err == nil && result.allowed
 	}
 	return s.resourceAllowedLegacy(r, workspace, userID)
 }
@@ -1366,15 +1358,6 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
 	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) {
 		return true // Sync handlers resolve and validate AccessContext per batch.
-	}
-	if _, selected := s.documentTrashAuthorizationHeaders(r, workspace); selected {
-		data, ok := s.store.WorkspaceSettingsMetadata(workspace)
-		if !ok {
-			return false
-		}
-		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, userID)
-		noteAuthorizationError(r, err)
-		return err == nil && status == "active"
 	}
 	if strings.HasSuffix(r.URL.Path, "/default-favorites") {
 		teamID := s.store.ResolveTeamID(workspace, teamIDFromWorkspacePath(r.URL.Path))

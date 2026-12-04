@@ -1900,9 +1900,8 @@ export function updateDocument(
     documentUpdateIds?: string[];
   },
 ): Promise<FlowDocument> {
-  const summaries = import.meta.env.VITE_DOCUMENT_WINDOWS === 'true' || import.meta.env.VITE_TRASH_WINDOWS === 'true';
   const workspace = currentWorkspaceKey();
-  return enqueueDocumentWrite(id, () => request(`/api/documents/${id}${summaries ? '?history=summary' : ''}`, {
+  return enqueueDocumentWrite(id, () => request(`/api/documents/${id}?history=summary`, {
     ...jsonRequest("PATCH", input),
     headers: { 'Content-Type': 'application/json', 'X-Workspace-Key': workspace },
   }));

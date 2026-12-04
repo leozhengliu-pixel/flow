@@ -213,7 +213,9 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await expect(page.locator('.document-editor .ProseMirror')).toHaveCount(0)
       await expect(page.locator('[data-flow-toast]')).toHaveCount(0)
       await shot(page, 'feedback-search-document-pending')
-      expect((await refused.finish()).status()).toBe(404)
+      const response = await refused.finish()
+      expect(new URL(response.url()).searchParams.get('history')).toBe('summary')
+      expect(response.status()).toBe(404)
       await expect(title).toBeHidden()
       await expect(page.getByText(/Document not found|找不到文档|未找到文档/)).toBeVisible()
     } finally { refused.release() }
@@ -223,7 +225,9 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     try {
       await withinBudget(page, 'Open document from search', result, 'click', () => activate(result), { selector, text: name })
       await expect(title).not.toBeEditable()
-      expect((await accepted.finish()).status()).toBe(200)
+      const response = await accepted.finish()
+      expect(new URL(response.url()).searchParams.get('history')).toBe('summary')
+      expect(response.status()).toBe(200)
       await expect(title).toBeEditable()
       await expect(page.locator(`.collaborative-editor[data-document-id="${document.id}"] .ProseMirror`)).toHaveText(content)
       await expectAcceptanceAppearance(page, profile)

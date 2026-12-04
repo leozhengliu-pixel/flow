@@ -4,7 +4,7 @@ import { test as workspaceTest } from '../workspace-fixture'
 import { apiFetch, signUp, startApi, type Account, type RunningApi } from '../security/harness'
 
 const test = workspaceTest.extend<{ api: RunningApi; owner: Account }>({
-  api: async ({ browserName }, provide) => { expect(browserName).toBe('chromium'); const api = await startApi({ csp: 'off', env: { FLOW_PRESENCE_MINIMAL: 'on' } }); try { await provide(api) } finally { await api.stop() } },
+  api: async ({ browserName }, provide) => { expect(browserName).toBe('chromium'); const api = await startApi({ csp: 'off' }); try { await provide(api) } finally { await api.stop() } },
   baseURL: async ({ api }, provide) => { await provide(api.origin) },
   owner: async ({ context, api }, provide) => { await provide(await signUp(context, api.origin, 'p06-owner')) },
   request: async ({ context, owner }, provide) => { expect(owner.email).toContain('p06-owner'); await provide(context.request) },

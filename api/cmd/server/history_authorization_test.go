@@ -184,9 +184,8 @@ func TestHistoryAuthorizationDifferential(t *testing.T) {
 			}
 		}
 	}
-	for index, target := range targets {
+	for _, target := range targets {
 		t.Run(target.kind, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow"}[index])
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				for _, phase := range []string{"warm", "reloaded"} {
 					t.Run(method+"/"+phase, func(t *testing.T) {
@@ -198,7 +197,6 @@ func TestHistoryAuthorizationDifferential(t *testing.T) {
 		})
 	}
 	t.Run("representative-source-and-leaf-controls", func(t *testing.T) {
-		t.Setenv("FLOW_RECORD_ACCESS", "on")
 		selectedEmpty := &domain.APIKey{
 			ID: "sw350-selected-empty", Scopes: []string{"read", "write", "admin"},
 			TeamRestriction: "selected", TeamIDs: []string{},

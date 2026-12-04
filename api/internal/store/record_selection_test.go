@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"runtime"
 	"slices"
@@ -11,69 +12,114 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestScaleSelectedWritesPreserveOmittedRecordsAndOrder(t *testing.T) {
+func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORD_VERIFY", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
-	ctx := ContextWithActor(t.Context(), initial.Viewer)
-	if err := repo.MutateWorkspace(ctx, key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	ctx := WithMutationScope(ContextWithActor(t.Context(), initial.Viewer), MutationScope{Resources: []string{"p17-target"}})
+	previous := domain.TrashEntry{ID: "p17-previous", ResourceType: "document", Payload: json.RawMessage(`{"id":"p17-deleted","content":"preserved trash"}`)}
+	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: "p17-other", Content: strings.Repeat("other body", 8192), ContentData: map[string]any{"nested": []any{"preserved"}}}, {ID: "p17-target", Content: "target", Creator: data.Viewer}, {ID: "p17-last", Content: "last"}}
-		data.Trash = []domain.TrashEntry{{ID: "p17-previous", ResourceType: "document", Payload: json.RawMessage(`{"id":"p17-deleted","content":"preserved trash"}`)}}
+		data.Trash = []domain.TrashEntry{previous}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := repo.WorkspaceMetadata(key)
-	other, _ := json.Marshal(stored.Documents[0])
-	selection := func(domain.Bootstrap, string, any) (MetadataRecordScope, bool) {
-		return MetadataRecordScope{Fields: []string{"users"}, Write: []RecordKey{{Kind: "documents", ID: "p17-target"}}}, true
-	}
-	selected := WithDocumentRecordSelection(WithMutationScope(ctx, MutationScope{Resources: []string{"p17-target"}}), "on", selection)
-	if err := repo.MutateWorkspace(selected, key, "document.deleted", "p17-target", nil, func(data *domain.Bootstrap) error {
-		if len(data.Documents) != 1 || data.Documents[0].ID != "p17-target" || len(data.Trash) != 0 {
-			t.Fatal("callback hydrated unrelated document/trash payloads")
+	if err := repo.MutateWorkspace(ctx, key, "document.deleted", "p17-target", nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 3 || data.Documents[1].ID != "p17-target" {
+			t.Fatal("delete callback lost the target or collection order")
 		}
-		raw, _ := json.Marshal(data.Documents[0])
+		raw, err := json.Marshal(data.Documents[1])
+		if err != nil {
+			return err
+		}
 		data.Trash = append([]domain.TrashEntry{{ID: "p17-new", ResourceType: "document", ResourceID: "p17-target", Payload: raw}}, data.Trash...)
-		data.Documents = data.Documents[:0]
+		data.Documents = slices.Delete(data.Documents, 1, 2)
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(documents []domain.Document, trashIDs []string) {
+		t.Helper()
+		if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := repo.WorkspaceMetadata(key)
+		var ids []string
+		for _, entry := range after.Trash {
+			ids = append(ids, entry.ID)
+		}
+		want, _ := json.Marshal(documents)
+		got, _ := json.Marshal(after.Documents)
+		if string(want) != string(got) || !slices.Equal(ids, trashIDs) || !reflect.DeepEqual(stored.Trash[0], after.Trash[len(after.Trash)-1]) {
+			t.Fatalf("document/trash mutation changed an unrelated record or collection order: trash=%v", ids)
+		}
+	}
+	check([]domain.Document{stored.Documents[0], stored.Documents[2]}, []string{"p17-new", "p17-previous"})
+	if err := repo.MutateWorkspace(ctx, key, "trash.restored", "p17-new", nil, func(data *domain.Bootstrap) error {
+		var restored domain.Document
+		if err := json.Unmarshal(data.Trash[0].Payload, &restored); err != nil {
+			return err
+		}
+		data.Documents = append([]domain.Document{restored}, data.Documents...)
+		data.Trash = data.Trash[1:]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check([]domain.Document{stored.Documents[1], stored.Documents[0], stored.Documents[2]}, []string{"p17-previous"})
+}
+
+func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	repo, _ := scaleOwnedStore(t)
+	initial := repo.Bootstrap()
+	key := initial.Workspace.URLKey
+	stored, request, stale := initial.Viewer, initial.Viewer, initial.Viewer
+	stored.Name, request.Name, stale.Name = "Stored actor", "Request actor", "Previous"
+	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+		data.Users = []domain.User{stored}
+		data.Projects = []domain.Project{{ID: "unrelated", Creator: &stale}}
+		data.Documents = []domain.Document{{ID: "target", Title: "Before"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithMutationScope(ContextWithActor(t.Context(), request), MutationScope{Resources: []string{"target"}})
+	if err := repo.MutateWorkspace(ctx, key, "document.updated", "target", nil, func(data *domain.Bootstrap) error {
+		if data.Projects[0].Creator.Name != stored.Name || data.Users[0].Name != request.Name {
+			t.Fatal("reference refresh used the stale project author or the request actor")
+		}
+		data.Documents[0].Title = "After"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := repo.WorkspaceMetadata(key)
-	current, _ := json.Marshal(after.Documents[0])
-	if string(other) != string(current) || len(after.Documents) != 2 || len(after.Trash) != 2 || after.Trash[0].ID != "p17-new" || after.Trash[1].ID != "p17-previous" {
-		t.Fatal("deletion changed an omitted record or collection order")
+	if len(after.Documents) != 1 || after.Documents[0].Title != "After" {
+		t.Fatal("canonical callback did not commit the document edit")
 	}
-	selected = WithDocumentRecordSelection(WithMutationScope(ctx, MutationScope{}), "on", func(domain.Bootstrap, string, any) (MetadataRecordScope, bool) {
-		return MetadataRecordScope{Write: []RecordKey{{Kind: "documents", ID: "p17-target"}, {Kind: "trash", ID: "p17-new"}}}, true
-	})
-	if err := repo.MutateWorkspace(selected, key, "trash.restored", "p17-new", nil, func(data *domain.Bootstrap) error {
-		if len(data.Documents) != 0 || len(data.Trash) != 1 || data.Trash[0].ID != "p17-new" {
-			t.Fatal("restore read unrelated payloads")
-		}
-		var document domain.Document
-		if err := json.Unmarshal(data.Trash[0].Payload, &document); err != nil {
-			return err
-		}
-		data.Documents = append([]domain.Document{document}, data.Documents...)
-		data.Trash = nil
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	after, _ = repo.WorkspaceMetadata(key)
-	if after.Documents[0].ID != "p17-target" || after.Documents[1].ID != "p17-other" || len(after.Trash) != 1 || after.Trash[0].ID != "p17-previous" {
-		t.Fatal("restore lost a record or the legacy prepend order")
+	duplicate := domain.Bootstrap{Users: []domain.User{stored}, Documents: []domain.Document{{ID: "target"}, {ID: "target"}}}
+	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "documents", ID: "target"}}}
+	if err := validateMetadataRecordSelection(duplicate, scope); !errors.Is(err, ErrMetadataRecordQuery) {
+		t.Fatalf("ambiguous point record: %v", err)
 	}
 }
 
 func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
@@ -87,17 +133,43 @@ func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
 			t.Fatal(err)
 		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.releaseMetadataLogicalSources()
 		read := func() {
-			directory, err := repo.DocumentDirectoryMetadata(t.Context(), key, "", nil, []string{"teams", "teamSettings"})
-			if err != nil || len(directory.Data.Documents) != 1 {
+			directory, err := view.BeginDocumentDirectoryRead(t.Context(), key, "", nil)
+			if err != nil {
 				t.Fatalf("directory: %v", err)
 			}
-			header := directory.Data.Documents[0]
-			if header.Content != "" || header.ContentState != "" || header.ContentData != nil || header.Revisions != nil {
+			defer directory.Close()
+			if len(directory.Entries) != 1 {
+				t.Fatalf("directory returned %d entries, want 1", len(directory.Entries))
+			}
+			header := directory.Entries[0].Document
+			if header.ID != "p17-directory" || header.Content != "" || header.ContentState != "" || header.ContentData != nil || header.Revisions != nil {
 				t.Fatal("directory fetched a body/history")
 			}
 		}
 		read()
+		directory, err := view.BeginDocumentDirectoryRead(t.Context(), key, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer directory.Close()
+		detail, err := directory.Load(t.Context(), directory.Entries[0].Ordinal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc := detail.Document; len(doc.Content) != size || len(doc.Revisions) != 1 || len(doc.Revisions[0].Content) != size {
+			t.Fatal("loaded detail lost a legal body/history")
+		}
+		detail.Close()
+		if _, err := directory.Load(t.Context(), len(directory.Entries)); !errors.Is(err, ErrMetadataRecordQuery) {
+			t.Fatalf("undeclared directory record: %v", err)
+		}
+		directory.Close()
 		runtime.GC()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -111,17 +183,6 @@ func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	t.Logf("directory bytes/op: body1x=%d body10x=%d", small, large)
 	if large > small+(64<<10) {
 		t.Fatal("directory allocations grew with body/history size")
-	}
-	directory, err := repo.DocumentDirectoryMetadata(t.Context(), key, "", nil, []string{"teams", "teamSettings"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	detail, ok := directory.Load("p17-directory")
-	if !ok || len(detail.Content) != 160<<10 || len(detail.Revisions) != 1 || len(detail.Revisions[0].Content) != 160<<10 {
-		t.Fatal("legacy detail lost a legal large body/history")
-	}
-	if _, ok := directory.Load("missing"); ok {
-		t.Fatal("directory loaded an undeclared record")
 	}
 }
 
@@ -147,25 +208,6 @@ func TestScaleDifferentialOracleChecksSideEffects(t *testing.T) {
 	}
 }
 
-func TestScaleStaleReferencesAndAmbiguousRecordsKeepCanonicalInput(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	user := domain.User{ID: "owner", Name: "Current"}
-	stale := user
-	stale.Name = "Previous"
-	for _, data := range []domain.Bootstrap{
-		{Users: []domain.User{user}, Documents: []domain.Document{{ID: "target"}}, Projects: []domain.Project{{ID: "unrelated", Creator: &stale}}},
-		{Users: []domain.User{user}, Documents: []domain.Document{{ID: "target"}, {ID: "target"}}},
-	} {
-		ctx := WithDocumentRecordSelection(t.Context(), "on", func(domain.Bootstrap, string, any) (MetadataRecordScope, bool) {
-			return MetadataRecordScope{Write: []RecordKey{{Kind: "documents", ID: "target"}}}, true
-		})
-		_, _, selected := prepareDocumentRecordMutation(ctx, data, "document.updated", nil, func(*domain.Bootstrap) (string, error) { return "target", nil })
-		if selected {
-			t.Fatal("legacy repair/ambiguous records were given an incomplete callback")
-		}
-	}
-}
-
 func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -186,31 +228,5 @@ func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	})
 	if err != nil || len(data.Documents) != 1 || data.Documents[0].Content != "complete target" {
 		t.Fatalf("target canonical read decoded an unrelated payload: %v", err)
-	}
-}
-
-func TestScaleOracleKeepsCanonicalActorRefreshOrdering(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_DOCUMENT_RECORD_VERIFY", "on")
-	storedUser := domain.User{ID: "owner", Name: "Stored actor"}
-	requestUser := storedUser
-	requestUser.Name = "Request actor"
-	stored := domain.Bootstrap{Viewer: storedUser, Users: []domain.User{storedUser}, Projects: []domain.Project{{ID: "unrelated", Creator: &storedUser}}, Documents: []domain.Document{{ID: "target", Title: "Before"}}}
-	scope := MetadataRecordScope{Fields: []string{"users"}, Write: []RecordKey{{Kind: "documents", ID: "target"}}}
-	ctx := WithDocumentRecordSelection(t.Context(), "on", func(domain.Bootstrap, string, any) (MetadataRecordScope, bool) { return scope, true })
-	ctx, callback, selected := prepareDocumentRecordMutation(ctx, stored, "document.updated", nil, func(data *domain.Bootstrap) (string, error) {
-		data.Documents[0].Title = "After"
-		return "target", nil
-	})
-	if !selected {
-		t.Fatal("actor ordering fixture did not exercise the record oracle")
-	}
-	current := metadataRecordFieldSnapshot(ctx, stored, metadataRecordFields(scope))
-	current.Viewer, current.Users[0] = requestUser, requestUser
-	if _, err := callback(&current); err != nil {
-		t.Fatal(err)
-	}
-	if current.Projects[0].Creator.Name != storedUser.Name || current.Users[0].Name != requestUser.Name || current.Documents[0].Title != "After" {
-		t.Fatal("record oracle changed the canonical actor/reference refresh order")
 	}
 }

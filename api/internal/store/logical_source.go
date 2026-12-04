@@ -159,6 +159,7 @@ type metadataLogicalNode struct {
 	blocked      bool
 	generic      bool
 	genericRange bool
+	sparse       bool
 	// window holds the bytes of an enclosing node read in one piece when it
 	// was materialized (logical_read_window.go); nil reads the
 	// storage.

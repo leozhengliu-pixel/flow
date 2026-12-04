@@ -13,7 +13,7 @@ import { hasLoadedRouteDocumentBody } from '@/hooks/use-route-document'
 import { refreshResourcePreferences } from '@/lib/resource-preferences'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { toast } from '@/lib/toast'
-import { documentBodyLoaded, loadResourceMembers, resourceWindowEnabled } from '@/lib/resource-window-adapters'
+import { documentBodyLoaded, loadResourceMembers } from '@/lib/resource-window-adapters'
 import { useResourcePeople } from '@/hooks/resource-pickers'
 import { syncClientFor } from '@/lib/sync-client'
 
@@ -125,7 +125,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const pending = useRef<number | undefined>(undefined)
   const bodyLoaded = hasCreatedDocumentBody(document) || (bodyPending
     ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
-    : !resourceWindowEnabled('documents') || documentBodyLoaded(data, document))
+    : documentBodyLoaded(data, document))
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
   const [titleFocused, setTitleFocused] = useState(false)
 

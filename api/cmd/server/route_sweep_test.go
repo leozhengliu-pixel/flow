@@ -245,7 +245,7 @@ var volatileHeaders = map[string]bool{"Date": true, "X-Request-Id": true, "Conte
 
 func TestAllRoutesFlagOnDifferential(t *testing.T) {
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", 32))))
 	full := os.Getenv("FLOW_SW530_FULL") == "1"
 	oldSlots := webhookDeliverySlots

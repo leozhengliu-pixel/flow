@@ -187,7 +187,10 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 		}
 	}
 	seen, duplicate := map[string]bool{}, false
-	err := r.owner.visitNative(ctx, "documents", func(index int, node metadataLogicalNode) error {
+	field, _, _ := metadataLogicalField("documents")
+	documents := r.owner.source.fields[field]
+	documents.sparse = true
+	err := r.owner.nativeArray(ctx, documents, func(index int, node metadataLogicalNode) error {
 		value, err := r.header(ctx, node, fields)
 		if err != nil {
 			return err
@@ -204,6 +207,8 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 }
 
 func (r *DocumentDirectoryRead) header(ctx context.Context, node metadataLogicalNode, fields []string) (reflect.Value, error) {
+	// The frame offsets skip document bodies and history during header reads.
+	node.sparse = true
 	cost := uint64(2048)
 	if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		if slices.Contains(fields, key.String()) {

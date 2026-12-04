@@ -111,7 +111,7 @@ func TestEscapedLabelAuthorization(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 		pairs, successes, refusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
-		for index, row := range []struct {
+		for _, row := range []struct {
 			name, ref string
 			encoded   bool
 			foreign   bool
@@ -129,7 +129,7 @@ func TestEscapedLabelAuthorization(t *testing.T) {
 			{"foreign-workspace", slash, true, true},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 				for _, method := range []string{http.MethodGet, http.MethodHead} {
 					t.Run(method, func(t *testing.T) {
 						for _, phase := range []string{"warm", "reloaded"} {

@@ -148,7 +148,7 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 				}
 			}
 			pairs, successes, refusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
-			for index, row := range []struct {
+			for _, row := range []struct {
 				name, kind, ref, tail, method, decision string
 				foreign, reload, encoded                bool
 			}{
@@ -174,7 +174,7 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 				{"foreign-project", "projects", p + "/hidden", "/updates/diff-preview", http.MethodHead, "deny", true, false, false},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 						var want outcome
 						beforeSQL := 0

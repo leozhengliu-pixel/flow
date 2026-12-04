@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -12,8 +11,7 @@ import (
 )
 
 func minimalPresenceRequest(r *http.Request) bool {
-	flag := strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_PRESENCE_MINIMAL")))
-	return flag != "off" && flag != "false" && flag != "0" && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Flow-Presence")), "minimal")
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Flow-Presence")), "minimal")
 }
 
 func (s *server) touchMinimalPresence(w http.ResponseWriter, r *http.Request, value domain.Presence, active bool) {

@@ -9,6 +9,7 @@ import type { BootstrapData, FlowDocument, RecordKey, SyncManifest, SyncRecordBa
 
 const api = vi.hoisted(() => ({ getDocument: vi.fn() }))
 vi.mock('@/lib/api', () => api)
+vi.mock('@/lib/api-client', async importOriginal => ({ ...await importOriginal<object>(), request: vi.fn(async () => []) }))
 
 const document = { id: 'doc-new', slugId: 'agent-document-0123456789ab', title: 'Agent document', content: 'Saved body', creator: makeBootstrap().viewer, projectIds: [], teamIds: [], subscriberIds: [], favorite: false, createdAt: '2026-11-11', updatedAt: '2026-11-11', revisions: [] } satisfies FlowDocument
 function fixture() {

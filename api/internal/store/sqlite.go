@@ -620,7 +620,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: 40, name: "directory membership indexes", apply: s.createDirectoryMembershipIndexes},
 		{version: documentBodyDeltaSchemaVersion, name: "document body delta receipts", apply: s.createDocumentBodyDeltaSchema},
 		{version: postCommitSchemaVersion, name: "durable post-commit work", apply: s.createPostCommitSchema},
-		{version: 43, name: "webhook public team routing", apply: s.addWebhookPublicTeamRouting},
+		{version: 44, name: "webhook public team routing", apply: s.addWebhookPublicTeamRouting},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}

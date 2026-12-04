@@ -15,7 +15,7 @@ import (
 
 func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 	documentReadAuthorityEnv(t)
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	database := newScaleDatabase(t)
 	repo, workspace := database.repo, database.key
 	viewer := database.users[0]

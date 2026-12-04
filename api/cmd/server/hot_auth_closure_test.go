@@ -221,24 +221,23 @@ func TestHotAuthorizationClosure(t *testing.T) {
 				name, kind, ref, mode               string
 				foreign, missing, unscoped, private bool
 			}{
-				{name: "sign-membership", mode: "off"},
-				{name: "sign-foreign", mode: "shadow", foreign: true},
-				{name: "project-public", kind: "projects", ref: project, mode: "off"},
-				{name: "project-old-slug", kind: "projects", ref: prefix + "project-old", mode: "shadow"},
-				{name: "project-private", kind: "projects", ref: "m2-unrelated", mode: "on", private: true},
-				{name: "project-unscoped", kind: "projects", ref: prefix + "unscoped-project", mode: "off", unscoped: true},
-				{name: "project-missing", kind: "projects", ref: prefix + "missing", mode: "shadow", missing: true},
-				{name: "project-foreign", kind: "projects", ref: project, mode: "on", foreign: true},
-				{name: "initiative-public", kind: "initiatives", ref: initiative, mode: "on"},
-				{name: "initiative-old-slug", kind: "initiatives", ref: prefix + "initiative-old", mode: "off"},
-				{name: "initiative-unscoped", kind: "initiatives", ref: prefix + "unscoped-initiative", mode: "shadow", unscoped: true},
-				{name: "initiative-missing", kind: "initiatives", ref: prefix + "missing", mode: "on", missing: true},
-				{name: "workflow-run-admin-gate", kind: "workflows", ref: prefix + "workflow", mode: "off"},
-				{name: "workflow-run-escaped-id", kind: "workflows", ref: prefix + "workflow/escaped", mode: "on"},
-				{name: "workflow-run-foreign", kind: "workflows", ref: prefix + "workflow", mode: "shadow", foreign: true},
+				{name: "sign-membership"},
+				{name: "sign-foreign", foreign: true},
+				{name: "project-public", kind: "projects", ref: project},
+				{name: "project-old-slug", kind: "projects", ref: prefix + "project-old"},
+				{name: "project-private", kind: "projects", ref: "m2-unrelated", private: true},
+				{name: "project-unscoped", kind: "projects", ref: prefix + "unscoped-project", unscoped: true},
+				{name: "project-missing", kind: "projects", ref: prefix + "missing", missing: true},
+				{name: "project-foreign", kind: "projects", ref: project, foreign: true},
+				{name: "initiative-public", kind: "initiatives", ref: initiative},
+				{name: "initiative-old-slug", kind: "initiatives", ref: prefix + "initiative-old"},
+				{name: "initiative-unscoped", kind: "initiatives", ref: prefix + "unscoped-initiative", unscoped: true},
+				{name: "initiative-missing", kind: "initiatives", ref: prefix + "missing", missing: true},
+				{name: "workflow-run-admin-gate", kind: "workflows", ref: prefix + "workflow"},
+				{name: "workflow-run-escaped-id", kind: "workflows", ref: prefix + "workflow/escaped"},
+				{name: "workflow-run-foreign", kind: "workflows", ref: prefix + "workflow", foreign: true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					t.Setenv("FLOW_RECORD_ACCESS", row.mode)
 					methods := []string{http.MethodGet, http.MethodHead}
 					if row.kind == "workflows" {
 						methods = []string{http.MethodPost}

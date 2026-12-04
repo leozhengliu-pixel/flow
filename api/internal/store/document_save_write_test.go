@@ -322,7 +322,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 		before       func(*testing.T)
 		beforeCommit func(*testing.T)
 		replace      bool
-		verify       bool
 		unchanged    bool
 		removeNotice bool
 	}{
@@ -330,7 +329,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 		{reason: "stored stamp moved before the rebase", before: advanceStamp},
 		{reason: "stored stamp moved", beforeCommit: advanceStamp},
 		{reason: "generation replaced before the lock", replace: true},
-		{reason: "generation replaced during the reference run", replace: true, verify: true},
 		{reason: "content rows changed", beforeCommit: writeNotice},
 		{reason: "notification rows removed", removeNotice: true},
 	} {
@@ -377,11 +375,7 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 				if test.beforeCommit != nil {
 					test.beforeCommit(t)
 				}
-				if test.verify {
-					err = edit.verify(ctx, nil)
-				} else {
-					err = edit.commit(ctx, outcome)
-				}
+				err = edit.commit(ctx, outcome)
 			}
 			if reason, ok := residentFallbackReason(err); !ok || reason != test.reason || outcome.written || optimistic && trace.lockHeld != 0 {
 				t.Fatalf("got %v, want fallback reason %q, lock=%s written=%v", err, test.reason, trace.lockHeld, outcome.written)

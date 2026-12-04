@@ -824,10 +824,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		eventScratch.Close()
-		if shadow := residentWriteShadowFrom(ctx); shadow != nil {
-			// The resident write's reference run ends here.
-			return shadow.capture(ctx, s, tx, workspace, previous, nextRealtime, candidate)
-		}
+
 		if err := tx.Commit(); err != nil {
 			return err
 		}

@@ -132,13 +132,15 @@ command reads the same configuration as the server
 
 ### Authorization epoch
 
-Migration 43 scopes the workspace authorization epoch to policy changes. When
+Migration 45 scopes the workspace authorization epoch to policy changes. It
+and webhook public-team routing (44) have separate version numbers so either
+recorded use of version 43 can upgrade on startup. When
 upgrading a MySQL trigger installation, startup disables journal delivery
 while replacing the triggers and schedules bounded repair. An installation
-using application capture alongside pre-43 triggers keeps the old triggers'
+using application capture alongside older triggers keeps the old triggers'
 broader invalidation until the trigger removal in step 2 above and a restart.
 
-| Table | Before migration 43 | After migration 43 |
+| Table | Before policy scoping | After policy scoping |
 | --- | --- | --- |
 | `workspace_states` | Insert and delete. MySQL and PostgreSQL also captured changes to `data`. SQLite captured changes to `workspace_key`, `workspace_id`, and `data`, with an exception for a new empty split collection. | Insert and delete. Updates to `workspace_key`, `workspace_id`, or the root policy projection below. |
 | `workspace_metadata_records` | Insert and delete for `teams`, `teamSettings`, `documents`, `projects`, `initiatives`, `apiKeys`, `oauthApplications`, `oauthAuthorizations`, `users`, `workspaceSettings`, and `settings`. Updates watched `data`, `collection_order`, and `workspace_key`, subject to the exceptions below. | Insert and delete for the policy rows below. Updates to `workspace_key`, `field`, or `record_key` of those rows, or to their listed JSON paths in `data`. |
@@ -151,7 +153,7 @@ broader invalidation until the trigger removal in step 2 above and a restart.
 | `auth_session_security` | No epoch writer. | Insert and delete. Update of `token_hash`, `provider`, `issuer`, or `mfa_verified_at` for the session owner's workspaces. |
 | `application_installations` | No epoch writer. | Insert and delete. Update of `id`, `workspace_key`, `client_id`, `user_id`, or the `active`, `scopes`, `teamIds`, `allPublicTeams`, and `allTeams` paths in `data`. |
 
-Before migration 43, metadata capture excluded `settings.pulseDeliveryCursors`,
+Before policy scoping, metadata capture excluded `settings.pulseDeliveryCursors`,
 `apiKeys` and `oauthAuthorizations` updates limited to `lastUsedAt`, and
 `teamSettings` updates limited to `timezone`. On SQLite, small valid JSON
 project updates also excluded `summary`, `description`, `descriptionRevisions`,
@@ -162,7 +164,7 @@ Changing collection order could invalidate SQLite project and document policy.
 SQLite retains the credential-only epoch distinction for `apiKeys` and
 `oauthAuthorizations` so session policy consumers can recheck their own session.
 
-| `workspace_metadata_records.field` | JSON paths or record keys after migration 43 |
+| `workspace_metadata_records.field` | JSON paths or record keys after policy scoping |
 | --- | --- |
 | `teams` | `id`, `private`, `archivedAt`, `retiredAt`, `externalSource` |
 | `teamSettings` | `teamId`, `access`, `membershipRestriction`, `parentTeamId`, `settingsPermission`, `labelPermission`, `templatePermission`, `agentSkillPermission`, `loopPermission`, `memberPermission`, `pinnedViewPermission`, `issueSharingEnabled`, `issueSharingPermission` |

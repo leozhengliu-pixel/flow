@@ -31,7 +31,7 @@ import (
 //     if <true whenever the flag is on> { ...; return }.
 // A call to a helper whose first statement is
 // if s.store.BoundedMetadataEnabled() { ...; return true } counts as a
-// condition that is true whenever the flag is on (serveDocumentRecordList).
+// condition that is true whenever bounded metadata is on.
 // Function literals inherit the gating of the place they are created.
 //
 // References are resolved with go/types over this package (imports are empty
@@ -715,7 +715,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 		wrapper: "server.workspaceData",
 		hot: compatWrapperBoundaryCounts(
 			"listDocuments", "applicationTaskContext", "startCommentActions",
-			"listCommentActions", "connectorForRequest", "filterSuggestions", "readDocumentWorkspaceData*2",
+			"listCommentActions", "connectorForRequest", "filterSuggestions", "readDocumentWorkspaceData",
 			"getNotificationPreferences", "acknowledgeDesktopNotifications", "listProjectRelations",
 			"listInitiativeRelations", "listDocumentDrafts", "documentContentHistory", "updatePresence",
 			"listPresence", "listWorkspaceLabels", "listTeamLabels",

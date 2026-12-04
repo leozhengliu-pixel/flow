@@ -25,7 +25,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Cleanup(store.SetResidentWriteVerifyForTesting(false))
+
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	legacy, err := store.OpenDatabase(config)
 	if err != nil {
@@ -97,7 +97,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		return apply()
 	}))
 	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handler(t, true)
-	made, _, reasonsBefore := scaleResidentStats()
+	made, reasonsBefore := scaleResidentStats()
 	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
 	type sample struct {
 		elapsed time.Duration
@@ -161,7 +161,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		timings = append(timings, result.elapsed)
 	}
 	slices.Sort(timings)
-	after, _, reasons := scaleResidentStats()
+	after, reasons := scaleResidentStats()
 	for reason, count := range reasonsBefore {
 		reasons[reason] -= count
 	}

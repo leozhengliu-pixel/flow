@@ -1,11 +1,10 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScalePermissionDifferentialAccessPermissions(t *testing.T) {
+func TestScaleDocumentAccessPermissionsGolden(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -72,23 +71,33 @@ func TestScalePermissionDifferentialAccessPermissions(t *testing.T) {
 			principals := []struct {
 				name, token string
 				client      *http.Client
+				listed      []string
+				detail      [4]int
+				edit        [4]int
 			}{
-				{"admin", "", f.admin}, {"admin-private-outsider", "", admin}, {"member-private-outsider", "", member}, {"guest-explicit", "", guest}, {"subteam-inheritance", "", inherited},
-				{"key-unrestricted", unrestricted, nil}, {"key-selected-set", selected, nil}, {"key-selected-empty", empty, nil},
+				{"admin", "", f.admin, []string{"open", "secret", "inherited", "closed"}, [4]int{200, 200, 200, 200}, [4]int{200, 200, 200, 200}},
+				{"admin-private-outsider", "", admin, []string{"open", "secret"}, [4]int{200, 200, 404, 404}, [4]int{200, 200, 200, 200}},
+				{"member-private-outsider", "", member, []string{"open", "secret"}, [4]int{200, 200, 404, 404}, [4]int{200, 200, 403, 403}},
+				{"guest-explicit", "", guest, []string{"open", "secret", "inherited"}, [4]int{200, 200, 200, 404}, [4]int{200, 200, 403, 403}},
+				{"subteam-inheritance", "", inherited, []string{"open", "secret", "inherited", "closed"}, [4]int{200, 200, 200, 200}, [4]int{200, 200, 200, 200}},
+				{"key-unrestricted", unrestricted, nil, []string{"open", "secret", "inherited", "closed"}, [4]int{200, 200, 200, 200}, [4]int{200, 200, 200, 200}},
+				{"key-selected-set", selected, nil, []string{"open"}, [4]int{200, 404, 404, 404}, [4]int{200, 403, 403, 403}},
+				{"key-selected-empty", empty, nil, nil, [4]int{404, 404, 404, 404}, [4]int{403, 403, 403, 403}},
 			}
+			const base = "/api/documents"
+			ids := []string{"open", "secret", "inherited", "closed"}
 			for _, principal := range principals {
 				t.Run(principal.name, func(t *testing.T) {
 					if principal.token != "" {
-						t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
-						_ = resourceAccessScaleRead(t, f, principal.client, principal.token, "GET", "/api/documents", workspace)
+						// Let the first request's activity write settle before checking the read matrix.
+						resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, base, workspace)
+						hash := secretHash(principal.token)
 						deadline := time.Now().Add(2 * time.Second)
 						for {
 							metadata, _ := repo.WorkspaceMetadataFields(workspace, "apiKeys")
-							settled := false
-							for _, key := range metadata.APIKeys {
-								settled = settled || key.SecretHash == secretHash(principal.token) && key.LastUsedAt != nil
-							}
-							if settled {
+							if slices.ContainsFunc(metadata.APIKeys, func(key domain.APIKey) bool {
+								return key.SecretHash == hash && key.LastUsedAt != nil
+							}) {
 								break
 							}
 							if time.Now().After(deadline) {
@@ -97,63 +106,95 @@ func TestScalePermissionDifferentialAccessPermissions(t *testing.T) {
 							time.Sleep(time.Millisecond)
 						}
 					}
-					for _, path := range []string{"/api/documents", "/api/documents?first=2", "/api/documents?teamId=p17-public", "/api/documents?q=current", "/api/documents?q=history", "/api/documents/p17-open", "/api/documents/p17-open-old", "/api/documents/p17-secret", "/api/documents/p17-inherited", "/api/documents/p17-closed", "/api/documents/p17-open/permissions", "/api/documents/p17-open/comments", "/api/documents/p17-open/subscribers"} {
-						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
+					read := func(t *testing.T, path string, want int) []byte {
+						t.Helper()
+						got := resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, path, workspace)
+						if got.Code != want {
+							t.Fatalf("%s status=%d, want %d: %.300s", path, got.Code, want, got.Body)
 						}
-						t.Setenv("FLOW_DOCUMENT_RECORDS", "off")
-						old := resourceAccessScaleRead(t, f, principal.client, principal.token, "GET", path, workspace)
-						t.Setenv("FLOW_DOCUMENT_RECORDS", "on")
-						got := resourceAccessScaleRead(t, f, principal.client, principal.token, "GET", path, workspace)
-						scaleEqualResponse(t, path, old.Code, old.Body.Bytes(), got.Code, got.Body.Bytes())
+						return got.Body.Bytes()
 					}
-					for _, id := range []string{"p17-open", "p17-secret", "p17-inherited", "p17-closed"} {
-						var previous *httptest.ResponseRecorder
-						for _, mode := range []string{"off", "on"} {
-							t.Setenv("FLOW_DOCUMENT_RECORDS", mode)
-							r := httptest.NewRequest("PATCH", "/api/documents/"+id, strings.NewReader(`{"title":"`+id+`"}`))
-							r.Header.Set("X-Workspace-Key", workspace)
-							r.Header.Set("Content-Type", "application/json")
-							r.Header.Set("X-Request-ID", "scale-p17-differential")
-							if principal.token != "" {
-								r.Header.Set("Authorization", "Bearer "+principal.token)
-							} else {
-								origin, _ := url.Parse(f.host.URL)
-								for _, cookie := range principal.client.Jar.Cookies(origin) {
-									r.AddCookie(cookie)
+					checkDocument := func(t *testing.T, doc domain.Document, id string) {
+						t.Helper()
+						if doc.ID != "p17-"+id || doc.Content != "current body" || doc.Creator.ID != f.data.Viewer.ID || doc.Version != 3 || len(doc.Revisions) != 1 || doc.Revisions[0].Content != "history body" || doc.Revisions[0].Author.ID != f.data.Viewer.ID {
+							t.Fatalf("%s lost its identity, content, authors or version", id)
+						}
+						if id == "inherited" && !slices.Equal(doc.ProjectIDs, []string{"p17-child-project"}) {
+							t.Fatal("inherited project link changed")
+						}
+					}
+					for _, state := range []string{"warm", "reloaded"} {
+						t.Run(state, func(t *testing.T) {
+							if state == "reloaded" {
+								if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+									t.Fatal(err)
 								}
 							}
-							w := httptest.NewRecorder()
-							f.host.Config.Handler.ServeHTTP(w, r)
-							if previous != nil {
-								scaleEqualResponse(t, "PATCH "+id, previous.Code, previous.Body.Bytes(), w.Code, w.Body.Bytes())
+							public := []string{"open"}
+							if principal.detail[0] != http.StatusOK {
+								public = nil
 							}
-							previous = w
+							for _, query := range []struct {
+								suffix string
+								ids    []string
+							}{{"", principal.listed}, {"?teamId=p17-public", public}, {"?q=current", principal.listed}, {"?q=history", nil}} {
+								items := decodeInto[[]domain.Document](t, read(t, base+query.suffix, http.StatusOK))
+								if len(items) != len(query.ids) {
+									t.Fatalf("%s%s returned %d documents, want %v", base, query.suffix, len(items), query.ids)
+								}
+								for i, doc := range items {
+									checkDocument(t, doc, query.ids[i])
+								}
+							}
+							read(t, base+"?first=2", http.StatusOK)
+							for i, id := range ids {
+								raw := read(t, base+"/p17-"+id, principal.detail[i])
+								if principal.detail[i] == http.StatusOK {
+									checkDocument(t, decodeInto[domain.Document](t, raw), id)
+								}
+							}
+							raw := read(t, base+"/p17-open-old", principal.detail[0])
+							auxiliary := http.StatusForbidden
+							if principal.detail[0] == http.StatusOK {
+								checkDocument(t, decodeInto[domain.Document](t, raw), "open")
+								auxiliary = http.StatusOK
+							}
+							raw = read(t, base+"/p17-open/permissions", auxiliary)
+							if auxiliary == http.StatusOK {
+								grants := decodeInto[[]domain.DocumentPermission](t, raw)
+								if len(grants) != 3 || grants[0].SubjectID != f.data.Viewer.ID || grants[0].Role != "owner" || grants[1].SubjectType != "workspace" || grants[1].Role != "editor" || grants[2].SubjectID != guestUser.ID || grants[2].Role != "commenter" {
+									t.Fatal("document sharing grants changed")
+								}
+							}
+							read(t, base+"/p17-open/comments", auxiliary)
+							read(t, base+"/p17-open/subscribers", auxiliary)
+						})
+					}
+					for i, id := range ids {
+						r := httptest.NewRequest(http.MethodPatch, base+"/p17-"+id, strings.NewReader(`{"title":"p17-`+id+`"}`))
+						r.Header.Set("X-Workspace-Key", workspace)
+						r.Header.Set("Content-Type", "application/json")
+						r.Header.Set("X-Request-ID", "scale-p17")
+						if principal.token != "" {
+							r.Header.Set("Authorization", "Bearer "+principal.token)
+						} else {
+							origin, _ := url.Parse(f.host.URL)
+							for _, cookie := range principal.client.Jar.Cookies(origin) {
+								r.AddCookie(cookie)
+							}
+						}
+						w := httptest.NewRecorder()
+						f.host.Config.Handler.ServeHTTP(w, r)
+						if w.Code != principal.edit[i] {
+							t.Errorf("PATCH %s status=%d, want %d", id, w.Code, principal.edit[i])
 						}
 					}
-					for _, mode := range []string{"off", "on"} {
-						t.Setenv("FLOW_DOCUMENT_RECORDS", mode)
-						got := resourceAccessScaleRead(t, f, principal.client, principal.token, "GET", "/api/documents/p17-open", other.Workspace.URLKey)
-						if got.Code == http.StatusOK {
-							t.Fatal("cross-workspace document exposed")
-						}
+					got := resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, base+"/p17-open", other.Workspace.URLKey)
+					if got.Code != http.StatusForbidden && got.Code != http.StatusUnauthorized && got.Code != http.StatusNotFound {
+						t.Fatalf("cross-workspace document status=%d", got.Code)
 					}
 				})
 			}
 		})
-	}
-}
-
-func scaleEqualResponse(t *testing.T, label string, oldStatus int, old []byte, newStatus int, current []byte) {
-	t.Helper()
-	var a, b any
-	if err := json.Unmarshal(old, &a); err != nil {
-		t.Fatalf("%s legacy JSON: %v", label, err)
-	}
-	if err := json.Unmarshal(current, &b); err != nil {
-		t.Fatalf("%s candidate JSON: %v", label, err)
-	}
-	if oldStatus != newStatus || !reflect.DeepEqual(a, b) {
-		t.Fatalf("%s differential: old status=%d new status=%d; body equal=%v; old=%.500s new=%.500s", label, oldStatus, newStatus, reflect.DeepEqual(a, b), old, current)
 	}
 }

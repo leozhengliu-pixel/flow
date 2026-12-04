@@ -2,109 +2,11 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"log/slog"
-	"os"
 	"slices"
-	"strings"
-	"sync/atomic"
-	"testing"
 
 	"flow/api/internal/domain"
 )
-
-// DocumentRecordSelector runs under the writer lock against immutable metadata.
-// Returning false retains the canonical mutation, including large cascades.
-type DocumentRecordSelector func(domain.Bootstrap, string, any) (MetadataRecordScope, bool)
-
-type documentRecordSelectionKey struct{}
-type documentRecordSelection struct {
-	mode        string
-	selectScope DocumentRecordSelector
-}
-
-func WithDocumentRecordSelection(ctx context.Context, mode string, selectScope DocumentRecordSelector) context.Context {
-	return context.WithValue(ctx, documentRecordSelectionKey{}, documentRecordSelection{mode, selectScope})
-}
-
-var documentRecordComparisons atomic.Uint64
-var documentRecordDifferences atomic.Uint64
-
-func DocumentRecordVerificationCounts() (comparisons, differences uint64) {
-	return documentRecordComparisons.Load(), documentRecordDifferences.Load()
-}
-
-func verifyDocumentRecords(mode string) bool {
-	if mode == "shadow" {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_DOCUMENT_RECORD_VERIFY"))) {
-	case "off", "0", "false":
-		return false
-	case "on", "1", "true":
-		return true
-	}
-	return testing.Testing()
-}
-
-func prepareDocumentRecordMutation(ctx context.Context, stored domain.Bootstrap, event string, payload any, mutate func(*domain.Bootstrap) (string, error)) (context.Context, func(*domain.Bootstrap) (string, error), bool) {
-	requirements, ok := ctx.Value(documentRecordSelectionKey{}).(documentRecordSelection)
-	if !ok || !RecordHydrationEnabled(ctx) || fullMutationsForced.Load() {
-		return ctx, mutate, false
-	}
-	scope, ok := requirements.selectScope(stored, event, payload)
-	if !ok || validateMetadataRecordScope(scope) != nil || validateMetadataRecordSelection(stored, scope) != nil || documentRecordReferenceFallback(stored, scope) {
-		return ctx, mutate, false
-	}
-	ctx = WithMetadataRecords(ctx, scope)
-	ctx = WithMetadataFields(ctx, metadataRecordFields(scope)...)
-	apply := func(data *domain.Bootstrap) (string, error) {
-		id, err := mutate(data)
-		if err == nil {
-			mergeDocumentRecordMutation(ctx, data, stored, scope)
-		}
-		return id, err
-	}
-	if !verifyDocumentRecords(requirements.mode) {
-		return ctx, apply, true
-	}
-	return ctx, func(data *domain.Bootstrap) (string, error) {
-		before := *data
-		restoreUnlistedMetadata(&before, stored, nil)
-		before.Viewer, before.ViewerRole, before.ViewerTeamIDs = data.Viewer, data.ViewerRole, data.ViewerTeamIDs
-		before.Members, before.TeamMembers, before.Users = data.Members, data.TeamMembers, data.Users
-		full := cloneCallbackInput(before)
-		// The canonical path refreshes references before it installs the
-		// request actor in Users; retain that ordering in the oracle too.
-		users := full.Users
-		full.Users = stored.Users
-		refreshDisplayReferences(&full)
-		refreshIssueReferences(&full)
-		full.Users = users
-		full.FormerMembers, full.CollaborationUpdates = data.FormerMembers, data.CollaborationUpdates
-		protected, _ := json.Marshal(struct {
-			Data    domain.Bootstrap
-			Payload any
-		}{before, payload})
-		candidate, _, _ := runVerifiedCallback(data, payload, auditCollectorFrom(ctx), nil, apply)
-		legacy, err, panicked := runVerifiedCallback(&full, payload, auditCollectorFrom(ctx), nil, mutate)
-		comparison := documentRecordComparisons.Add(1)
-		if path := compareMutationCallbacks(ctx, candidate, legacy, protected); path != "" {
-			documentRecordDifferences.Add(1)
-			slog.Error("document record verification mismatch; using canonical callback", "event", event, "field", path, "comparison", comparison)
-			if testing.Testing() {
-				panic("document record verification mismatch: " + event + " at " + path)
-			}
-		}
-		// The oracle owns response captures, audit intents and persistence.
-		*data = full
-		if panicked != nil {
-			panic(panicked)
-		}
-		return legacy.Aggregate, err
-	}, true
-}
 
 func mergeDocumentRecordMutation(ctx context.Context, data *domain.Bootstrap, stored domain.Bootstrap, scope MetadataRecordScope) {
 	// Deletion creates its trash id inside the callback. Only new trash rows

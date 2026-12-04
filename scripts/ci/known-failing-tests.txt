@@ -16,6 +16,7 @@
 # check fails when a listed test no longer exists. Do not add tests here to make
 # a red build green; this list only shrinks.
 # The internal and portfolio record goldens and the small-write golden have no exclusions.
+# The resource access, presence, document and trash goldens have no exclusions.
 
 # Fail under the race detector on CI
 

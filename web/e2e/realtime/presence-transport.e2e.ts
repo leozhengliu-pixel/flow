@@ -3,10 +3,10 @@ import * as Y from 'yjs'
 import { test as workspaceTest } from '../workspace-fixture'
 import { startApi, type RunningApi } from '../security/harness'
 
-const test = workspaceTest.extend<{ api: RunningApi; presenceMode: string }>({
-  presenceMode: ['on', { option: true }],
-  api: async ({ presenceMode }, provide) => {
-    const api = await startApi({ csp: 'off', env: { FLOW_AUTH_DISABLED: 'true', FLOW_PRESENCE_MINIMAL: presenceMode } })
+const test = workspaceTest.extend<{ api: RunningApi }>({
+  // oxlint-disable-next-line no-empty-pattern
+  api: async ({}, provide) => {
+    const api = await startApi({ csp: 'off', env: { FLOW_AUTH_DISABLED: 'true' } })
     try { await provide(api) } finally { await api.stop() }
   },
   baseURL: async ({ api }, provide) => { await provide(api.origin) },
@@ -46,11 +46,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           })
           return { status: response.status, text: await response.text() }
         }
-        return { minimal: await heartbeat(true), legacy: await heartbeat(false) }
+        return { minimal: await heartbeat(true), roster: await heartbeat(false) }
       }, workspaceKey)
       expect(result.minimal).toEqual({ status: 204, text: '' })
-      expect(result.legacy.status).toBe(200)
-      expect(JSON.parse(result.legacy.text)).toEqual(expect.arrayContaining([expect.objectContaining({ clientId: 'p06-browser' })]))
+      expect(result.roster.status).toBe(200)
+      expect(JSON.parse(result.roster.text)).toEqual(expect.arrayContaining([expect.objectContaining({ clientId: 'p06-browser', route: `/${workspaceKey}/inbox` })]))
     })
 
     test('largest legal collaboration frame survives disconnect and rejoin', async ({ api, page, request, workspaceKey }) => {
@@ -117,14 +117,3 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     })
   })
 }
-
-test.describe('rollout fallback', () => {
-  test.use({ presenceMode: 'off', workspaceNamePrefix: 'P06 fallback' })
-  test('new caller can consume the old 200 response when minimal is disabled', async ({ request, workspaceKey }) => {
-    const response = await request.post('/api/realtime/presence', {
-      headers: { 'X-Workspace-Key': workspaceKey, 'X-Flow-Presence': 'minimal' }, data: { clientId: 'p06-fallback' },
-    })
-    expect(response.status()).toBe(200)
-    expect(await response.json()).toEqual(expect.arrayContaining([expect.objectContaining({ clientId: 'p06-fallback' })]))
-  })
-})

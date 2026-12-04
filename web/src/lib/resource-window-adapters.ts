@@ -9,22 +9,17 @@ import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { modelRecordKind } from '@/lib/sync-wire'
 import { createResourceClient, fetchResourceDocument, readResourceCollection, readResourceDirectory, resourceEndpointUnavailable } from '@/lib/resource-window-transport'
 
-type ResourceSurface = 'documents' | 'trash'
 const documentRefreshes = new WeakMap<SyncClient, Promise<BootstrapData>>()
 
 export function resourceRefreshPending(client?: SyncClient): boolean {
   return Boolean(client && documentRefreshes.has(client))
 }
 
-export function resourceWindowEnabled(surface: ResourceSurface): boolean {
-  return (surface === 'documents' ? import.meta.env.VITE_DOCUMENT_WINDOWS : import.meta.env.VITE_TRASH_WINDOWS) === 'true'
-}
-
 export function resourceSyncSurface(route: AppRoute): SyncSurface | undefined {
   if (route.kind === 'document') return 'document-detail'
   if (route.kind === 'issue') return 'issue-detail'
-  if (route.kind === 'team-documents' && resourceWindowEnabled('documents')) return 'document-directory'
-  if (route.kind === 'team-archive' && route.tab.startsWith('recently-deleted') && resourceWindowEnabled('trash')) return 'trash-directory'
+  if (route.kind === 'team-documents') return 'document-directory'
+  if (route.kind === 'team-archive' && route.tab.startsWith('recently-deleted')) return 'trash-directory'
   if (route.kind === 'workspace-members' || route.kind === 'settings' && route.page === 'members') return 'people-directory'
   return undefined
 }
@@ -72,15 +67,11 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
 }
 
 export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
-  const enabled = surface === 'people-directory' ||
-    surface === 'document-detail' && (resourceWindowEnabled('documents') || resourceWindowEnabled('trash')) ||
-    surface === 'document-directory' && resourceWindowEnabled('documents') ||
-    surface === 'trash-directory' && resourceWindowEnabled('trash')
-  if (enabled) {
+  if (surface === 'people-directory' || surface === 'document-detail' || surface === 'document-directory' || surface === 'trash-directory') {
     for (let attempt = 0; attempt < 3; attempt++) {
       let client: SyncClient | undefined
       try {
-        client = await createResourceClient(workspaceKey, surface!, signal, quiet)
+        client = await createResourceClient(workspaceKey, surface, signal, quiet)
         const activeSignal = client.requestSignal(signal)
         let data = client.adapt()
         const directory = await readResourceDirectory(data, activeSignal)
@@ -106,31 +97,7 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
       }
     }
   }
-  if (surface === 'trash-directory') return legacy()
-  const data = await fetchSurfaceBootstrap(workspaceKey, surface, legacy, signal, quiet)
-  const client = syncClientFor(data)
-  if (!client || surface !== 'document-directory' && surface !== 'people-directory') return data
-  const kind = surface === 'document-directory' ? 'document' : 'user'
-  // The existing directory components also use these complete relationship sets.
-  // A server without them must keep its legacy semantics until targeted reads are available.
-  const required = surface === 'document-directory'
-    ? ['projects', 'initiatives', 'cycles', 'users', 'members', 'teamMembers', 'favorites', 'subscriptions']
-    : ['members', 'departedMembers', 'invitations', 'teamMembers']
-  if (!client.manifest.collections[kind] || required.some(field => !Array.isArray(client.manifest.core[field as keyof BootstrapData]))) {
-    client.dispose()
-    return legacy()
-  }
-  try {
-    const loaded = await loadResourceSummaries(data, { kind }, signal)
-    await client.catchUp()
-    if (resourceWindowStale(client)) throw new SyncProtocolUnavailable('Resource selection changed during initialization')
-    return client.adapt(loaded)
-  }
-  catch (error) {
-    client.dispose()
-    if (signal?.aborted || error instanceof ApiError && [401, 403].includes(error.status)) throw error
-    return legacy()
-  }
+  return fetchSurfaceBootstrap(workspaceKey, surface, legacy, signal, quiet)
 }
 
 /** Replace an expired scope atomically, keeping the mounted editor until its authorized replacement is ready. */
@@ -179,7 +146,7 @@ export function documentBodyLoaded(data: BootstrapData, document: FlowDocument):
 
 export function resourceTrashedDocument(trash: TrashEntry[] | undefined, slug: string) {
   let match = findTrashedDocument(trash, slug)
-  if (!match && resourceWindowEnabled('trash')) {
+  if (!match) {
     const candidates = (trash ?? []).flatMap(entry => {
       const candidate = findTrashedDocument([entry], entry.resourceId)
       return candidate ? [candidate] : []
@@ -187,13 +154,11 @@ export function resourceTrashedDocument(trash: TrashEntry[] | undefined, slug: s
     const document = findDocumentBySlugSuffix(candidates.map(item => item.document), slug)
     match = document ? candidates.find(item => item.document.id === document.id) : undefined
   }
-  return match && (resourceWindowEnabled('documents') || resourceWindowEnabled('trash'))
-    ? { ...match, document: { ...match.document, deletedAt: match.entry.deletedAt } }
-    : match
+  return match && { ...match, document: { ...match.document, deletedAt: match.entry.deletedAt } }
 }
 
 export async function resourceDocumentForAction(data: BootstrapData, document: FlowDocument): Promise<FlowDocument> {
-  if (!(resourceWindowEnabled('documents') || resourceWindowEnabled('trash')) || documentBodyLoaded(data, document)) return document
+  if (documentBodyLoaded(data, document)) return document
   const controller = new AbortController()
   const client = syncClientFor(data)
   const signal = client?.requestSignal(controller.signal) ?? controller.signal
@@ -218,13 +183,13 @@ export async function loadResourceDocument(data: BootstrapData, slug: string, si
   const client = syncClientFor(data)
   let document: FlowDocument
   try {
-    document = client ? await client.loadDocument(slug, signal) : await fetchResourceDocument(data.workspace.urlKey, slug, signal)
+    document = client ? await client.loadDocument(slug, signal) : await getDocument(slug, signal, data.workspace.urlKey)
   } catch (error) {
-    if (!resourceWindowEnabled('trash') || client?.disposed || !(error instanceof Error) || error instanceof ApiError && error.status !== 404) throw error
+    if (!client?.manifest.capabilities.includes('resource-windows') || client.disposed || !(error instanceof SyncResetRequired || error instanceof ApiError && error.status === 404)) throw error
     document = await fetchResourceDocument(data.workspace.urlKey, slug, signal)
     if (!document.deletedAt) throw error
   }
-  if (document.deletedAt && resourceWindowEnabled('trash')) {
+  if (document.deletedAt) {
     const candidate = resourceTrashedDocument(data.trash, document.id)
     const known = candidate && documentBodyLoaded(data, candidate.document) ? candidate : undefined
     const trash = known ? undefined : await loadResourceTrash(data.workspace.urlKey, signal, document.id)

@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
-import { teammate, viewer } from '@/test/fixtures'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { DocumentRevision, FlowDocument } from '@/types/flow'
 
 import { DocumentHistoryDialog } from './document-history-dialog'
@@ -17,8 +18,8 @@ async function readCss(name: string) {
 const toastSuccess = vi.fn()
 const toastError = vi.fn()
 vi.mock('@/lib/toast', () => ({ toast: { success: (...args: unknown[]) => toastSuccess(...args), error: (...args: unknown[]) => toastError(...args) } }))
-const api = vi.hoisted(() => ({ fetchDocumentRevisions: vi.fn() }))
-vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
+const request = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/api-client', async importOriginal => ({ ...await importOriginal<object>(), request }))
 
 const text = (value: string, marks?: PMNode['marks']): PMNode => ({ type: 'text', text: value, ...(marks ? { marks } : {}) })
 const p = (value: string): PMNode => ({ type: 'paragraph', content: [text(value)] })
@@ -264,10 +265,13 @@ describe('history dialog css', () => {
 
   it('loads the bodies of offloaded versions when it opens', async () => {
     const offloaded: DocumentRevision = { ...revision('rev-2', 'Roadmap', undefined, ago(26)), _offloaded: { body: { key: 'document-revisions/doc-1/rev-2/abc', size: 120 } } }
-    api.fetchDocumentRevisions.mockResolvedValue([revision('rev-2', 'Roadmap', v1, ago(26), 'prev one')])
-    renderDialog(makeDocument({ revisions: [offloaded, makeDocument().revisions[1]] }))
-    await waitFor(() => expect(api.fetchDocumentRevisions).toHaveBeenCalledWith('doc-1', expect.anything()))
+    const earlier = makeDocument().revisions[1]
+    request.mockResolvedValueOnce({ nodes: [{ ...offloaded, _bodyOmitted: true }, earlier] })
+    request.mockResolvedValueOnce(revision('rev-2', 'Roadmap', v1, ago(26), 'prev one'))
+    render(<I18nProvider><WorkspaceStoreProvider data={makeBootstrap()} session={null} account={null}><DocumentHistoryDialog document={makeDocument({ revisions: [offloaded, earlier] })} open onOpenChange={vi.fn()} onRestore={vi.fn()}/></WorkspaceStoreProvider></I18nProvider>)
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/api/documents/doc-1/history?projection=summary&limit=200', expect.anything()))
     fireEvent.click(options()[1])
+    expect(request).toHaveBeenCalledWith('/api/documents/doc-1/history/rev-2', expect.anything())
     expect(await screen.findByText('The first version has a short paragraph.')).toBeInTheDocument()
   })
 })

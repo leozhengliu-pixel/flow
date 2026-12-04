@@ -82,14 +82,9 @@ func (s *server) deletePortfolioDocument(w http.ResponseWriter, r *http.Request)
 	id := r.PathValue("id")
 	workspace, removedID := workspaceKey(r), id
 	var directory memberDirectory
-	var prepareRecipients func(context.Context, string, []string) error
-	if s.pointRoute(r) {
-		prepareRecipients = func(ctx context.Context, workspaceID string, ids []string) (err error) {
-			directory, err = s.documentTrashRecipients(ctx, workspaceID, authUser(r).ID, ids)
-			return err
-		}
-	} else {
-		directory = s.documentMemberDirectory(r)
+	prepareRecipients := func(ctx context.Context, workspaceID string, ids []string) (err error) {
+		directory, err = s.documentTrashRecipients(ctx, workspaceID, authUser(r).ID, ids)
+		return err
 	}
 	ctx, closeOutputs := beginMetadataOutputReads(r.Context())
 	defer closeOutputs()

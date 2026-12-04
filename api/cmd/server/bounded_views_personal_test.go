@@ -28,7 +28,7 @@ func normalizeSavedViewCreate(out routeSweepOutcome) routeSweepOutcome {
 
 func TestBoundedSavedViewDifferential(t *testing.T) {
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	x := routeSweepSetup(t)
 	owner, member, guest, child := x.principals[0], x.principals[2], x.principals[3], x.principals[4]
 	fx := x.fx

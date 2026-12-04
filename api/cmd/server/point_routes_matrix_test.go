@@ -111,7 +111,7 @@ func seedExtendedPointFixture(t *testing.T, repo *store.SQLiteStore) extendedPoi
 
 func TestScaleExtendedPointRoutesDifferential(t *testing.T) {
 	documentReadAuthorityEnv(t)
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := seedExtendedPointFixture(t, repo)

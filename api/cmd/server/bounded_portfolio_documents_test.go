@@ -12,9 +12,9 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestBoundedPortfolioDocumentsDifferential(t *testing.T) {
+func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})
 	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
@@ -243,8 +243,8 @@ func TestBoundedPortfolioDocumentsDifferential(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			slots, views := x.totalSlots, x.totalViews
-			got := x.outcomes(t, tc.request, []string{"legacy", "warm", "reloaded"})
-			for _, source := range []string{"legacy", "warm", "reloaded"} {
+			got := x.outcomes(t, tc.request, []string{"warm", "reloaded"})
+			for _, source := range []string{"warm", "reloaded"} {
 				outcome := got[source]
 				if tc.request.method == http.MethodPost && outcome.Status == http.StatusCreated {
 					normalizePortfolioDocumentURLs(&outcome)
@@ -252,9 +252,6 @@ func TestBoundedPortfolioDocumentsDifferential(t *testing.T) {
 				}
 				if outcome.TimedOut || outcome.Status != tc.status {
 					t.Errorf("%s status=%d timeout=%t want %d", source, outcome.Status, outcome.TimedOut, tc.status)
-				}
-				if kind, _, _ := routeSweepDifferences(got["legacy"], outcome); kind != "" {
-					t.Errorf("%s differs from legacy in %s", source, kind)
 				}
 				if tc.status < 300 {
 					if len(outcome.Events) < 2 || len(outcome.Webhooks) == 0 || len(outcome.Realtime) == 0 {
@@ -266,6 +263,9 @@ func TestBoundedPortfolioDocumentsDifferential(t *testing.T) {
 				if tc.check != nil {
 					tc.check(t, outcome)
 				}
+			}
+			if kind, _, _ := routeSweepDifferences(got["warm"], got["reloaded"]); kind != "" {
+				t.Errorf("SQL reload changed %s", kind)
 			}
 			// The MCP tool still reads its legacy projection for lookup and receipt.
 			if slots != x.totalSlots || tc.request.path != "/mcp" && views != x.totalViews || x.bounded.store.MetadataWorkUsedForTesting() != 0 {
@@ -290,16 +290,31 @@ func TestBoundedPortfolioDocumentsDifferential(t *testing.T) {
 			if index < 0 {
 				t.Fatal("bounded delete did not leave a restorable trash entry")
 			}
-			w, timedOut := x.call(x.legacy.handler, http.MethodPost, "/api/trash/"+deleted.Trash[index].ID+"/restore", "", owner, false)
+			entry := deleted.Trash[index]
+			if entry.Links == nil || len(entry.Links.ProjectResources) != 2 {
+				t.Fatal("bounded delete did not capture both project resources")
+			}
+			for _, projectID := range []string{project, secondProject} {
+				if !slices.ContainsFunc(entry.Links.ProjectResources, func(r domain.ProjectResource) bool {
+					return r.ID == docID && r.ProjectID == projectID && slices.Equal(r.PinnedTeamIDs, []string{public})
+				}) {
+					t.Errorf("trash lost the resource or team pins in project %s", projectID)
+				}
+			}
+			w, timedOut := x.call(x.legacy.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
 			if timedOut || w.Code != http.StatusOK {
 				t.Fatalf("%s restore status=%d timeout=%t", source, w.Code, timedOut)
 			}
 			restored, _ := x.legacy.store.BootstrapFor(x.workspace)
 			p, err := fullProjectByID(&restored, project)
 			if err != nil || !slices.ContainsFunc(p.Resources, func(r domain.ProjectResource) bool {
-				return r.ID == docID && slices.Equal(r.PinnedTeamIDs, []string{public})
+				return r.ID == docID && r.ProjectID == project && slices.Equal(r.PinnedTeamIDs, []string{public})
 			}) {
 				t.Error("restore lost the attached resource's team pins")
+			}
+			p, err = fullProjectByID(&restored, secondProject)
+			if err != nil || slices.ContainsFunc(p.Resources, func(r domain.ProjectResource) bool { return r.ID == docID }) {
+				t.Error("restore did not reconcile the reverse-only project link")
 			}
 			for _, id := range []string{"portfolio-document-draft", "portfolio-comment-draft", "portfolio-unrelated-draft"} {
 				if !slices.ContainsFunc(restored.Drafts, func(d domain.Draft) bool { return d.ID == id }) {

@@ -18,8 +18,6 @@ import (
 
 func TestScalePointAuthorizationBudget(t *testing.T) {
 	documentReadAuthorityEnv(t)
-	defer completeDocumentAuthorizationReads.Store(false)
-	defer completeIssueWriteReads.Store(false)
 	database := newScaleDatabase(t)
 	repo, workspace := database.repo, database.key
 	viewer := database.users[0]
@@ -58,9 +56,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 		elapsed         time.Duration
 		projectionCalls int
 	}
-	measure := func(old bool) []cost {
-		completeDocumentAuthorizationReads.Store(old)
-		completeIssueWriteReads.Store(old)
+	measure := func() []cost {
 		costs := make([]cost, len(requests))
 		for index, req := range requests {
 			var elapsed [5]time.Duration
@@ -100,10 +96,10 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 				if w.Code != http.StatusNoContent || view.MetadataWorkUsedForTesting() != 0 {
 					t.Fatalf("%s returned %d or retained work: %.200s", req.name, w.Code, w.Body)
 				}
-				if !old && sampleCost.projectionCalls != 0 {
+				if sampleCost.projectionCalls != 0 {
 					t.Fatalf("%s called projectBootstrapForUser", req.name)
 				}
-				if !old && (sampleCost.statements > 25 || sampleCost.decoded <= 0 || sampleCost.decoded > 8<<10) {
+				if sampleCost.statements > 25 || sampleCost.decoded <= 0 || sampleCost.decoded > 8<<10 {
 					t.Fatalf("%s exceeded the point read budget: %+v", req.name, sampleCost)
 				}
 				costs[index] = sampleCost
@@ -113,24 +109,21 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 		}
 		return costs
 	}
-	small := measure(false)
+	small := measure()
 	seedPointAuthorizationBudget(t, database, team)
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 		t.Fatal(err)
 	}
-	large, baseline := measure(false), measure(true)
+	large := measure()
 	for index, req := range requests {
-		t.Logf("%s: small %d SQL, %d decoded bytes; large %d SQL, %d decoded bytes, median %s (previous %s)",
-			req.name, small[index].statements, small[index].decoded, large[index].statements, large[index].decoded, large[index].elapsed.Round(time.Microsecond), baseline[index].elapsed.Round(time.Microsecond))
+		t.Logf("%s: small %d SQL, %d decoded bytes; large %d SQL, %d decoded bytes, median %s",
+			req.name, small[index].statements, small[index].decoded, large[index].statements, large[index].decoded, large[index].elapsed.Round(time.Microsecond))
 		if large[index].statements != small[index].statements || large[index].decoded != small[index].decoded {
 			t.Errorf("%s grew with workspace size: small=%+v large=%+v", req.name, small[index], large[index])
 		}
 		if index < 4 && large[index].elapsed > 50*time.Millisecond {
 			t.Errorf("%s authorization median %s exceeds the 50 ms budget", req.name, large[index].elapsed)
 		}
-	}
-	if baseline[0].projectionCalls == 0 || baseline[1].projectionCalls == 0 {
-		t.Fatal("baseline did not exercise the document projection")
 	}
 }
 

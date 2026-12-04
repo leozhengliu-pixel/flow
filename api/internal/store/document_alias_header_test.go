@@ -68,7 +68,6 @@ func TestDocumentAliasHeaderDifferential(t *testing.T) {
 		{ID: prefix + "empty", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{}},
 		{ID: prefix + "set", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{public}},
 	}
-	fields := append([]string{"workspace", "viewer", "favorites", "projects", "initiatives", "initiativeRelations", "labels", "labelGroups"}, documentReadPolicyFields...)
 	for _, state := range []string{"warm", "reloaded"} {
 		if state == "reloaded" {
 			f.mu.Lock()
@@ -85,26 +84,26 @@ func TestDocumentAliasHeaderDifferential(t *testing.T) {
 		for _, principal := range principals {
 			for keyIndex, key := range keys {
 				t.Run(fmt.Sprint(state, "/", principal.name, "/", keyIndex), func(t *testing.T) {
-					literal, err := f.DocumentDirectoryMetadata(t.Context(), workspace, principal.id, key, fields)
-					if errors.Is(err, ErrResourceAccessChanged) {
-						literal.Data, err = f.PagedWorkspaceMetadata(t.Context(), workspace, principal.id)
-					}
+					directory, err := view.BeginDocumentDirectoryRead(t.Context(), workspace, principal.id, key)
 					if err != nil {
 						t.Fatal(err)
 					}
+					want := make([]documentAliasHeaderAliases, 0, len(directory.Entries))
+					for _, entry := range directory.Entries {
+						document := entry.Document
+						if document.ID == prefix+"public-doc" && !slices.Equal(document.PreviousSlugIDs, orderedAliases) {
+							t.Fatal("document directory lost alias duplicates or ordering")
+						}
+						want = append(want, aliasValue(document))
+					}
+					directory.Close()
 					read, err := view.BeginResourceDirectoryRead(t.Context(), workspace, principal.id, key, "documents", nil)
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer read.Close()
 					base := view.MetadataWorkUsedForTesting()
-					want, visited, loaded := []documentAliasHeaderAliases{}, []documentAliasHeaderAliases{}, []documentAliasHeaderAliases{}
-					for _, document := range literal.Data.Documents {
-						if document.ID == prefix+"public-doc" && !reflect.DeepEqual(document.PreviousSlugIDs, orderedAliases) {
-							t.Fatal("legacy alias fixture lost duplicates or ordering")
-						}
-						want = append(want, aliasValue(document))
-					}
+					visited, loaded := []documentAliasHeaderAliases{}, []documentAliasHeaderAliases{}
 					err = read.Visit(t.Context(), func(header *ResourceDirectoryValue) error {
 						visited = append(visited, aliasValue(header.Document))
 						value, err := read.LoadHeader(t.Context(), header.Token)

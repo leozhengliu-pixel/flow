@@ -26,20 +26,8 @@ import (
 // and its read closes with the request. A handler without one (development
 // mode, a direct call) uses its own read as before.
 
-// documentReadAuthorityOff turns the handoffs off, restoring the reads each
-// route made before them. Tests compare the two paths.
-var documentReadAuthorityOff atomic.Bool
-
-// completeDocumentAuthorizationReads selects the previous authorization inputs in tests.
-var completeDocumentAuthorizationReads atomic.Bool
-
-// documentListEncodedHook, when set (tests only), runs after the bounded
-// document list encodes an item.
-var documentListEncodedHook func()
-
-// documentReadPreparedHook, when set (tests only), runs once a comment list
-// or a history page is read and before it is checked and answered.
-var documentReadPreparedHook func()
+var documentListEncodedHook func()  // after the directory encodes an item
+var documentReadPreparedHook func() // before a comment or history page is validated
 
 type documentReadAuthorityKey struct{}
 
@@ -57,10 +45,8 @@ type documentDirectoryHandoff struct {
 	taken             atomic.Bool
 }
 
-// documentReadAuthorityRoute names the document GET routes whose
-// authorization read is handed to their handler.
 func documentReadAuthorityRoute(r *http.Request) string {
-	if documentReadAuthorityOff.Load() || r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return ""
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -112,7 +98,7 @@ func (s *server) retryDocumentReadAuthorization(w http.ResponseWriter, r *http.R
 // for the request. Any failure returns false, and the policy read the
 // authorization made before answers it as before.
 func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, userID string) (domain.Bootstrap, bool) {
-	if documentReadAuthorityOff.Load() || s.authDisabled || userID == "" {
+	if s.authDisabled || userID == "" {
 		return domain.Bootstrap{}, false
 	}
 	var read *store.DocumentDirectoryRead

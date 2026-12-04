@@ -311,9 +311,9 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 		}
 	}
 	producerPairs, boundaryPairs := 0, 0
-	for index, row := range cases[:len(specs)] {
+	for _, row := range cases[:len(specs)] {
 		t.Run(row.kind, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_ACCESS", []string{"off", "shadow", "on"}[index%3])
+
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				for _, phase := range []string{"warm", "reloaded"} {
 					t.Run(method+"/"+phase, func(t *testing.T) {
@@ -325,7 +325,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 		})
 	}
 	t.Run("representative-boundaries", func(t *testing.T) {
-		t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 		selectedEmpty := &domain.APIKey{
 			ID: "sw346-selected-empty", Scopes: []string{"read", "write", "admin"},
 			TeamRestriction: "selected", TeamIDs: []string{},

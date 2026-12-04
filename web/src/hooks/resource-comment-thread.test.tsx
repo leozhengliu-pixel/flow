@@ -10,10 +10,9 @@ import type { BootstrapData, FlowDocument, SyncManifest } from '@/types/flow'
 const api = vi.hoisted(() => ({ request: vi.fn(), getDocument: vi.fn() }))
 vi.mock('@/lib/api-client', async original => ({ ...await original<object>(), request: api.request }))
 vi.mock('@/lib/api', async original => ({ ...await original<object>(), getDocument: api.getDocument }))
-afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
+afterEach(() => { vi.resetAllMocks() })
 
 it('keeps a targeted thread read alive when the document body finishes first', async () => {
-  vi.stubEnv('VITE_DOCUMENT_WINDOWS', 'true')
   const base = makeBootstrap({ documents: [] })
   const doc = { id: 'doc', slugId: 'doc-slug', title: 'Document', content: 'Loaded body', creator: base.viewer, revisions: [] } as unknown as FlowDocument
   const manifest: SyncManifest = { schema: 2, workspaceId: base.workspace.id, viewerId: base.viewer.id, authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2'], core: base, collections: { document: { revision: '1', complete: false } } }

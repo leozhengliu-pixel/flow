@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,12 +16,11 @@ import (
 
 // This certifies the production authorizer, not restore/purge publication.
 // The separate actual-handler test remains strict until that writer is ready.
-func TestTrashAuthorizationDifferential(t *testing.T) {
+func TestTrashAuthorizationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "off")
-	t.Setenv("FLOW_TRASH_RECORDS", "off")
+
 	for driver, repository := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := authMatrixSeed(t, repository)
@@ -62,7 +60,8 @@ func TestTrashAuthorizationDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := time.Date(2026, 11, 17, 1, 2, 3, 0, time.UTC)
-			totalPairs, partialDenials, featureDenials, inheritedAllows, purgeAllows := 0, 0, 0, 0, 0
+			const ownerDenied = "Only admins and team owners can restore this pipeline"
+			const featureDenied = "This workspace feature is disabled"
 			for _, row := range []struct {
 				name, kind string
 				teams      []string
@@ -131,15 +130,38 @@ func TestTrashAuthorizationDifferential(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, principal := range f.principals {
-					for _, credential := range f.credentials[principal.user.ID] {
-						for _, method := range []string{http.MethodPost, http.MethodDelete} {
-							name := fmt.Sprintf("%s/%s/%s/%s", row.name, principal.name, credential.name, method)
-							t.Run(name, func(t *testing.T) {
-								var expectedCode int
-								var expectedBody []byte
-								for _, source := range []*store.SQLiteStore{repository, view} {
-									service := &server{store: source}
+				check := func(t *testing.T) {
+					for _, principal := range f.principals {
+						for _, credential := range f.credentials[principal.user.ID] {
+							for _, method := range []string{http.MethodPost, http.MethodDelete} {
+								name := fmt.Sprintf("%s/%s/%s/%s", row.name, principal.name, credential.name, method)
+								t.Run(name, func(t *testing.T) {
+									want := ""
+									if method == http.MethodPost {
+										admin := principal.name == "admin" || strings.Contains(principal.name, "admin-private-outsider")
+										switch row.name {
+										case "partial-owner", "malformed-pipeline":
+											if !admin {
+												want = ownerDenied
+											}
+										case "all-owned":
+											if !admin && principal.user.ID != memberID {
+												want = ownerDenied
+											}
+										case "inherited-owner":
+											if !admin && principal.user.ID != inheritedID {
+												want = ownerDenied
+											}
+										case "pipeline-disabled":
+											want = featureDenied
+											if !admin {
+												want = ownerDenied
+											}
+										case "release-disabled", "first-duplicate":
+											want = featureDenied
+										}
+									}
+									service := &server{store: view}
 									mux := http.NewServeMux()
 									var held *store.ColdMetadataRead
 									authorized := func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +183,7 @@ func TestTrashAuthorizationDifferential(t *testing.T) {
 									outputChecks := 0
 									writer := &coldOutputWriter{ResponseRecorder: recorder, check: func() {
 										outputChecks++
-										if source.BoundedMetadataEnabled() && (scope.closed || len(scope.closers) == 0) {
+										if scope.closed || len(scope.closers) == 0 {
 											t.Error("trash authorization released its cold graph before encoding")
 										}
 									}}
@@ -170,78 +192,45 @@ func TestTrashAuthorizationDifferential(t *testing.T) {
 									if outputChecks == 0 || !scope.closed || held != nil && held.Store() != nil {
 										t.Fatal("trash response did not release its complete outer owner")
 									}
-									if !source.BoundedMetadataEnabled() {
-										expectedCode, expectedBody = recorder.Code, append([]byte(nil), recorder.Body.Bytes()...)
-									} else {
-										if recorder.Code != expectedCode || !bytes.Equal(recorder.Body.Bytes(), expectedBody) {
-											t.Fatalf("production auth differs: legacy=%d %s bounded=%d %s", expectedCode, expectedBody, recorder.Code, recorder.Body.String())
+									if want == "" {
+										if recorder.Code != http.StatusOK || !decodeInto[map[string]bool](t, recorder.Body.Bytes())["authorized"] {
+											t.Fatalf("status=%d body=%s, want authorization", recorder.Code, recorder.Body)
 										}
-										totalPairs++
+									} else if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), want) {
+										t.Fatalf("status=%d body=%s, want 403 %q", recorder.Code, recorder.Body, want)
 									}
-								}
-								if method == http.MethodDelete {
-									if expectedCode != http.StatusOK {
-										t.Fatal("purge gained restore-only ownership or release feature gates", expectedCode, string(expectedBody))
-									}
-									purgeAllows++
-								}
-								if method == http.MethodPost && principal.name == "member-private-outsider" && row.name == "partial-owner" {
-									if expectedCode != http.StatusForbidden || !bytes.Contains(expectedBody, []byte("Only admins and team owners can restore this pipeline")) {
-										t.Fatal("partial-team-owner denial witness was not exercised", expectedCode, string(expectedBody))
-									}
-									partialDenials++
-								}
-								if method == http.MethodPost && row.name == "release-disabled" {
-									if expectedCode != http.StatusForbidden || !bytes.Contains(expectedBody, []byte("This workspace feature is disabled")) {
-										t.Fatal("releases-disabled witness was not exercised", expectedCode, string(expectedBody))
-									}
-									featureDenials++
-								}
-								if method == http.MethodPost && principal.name == "sub-team-inheritance" && row.name == "inherited-owner" {
-									if expectedCode != http.StatusOK {
-										t.Fatal("inherited team owner was denied by auth", expectedCode, string(expectedBody))
-									}
-									inheritedAllows++
-								}
-							})
+								})
+							}
 						}
 					}
 				}
+				t.Run(row.name+"/warm", check)
+				if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+				t.Run(row.name+"/reloaded", check)
 				// Cross-workspace checks use real credentials and no injected read.
 				for _, principal := range f.principals {
 					if principal.user.ID == f.data.Viewer.ID {
 						continue
 					}
 					credential := f.credentials[principal.user.ID][0]
-					var expectedCode int
-					var expectedBody []byte
-					for _, source := range []*store.SQLiteStore{repository, view} {
-						service := &server{store: source}
-						mux := http.NewServeMux()
-						mux.HandleFunc("POST /api/trash/{id}/restore", func(w http.ResponseWriter, r *http.Request) {
-							t.Error("cross-workspace trash route reached its callback")
-							w.WriteHeader(http.StatusOK)
-						})
-						request := httptest.NewRequest(http.MethodPost, "/api/trash/"+entryID+"/restore", nil)
-						request.Header.Set("X-Workspace-Key", f.foreign)
-						trashAuthorizationCredential(request, credential)
-						recorder := httptest.NewRecorder()
-						service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(recorder, request)
-						if source == repository {
-							expectedCode, expectedBody = recorder.Code, append([]byte(nil), recorder.Body.Bytes()...)
-						} else if recorder.Code != expectedCode || !bytes.Equal(recorder.Body.Bytes(), expectedBody) {
-							t.Fatal("cross-workspace trash auth differs")
-						}
-						if recorder.Code != http.StatusForbidden {
-							t.Fatal("cross-workspace boundary witness was not exercised", recorder.Code)
-						}
+					service := &server{store: view}
+					mux := http.NewServeMux()
+					mux.HandleFunc("POST /api/trash/{id}/restore", func(w http.ResponseWriter, r *http.Request) {
+						t.Error("cross-workspace trash route reached its callback")
+						w.WriteHeader(http.StatusOK)
+					})
+					request := httptest.NewRequest(http.MethodPost, "/api/trash/"+entryID+"/restore", nil)
+					request.Header.Set("X-Workspace-Key", f.foreign)
+					trashAuthorizationCredential(request, credential)
+					recorder := httptest.NewRecorder()
+					service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(recorder, request)
+					if recorder.Code != http.StatusForbidden {
+						t.Fatal("cross-workspace boundary witness was not exercised", recorder.Code)
 					}
 				}
 			}
-			if totalPairs == 0 || partialDenials == 0 || featureDenials == 0 || inheritedAllows == 0 || purgeAllows == 0 {
-				t.Fatal("trash authorization table lost required witnesses")
-			}
-			t.Logf("auth pairs=%d partial-owner denials=%d disabled-release denials=%d inherited allows=%d purge allows=%d", totalPairs, partialDenials, featureDenials, inheritedAllows, purgeAllows)
 		})
 	}
 }

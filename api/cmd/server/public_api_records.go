@@ -331,11 +331,9 @@ func (s *server) getProjectRecord(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	index := domain.ProjectIndexBySlugRef(data.Projects, id)
 	if index < 0 {
-		s.shadowResourceRecord(r, "projects", nil)
 		writePublicRecordNotFound(w, "project")
 		return
 	}
-	s.shadowResourceRecord(r, "projects", data.Projects[index])
 	writeProjectDetail(w, data.Projects[index])
 }
 
@@ -409,11 +407,9 @@ func (s *server) getInitiativeRecord(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	index := domain.InitiativeIndexBySlugRef(data.Initiatives, id)
 	if index < 0 {
-		s.shadowResourceRecord(r, "initiatives", nil)
 		writePublicRecordNotFound(w, "initiative")
 		return
 	}
-	s.shadowResourceRecord(r, "initiatives", data.Initiatives[index])
 	writeJSON(w, http.StatusOK, data.Initiatives[index])
 }
 

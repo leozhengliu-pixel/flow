@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -58,26 +57,16 @@ import (
 //     writer resolves them (metadataAggregateResolve), in the pinned and the
 //     next generation.
 //
-// The scoped writer remains the reference for the original point path
-// (residentWriteVerify). Editor saves retry races and refuse shapes whose
-// point inputs cannot be proved current.
+// The scoped writer remains the fallback for edits outside this path.
+// Editor saves retry races and refuse shapes whose point inputs cannot be proved current.
 
 // residentWritesOff disables the resident document write (tests).
 var residentWritesOff atomic.Bool
-
-// residentWriteVerify runs every resident write's reference comparison
-// (residentWriteShadow). On in tests.
-var residentWriteVerify = func() *atomic.Bool {
-	b := &atomic.Bool{}
-	b.Store(testing.Testing())
-	return b
-}()
 
 // Resident write counters (load measurement and tests).
 var (
 	residentWritesMade     atomic.Int64
 	residentWritesFellBack atomic.Int64
-	residentWritesVerified atomic.Int64
 	residentOrdinalWalks   atomic.Int64
 	residentWriteReasons   sync.Map // reason -> *atomic.Int64
 )
@@ -85,7 +74,7 @@ var (
 // ResidentWriteStatsForTesting reports the resident write counters, with the
 // fallback reasons as "fallback:<reason>".
 func ResidentWriteStatsForTesting() map[string]int64 {
-	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "verified": residentWritesVerified.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
+	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
 	residentWriteReasons.Range(func(key, value any) bool {
 		stats["fallback:"+key.(string)] = value.(*atomic.Int64).Load()
 		return true
@@ -107,14 +96,6 @@ func SetResidentWriteBeforeCommitForTesting(hook func()) func() {
 		residentWriteBeforeCommit.Store(&hook)
 	}
 	return func() { residentWriteBeforeCommit.Store(nil) }
-}
-
-// SetResidentWriteVerifyForTesting turns the resident write's reference
-// comparison on or off (budget tests measure the production path) and
-// returns a restore function.
-func SetResidentWriteVerifyForTesting(on bool) func() {
-	previous := residentWriteVerify.Swap(on)
-	return func() { residentWriteVerify.Store(previous) }
 }
 
 // SetResidentWritesForTesting turns the resident document write on or off
@@ -187,7 +168,6 @@ type residentDocumentEdit struct {
 	realtime  json.RawMessage
 	users     []domain.User
 	candidate *metadataLogicalSource
-	shadow    *residentWriteShadow
 	// rebased: a change took a record another server committed beside
 	// the pinned generation (rebaseRecord).
 	rebased bool
@@ -212,9 +192,6 @@ func (e *residentDocumentEdit) release() {
 // installed generation when it can. handled is false when the edit is left to the scoped writer
 // (nothing was written); otherwise err is the edit's outcome.
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
-	if residentWriteShadowFrom(ctx) != nil {
-		return false, nil
-	}
 	optimistic := request.request.EditorSave && s.DocumentPointSaveEnabled()
 	finish := func(reason string) (bool, error) {
 		if optimistic {
@@ -320,7 +297,7 @@ func residentRaceReason(reason string) bool {
 	switch reason {
 	case residentBehind, "generation stamp unknown", "authorization changed", "generation changed during the callback", "stored stamp moved before the rebase",
 		"generation replaced before the lock", "stored stamp moved", "concurrent commit", "content rows changed", "callback lookups changed",
-		"generation replaced during the reference run", "record conflicts with its stored row":
+		"record conflicts with its stored row":
 		return true
 	}
 	return false
@@ -343,14 +320,6 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 	}
 	if err == nil {
 		traceMark(ctx, "prepare")
-		if residentWriteVerify.Load() && !optimistic {
-			err = edit.verify(ctx, payload)
-			// The reference run traced itself as the scoped writer.
-			traceStart(ctx, "resident")
-			traceMark(ctx, "verify")
-		}
-	}
-	if err == nil {
 		if hook := residentWriteBeforeCommit.Load(); hook != nil {
 			(*hook)()
 		}
@@ -977,11 +946,6 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	}
 	e.candidate = nil
 	defer publication.Close()
-	if e.shadow != nil {
-		if err := e.shadow.compareCommit(ctx, tx, e.workspace, candidate); err != nil {
-			return err
-		}
-	}
 	if err := tx.Commit(); err != nil {
 		if errors.Is(err, ErrConcurrentWrite) {
 			// Another server committed metadata since the stamp was

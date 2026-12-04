@@ -17,7 +17,7 @@ func TestEscapedLegacyIssueAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_ACCESS", "on")
+
 	t.Run("escaped-shape-and-decoded-precedence", func(t *testing.T) {
 		for _, row := range []struct {
 			method, path, tail, ref string

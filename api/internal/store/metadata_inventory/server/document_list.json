@@ -9,7 +9,7 @@
       "accessors": ["BeginDocumentDirectoryRead"],
       "temperature": "hot",
       "temperatureReason": "Bounded representation's GET /api/documents list producer.",
-      "callers": ["server/server.serveDocumentRecordList"]
+      "callers": ["server/server.listDocuments"]
     }
   }
 }
