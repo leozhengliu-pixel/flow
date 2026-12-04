@@ -370,7 +370,7 @@ func writeTeamsConnection(w http.ResponseWriter, r *http.Request, data domain.Bo
 	items := slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool {
 		return !archived && (team.ArchivedAt != nil || team.RetiredAt != nil)
 	})
-	writeConnection(w, r, items, teamDirectoryFields(data.TeamParents), teamDirectoryKey)
+	writeDirectoryConnection(w, r, items, typedFields(teamDirectoryFields(data.TeamParents)), teamDirectoryKey)
 }
 
 func teamDirectoryFields(parents map[string]string) map[string]func(domain.Team) any {
@@ -478,7 +478,7 @@ func writeWorkflowStatesConnection(w http.ResponseWriter, r *http.Request, data 
 		items = append(items, statesForTeam(&data, team.ID)...)
 	}
 	items = slices.DeleteFunc(items, func(state domain.WorkflowState) bool { _, ok := teams[state.TeamID]; return !ok })
-	writeConnection(w, r, items, workflowDirectoryFields(teams), func(s domain.WorkflowState, _ string) pageKey { return pageKey{ID: s.ID} }, "createdAt")
+	writeDirectoryConnection(w, r, items, typedFields(workflowDirectoryFields(teams)), func(s domain.WorkflowState, _ string) pageKey { return pageKey{ID: s.ID} }, "createdAt")
 }
 
 func workflowDirectoryFields(teams map[string]domain.Team) map[string]func(domain.WorkflowState) any {
@@ -520,7 +520,7 @@ func (s *server) listIssueLabelsConnection(w http.ResponseWriter, r *http.Reques
 		}
 		return len(filterTeams) > 0 && !slices.Contains(filterTeams, label.Scope) && !(labelScopeIsWorkspace(label.Scope) && r.URL.Query().Get("includeWorkspace") != "false")
 	})
-	writeConnection(w, r, items, map[string]func(domain.IssueLabel) any{
+	writeDirectoryConnection(w, r, items, typedFields(map[string]func(domain.IssueLabel) any{
 		"id":    func(l domain.IssueLabel) any { return l.ID },
 		"name":  func(l domain.IssueLabel) any { return l.Name },
 		"color": func(l domain.IssueLabel) any { return l.Color },
@@ -533,7 +533,7 @@ func (s *server) listIssueLabelsConnection(w http.ResponseWriter, r *http.Reques
 		"parent":     func(l domain.IssueLabel) any { return filterRelation(l.GroupID, nil) },
 		"createdAt":  func(l domain.IssueLabel) any { return l.CreatedAt },
 		"archivedAt": func(l domain.IssueLabel) any { return filterTime(l.ArchivedAt) },
-	}, func(l domain.IssueLabel, _ string) pageKey { return pageKey{At: l.CreatedAt, ID: l.ID} }, "createdAt")
+	}), func(l domain.IssueLabel, _ string) pageKey { return pageKey{At: l.CreatedAt, ID: l.ID} }, "createdAt")
 }
 
 // GET /api/cycles
@@ -1051,6 +1051,10 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		}
 	}()
 	total, start, eligible, sequence := 0, 0, 0, 0
+	var labelOccurrences *pageOccurrences
+	if kind == "labels" {
+		labelOccurrences = newPageOccurrences(args)
+	}
 	selectValue := func(value *store.ResourceDirectoryValue, snippet string, terms []string) error {
 		if kind == "projectMilestones" && value.Token.Child < 0 || !coarse(value) {
 			return nil
@@ -1062,8 +1066,11 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		if !matchesFilter(item, filter, fields) {
 			return nil
 		}
+		if labelOccurrences != nil {
+			sortKey = labelOccurrences.atBoundary(sortKey)
+		}
 		total++
-		if args.After != nil && comparePageKeys(sortKey, args.After.key()) <= 0 {
+		if args.After != nil && comparePageKeys(sortKey, args.After.afterKey()) <= 0 {
 			start++
 			return nil
 		}
@@ -1074,7 +1081,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		sequence++
 		candidate := resourceConnectionSelection{token: value.Token, key: sortKey, sequence: sequence, snippet: snippet, terms: terms}
 		compare := func(a, b resourceConnectionSelection) int {
-			if order := comparePageKeys(a.key, b.key); order != 0 {
+			if order := comparePageKeyValues(a.key, b.key); order != 0 {
 				return order
 			}
 			if a.sequence < b.sequence {
@@ -1088,6 +1095,13 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		index, _ := slices.BinarySearchFunc(winners, candidate, compare)
 		if len(winners) == args.Size && (!args.Backward && index == len(winners) || args.Backward && index == 0) {
 			return nil
+		}
+		if labelOccurrences != nil {
+			var previous pageKey
+			if index > 0 {
+				previous = winners[index-1].key
+			}
+			candidate.key = candidate.key.afterOccurrence(previous)
 		}
 		release, err := read.RetainSelection(ctx, uint64(len(sortKey.ID))*8+1024)
 		if err != nil {

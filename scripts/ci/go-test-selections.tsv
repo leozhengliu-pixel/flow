@@ -661,6 +661,7 @@ dialect	./cmd/server	TestScaleProjectUpdateDifferential
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
 dialect	./cmd/server	TestScalePublicDirectoryDevelopmentBeyondRecordBatch
 dialect	./cmd/server	TestScalePublicDirectoryDifferential
+dialect	./cmd/server	TestScalePublicDirectoryPageWalk
 dialect	./cmd/server	TestScalePublicLabelRecordDifferential
 dialect	./cmd/server	TestScalePublicResourceRecordHandlerDifferential
 dialect	./cmd/server	TestScalePublicResourceRecordNULIdentityDifferential

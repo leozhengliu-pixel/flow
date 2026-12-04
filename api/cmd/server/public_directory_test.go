@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -74,23 +75,38 @@ func TestDirectoryRefusalCause(t *testing.T) {
 }
 
 func TestDirectoryWorkflowFamilySeek(t *testing.T) {
-	var all []store.DirectoryStateHeader
-	families := make([][]store.DirectoryStateHeader, 3)
-	for index := range families {
+	var all []directoryPageItem[store.DirectoryStateHeader]
+	families := workflowDirectoryFamilies{headers: map[string][]store.DirectoryStateHeader{}}
+	occurrences := map[string]int{}
+	for index := range 3 {
+		team := fmt.Sprintf("team-%d", index)
+		families.sequence = append(families.sequence, team)
 		for id := 1000; id > 0; id-- {
-			families[index] = append(families[index], store.DirectoryStateHeader{State: domain.WorkflowState{
-				ID: fmt.Sprintf("%04d", id), TeamID: fmt.Sprintf("team-%d", index),
-			}})
+			header := store.DirectoryStateHeader{State: domain.WorkflowState{
+				ID: fmt.Sprintf("%04d", id), TeamID: team,
+			}}
+			count := 1
+			if id == 500 && index == 1 {
+				count = 2
+			}
+			for i := range count {
+				header.State.Position = float64(i)
+				families.headers[team] = append(families.headers[team], header)
+				occurrences[header.State.ID]++
+				all = append(all, directoryPageItem[store.DirectoryStateHeader]{pageKey{ID: header.State.ID, Occurrence: occurrences[header.State.ID]}, header})
+			}
 		}
-		all = append(all, families[index]...)
 	}
-	key := func(item store.DirectoryStateHeader) pageKey { return pageKey{ID: item.State.ID} }
-	for _, cursorID := range []string{"", "0500", "1001", "0000"} {
+	key := func(item directoryPageItem[store.DirectoryStateHeader]) pageKey { return item.key }
+	for _, boundary := range []pageKey{{}, {ID: "0500"}, {ID: "0500", Occurrence: 2}, {ID: "0500", Occurrence: 3}, {ID: "0500", Occurrence: 5}, {ID: "1001"}, {ID: "0000"}} {
 		for _, backward := range []bool{false, true} {
 			for _, before := range []bool{false, true} {
 				args := pageArgs{Size: 7, Backward: backward, OrderBy: "createdAt"}
-				if cursorID != "" {
-					cursor := &pageCursor{ID: cursorID, At: time.Time{}.Format(time.RFC3339Nano)}
+				if boundary.ID != "" {
+					cursor, err := decodePageCursor(boundary.cursor(args.OrderBy), args.OrderBy)
+					if err != nil {
+						t.Fatal(err)
+					}
 					if before {
 						args.Before = cursor
 					} else {
@@ -99,17 +115,17 @@ func TestDirectoryWorkflowFamilySeek(t *testing.T) {
 				}
 				want := paginateConnection(all, key, args)
 				page := directoryPage[store.DirectoryStateHeader]{args: args}
-				for _, family := range families {
-					if examined := addWorkflowFamily(&page, family); examined > args.Size+10 {
-						t.Fatalf("examined %d of %d states for a %d-node page", examined, len(family), args.Size)
-					}
+				examined := 0
+				if err := families.addPage(t.Context(), &page, &examined); err != nil {
+					t.Fatal(err)
 				}
-				got := make([]store.DirectoryStateHeader, 0, len(page.items))
-				for _, item := range page.items {
-					got = append(got, item.value)
+				if examined > len(families.sequence)*(args.Size+50) {
+					t.Fatalf("examined %d of %d states for a %d-node page", examined, len(all), args.Size)
 				}
-				if !reflect.DeepEqual(want.PageInfo, page.info()) || !reflect.DeepEqual(want.Nodes, got) {
-					t.Fatalf("cursor=%q backward=%t before=%t returned a different page\nwant %+v %+v\ngot %+v %+v", cursorID, backward, before, want.PageInfo, want.Nodes, page.info(), got)
+				if !reflect.DeepEqual(want.PageInfo, page.info()) || !slices.EqualFunc(want.Nodes, page.items, func(a, b directoryPageItem[store.DirectoryStateHeader]) bool {
+					return reflect.DeepEqual(a.value, b.value)
+				}) {
+					t.Fatalf("cursor=%+v backward=%t before=%t returned a different page\nwant %+v\ngot %+v", boundary, backward, before, want.Nodes, page.items)
 				}
 			}
 		}
@@ -191,6 +207,123 @@ func publicDirectoryQueries(path, public, private, child string) []string {
 		return []string{"", "includeDisabled=true", "first=2", "last=1", "first=250", "filter=" + url.QueryEscape(`{"isMe":{"eq":true}}`), "filter=" + url.QueryEscape(`{"admin":{"eq":true}}`), "filter=" + url.QueryEscape(`{"app":{"eq":true}}`), "filter=bad"}
 	default:
 		return []string{"", "teamId=" + child, "teamId=" + public + "," + private, "first=3", "last=2", "filter=" + url.QueryEscape(`{"type":{"eq":"started"}}`), "filter=" + url.QueryEscape(`{"team":{"name":{"eq":"Public directory team"}}}`), "orderBy=updatedAt"}
+	}
+}
+
+func TestScalePublicDirectoryPageWalk(t *testing.T) {
+	issueLabelDirectoryEnv(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			workspace, prefix := f.data.Workspace.URLKey, idgen.New("directory-walk-")
+			private, child := seedPublicDirectory(t, f, prefix)
+			if err := repo.MutateWorkspace(t.Context(), workspace, "public_directory.page_walk", "", nil, func(data *domain.Bootstrap) error {
+				for index, parent := range []string{f.public, f.public, f.public, private, child} {
+					id := fmt.Sprintf("%steam-%d", prefix, index)
+					data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
+					data.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent, InheritWorkflowStatuses: true}
+					data.TeamParents[id] = parent
+				}
+				id := prefix + "repeated-team"
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: "First team occurrence"}, domain.Team{ID: id, Key: id, Name: "Second team occurrence"})
+				for index := range 8 {
+					data.States = append(data.States, domain.WorkflowState{
+						ID: fmt.Sprintf("zz-%sstate-%d", prefix, index), TeamID: f.public, Name: "Shared status", Type: "started", Position: float64(index),
+					})
+				}
+				for index := range 26 {
+					data.Labels = append(data.Labels, domain.IssueLabel{
+						ID: fmt.Sprintf("%slabel-%02d", prefix, index), Scope: f.public, Name: "Directory label",
+					})
+				}
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label-02", Scope: private, Name: "Second label occurrence"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				name, path, filter string
+				principal          policyFixturePrincipal
+				handler            func(*server) http.HandlerFunc
+			}{
+				{"workflow-states", "/api/workflow-states", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
+				{"filtered-states", "/api/workflow-states", `{"type":{"eq":"started"}}`, f.principals[2], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
+				{"teams", "/api/teams", "", f.principals[2], func(s *server) http.HandlerFunc { return s.listTeamsConnection }},
+				{"users", "/api/users", "", f.principals[3], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
+				{"filtered-users", "/api/users", `{"active":{"eq":true}}`, f.principals[1], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
+				{"issue-labels", "/api/issue-labels", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listIssueLabelsConnection }},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					serve := func(t *testing.T, source *store.SQLiteStore, size, bound, cursor string) connection[json.RawMessage] {
+						t.Helper()
+						query := url.Values{size: {bound}}
+						if test.filter != "" {
+							query.Set("filter", test.filter)
+						}
+						if cursor != "" {
+							if size == "first" {
+								query.Set("after", cursor)
+							} else {
+								query.Set("before", cursor)
+							}
+						}
+						r := f.literalRequest(test.principal.user, nil, nil)
+						r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, test.path, query.Encode()
+						w := httptest.NewRecorder()
+						test.handler(&server{store: source})(w, r)
+						var page connection[json.RawMessage]
+						if w.Code != http.StatusOK {
+							t.Fatalf("query %s returned %d: %.300s", query, w.Code, w.Body.String())
+						}
+						if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+							t.Fatal(err)
+						}
+						return page
+					}
+					want := serve(t, repo, "first", "250", "")
+					if want.PageInfo.HasNextPage || len(want.Nodes) < 2 || test.path == "/api/workflow-states" && len(want.Nodes) <= 25 {
+						t.Fatalf("unpaged fixture returned %d rows, hasNextPage=%t", len(want.Nodes), want.PageInfo.HasNextPage)
+					}
+					for _, size := range []int{1, 2, 25} {
+						for _, direction := range []string{"first", "last"} {
+							t.Run(fmt.Sprintf("%s=%d", direction, size), func(t *testing.T) {
+								cursor := ""
+								var got []json.RawMessage
+								for {
+									page := serve(t, f.probe, direction, fmt.Sprint(size), cursor)
+									if count := min(size, len(want.Nodes)-len(got)); len(page.Nodes) != count {
+										t.Fatalf("page after %d rows has %d rows, want %d", len(got), len(page.Nodes), count)
+									}
+									info := page.PageInfo
+									if direction == "first" {
+										got = append(got, page.Nodes...)
+									} else {
+										got = append(page.Nodes, got...)
+										info.HasNextPage, info.HasPreviousPage = info.HasPreviousPage, info.HasNextPage
+										info.EndCursor = info.StartCursor
+									}
+									if info.HasPreviousPage != (cursor != "") || info.HasNextPage != (len(got) < len(want.Nodes)) || info.EndCursor == nil || *info.EndCursor == cursor {
+										t.Fatalf("cursor or page flags after %d of %d rows: %+v", len(got), len(want.Nodes), page.PageInfo)
+									}
+									if !info.HasNextPage {
+										break
+									}
+									cursor = *info.EndCursor
+								}
+								for index := range want.Nodes {
+									if !bytes.Equal(got[index], want.Nodes[index]) {
+										t.Fatalf("row %d differs from unpaged result\ngot  %s\nwant %s", index, got[index], want.Nodes[index])
+									}
+								}
+							})
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

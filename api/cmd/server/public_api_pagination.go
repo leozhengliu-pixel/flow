@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -43,19 +44,21 @@ type pageArgs struct {
 }
 
 type pageCursor struct {
-	OrderBy string `json:"o"`
-	At      string `json:"t"`
-	ID      string `json:"i"`
+	OrderBy    string `json:"o"`
+	At         string `json:"t"`
+	ID         string `json:"i"`
+	Occurrence int    `json:"n,omitempty"`
 }
 
-// pageKey is the sort key of one node: the ordering timestamp then the id.
+// pageKey orders by timestamp, ID, then source order for repeated nodes.
 type pageKey struct {
-	At time.Time
-	ID string
+	At         time.Time
+	ID         string
+	Occurrence int
 }
 
 func (k pageKey) cursor(orderBy string) string {
-	raw, _ := json.Marshal(pageCursor{OrderBy: orderBy, At: k.At.UTC().Format(time.RFC3339Nano), ID: k.ID})
+	raw, _ := json.Marshal(pageCursor{OrderBy: orderBy, At: k.At.UTC().Format(time.RFC3339Nano), ID: k.ID, Occurrence: k.Occurrence})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -65,7 +68,7 @@ func decodePageCursor(value, orderBy string) (*pageCursor, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	var cursor pageCursor
-	if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.ID == "" {
+	if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.ID == "" || cursor.Occurrence < 0 {
 		return nil, fmt.Errorf("%w: cursor is malformed", errPageArgs)
 	}
 	if cursor.OrderBy != orderBy {
@@ -79,7 +82,16 @@ func decodePageCursor(value, orderBy string) (*pageCursor, error) {
 
 func (c pageCursor) key() pageKey {
 	at, _ := time.Parse(time.RFC3339Nano, c.At)
-	return pageKey{At: at, ID: c.ID}
+	return pageKey{At: at, ID: c.ID, Occurrence: c.Occurrence}
+}
+
+func (c pageCursor) afterKey() pageKey {
+	key := c.key()
+	if key.Occurrence == 0 {
+		// Older cursors resume after all rows with the same timestamp and ID.
+		key.Occurrence = math.MaxInt
+	}
+	return key
 }
 
 // parsePageArgs reads first/after/last/before/orderBy/includeArchived. `limit`
@@ -153,13 +165,60 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 	return args, nil
 }
 
-// comparePageKeys orders newest first, ties broken by descending id so that
-// cursors stay stable when timestamps collide.
+// comparePageKeys orders newest first and breaks ties by descending ID, then
+// by ascending occurrence for directories that can repeat an ID.
 func comparePageKeys(left, right pageKey) int {
+	if order := comparePageKeyValues(left, right); order != 0 {
+		return order
+	}
+	return cmp.Compare(left.Occurrence, right.Occurrence)
+}
+
+func comparePageKeyValues(left, right pageKey) int {
 	if order := right.At.Compare(left.At); order != 0 {
 		return order
 	}
 	return cmp.Compare(right.ID, left.ID)
+}
+
+// Scan ties in source order. Only the cursor's group needs a count outside
+// the retained page.
+type pageOccurrences struct {
+	bound *pageKey
+	seen  int
+}
+
+func newPageOccurrences(args pageArgs) *pageOccurrences {
+	cursor := args.After
+	if cursor == nil {
+		cursor = args.Before
+	}
+	count := &pageOccurrences{}
+	if cursor != nil && cursor.Occurrence > 0 {
+		key := cursor.key()
+		count.bound = &key
+	}
+	return count
+}
+
+func (o *pageOccurrences) atBoundary(key pageKey) pageKey {
+	if o.bound != nil && key.ID == o.bound.ID && key.At.Equal(o.bound.At) {
+		o.seen++
+		key.Occurrence = o.seen
+	}
+	return key
+}
+
+// A retained tie follows the last retained row with that key. Once the
+// whole group falls outside the page, later rows with that key cannot win.
+func (k pageKey) afterOccurrence(previous pageKey) pageKey {
+	if k.Occurrence == 0 {
+		k.Occurrence = 1
+		if k.ID == previous.ID && k.At.Equal(previous.At) {
+			k.Occurrence += previous.Occurrence
+		}
+	}
+	return k
 }
 
 // paginateConnection pages an in-memory (already authorized and filtered)
@@ -169,7 +228,7 @@ func paginateConnection[T any](items []T, key func(T) pageKey, args pageArgs) co
 	slices.SortStableFunc(sorted, func(left, right T) int { return comparePageKeys(key(left), key(right)) })
 	start, end := 0, len(sorted)
 	if args.After != nil {
-		cursor := args.After.key()
+		cursor := args.After.afterKey()
 		start, _ = slices.BinarySearchFunc(sorted, cursor, func(item T, target pageKey) int {
 			if comparePageKeys(key(item), target) <= 0 {
 				return -1

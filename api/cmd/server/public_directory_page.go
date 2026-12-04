@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -20,13 +23,17 @@ type directoryPageItem[T any] struct {
 // while keeping at most one page of candidate keys.
 type directoryPage[T any] struct {
 	args                   pageArgs
+	occurrences            *pageOccurrences
 	items                  []directoryPageItem[T]
 	total, start, eligible int
 }
 
 func (p *directoryPage[T]) add(key pageKey, value T) {
 	p.total++
-	if p.args.After != nil && comparePageKeys(key, p.args.After.key()) <= 0 {
+	if p.occurrences != nil {
+		key = p.occurrences.atBoundary(key)
+	}
+	if p.args.After != nil && comparePageKeys(key, p.args.After.afterKey()) <= 0 {
 		p.start++
 		return
 	}
@@ -35,11 +42,18 @@ func (p *directoryPage[T]) add(key pageKey, value T) {
 	}
 	p.eligible++
 	i, _ := slices.BinarySearchFunc(p.items, key, func(item directoryPageItem[T], target pageKey) int {
-		if n := comparePageKeys(item.key, target); n != 0 {
+		if n := comparePageKeyValues(item.key, target); n != 0 {
 			return n
 		}
-		return -1 // Insert after candidates with the same key.
+		return -1 // Ties are visited in source order.
 	})
+	if p.occurrences != nil {
+		var previous pageKey
+		if i > 0 {
+			previous = p.items[i-1].key
+		}
+		key = key.afterOccurrence(previous)
+	}
 	if len(p.items) == p.args.Size {
 		if p.args.Backward {
 			if i == 0 {
@@ -70,37 +84,133 @@ func (p *directoryPage[T]) info() pageInfo {
 	return info
 }
 
+func (p *directoryPage[T]) connection() connection[T] {
+	result := connection[T]{Nodes: make([]T, 0, len(p.items)), PageInfo: p.info()}
+	for _, item := range p.items {
+		result.Nodes = append(result.Nodes, item.value)
+	}
+	return result
+}
+
+type workflowDirectoryFamilies struct {
+	sequence []string
+	headers  map[string][]store.DirectoryStateHeader
+}
+
+// visitOccurrences finds a state's runs of equal IDs in family order without
+// materializing the repeated families. The visitor receives a one-based
+// source position and the number of occurrences in the run.
+func (f workflowDirectoryFamilies) visitOccurrences(id string, examined *int, visit func(int, int) bool) {
+	offset := 1
+	for _, team := range f.sequence {
+		family := f.headers[team]
+		first, found := slices.BinarySearchFunc(family, id, func(header store.DirectoryStateHeader, target string) int {
+			(*examined)++
+			return strings.Compare(target, header.State.ID)
+		})
+		if found {
+			count := 1
+			if first+1 < len(family) {
+				(*examined)++
+				if family[first+1].State.ID == id {
+					count = 2 + sort.Search(len(family)-first-2, func(i int) bool {
+						(*examined)++
+						return family[first+2+i].State.ID != id
+					})
+				}
+			}
+			if visit(offset+first, count) {
+				return
+			}
+		}
+		offset += len(family)
+	}
+}
+
+func (f workflowDirectoryFamilies) sourceCursor(cursor *pageCursor, examined *int) *pageCursor {
+	if cursor == nil || cursor.Occurrence == 0 {
+		return cursor
+	}
+	bound, remaining := *cursor, cursor.Occurrence
+	bound.Occurrence = math.MaxInt
+	f.visitOccurrences(cursor.ID, examined, func(first, count int) bool {
+		if remaining <= count {
+			bound.Occurrence = first + remaining - 1
+			return true
+		}
+		remaining -= count
+		return false
+	})
+	return &bound
+}
+
+func (f workflowDirectoryFamilies) numberOccurrence(key *pageKey, examined *int) {
+	position, occurrence := key.Occurrence, 0
+	f.visitOccurrences(key.ID, examined, func(first, count int) bool {
+		if within := position - first + 1; within <= count {
+			occurrence += within
+			return true
+		}
+		occurrence += count
+		return false
+	})
+	key.Occurrence = occurrence
+}
+
+// The fast path uses source positions for in-memory selection and converts
+// only the cursor and page endpoints to and from ranks among equal IDs.
+func (f workflowDirectoryFamilies) addPage(ctx context.Context, page *directoryPage[store.DirectoryStateHeader], examined *int) error {
+	page.args.After = f.sourceCursor(page.args.After, examined)
+	page.args.Before = f.sourceCursor(page.args.Before, examined)
+	offset := 1
+	for _, id := range f.sequence {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		family := f.headers[id]
+		*examined += addWorkflowFamily(page, family, offset)
+		offset += len(family)
+	}
+	if len(page.items) > 0 {
+		f.numberOccurrence(&page.items[0].key, examined)
+		if len(page.items) > 1 {
+			f.numberOccurrence(&page.items[len(page.items)-1].key, examined)
+		}
+	}
+	return ctx.Err()
+}
+
 // addWorkflowFamily seeks the cursor within a family and offers its best
 // page of keys. The remaining keys affect page flags only.
-func addWorkflowFamily(page *directoryPage[store.DirectoryStateHeader], family []store.DirectoryStateHeader) int {
+func addWorkflowFamily(page *directoryPage[store.DirectoryStateHeader], family []store.DirectoryStateHeader, offset int) int {
+	key := func(i int) pageKey { return pageKey{ID: family[i].State.ID, Occurrence: offset + i} }
 	start, end, examined := 0, len(family), 0
 	if page.args.After != nil {
-		cursor := page.args.After.key()
+		cursor := page.args.After.afterKey()
 		start = sort.Search(end, func(i int) bool {
 			examined++
-			return comparePageKeys(pageKey{ID: family[i].State.ID}, cursor) > 0
+			return comparePageKeys(key(i), cursor) > 0
 		})
 	}
 	if page.args.Before != nil {
 		cursor := page.args.Before.key()
 		end = sort.Search(end, func(i int) bool {
 			examined++
-			return comparePageKeys(pageKey{ID: family[i].State.ID}, cursor) >= 0
+			return comparePageKeys(key(i), cursor) >= 0
 		})
 	}
-	selected := family[start:end]
+	from, to := start, min(end, start+page.args.Size)
 	if page.args.Backward {
-		selected = selected[max(0, len(selected)-page.args.Size):]
-	} else {
-		selected = selected[:min(len(selected), page.args.Size)]
+		from, to = max(start, end-page.args.Size), end
 	}
-	page.total += len(family) - len(selected)
+	selected := to - from
+	page.total += len(family) - selected
 	page.start += start
-	page.eligible += end - start - len(selected)
-	for _, header := range selected {
-		page.add(pageKey{ID: header.State.ID}, header)
+	page.eligible += end - start - selected
+	for i := from; i < to; i++ {
+		page.add(key(i), family[i])
 	}
-	return examined + len(selected)
+	return examined + selected
 }
 
 func directoryFilter(w http.ResponseWriter, r *http.Request, fields filterFields) (filterNode, bool) {
@@ -113,6 +223,25 @@ func directoryFilter(w http.ResponseWriter, r *http.Request, fields filterFields
 		return nil, false
 	}
 	return filter, true
+}
+
+func writeDirectoryConnection[T any](w http.ResponseWriter, r *http.Request, items []T, fields filterFields, key func(T, string) pageKey, orderings ...string) {
+	args, err := parsePageArgs(r, orderings...)
+	if err != nil {
+		writePageArgsError(w, err)
+		return
+	}
+	filter, ok := directoryFilter(w, r, fields)
+	if !ok {
+		return
+	}
+	page := directoryPage[T]{args: args, occurrences: newPageOccurrences(args)}
+	for _, item := range items {
+		if matchesFilter(item, filter, fields) {
+			page.add(key(item, args.OrderBy), item)
+		}
+	}
+	writeJSON(w, http.StatusOK, page.connection())
 }
 
 func writeBoundedTeamsConnection(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) {
@@ -128,7 +257,7 @@ func writeBoundedTeamsConnection(w http.ResponseWriter, r *http.Request, read *s
 	}
 	ctx := r.Context()
 	selection := telemetry.Begin(ctx, telemetry.DirectorySelect)
-	page := directoryPage[store.DirectoryTeamHeader]{args: args}
+	page := directoryPage[store.DirectoryTeamHeader]{args: args, occurrences: newPageOccurrences(args)}
 	archived := includeArchived(r)
 	err = read.VisitTeams(ctx, func(header store.DirectoryTeamHeader) {
 		team := header.Team
@@ -280,18 +409,19 @@ func writeBoundedWorkflowStatesConnection(w http.ResponseWriter, r *http.Request
 	page := directoryPage[store.DirectoryStateHeader]{args: args}
 	if err == nil {
 		rows, examined := telemetry.Begin(ctx, telemetry.DirectoryRows), 0
-		for _, id := range sequence {
-			if err = ctx.Err(); err != nil {
-				break
-			}
-			if filter == nil {
-				examined += addWorkflowFamily(&page, headers[id])
-				continue
-			}
-			for _, header := range headers[id] {
-				examined++
-				if matchesFilter(header.State, filter, fields) {
-					page.add(pageKey{ID: header.State.ID}, header)
+		if filter == nil {
+			err = (workflowDirectoryFamilies{sequence: sequence, headers: headers}).addPage(ctx, &page, &examined)
+		} else {
+			page.occurrences = newPageOccurrences(args)
+			for _, id := range sequence {
+				if err = ctx.Err(); err != nil {
+					break
+				}
+				for _, header := range headers[id] {
+					examined++
+					if matchesFilter(header.State, filter, fields) {
+						page.add(pageKey{ID: header.State.ID}, header)
+					}
 				}
 			}
 		}
