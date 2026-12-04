@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Roll cycles over on schedule without anyone loading the workspace. The server checks every minute; when the current cycle's last day is over, it completes that cycle, makes the next one current on its start day and moves unfinished issues into it. Cycle days begin and end at midnight in the team's timezone. Cycles missed while the server was stopped complete on their planned dates.
+- Leave canceled issues out of cycle scope, capacity and progress. The legend's Started now counts started work only, not completed work. A completed cycle keeps the figures it ended with. Breakdown rows count completed work plus a quarter of started work.
+- Cycles list:
+  - Cooldown rows are 48px tall.
+  - The legend draws its rules above the Started and Completed rows.
+  - A planned cycle's icon is a dotted ring.
+  - The scope icon sits on the row's centre line.
+  - The phone header shows the team breadcrumb.
+  - The cycle details card uses a lighter border.
 - Match the reference's placeholder colours in composers (comment and reply composers, the create-issue dialog title and description, the project update composer: light `lch(66 1 282)`, dark `lch(39.452 1.425 272)`), its 15px/24px initiative description, the dialog title's letter spacing and the project update composer's letter spacing. The editor placeholder spec now covers the create-issue title, project update composer and initiative description, and asserts placeholder colours.
 
 - Offer "No team access" for an application's app user on the consent screen and in Settings › Applications. An application without team access reads no team and its webhook delivers no team's events (an application webhook whose installation lost every team used to receive events from all teams, private ones included).

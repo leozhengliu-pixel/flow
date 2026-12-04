@@ -51,6 +51,8 @@ describe('cycle legend figures', () => {
   it('shows the totals, a hovered day\'s figures, and dashes for a day that has not happened', () => {
     expect(cycleLegendMetrics(totals).map(metric => [metric.key, metric.count, metric.percent])).toEqual([['scope', 5, undefined], ['started', 2, 40], ['completed', 1, 20]])
     expect(cycleLegendMetrics({ ...totals, hoveredDate: '2026-10-28' }).map(metric => [metric.count, metric.percent])).toEqual([[4, undefined], [1, 25], [0, 0]])
+    // A day's started values include its completed work; Started reads the started work only.
+    expect(cycleLegendMetrics({ ...totals, hoveredDate: '2026-10-29' }).map(metric => [metric.count, metric.percent])).toEqual([[5, undefined], [1, 20], [1, 20]])
     expect(cycleLegendMetrics({ ...totals, hoveredDate: '2026-10-30' }).map(metric => metric.count)).toEqual([null, null, null])
   })
 })

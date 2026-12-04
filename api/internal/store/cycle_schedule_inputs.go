@@ -89,7 +89,7 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 			reflect.ValueOf(&data).Elem().Field(index).Set(value)
 		}
 	}
-	for _, name := range []string{"teams", "cycles", "cycleSettings"} {
+	for _, name := range []string{"teams", "cycles", "cycleSettings", "teamSettings"} {
 		index, _, _ := metadataLogicalField(name)
 		node := source.fields[index]
 		missing, err := node.isNil(ctx)
@@ -145,6 +145,23 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 				value, err := cycleScheduleProjectNode(ctx, owner, record, names...)
 				if err == nil {
 					data.CycleSettings[ownedKey.String()] = value.Interface().(domain.CycleSettings)
+				}
+				return err
+			})
+		case "teamSettings":
+			// Cycle days begin and end at midnight in the team's timezone.
+			data.TeamSettings = map[string]domain.TeamSettings{}
+			err = node.MapEntries(ctx, func(key, record metadataLogicalNode) error {
+				ownedKey, err := cycleScheduleNativeValue(ctx, owner, key)
+				if err != nil {
+					return err
+				}
+				if err := owner.reserve(ctx, uint64(reflect.TypeFor[domain.TeamSettings]().Size())*2+64); err != nil {
+					return err
+				}
+				value, err := cycleScheduleProjectNode(ctx, owner, record, "Timezone")
+				if err == nil {
+					data.TeamSettings[ownedKey.String()] = value.Interface().(domain.TeamSettings)
 				}
 				return err
 			})
@@ -244,6 +261,13 @@ func cycleScheduleInputDue(data domain.Bootstrap, teamID string, now time.Time) 
 	if !settings.Enabled || !settings.AutoCreate {
 		return false
 	}
+	// Cycle days begin at midnight in the team's timezone (the server's cycleClock).
+	location, err := time.LoadLocation(strings.TrimSpace(data.TeamSettings[teamID].Timezone))
+	if err != nil || location == nil {
+		location = time.UTC
+	}
+	local := now.In(location)
+	now = time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), local.Nanosecond(), time.UTC)
 	for _, cycle := range data.Cycles {
 		if cycle.TeamID == teamID && cycle.Status == "current" {
 			end := cycle.EndsAt.UTC()

@@ -27,6 +27,7 @@ export type CycleGraphSeries = {
   lastActualIndex: number
   todayIndex: number
   scope: number
+  /** Work in started states only; the points' started values also include completed work. */
   started: number
   completed: number
   added: number
@@ -47,12 +48,21 @@ function percent(part: number, whole: number) {
   return whole > 0 ? Math.round(part / whole * 100) : 0
 }
 
+/**
+ * The started work that is not completed yet. The server's started values include completed
+ * work (the chart stacks the started line on the completed one); the legend's Started is the
+ * work in started states only, as in the reference.
+ */
+export function startedOnly(totals: CycleGraphTotals, measure: CycleGraphMeasure) {
+  return Math.max(0, Math.round((measureValue(totals, 'started', measure) - measureValue(totals, 'completed', measure)) * 100) / 100)
+}
+
 export function cycleGraphSeries(graph: CycleGraphData, measure: CycleGraphMeasure = 'issues'): CycleGraphSeries {
   const days = graph.days
   const lastActualIndex = days.reduce((last, day, index) => day.future ? last : index, -1)
   const todayIndex = graph.today ? days.findIndex(day => day.date === graph.today) : -1
   const scope = measureValue(graph.summary, 'scope', measure)
-  const started = measureValue(graph.summary, 'started', measure)
+  const started = startedOnly(graph.summary, measure)
   const completed = measureValue(graph.summary, 'completed', measure)
   const span = Math.max(1, days.length - 1)
   const completedAt = (index: number) => measureValue(days[index], 'completed', measure)

@@ -44,7 +44,9 @@ describe('cycle graph model', () => {
     expect(series.todayIndex).toBe(2)
     expect(series.points.map(point => point.scope)).toEqual([4, 5, 6, null, null])
     expect(series.points.map(point => point.completed)).toEqual([0, 1, 2, null, null])
-    expect(series).toMatchObject({ scope: 6, started: 4, completed: 2, added: 2, removed: 1, startedPercent: 67, completedPercent: 33 })
+    // The server's started values include completed work; the legend's Started does not.
+    expect(series).toMatchObject({ scope: 6, started: 2, completed: 2, added: 2, removed: 1, startedPercent: 33, completedPercent: 33 })
+    expect(series.points.map(point => point.started)).toEqual([1, 2, 4, null, null])
   })
 
   it('draws the target from zero to the current scope by the cycle end', () => {
@@ -113,7 +115,7 @@ describe('cycle graph rendering', () => {
     const cycle = { id: 'cycle-1', number: 1, name: 'Cycle 1', status: 'current', startsAt: '2026-09-01', endsAt: '2026-09-05', capacity: 30 } as Cycle
     const stats = cycleStats(cycle, [])
     render(<I18nProvider><CycleProgress cycle={cycle} graph={activeGraph} issues={[]} stats={stats} settingsFor={() => undefined}/></I18nProvider>)
-    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Scope12', 'Started8•67%', 'Completed4•33%'])
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Scope12', 'Started4•33%', 'Completed4•33%'])
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Assignees', 'Labels', 'Priority', 'Projects', 'Teams'])
     fireEvent.click(screen.getByRole('button', { name: 'Collapse progress section' }))
     expect(screen.queryByRole('tab')).toBeNull()

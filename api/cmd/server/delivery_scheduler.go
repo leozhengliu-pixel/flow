@@ -95,6 +95,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	for _, key := range s.store.WorkspaceKeys() {
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			// Cycles end, start and roll their open issues over on schedule, whether or
+			// not anyone loads the workspace.
+			s.maintainCycleSchedule(ctx, key)
 			s.sweepIssueSLAWebhooks(ctx, key, now)
 			if err := s.maintainTeamSettings(ctx, key, now); err != nil {
 				if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {

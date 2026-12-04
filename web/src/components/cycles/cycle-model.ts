@@ -19,12 +19,23 @@ export interface CycleStats {
 type CycleEstimateSettings = Partial<Pick<TeamSettings, 'estimateType' | 'estimateAllowZero' | 'estimateCountUnestimated'>> | undefined
 
 /**
+ * Whether an issue in this workflow state counts towards a cycle's scope: canceled (and
+ * duplicate) issues do not, as in the reference. Mirrors cycleGraphCountsInScope in
+ * api/cmd/server/cycle_graph.go.
+ */
+export function cycleCountsInScope(stateType: string) {
+  return stateType !== 'canceled' && stateType !== 'duplicate' && stateType !== 'triage'
+}
+
+/**
  * Scope and capacity of a cycle.
  *
- * Scope is the sum of estimate points of the cycle's (non-archived) issues when
+ * Scope is the sum of estimate points of the cycle's (non-archived, not canceled) issues when
  * the team uses estimates — unestimated issues count as 1 point unless "Count
  * unestimated issues" is off, and a 0 estimate counts as 0 only when zero
- * estimates are allowed — otherwise it is the number of issues.
+ * estimates are allowed — otherwise it is the number of issues. Sub-issues count on their own,
+ * next to their parent. Started and completed are the parts of the scope in started and
+ * completed states.
  *
  * Capacity comes from the server, in the same unit as scope: the override typed
  * in Edit cycle, else the team's velocity (average completed scope of its last
@@ -32,7 +43,7 @@ type CycleEstimateSettings = Partial<Pick<TeamSettings, 'estimateType' | 'estima
  * Capacity % = scope / capacity.
  */
 export function cycleStats(cycle: Cycle, issues: Issue[], settings?: CycleEstimateSettings): CycleStats {
-  const scoped = issues.filter(issue => issue.cycleId === cycle.id && !issue.archivedAt)
+  const scoped = issues.filter(issue => issue.cycleId === cycle.id && !issue.archivedAt && cycleCountsInScope(issue.state.type))
   const estimates = teamUsesEstimates(settings)
   const weight = (issue: Issue) => estimates ? estimatePoints(issue.estimate, settings) : 1
   const total = (items: Issue[]) => items.reduce((sum, issue) => sum + weight(issue), 0)

@@ -1,5 +1,5 @@
 import type { CycleGraphData } from '@/lib/api'
-import { measureValue, type CycleGraphMeasure } from './cycle-graph-model'
+import { measureValue, startedOnly, type CycleGraphMeasure } from './cycle-graph-model'
 
 const DAY = 86_400_000
 /** Ticks closer than this to the previous one are dropped, so narrow charts show fewer weeks. */
@@ -77,10 +77,11 @@ export function cycleLegendMetrics({ graph, measure, hoveredDate, scope, started
   const day = graph?.days.find(item => item.date === hoveredDate)
   const value = (key: 'scope' | 'started' | 'completed') => day && !day.future ? measureValue(day, key, measure) : null
   const dayScope = value('scope')
+  const dayStarted = day && !day.future ? startedOnly(day, measure) : null
   const share = (count: number | null) => count === null || !dayScope ? 0 : Math.round(count / dayScope * 100)
   return [
     { key: 'scope', label: 'Scope', count: dayScope },
-    { key: 'started', label: 'Started', count: value('started'), percent: share(value('started')) },
+    { key: 'started', label: 'Started', count: dayStarted, percent: share(dayStarted) },
     { key: 'completed', label: 'Completed', count: value('completed'), percent: share(value('completed')) },
   ]
 }

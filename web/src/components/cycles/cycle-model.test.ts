@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Cycle, Issue } from '@/types/flow'
 import { canStartCycleToday, cooldownWeeksBetween, cycleDateBounds, cycleDateMoveAffects, cycleListOrder, cycleNeighbors, cycleStats, cycleStatusLabel, formatCycleDay, formatCycleRange, weekdaysLeft } from './cycle-model'
+import { cyclePlanningRowPercent, cyclePlanningRows } from './cycle-planning-model'
 
 const cycle = {
   id: 'cycle-1', name: 'Cycle 1', number: 1, capacity: 4, status: 'current',
@@ -40,6 +41,25 @@ describe('cycle model', () => {
     expect(cycleStats(cycle, issues, { estimateType: 'fibonacci', estimateAllowZero: true }).scope).toBe(4)
     expect(cycleStats(cycle, issues, { estimateType: 'fibonacci', estimateAllowZero: true, estimateCountUnestimated: false }).scope).toBe(3)
     expect(cycleStats(cycle, issues, { estimateType: 'notUsed' }).scope).toBe(3)
+  })
+
+  // Measured in the reference (a 1–5 points team, "Count unestimated issues" on): Todo 1 + none,
+  // a sub-issue Todo 2 under an In Progress 3 parent, In Progress none, Done 5 + none and
+  // Canceled 2 read Scope 18, Started 4 • 22%, Completed 6 • 33%, 60% of a 30 point capacity,
+  // and the breakdown row "39% of 18".
+  it('leaves canceled issues out of the scope and counts sub-issues next to their parent', () => {
+    const settings = { estimateType: 'flow' as const }
+    const issues = [
+      issue('todo-1', 'unstarted'), issue('todo-2', 'unstarted', { estimate: 1 }), issue('todo-4', 'unstarted', { estimate: 4 }),
+      issue('parent', 'started', { estimate: 3 }), issue('sub', 'unstarted', { estimate: 2, parentId: 'parent' } as Partial<Issue>),
+      issue('doing', 'started'), issue('done', 'completed', { estimate: 5 }), issue('done-none', 'completed'),
+      issue('canceled', 'canceled', { estimate: 2 }),
+    ]
+    const stats = cycleStats({ ...cycle, capacity: 30 }, issues, settings)
+    expect(stats).toMatchObject({ scope: 18, started: 4, startedPercent: 22, completed: 6, completedPercent: 33, successPercent: 39 })
+    expect(Math.floor(stats.capacityRatio * 100)).toBe(60)
+    const rows = cyclePlanningRows(issues.map(item => ({ ...item, team: { id: 'team' }, labels: [], priority: 0 }) as unknown as Issue), 'assignees', () => settings)
+    expect(rows.map(row => [row.value, cyclePlanningRowPercent(row)])).toEqual([[18, 39]])
   })
 
   it('measures the cooldown between consecutive cycles in weeks', () => {

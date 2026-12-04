@@ -3,7 +3,7 @@ import type { Cycle, Issue } from '@/types/flow'
 import { useI18n } from '@/i18n/i18n'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints } from '@/lib/estimates'
-import { cycleStats, cycleStatusText, formatCycleDay } from './cycle-model'
+import { cycleStats, cycleStatsFromTotals, cycleStatusText, formatCycleDay } from './cycle-model'
 import { cycleGraphSeries } from './cycle-graph-model'
 import { cycleChartDays, cycleLegendMetrics } from './cycle-chart-model'
 import { CycleChart } from './cycle-chart'
@@ -16,10 +16,11 @@ export function CycleCooldownIcon() {
   return <svg className="cycle-cooldown-icon" aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><path fillRule="evenodd" d="M 15 8 A 7 7 0 0 1 8 15 A 7 7 0 0 1 1 8 A 7 7 0 0 1 8 1 A 7 7 0 0 1 15 8 Z M 13.5 8 A 5.5 5.5 0 0 1 8 13.5 A 5.5 5.5 0 0 1 2.5 8 A 5.5 5.5 0 0 1 8 2.5 A 5.5 5.5 0 0 1 13.5 8 Z"/><path d="M5.545 5.545c0-.3.245-.545.546-.545h.818c.301 0 .546.244.546.545v4.91a.545.545 0 0 1-.546.545h-.818a.545.545 0 0 1-.546-.546V5.545ZM8.545 5.545c0-.3.245-.545.546-.545h.818c.301 0 .546.244.546.545v4.91a.545.545 0 0 1-.546.545h-.818a.545.545 0 0 1-.546-.546V5.545Z"/></svg>
 }
 
-function TimelineCycleIcon({ upcoming, progress }: { upcoming: boolean; progress: number }) {
+/** A started cycle's progress ring; an upcoming cycle's ring with a dotted overlay; a planned cycle (upcoming, not the next) dotted only, like the reference. */
+function TimelineCycleIcon({ upcoming, planned = false, progress }: { upcoming: boolean; planned?: boolean; progress: number }) {
   const circumference = 39.269908169872416
   return <svg className="cycle-timeline-icon" aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
-    <circle className="cycle-timeline-icon__track" cx="8" cy="8" r="6.25" fill="none" strokeWidth="1.5" strokeDasharray={upcoming ? undefined : circumference} strokeDashoffset={upcoming ? undefined : 5.357544031041707} strokeLinecap="round" transform={upcoming ? undefined : 'rotate(-54.26075591453578 6.25 6.25)'}/>
+    {!planned && <circle className="cycle-timeline-icon__track" cx="8" cy="8" r="6.25" fill="none" strokeWidth="1.5" strokeDasharray={upcoming ? undefined : circumference} strokeDashoffset={upcoming ? undefined : 5.357544031041707} strokeLinecap="round" transform={upcoming ? undefined : 'rotate(-54.26075591453578 6.25 6.25)'}/>}
     {upcoming ? <circle className="cycle-timeline-icon__track" cx="8" cy="8" r="6.25" fill="none" strokeWidth="1.5" strokeDasharray="1.636246173744684" strokeDashoffset="0.818123086872342"/> : <circle className="cycle-timeline-icon__value" cx="8" cy="8" r="6.25" fill="none" strokeWidth="1.5" strokeDasharray={circumference} strokeDashoffset={circumference + .642455968958294 - circumference * progress / 100} strokeLinecap="round" transform="rotate(-76 6.25 6.25)"/>}
     <path d={PLAY_PATH}/>
   </svg>
@@ -61,24 +62,27 @@ export function CycleTimelineCard({ cycle, issues, stats, derivedStatus = cycle.
   const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, `${stats.scope}:${stats.started}:${stats.completed}:${refreshKey}`)
   const measure = stats.estimates ? 'points' : 'issues'
   const series = graph ? cycleGraphSeries(graph, measure) : undefined
-  const scope = series?.scope ?? stats.scope
-  const completedPercent = series?.completedPercent ?? stats.completedPercent
+  // The graph replays the cycle's history: a completed cycle keeps the figures it ended with,
+  // although its open issues have rolled over to the next cycle since.
+  const shown = series ? cycleStatsFromTotals(cycle, stats.estimates, series.scope, series.started, series.completed) : stats
+  const scope = shown.scope
+  const completedPercent = shown.completedPercent
   const date = formatCycleDay(cycle.startsAt, formatDate)
   // The directory row rounds capacity down ("26% of capacity" for 8 of 30 points).
-  const capacityPercent = Math.floor(stats.capacityRatio * 100)
+  const capacityPercent = Math.floor(shown.capacityRatio * 100)
   const [hover, setHover] = useState<number | null>(null)
   const days = useMemo(() => cycleChartDays(cycle.startsAt, cycle.endsAt), [cycle.startsAt, cycle.endsAt])
-  const metrics = cycleLegendMetrics({ graph, measure, hoveredDate: hover === null ? undefined : days[hover], scope, started: series?.started ?? stats.started, startedPercent: series?.startedPercent ?? stats.startedPercent, completed: series?.completed ?? stats.completed, completedPercent })
+  const metrics = cycleLegendMetrics({ graph, measure, hoveredDate: hover === null ? undefined : days[hover], scope, started: shown.started, startedPercent: shown.startedPercent, completed: shown.completed, completedPercent })
     .map(metric => ({ ...metric, label: t(metric.label) }))
   return <div className={`cycle-timeline-card${upcoming ? ' is-upcoming' : ''}${className ? ` ${className}` : ''}`} data-testid={`cycle-timeline-${cycle.number}`} data-status={cycle.status} data-current={cycle.status === 'current'}>
     <button type="button" className="cycle-timeline-open" aria-label={cycle.name} data-i18n-ignore onClick={onOpen}/>
     <span className="cycle-timeline-date">{date.month}<br/>{date.day}</span>
-    <span className="cycle-timeline-heading"><TimelineCycleIcon upcoming={upcoming} progress={completedPercent}/><span className="cycle-timeline-title" data-i18n-ignore>{cycle.name}</span></span>
+    <span className="cycle-timeline-heading"><TimelineCycleIcon upcoming={upcoming} planned={derivedStatus === 'planned'} progress={completedPercent}/><span className="cycle-timeline-title" data-i18n-ignore>{cycle.name}</span></span>
     <span className={`cycle-timeline-status is-${derivedStatus}`}>{t(cycleStatusText(derivedStatus))}</span>
-    <span className="cycle-timeline-capacity"><CycleCapacityRing ratio={stats.capacityRatio}/><b>{capacityPercent}%</b>{' '}<em>{t('of capacity')}</em></span>
+    <span className="cycle-timeline-capacity"><CycleCapacityRing ratio={shown.capacityRatio}/><b>{capacityPercent}%</b>{' '}<em>{t('of capacity')}</em></span>
     <span className="cycle-timeline-scope">{cycle.status === 'completed'
-      ? <><b>{stats.successPercent}%</b>{' '}<em>{t('success')}</em></>
-      : <>{stats.estimates && <EstimateIcon size={14}/>}<b>{formatEstimatePoints(stats.scope)}</b>{' '}<em>{t('scope')}</em></>}</span>
+      ? <><b>{shown.successPercent}%</b>{' '}<em>{t('success')}</em></>
+      : <>{stats.estimates && <EstimateIcon size={14}/>}<b>{formatEstimatePoints(shown.scope)}</b>{' '}<em>{t('scope')}</em></>}</span>
     {actions}
     {!upcoming && <>
       <CycleChart graph={graph} measure={measure} startsAt={cycle.startsAt} endsAt={cycle.endsAt} height={210} label={`${t('Cycle progress')}: ${completedPercent}%`} className="cycle-timeline-chart" axisClassName="cycle-timeline-axis" hover={hover} onHover={setHover} onOpen={onOpen}/>

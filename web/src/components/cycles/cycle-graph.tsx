@@ -67,6 +67,8 @@ export function CycleGraph({
   }
   const format = (value: number | null) => value === null ? '–' : String(Math.round(value * 10) / 10)
   const percentOf = (value: number | null) => value === null || !point?.scope ? '' : `${Math.round(value / point.scope * 100)}%`
+  // The started line stacks on the completed one; the legend reads started work only.
+  const startedValue = point && point.started !== null ? Math.max(0, point.started - (point.completed ?? 0)) : null
   if (!count) return null
   return (
     <div className={`flow-cycle-graph ${compact ? 'is-compact' : ''}`} data-cycle-graph="true">
@@ -82,7 +84,7 @@ export function CycleGraph({
       </div>
       <div className="flow-cycle-graph__legend" role="list">
         <Legend tone="scope" label={t('Scope')} value={format(point?.scope ?? null)}/>
-        <Legend tone="started" label={t('Started')} value={format(point?.started ?? null)} detail={percentOf(point?.started ?? null)}/>
+        <Legend tone="started" label={t('Started')} value={format(startedValue)} detail={percentOf(startedValue)}/>
         <Legend tone="completed" label={t('Completed')} value={format(point?.completed ?? null)} detail={percentOf(point?.completed ?? null)}/>
         {!compact && <Legend tone="target" label={t('Target')} value={format(point ? Math.round(point.target * 10) / 10 : null)}/>}
         {!compact && point?.projected !== null && point?.projected !== undefined && index > series.todayIndex && <Legend tone="projected" label={t('Projected')} value={format(Math.round(point.projected * 10) / 10)}/>}

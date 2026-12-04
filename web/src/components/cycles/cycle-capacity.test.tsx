@@ -81,8 +81,9 @@ describe('cycle capacity and scope', () => {
     const totals = (scope: number, started: number, completed: number, points: number) => ({ scope, started, completed, scopePoints: scope * points, startedPoints: started * points, completedPoints: completed * points })
     graphState.graph = {
       cycleId: 'c1', timezone: 'UTC', startDate: '2026-11-02', endDate: '2026-11-15', today: '2026-11-03', estimates: true,
-      days: [{ date: '2026-11-02', ...totals(2, 0, 0, 4) }, { date: '2026-11-03', ...totals(2, 1, 1, 4) }, { date: '2026-11-04', future: true, ...totals(0, 0, 0, 0) }],
-      summary: { ...totals(2, 1, 1, 4), added: 1, removed: 0, addedPoints: 5, removedPoints: 0 },
+      // The server's started values include completed work: one started and one completed issue.
+      days: [{ date: '2026-11-02', ...totals(3, 0, 0, 4) }, { date: '2026-11-03', ...totals(3, 2, 1, 4) }, { date: '2026-11-04', future: true, ...totals(0, 0, 0, 0) }],
+      summary: { ...totals(3, 2, 1, 4), added: 1, removed: 0, addedPoints: 5, removedPoints: 0 },
       breakdown: { assignees: [], labels: [], projects: [] },
     }
     try {
@@ -93,8 +94,8 @@ describe('cycle capacity and scope', () => {
         unmount()
         return values
       }
-      expect(metrics(fibonacci)).toEqual(['Scope=8', 'Started=4•50%', 'Completed=4•50%'])
-      expect(metrics({ ...fibonacci, estimateType: 'notUsed' })).toEqual(['Scope=2', 'Started=1•50%', 'Completed=1•50%'])
+      expect(metrics(fibonacci)).toEqual(['Scope=12', 'Started=4•33%', 'Completed=4•33%'])
+      expect(metrics({ ...fibonacci, estimateType: 'notUsed' })).toEqual(['Scope=3', 'Started=1•33%', 'Completed=1•33%'])
     } finally {
       graphState.graph = undefined
     }

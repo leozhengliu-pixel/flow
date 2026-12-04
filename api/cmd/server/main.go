@@ -3209,7 +3209,7 @@ func (s *server) updateCycleSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			} else {
 				first := appendFutureCycle(data, teamID, nil)
-				startCycleOn(first, time.Now().UTC())
+				startCycleOn(first, cycleClock(data, teamID, time.Now()))
 				ensureUpcomingCycles(data, teamID)
 			}
 		}
@@ -3265,7 +3265,7 @@ func (s *server) updateCycle(w http.ResponseWriter, r *http.Request) {
 			if endsAt != nil {
 				cycle.EndsAt = *endsAt
 			}
-		} else if err := moveCycleDates(data, cycle, startsAt, endsAt, input.ShiftFollowing != nil && *input.ShiftFollowing, time.Now().UTC()); err != nil {
+		} else if err := moveCycleDates(data, cycle, startsAt, endsAt, input.ShiftFollowing != nil && *input.ShiftFollowing, cycleClock(data, cycle.TeamID, time.Now())); err != nil {
 			return err
 		}
 		if !cycle.EndsAt.After(cycle.StartsAt) {
@@ -3333,10 +3333,12 @@ func (s *server) startCycle(w http.ResponseWriter, r *http.Request) {
 			return errInvalid
 		}
 		now := time.Now().UTC()
-		if err := moveCycleStart(data, cycle, cycleDay(now), false, now); err != nil {
+		// "Start cycle today" starts it on the team's today.
+		clock := cycleClock(data, cycle.TeamID, now)
+		if err := moveCycleStart(data, cycle, cycleDay(clock), false, clock); err != nil {
 			return err
 		}
-		startCycleOn(cycle, now)
+		startCycleOn(cycle, clock)
 		started = *cycle
 		return nil
 	})
@@ -3349,9 +3351,18 @@ func cycleDay(value time.Time) time.Time {
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// cycleEnded reports whether a cycle's last day (EndsAt is inclusive) is over.
-func cycleEnded(cycle *domain.Cycle, now time.Time) bool {
-	return !now.Before(cycleDay(cycle.EndsAt).AddDate(0, 0, 1))
+// cycleClock is now on the team's wall clock, written as a UTC time. Cycle dates are calendar
+// days stored as UTC midnights, and a cycle day begins and ends at midnight in the team's
+// timezone, so comparing cycle dates with the cycle clock compares team-local days.
+func cycleClock(data *domain.Bootstrap, teamID string, now time.Time) time.Time {
+	local := now.In(teamLocation(data.TeamSettings[teamID].Timezone))
+	return time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), local.Nanosecond(), time.UTC)
+}
+
+// cycleEnded reports whether a cycle's last day (EndsAt is inclusive) is over on clock, the
+// team's cycle clock.
+func cycleEnded(cycle *domain.Cycle, clock time.Time) bool {
+	return !clock.Before(cycleDay(cycle.EndsAt).AddDate(0, 0, 1))
 }
 
 // completeCurrentCycle marks an ended cycle completed and moves its open issues to next
@@ -3375,8 +3386,9 @@ func completeCurrentCycle(data *domain.Bootstrap, previous, next *domain.Cycle, 
 // startCycleOn makes target the current cycle. A cycle started before its planned start begins
 // today and keeps its planned end, so the cycles after it and the cooldowns between them stay
 // where they were; one whose planned days are already over runs its length from today.
-func startCycleOn(target *domain.Cycle, now time.Time) {
-	today := cycleDay(now)
+// clock is the team's cycle clock (cycleClock), so today is the team's today.
+func startCycleOn(target *domain.Cycle, clock time.Time) {
+	today := cycleDay(clock)
 	length := cycleDay(target.EndsAt).Sub(cycleDay(target.StartsAt))
 	if length < 0 {
 		length = 13 * 24 * time.Hour
@@ -3390,7 +3402,7 @@ func startCycleOn(target *domain.Cycle, now time.Time) {
 		target.EndsAt = today.Add(length)
 	}
 	target.Status = "current"
-	target.UpdatedAt = now
+	target.UpdatedAt = time.Now().UTC()
 }
 
 // startTeamCycles gives a team without cycles its first (current) cycle and
@@ -3400,7 +3412,7 @@ func startTeamCycles(data *domain.Bootstrap, teamID string, now time.Time) {
 		return
 	}
 	first := appendFutureCycle(data, teamID, nil)
-	startCycleOn(first, now)
+	startCycleOn(first, cycleClock(data, teamID, now))
 	ensureUpcomingCycles(data, teamID)
 }
 
@@ -3422,8 +3434,8 @@ func appendFutureCycle(data *domain.Bootstrap, teamID string, previous *domain.C
 		weeks = 2
 	}
 	cooldown := settings.CooldownWeeks
-	// A team's first cycle starts today.
-	start := cycleDay(time.Now())
+	// A team's first cycle starts on the team's today.
+	start := cycleDay(cycleClock(data, teamID, time.Now()))
 	number := 1
 	if previous != nil {
 		start = previous.EndsAt.AddDate(0, 0, 1+cooldown*7)

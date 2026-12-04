@@ -2188,7 +2188,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 		data = read.Data
 	} else {
 		var found bool
-		data, found = s.store.WorkspaceMetadataFields(key, "teams", "cycleSettings", "cycles")
+		data, found = s.store.WorkspaceMetadataFields(key, "teams", "teamSettings", "cycleSettings", "cycles")
 		if !found {
 			return
 		}
@@ -2211,12 +2211,12 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
 	}
-	// Only transitions out of an ended current cycle migrate issues.
+	// Only transitions out of an ended cycle migrate issues: the current cycle's, or, after a
+	// long pause, an upcoming cycle whose days are already over too.
 	ctx = cycleIssueScope(ctx, false, func(data domain.Bootstrap) []string {
 		teams := []string{}
 		for _, team := range data.Teams {
-			settings := data.CycleSettings[team.ID]
-			if current := currentCycle(&data, team.ID); settings.Enabled && settings.AutoCreate && current != nil && cycleEnded(current, now) {
+			if cycleScheduleMigrates(&data, team.ID, now) {
 				teams = append(teams, team.ID)
 			}
 		}
@@ -2233,38 +2233,77 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 }
 
 // cycleScheduleDue reports whether automatic cycles need maintenance: the current cycle's last
-// day is over or the next cycle's start day has come (after a cooldown).
+// day is over or the next cycle's start day has come (after a cooldown). Days begin at midnight
+// in the team's timezone.
 // An early start's upcoming shortfall waits for a boundary, not the next bootstrap read.
 func cycleScheduleDue(data *domain.Bootstrap, teamID string, now time.Time) bool {
 	settings := data.CycleSettings[teamID]
 	if !settings.Enabled || !settings.AutoCreate {
 		return false
 	}
+	clock := cycleClock(data, teamID, now)
 	if current := currentCycle(data, teamID); current != nil {
-		return cycleEnded(current, now)
+		return cycleEnded(current, clock)
 	}
 	next := earliestUpcomingCycle(data, teamID)
-	return next == nil || !next.StartsAt.After(now)
+	return next == nil || !next.StartsAt.After(clock)
 }
 
-// advanceCycleSchedule completes a current cycle whose last day is over and starts the next one
-// on its start day: with a cooldown the team has no current cycle until then.
-func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) {
-	current := currentCycle(data, teamID)
-	if current != nil && !cycleEnded(current, now) {
-		return
+// cycleScheduleMigrates reports whether maintenance at now ends a cycle that holds issues: the
+// current cycle's last day is over, or the next upcoming cycle has already run its days.
+func cycleScheduleMigrates(data *domain.Bootstrap, teamID string, now time.Time) bool {
+	if !cycleScheduleDue(data, teamID, now) {
+		return false
+	}
+	clock := cycleClock(data, teamID, now)
+	if current := currentCycle(data, teamID); current != nil {
+		return true
 	}
 	next := earliestUpcomingCycle(data, teamID)
-	if next == nil {
-		next = appendFutureCycle(data, teamID, latestCycle(data, teamID))
-		// Appending can move the slice: the current cycle is looked up again.
-		current = currentCycle(data, teamID)
+	return next != nil && cycleEnded(next, clock)
+}
+
+// cycleScheduleCatchUpLimit bounds the cycles one maintenance pass completes for a team; a
+// server stopped for longer than this many cycles catches up over the next passes.
+const cycleScheduleCatchUpLimit = 64
+
+// advanceCycleSchedule completes a current cycle whose last day is over and starts the next one
+// on its start day: with a cooldown the team has no current cycle until then. Days begin at
+// midnight in the team's timezone.
+//
+// Cycles whose days passed while no maintenance ran (a stopped server) are completed in order,
+// on their planned dates, and their open issues move on to the first cycle that has not ended,
+// so the schedule keeps its dates.
+func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) {
+	clock := cycleClock(data, teamID, now)
+	if current := currentCycle(data, teamID); current != nil && !cycleEnded(current, clock) {
+		return
 	}
-	if current != nil {
-		completeCurrentCycle(data, current, next, now)
-	}
-	if !next.StartsAt.After(now) {
-		startCycleOn(next, now)
+	for range cycleScheduleCatchUpLimit {
+		current := currentCycle(data, teamID)
+		if current != nil && !cycleEnded(current, clock) {
+			break
+		}
+		next := earliestUpcomingCycle(data, teamID)
+		if next == nil {
+			next = appendFutureCycle(data, teamID, latestCycle(data, teamID))
+			// Appending can move the slice: the current cycle is looked up again.
+			current = currentCycle(data, teamID)
+		}
+		if current != nil {
+			completeCurrentCycle(data, current, next, now)
+		}
+		if next.StartsAt.After(clock) {
+			break
+		}
+		if cycleEnded(next, clock) {
+			// Its days are over too: it runs on its planned dates and ends on the next turn.
+			next.Status = "current"
+			next.UpdatedAt = now
+			continue
+		}
+		startCycleOn(next, clock)
+		break
 	}
 	ensureUpcomingCycles(data, teamID)
 }

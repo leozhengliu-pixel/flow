@@ -8,7 +8,7 @@
   width: 100%;
   margin: 0;
   padding: 0;
-  border: .5px solid var(--my-issues-details-border);
+  border: .5px solid var(--cycle-card-border);
   border-radius: 10px;
   background: var(--my-issues-details-bg);
   box-shadow: 0 3px 6px -2px var(--shadow-color-faint), 0 1px 1px var(--shadow-color-soft);

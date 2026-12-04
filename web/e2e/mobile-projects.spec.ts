@@ -54,7 +54,7 @@ test.describe('mobile cycles timeline', () => {
       await expect(completed).toBeVisible()
       expect((await upcoming.boundingBox())?.y).toBe(44)
       expect((await upcoming.boundingBox())?.height).toBe(70)
-      expect((await completed.boundingBox())?.y).toBe(164)
+      expect((await completed.boundingBox())?.y).toBe(162)
       expect((await completed.boundingBox())?.height).toBe(419)
       await expect(page.locator('.flow-cycle-cooldown')).toContainText('2 weeks cooldown')
       // The cooldown text is centred in its 48px row (a 15.5px line starting 16.25px down), and the axis labels are the spans of .cycle-timeline-axis.

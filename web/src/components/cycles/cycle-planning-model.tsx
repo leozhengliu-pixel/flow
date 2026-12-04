@@ -4,11 +4,17 @@ import type { Cycle, Issue, TeamSettings } from '@/types/flow'
 import { LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { estimatePoints, teamUsesEstimates } from '@/lib/estimates'
+import { cycleCountsInScope } from './cycle-model'
 
 export type CyclePlanningTab = 'assignees' | 'labels' | 'priority' | 'projects' | 'teams'
 
-/** `value` is the scope of the row; `completed` the part of it that is done. */
-export interface CyclePlanningRow { id: string; name: string; value: number; completed: number; icon: ReactNode }
+/** `value` is the scope of the row; `started` and `completed` the parts of it in started and completed states. */
+export interface CyclePlanningRow { id: string; name: string; value: number; started: number; completed: number; icon: ReactNode }
+
+/** How far a row is: completed work counts fully and started work a quarter, as in Cycle Success. */
+export function cyclePlanningRowPercent(row: Pick<CyclePlanningRow, 'value' | 'started' | 'completed'>) {
+  return row.value ? Math.round((row.completed + row.started * .25) / row.value * 100) : 0
+}
 
 export type CyclePlanningSettings = (teamId: string) => Partial<Pick<TeamSettings, 'estimateType' | 'estimateAllowZero' | 'estimateCountUnestimated'>> | undefined
 
@@ -20,16 +26,19 @@ const PRIORITY_NAMES = ['No priority', 'Urgent', 'High', 'Medium', 'Low']
  */
 export function cyclePlanningRows(issues: readonly Issue[], tab: CyclePlanningTab, settingsFor: CyclePlanningSettings): CyclePlanningRow[] {
   const rows = new Map<string, CyclePlanningRow>()
-  let done = 0
+  let done = 0, active = 0
   const add = (id: string, name: string, icon: ReactNode, value: number) => {
     const row = rows.get(id)
-    if (row) { row.value += value; row.completed += done }
-    else rows.set(id, { id, name, icon, value, completed: done })
+    if (row) { row.value += value; row.started += active; row.completed += done }
+    else rows.set(id, { id, name, icon, value, started: active, completed: done })
   }
   for (const issue of issues) {
+    // Canceled issues are not part of the cycle's scope.
+    if (!cycleCountsInScope(issue.state.type)) continue
     const settings = settingsFor(issue.team.id)
     const value = teamUsesEstimates(settings) ? estimatePoints(issue.estimate, settings) : 1
     done = issue.state.type === 'completed' ? value : 0
+    active = issue.state.type === 'started' ? value : 0
     if (tab === 'assignees') {
       if (issue.assignee) add(issue.assignee.id, issue.assignee.displayName || issue.assignee.name, <UserAvatar className="cycle-planning-avatar" avatarUrl={issue.assignee.avatarUrl} userId={issue.assignee.id} name={issue.assignee.displayName || issue.assignee.name}/>, value)
       else add('', 'No assignee', <NoAssigneeIcon size={20}/>, value)

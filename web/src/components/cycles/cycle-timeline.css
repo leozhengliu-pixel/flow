@@ -62,12 +62,14 @@
 .flow-cycles-page .cycle-timeline-scope > b { margin-right: 5px; color: var(--bright); font-weight: 500; font-variant-numeric: tabular-nums; }
 .flow-cycles-page .cycle-timeline-capacity > em,
 .flow-cycles-page .cycle-timeline-scope > em { color: var(--cycle-muted); font-style: normal; }
-.flow-cycles-page .cycle-timeline-scope > svg { margin: 1px 4px 0 0; color: var(--cycle-muted); }
+.flow-cycles-page .cycle-timeline-scope > svg { margin: 0 4px 0 0; color: var(--cycle-muted); }
 .flow-cycles-page .cycle-timeline-capacity .cycle-capacity-ring { margin-right: 8px; }
 
 .flow-cycles-page .cycle-timeline-chart { color: var(--cycle-muted); }
-.flow-cycles-page .cycle-timeline-metric { height: 44.5px; display: flex; align-items: center; gap: 14px; border-bottom: .5px solid var(--theme-border); }
-.flow-cycles-page .cycle-timeline-metric:last-child { border: 0; }
+/* Like the reference (measured 2026-12-04 at 1440 and 390px): 1px rules on top of the Started and Completed rows, none under the last; the first row is 43.5px. */
+.flow-cycles-page .cycle-timeline-metric { height: 44.5px; display: flex; align-items: center; gap: 14px; }
+.flow-cycles-page .cycle-timeline-metric:first-child { height: 43.5px; }
+.flow-cycles-page .cycle-timeline-metric + .cycle-timeline-metric { border-top: 1px solid var(--theme-border); }
 .flow-cycles-page .cycle-timeline-metric > i { width: 6px; height: 6px; flex: none; border-radius: 1px; background: var(--issue-dim); }
 .flow-cycles-page .cycle-timeline-metric.is-started > i { background: var(--cycle-started); }
 .flow-cycles-page .cycle-timeline-metric.is-completed > i { background: var(--cycle-completed); }
@@ -100,8 +102,9 @@
   .flow-cycles-page .cycle-timeline-scope { grid-column: 5; }
   .flow-cycles-page .cycle-timeline-chart { position: absolute; left: 136px; right: 380px; top: 58px; }
   .flow-cycles-page .cycle-timeline-metrics { position: absolute; top: 96.75px; right: 60px; width: 300px; }
-  .flow-cycles-page .cycle-timeline-metric:first-child { height: 43.5px; }
-  .flow-cycles-page .flow-cycle-cooldown { --cycle-rail-start: 4px; grid-column: 1 / -1; display: flex; align-items: center; height: 48.5px; margin-bottom: 1.5px; padding-left: var(--cycle-content); color: var(--issue-dim); }
+  /* Like the reference (measured 2026-12-04): a cooldown row is 48px from the cycle above to the cycle below. */
+  .flow-cycles-page .flow-cycle-cooldown { --cycle-rail-start: 4px; --cycle-rail-end: 4px; grid-column: 1 / -1; display: flex; align-items: center; height: 48px; padding-left: var(--cycle-content); color: var(--issue-dim); }
+  .flow-cycles-page .flow-cycle-cooldown > .cycle-timeline-date { bottom: -16.5px; }
   .flow-cycles-page .flow-cycle-cooldown .cycle-cooldown-icon { margin-right: 16px; }
 }
 
@@ -138,6 +141,12 @@
   html:root body .app .flow-cycles-page [data-sidebar-trigger] > .cycle-phone-glyph { display: block; }
   .flow-cycles-page .flow-cycles-header .cycle-top-icon { margin-left: -6px; transform: none; }
   .flow-cycles-page .flow-cycles-header button svg { width: 14px; height: 14px; color: var(--cycle-muted); }
+  html:root[data-sidebar-mode] body .app .flow-cycles-page .flow-cycles-header [data-sidebar-trigger] svg { width: 14px; height: 14px; }
+  /* Like the reference (measured 2026-12-04 at 390px): the team crumb leads the phone header too. */
+  .flow-cycles-page .flow-cycles-header .cycle-team-breadcrumb { display: inline-flex; align-items: center; margin-right: -12px; color: var(--text); font: 500 13px/normal var(--font); }
+  .flow-cycles-page .flow-cycles-header[data-empty] .cycle-team-breadcrumb { display: none; }
+  .flow-cycles-page .flow-cycles-header .cycle-team-breadcrumb__label { display: inline-flex; align-items: center; gap: 6px; }
+  .flow-cycles-page .flow-cycles-header .cycle-team-breadcrumb__separator { margin: -2px 8px 0; color: var(--cycle-muted); }
   .flow-cycles-page .flow-cycle-list {
     --cycle-rail: 51.5px;
     --cycle-rail-end: 0px;
@@ -150,13 +159,12 @@
   .flow-cycles-page .cycle-timeline-card.is-upcoming { height: 70px; }
   .flow-cycles-page .cycle-timeline-card > :is(.cycle-row-menu, .cycle-timeline-status, .cycle-timeline-capacity, .cycle-timeline-scope) { display: none; }
   .flow-cycles-page .cycle-timeline-heading { position: absolute; top: 27px; left: 80px; right: 32px; }
-  .flow-cycles-page .flow-cycle-cooldown { --cycle-rail-start: 4px; --cycle-rail-end: -.5px; display: flex; align-items: center; height: 48px; margin-bottom: 2px; padding: 0; color: var(--issue-dim); }
+  /* Like the reference (measured 2026-12-04 at 390px): 48px from the cycle above to the cycle below. */
+  .flow-cycles-page .flow-cycle-cooldown { --cycle-rail-start: 4px; --cycle-rail-end: -.5px; display: flex; align-items: center; height: 48px; padding: 0; color: var(--issue-dim); }
   .flow-cycles-page .flow-cycle-cooldown::after { left: 128px; }
   .flow-cycles-page .flow-cycle-cooldown > span:first-of-type { margin-left: 96px; }
   .flow-cycles-page .flow-cycle-cooldown > .cycle-timeline-date { bottom: -16.5px; }
   .flow-cycles-page .flow-cycle-cooldown .cycle-cooldown-icon { position: absolute; left: 64px; }
   .flow-cycles-page .cycle-timeline-chart { position: absolute; left: 80px; top: 57.25px; width: calc(100% - 112px); }
   .flow-cycles-page .cycle-timeline-metrics { position: absolute; top: 267.25px; left: 80px; right: 32px; }
-  .flow-cycles-page .cycle-timeline-metric { border-bottom-width: 1px; }
-  .flow-cycles-page .cycle-timeline-metric:last-child { border-bottom: 1px solid transparent; }
 }

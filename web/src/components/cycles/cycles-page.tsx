@@ -18,13 +18,17 @@ import './cycles-bundle-parity.css'
 import './cycle-graph.css'
 import './cycle-timeline.css'
 
+/** The workflow state types that count towards a cycle's scope (cycleCountsInScope). */
+const CYCLE_SCOPE_STATUS_TYPES = ['backlog', 'unstarted', 'started', 'completed']
+
 export function CyclesPage({cycles,issues,data,settings,team,estimateSettings,onOpen,onUpdateCycle,onStartCycle,onUpdateSettings,onReload,onOpenSidebar}:{cycles:Cycle[];issues:Issue[];data?:BootstrapData;settings:{enabled:boolean;durationWeeks:number;cooldownWeeks:number;upcomingCount:number;favoriteView?:boolean};team:Team;estimateSettings?:TeamSettings;onOpen:(cycle:Cycle)=>void;onUpdateCycle:(cycle:Cycle,input:CycleMutationInput)=>Promise<unknown>;onStartCycle:(cycle:Cycle)=>Promise<unknown>;onUpdateSettings:(input:CycleSettingsMutationInput)=>Promise<unknown>;onReload:()=>Promise<void>;onOpenSidebar:()=>void}){
   const {t,formatDate}=useI18n()
   const desktop=useDesktopLayout()
   const visible=useMemo(()=>cycleListOrder(cycles),[cycles])
   const estimates = teamUsesEstimates(estimateSettings)
   const query = settings.enabled && cycles.length ? { teamId: team.id, groupBy: 'cycle', archived: 'false' as const, aggregate: estimates ? 'estimatePoints' as const : undefined } : undefined
-  const totals = useIssueRecordGroups(data, query)
+  // Canceled issues stay in the cycle but are not part of its scope.
+  const totals = useIssueRecordGroups(data, query && { ...query, filter: { field: 'statusType', values: CYCLE_SCOPE_STATUS_TYPES } })
   const started = useIssueRecordGroups(data, query && { ...query, filter: { field: 'statusType', values: ['started'] } })
   const completed = useIssueRecordGroups(data, query && { ...query, filter: { field: 'statusType', values: ['completed'] } })
   const statsFor = (cycle: Cycle) => {

@@ -18,7 +18,8 @@ import (
 //   - a start moved with shiftFollowing keeps the cycle's length and moves every later upcoming
 //     cycle by the same number of days; without it only the start moves.
 //
-// Only an upcoming cycle's start can move. A current cycle cannot end before today.
+// Only an upcoming cycle's start can move. A current cycle cannot end before today. now is the
+// team's cycle clock (cycleClock), so today is the team's today.
 
 // cycleBefore orders a team's cycles by start day, then number.
 func cycleBefore(a, b *domain.Cycle) bool {
@@ -84,7 +85,7 @@ func moveCycleStart(data *domain.Bootstrap, cycle *domain.Cycle, start time.Time
 			if other.TeamID == cycle.TeamID && other.ID != cycle.ID && other.Status == "upcoming" && cycleBefore(cycle, other) {
 				other.StartsAt = cycleDay(other.StartsAt).Add(delta)
 				other.EndsAt = cycleDay(other.EndsAt).Add(delta)
-				other.UpdatedAt = now
+				other.UpdatedAt = time.Now().UTC()
 			}
 		}
 		cycle.StartsAt, cycle.EndsAt = start, oldEnd.Add(delta)
@@ -99,13 +100,13 @@ func moveCycleStart(data *domain.Bootstrap, cycle *domain.Cycle, start time.Time
 				if next.EndsAt.Before(next.StartsAt) {
 					next.EndsAt = next.StartsAt.Add(length)
 				}
-				next.UpdatedAt = now
+				next.UpdatedAt = time.Now().UTC()
 			}
 		}
 	}
 	if previous != nil && previous.Status != "completed" && !start.After(cycleDay(previous.EndsAt)) {
 		previous.EndsAt = start.AddDate(0, 0, -1)
-		previous.UpdatedAt = now
+		previous.UpdatedAt = time.Now().UTC()
 	}
 	return nil
 }
@@ -123,7 +124,7 @@ func moveCycleEnd(cycle, next *domain.Cycle, end time.Time, now time.Time) error
 		}
 		if !end.Before(cycleDay(next.StartsAt)) {
 			next.StartsAt = end.AddDate(0, 0, 1)
-			next.UpdatedAt = now
+			next.UpdatedAt = time.Now().UTC()
 		}
 	}
 	cycle.EndsAt = end
