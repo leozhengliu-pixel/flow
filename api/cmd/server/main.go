@@ -168,6 +168,7 @@ var recordLoadRigMetadataMode = func(bool) {}
 var startLoadRigMetrics = func() (string, func()) { return "", func() {} }
 
 func main() {
+	startedAt := time.Now()
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
 		os.Exit(runHealthcheck())
 	}
@@ -216,6 +217,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	startup := telemetry.NewStartup(startedAt)
+	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	shutdownSignal, cancelStartup := context.WithCancelCause(startup.Context(signalContext))
+	defer cancelStartup(nil)
+	earlyHTTP, err := listenForStartup(shutdownSignal, applicationConfig, cancelStartup)
+	if err != nil {
+		log.Fatal(err)
+	}
+	httpServer := earlyHTTP.server
+	defer httpServer.Close()
+	log.Printf("Flow API %s (commit %s) listening on %s using database=%s storage=%s redis=%s", version, commit, earlyHTTP.address, applicationConfig.Database.Driver, applicationConfig.Storage.Driver, applicationConfig.Redis.Mode)
 	for _, warning := range applicationConfig.Warnings {
 		log.Printf("WARNING: %s", warning)
 	}
@@ -224,6 +237,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if recorder != nil {
+		recorder.SetStartup(startup)
 		recorder.InstallCompatibilityMetrics()
 		recorder.Start()
 		applicationConfig.Database.Telemetry = recorder
@@ -256,8 +270,18 @@ func main() {
 	}
 	_, stopLoadRigMetrics := startLoadRigMetrics()
 	defer stopLoadRigMetrics()
-	repository, err := store.OpenDatabase(applicationConfig.Database)
+	applicationConfig.Database.RequireStartupCoverage = true
+	var repository *store.SQLiteStore
+	err = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupDatabase, func() error {
+		var err error
+		repository, err = store.OpenDatabaseContext(shutdownSignal, applicationConfig.Database)
+		return err
+	})
 	if err != nil {
+		_ = store.RemoveMetadataSpoolDirectory()
+		if signalContext.Err() != nil {
+			return
+		}
 		log.Fatal(err)
 	}
 	recordLoadRigMetadataMode(repository.BoundedMetadataEnabled())
@@ -334,19 +358,21 @@ func main() {
 	// A workspace rename moves the coding harness state saved under its key.
 	repository.SetWorkspaceKeyObjects(codingHarnessKeyObjects{objects: objects})
 
-	shutdownSignal, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	httpServer := &http.Server{Addr: applicationConfig.HTTPAddr, Handler: newHandler(s), ReadHeaderTimeout: 5 * time.Second}
+	var handler http.Handler
+	_ = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupServerSetup, func() error {
+		handler = newHandler(s)
+		return nil
+	})
 	if recorder != nil {
 		recorder.SetSource(s.telemetryStats)
 	}
 	observeLoadRigGates(s.metadataGate, s.projectionGate)
 	s.initCoding(applicationConfig.Coding)
 	// coding sessions (track B): optional dedicated runtime listener (FLOW_CODING_RUNTIME_ADDR).
-	runtimeServer, _, err := s.serveCodingRuntime(httpServer.Handler)
+	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler))
 	if err != nil {
 		log.Fatalf("coding runtime listener: %v", err)
 	}
-	httpServer.Handler = s.codingMainHandler(httpServer.Handler)
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
@@ -354,7 +380,7 @@ func main() {
 		s.drainHTTP(httpServer, runtimeServer)
 	}()
 	defer func() {
-		stopSignals()
+		cancelStartup(nil)
 		// ListenAndServe returns before Shutdown has drained the requests.
 		// Wait for both listeners to drain before closing the store.
 		<-shutdownDone
@@ -408,8 +434,12 @@ func main() {
 	if s.agentRuntimeWorker() {
 		log.Printf("FLOW_AGENT_RUNTIME=worker: the internal runtime API is on; chat replies, comment threads, delegated issues and loop runs execute on the agent worker")
 	}
-	log.Printf("Flow API %s (commit %s) listening on %s using database=%s storage=%s redis=%s", version, commit, httpServer.Addr, applicationConfig.Database.Driver, applicationConfig.Storage.Driver, applicationConfig.Redis.Mode)
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if shutdownSignal.Err() == nil {
+		handler = s.codingMainHandler(handler)
+		earlyHTTP.serving.Store(&handler)
+		startup.Ready()
+	}
+	if err := <-earlyHTTP.done; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }
@@ -417,7 +447,7 @@ func main() {
 func runHealthcheck() int {
 	endpoint := strings.TrimSpace(os.Getenv("FLOW_HEALTHCHECK_URL"))
 	if endpoint == "" {
-		endpoint = "http://127.0.0.1:8080/api/health"
+		endpoint = "http://127.0.0.1:8080/api/live"
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
 	response, err := client.Get(endpoint)
@@ -475,6 +505,7 @@ func newHandler(s *server) http.Handler {
 	s.startCoordination()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/live", live)
 	mux.HandleFunc("POST /api/telemetry", s.ingestTelemetry)
 	mux.HandleFunc("POST /api/email-intake/{token}/receive", s.receiveEmailIntake)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.oauthProtectedResource)

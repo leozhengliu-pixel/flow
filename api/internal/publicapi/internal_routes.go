@@ -268,6 +268,8 @@ var InternalRoutes = []string{
 	"PUT /api/git-automations/{id}",
 	// /api/health
 	"GET /api/health",
+	// /api/live
+	"GET /api/live",
 	// /api/identity-providers
 	"DELETE /api/identity-providers/{id}",
 	"GET /api/identity-providers",

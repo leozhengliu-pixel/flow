@@ -387,5 +387,8 @@ func (r *Recorder) metricsBatch(now time.Time, window extrema) *metricBatch {
 		}
 	}
 	r.memory.export(b, window)
+	if startup := r.startup.Load(); startup != nil {
+		startup.export(b, now)
+	}
 	return b
 }

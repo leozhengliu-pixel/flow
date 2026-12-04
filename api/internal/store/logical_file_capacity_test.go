@@ -35,7 +35,7 @@ import (
 //   - the default capacity under the same process budget: admission holds
 //     and the file grows past the old per-file capacity;
 //   - a process budget below the file: admission falls back and the warning
-//     tells the operator to raise FLOW_METADATA_SOURCE_DISK_BYTES.
+//     tells the operator to raise server.database.metadataSpoolBytes.
 //
 // FLOW_TEST_CAPACITY_PROJECTS, FLOW_TEST_CAPACITY_POINTS,
 // FLOW_TEST_CAPACITY_FILE_BYTES (the old per-file capacity) and
@@ -92,7 +92,8 @@ func (b *capacityLogBuffer) Write(p []byte) (int, error) {
 func openCapacityStartup(t *testing.T, open func() *SQLiteStore, fileBytes, diskBytes int64, profilePath string, check func(*SQLiteStore)) capacityStartup {
 	t.Helper()
 	startupHistoryFlags(t, "on")
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", strconv.FormatInt(diskBytes, 10))
+	previousDisk := metadataSpoolBytes.Swap(diskBytes)
+	defer metadataSpoolBytes.Store(previousDisk)
 	previousCapacity := metadataLogicalFileAddressBytes
 	metadataLogicalFileAddressBytes = fileBytes
 	defer func() { metadataLogicalFileAddressBytes = previousCapacity }()
@@ -280,7 +281,7 @@ func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() 
 			}
 		}
 	}
-	if refusal == nil || !strings.Contains(refusal["action"].(string), "FLOW_METADATA_SOURCE_DISK_BYTES") ||
+	if refusal == nil || !strings.Contains(refusal["action"].(string), metadataSpoolSetting) ||
 		refusal["spool_disk_budget_bytes"] != float64(admitted.largestFile/2) {
 		t.Fatalf("process budget fallback lost its diagnostic: %v", starved.warnings)
 	}

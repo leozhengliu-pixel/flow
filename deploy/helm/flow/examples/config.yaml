@@ -31,6 +31,7 @@ server:
     maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
+    # metadataSpoolBytes: 4294967296         # disk quota in bytes (Helm: database.metadataSpoolBytes)
     # url: is a secret: set FLOW_DATABASE_URL from a Secret.
   documents:
     teamRestrictions: true                  # Default. Set false to block new team restrictions.

@@ -1,23 +1,29 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
-// health answers the anonymous liveness probe used by load balancers, the
-// container HEALTHCHECK and Kubernetes. The body only says whether this
-// server can serve requests: build version, commit and the Redis deployment
-// mode are left out because anyone can read it. Operators find those in the
-// startup log line, and a failed coordinator ping is logged here (once per
-// change of state, so frequent probes do not flood the log) with its error,
-// which never reaches the response.
+func live(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// health is the readiness probe. The startup listener intercepts it until
+// the store and serving router are ready. Coordinator errors stay in the log.
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.coordinator != nil {
-		if err := s.coordinator.Ping(r.Context()); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := s.coordinator.Ping(ctx); err != nil {
 			if !s.healthDegraded.Swap(true) {
 				slog.ErrorContext(r.Context(), "health check degraded: redis coordinator unreachable", "redis_mode", s.coordinator.Mode(), "error", err.Error())
 			}
+			w.Header().Set("Retry-After", "3")
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded"})
 			return
 		}

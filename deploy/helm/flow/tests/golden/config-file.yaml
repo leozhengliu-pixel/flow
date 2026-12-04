@@ -251,7 +251,7 @@ spec:
                   divisor: "1"
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/live
               port: http
             periodSeconds: 10
             failureThreshold: 60
@@ -263,10 +263,9 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
             timeoutSeconds: 5
-          # TCP, not /api/health: a Redis outage makes health report 503 and
-          # must take the Pod out of rotation, not restart it.
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/live
               port: http
             periodSeconds: 20
             failureThreshold: 3
@@ -291,7 +290,7 @@ spec:
             claimName: flow-data
         - name: tmp
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: "5Gi"
         - name: config-file
           configMap:
             name: flow-config

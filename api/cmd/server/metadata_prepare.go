@@ -56,14 +56,14 @@ func metadataPrepare(args []string, stdout, stderr io.Writer) int {
 	// does the preparation under its own startup lock.
 	_ = os.Setenv("FLOW_BOUNDED_METADATA", "off")
 	_ = os.Setenv("FLOW_METADATA_CATALOG", "off")
-	repository, err := store.OpenDatabase(configuration.Database)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	repository, err := store.OpenDatabaseContext(ctx, configuration.Database)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	defer repository.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	var report store.BoundedMetadataPreparation
 	err = repository.WithStartupLock(ctx, "metadata preparation", func(ctx context.Context) error {
 		var err error

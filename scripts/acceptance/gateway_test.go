@@ -86,6 +86,18 @@ func TestAcceptanceGateway(t *testing.T) {
 	}
 	// The API port is published after the gateway chooses its public port.
 	var target *url.URL
+	readTarget := func() (*url.URL, error) {
+		raw, err := os.ReadFile(filepath.Join(dir, "upstream"))
+		if err != nil {
+			return nil, err
+		}
+		address, err := url.Parse(strings.TrimSpace(string(raw)))
+		if err != nil || address.Scheme != "http" || address.Hostname() != "127.0.0.1" {
+			return nil, errors.New("gateway requires a loopback upstream")
+		}
+		return address, nil
+	}
+	followRestarts := os.Getenv("ACCEPTANCE_JOURNEY") == "startup"
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = upstreamTimeout
@@ -93,7 +105,13 @@ func TestAcceptanceGateway(t *testing.T) {
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
-			r.SetURL(target)
+			address := target
+			if followRestarts {
+				if updated, err := readTarget(); err == nil {
+					address = updated
+				}
+			}
+			r.SetURL(address)
 			r.Out.Host = r.In.Host
 			r.SetXForwarded()
 		},
@@ -133,12 +151,10 @@ func TestAcceptanceGateway(t *testing.T) {
 		case <-t.Context().Done():
 			return
 		case <-time.After(100 * time.Millisecond):
-			raw, err := os.ReadFile(filepath.Join(dir, "upstream"))
-			if err == nil {
-				target, err = url.Parse(strings.TrimSpace(string(raw)))
-				if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" {
-					t.Fatal("gateway requires a loopback upstream")
-				}
+			var err error
+			target, err = readTarget()
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
 			}
 		}
 	}
@@ -168,7 +184,8 @@ func TestAcceptanceGateway(t *testing.T) {
 			_ = access.Encode(map[string]any{"at": start.UnixMilli(), "method": request.Method, "path": request.URL.Path, "status": status,
 				"stream": stream, "ms": time.Since(start).Milliseconds(), "firstByteMs": firstByte, "bytes": w.bytes,
 				"hasSession": request.Header.Get("Cookie") != "" || request.Header.Get("Authorization") != "",
-				"requestId":  w.Header().Get("X-Request-ID"), "timing": w.Header().Get("Server-Timing"), "client": request.Header.Get("X-Acceptance-Client")})
+				"requestId":  w.Header().Get("X-Request-ID"), "timing": w.Header().Get("Server-Timing"),
+				"retryAfter": w.Header().Get("Retry-After"), "client": request.Header.Get("X-Acceptance-Client")})
 		}()
 		proxy.ServeHTTP(w, request)
 	})}
@@ -245,6 +262,14 @@ func acceptOTLP(path string, r *http.Request, records *json.Encoder) error {
 		for _, resource := range batch.ResourceMetrics {
 			for _, scope := range resource.ScopeMetrics {
 				for _, metric := range scope.Metrics {
+					if strings.HasPrefix(metric.Name, "flow.startup.") && metric.GetGauge() != nil {
+						for _, point := range metric.GetGauge().DataPoints {
+							if err := records.Encode(map[string]any{"kind": "startup-metric", "name": metric.Name, "at": point.TimeUnixNano / 1e6,
+								"fields": acceptanceAttrs(point.Attributes), "value": point.GetAsInt()}); err != nil {
+								return err
+							}
+						}
+					}
 					if metric.Name == "flow.document.collaboration.ack.duration" && metric.GetHistogram() != nil {
 						for _, point := range metric.GetHistogram().DataPoints {
 							if err := records.Encode(map[string]any{"kind": "document-body-ack", "at": point.TimeUnixNano / 1e6,

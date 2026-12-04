@@ -16,6 +16,7 @@ config:
       database:
         maxOpenConns: 40
         connMaxLifetime: 15m
+        metadataSpoolBytes: 6442450944
       redis:
         prefix: flow-prod
         tls: true
@@ -39,3 +40,7 @@ integrations:
     platform: feishu
 documents:
   checkpoints: true
+database:
+  metadataSpoolBytes: 5368709120
+storage:
+  tmpSizeLimit: 7Gi

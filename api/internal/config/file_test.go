@@ -358,6 +358,21 @@ func TestConfigFileRecordJournalCapture(t *testing.T) {
 	}
 }
 
+func TestConfigFileMetadataSpoolBytes(t *testing.T) {
+	t.Cleanup(func() { useFileSettings(FileSettings{}) })
+	file := mustParse(t, "server:\n  database:\n    metadataSpoolBytes: 6442450944\n")
+	useFileSettings(file.Settings)
+	loaded, err := Load()
+	if err != nil || loaded.Database.MetadataSpoolBytes != 6<<30 || len(file.Env) != 0 {
+		t.Fatalf("spool quota = %d, environment = %v, err = %v", loaded.Database.MetadataSpoolBytes, file.Env, err)
+	}
+	for _, value := range []string{"0", "16777216", "4GiB", "9223372036854775808"} {
+		if _, err := parse(t, "server:\n  database:\n    metadataSpoolBytes: "+value+"\n"); err == nil || !strings.Contains(err.Error(), "metadataSpoolBytes") {
+			t.Fatalf("invalid quota %s: %v", value, err)
+		}
+	}
+}
+
 func TestConfigFileRetiredSmallWritesWarning(t *testing.T) {
 	previous := fileSettings()
 	t.Cleanup(func() { useFileSettings(previous) })

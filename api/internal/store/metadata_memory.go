@@ -27,8 +27,8 @@ import (
 //	bootstrap encodings           1/16                  -
 //	COLD slots, legacy-view lanes one per GiB, 1 to 4     FLOW_COLD_SLOTS, FLOW_COLD_VIEW_LANES
 //	COLD projections              one per 512 MiB, 2 to 8 FLOW_COLD_PROJECTION_CONCURRENCY
-//	spool disk                    the ceiling (at least 1 GiB, disk not memory)
-//	                                                      FLOW_METADATA_SOURCE_DISK_BYTES
+//	spool disk                    4 GiB
+//	                                                      server.database.metadataSpoolBytes
 //
 // The remainder leaves headroom for request scratch, encoding and other
 // subsystems. The automatic plan uses 70% of available memory and honors a

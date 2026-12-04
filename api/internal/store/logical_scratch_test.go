@@ -2,20 +2,25 @@ package store
 
 import (
 	"errors"
-	"strconv"
 	"testing"
 )
 
+func setMetadataSpoolBytes(t *testing.T, bytes int64) {
+	t.Helper()
+	previous := metadataSpoolBytes.Swap(bytes)
+	t.Cleanup(func() { metadataSpoolBytes.Store(previous) })
+}
+
 func TestLogicalBuilderKeepsDiskBudgetForItsLifetime(t *testing.T) {
 	before := metadataLogicalDiskUsed.Load()
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", strconv.FormatInt(before+16, 10))
+	setMetadataSpoolBytes(t, before+16)
 	builder, err := newMetadataLogicalBuilder(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer builder.Close()
 
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", strconv.FormatInt(before+8, 10))
+	setMetadataSpoolBytes(t, before+8)
 	if err := builder.write(make([]byte, 16)); err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +42,25 @@ func TestLogicalBuilderKeepsDiskBudgetForItsLifetime(t *testing.T) {
 	}
 }
 
+func TestMetadataSpoolKeepsReloadHeadroom(t *testing.T) {
+	const limit = int64(4 << 30)
+	const reserve = int64(1 << 30)
+	if err := checkMetadataSpoolHeadroom(limit, limit-reserve, reserve, reserve); err != nil {
+		t.Fatalf("exact reload reserve refused: %v", err)
+	}
+	if err := checkMetadataSpoolHeadroom(limit, limit-reserve+1, reserve, reserve); !errors.Is(err, ErrRecordSpoolBudget) {
+		t.Fatalf("quota below reload reserve: %v", err)
+	}
+	if err := checkMetadataSpoolHeadroom(limit, 0, reserve-1, reserve); !errors.Is(err, ErrRecordSpoolBudget) {
+		t.Fatalf("filesystem below workspace reload reserve: %v", err)
+	}
+	if err := checkMetadataSpoolHeadroom(limit, 0, metadataSpoolHeadroom-1, 0); !errors.Is(err, ErrRecordSpoolBudget) {
+		t.Fatalf("filesystem below reload reserve: %v", err)
+	}
+}
+
 func TestScaleLogicalScratchContention(t *testing.T) {
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", "1024")
+	setMetadataSpoolBytes(t, 1024)
 	ctx, _ := withMetadataWorkDemand(t.Context())
 	before := metadataLogicalDiskUsed.Load()
 	held, err := HoldMetadataLogicalDiskForTesting(512)
@@ -79,7 +101,7 @@ func TestScaleLogicalScratchContention(t *testing.T) {
 
 func TestScaleFullLogicalDiskHoldOutlastsConcurrentScratch(t *testing.T) {
 	before := metadataLogicalDiskUsed.Load()
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", strconv.FormatInt(before+1024, 10))
+	setMetadataSpoolBytes(t, before+1024)
 	ctx, _ := withMetadataWorkDemand(t.Context())
 	// Concurrent work (a peer's reload) holds scratch when the disk fills.
 	concurrent, err := HoldMetadataLogicalDiskForTesting(512)

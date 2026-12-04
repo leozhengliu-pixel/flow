@@ -17,7 +17,7 @@ With the flag on, each replica:
 - installs one logical source per workspace, charged 128 KiB each against a
   descriptor budget (`FLOW_METADATA_SOURCE_BYTES`). All generations of a
   workspace share the charge. Sources are spooled to temporary files
-  under `FLOW_METADATA_SOURCE_DISK_BYTES`. Every workspace is
+  under `server.database.metadataSpoolBytes`. Every workspace is
   resident from startup on, so these budgets grow with the number of
   workspaces (see [Tuning](#tuning));
 - reads records through the record tables and journal rather than copying the
@@ -219,14 +219,15 @@ budgets. These messages start with `metadata process work budget exceeded`:
 | `the resident policy of K of N workspaces takes X MiB, over FLOW_METADATA_POLICY_BYTES (Y MiB); all N need about Z MiB, so set FLOW_METADATA_POLICY_BYTES to at least B` | The estimate extrapolates from the workspaces read so far and adds a quarter. Set the variable as suggested and start again. |
 | `recover logical workspace "<key>": metadata process work budget exceeded: installed workspace sources use all of FLOW_METADATA_SOURCE_BYTES ...` | Sources outgrew the budget during recovery; raise `FLOW_METADATA_SOURCE_BYTES`. |
 
-Automatic startup falls back to legacy reads for the replica if preparation
-or bounded admission fails. The warning gives a `reason`, the `collection`
+When bounded metadata is selected, the serving process exits if preparation or
+admission fails. The diagnostic gives a `reason`, the `collection`
 being read when one applies, the spool capacities involved
 (`file_capacity_bytes`, `file_offset_bytes`, `spool_disk_budget_bytes`,
 `spool_disk_used_bytes`) and an `action`. A `process_spool_disk_budget`
 reason means the workspace sources need more than
-`FLOW_METADATA_SOURCE_DISK_BYTES`: raise it and check free space in the spool
-directory. One workspace's source may use the whole budget; the only
+`server.database.metadataSpoolBytes`. Raise it and check free space in the spool
+directory. Admission checks room for a second copy of the largest workspace
+source, with a minimum of 16 MiB. The only
 per-file limit is the 256 TiB the spool encoding addresses
 (`logical_file_capacity`). A `record_work_limit` reason means one record (for
 example a document with tens of megabytes of content) needs more work to
@@ -305,7 +306,7 @@ overrides can spend additional headroom. Sizing is per replica.
 | `FLOW_METADATA_WORK_BYTES` | 25% of the target | Aggregate admission across concurrent metadata operations. One operation, and one record in it, may use up to 256 MiB or the whole budget when it is larger, at startup and in requests alike, so a record that bounded admission accepts can also be read and edited. A bounded start needs at least 194 MiB (one whole-policy admission); with less it falls back to legacy reads with reason `metadata_work_budget`. |
 | `FLOW_METADATA_POLICY_BYTES` | 1/16 of the target | Resident policy of all workspaces together, in bytes. One workspace's policy may take at most 192 MiB. |
 | `FLOW_METADATA_SOURCE_BYTES` | 1/32 of the target | Memory budget for installed workspace sources. Each workspace uses a 128 KiB descriptor charge. At startup, 16 MiB must remain free for request work and new workspaces. |
-| `FLOW_METADATA_SOURCE_DISK_BYTES` | Same byte count as the target | Separate temporary-file space budget for workspace sources in the metadata spool directory. Check available disk space for your replica. |
+| `server.database.metadataSpoolBytes` (YAML) | 4 GiB | Temporary-file space budget for workspace sources and logical scratch files. Helm uses `database.metadataSpoolBytes`. Check available disk space for your replica. |
 
 Budget settings take a positive whole number of bytes, aside from the
 documented cache-off value. Invalid values use the default. They are upper limits that the replica accounts

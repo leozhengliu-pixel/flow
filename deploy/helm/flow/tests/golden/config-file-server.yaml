@@ -57,6 +57,7 @@ data:
       database:
         connMaxLifetime: 15m
         maxOpenConns: 40
+        metadataSpoolBytes: 6442450944
       documents:
         checkpoints: false
         teamRestrictions: false
@@ -208,7 +209,7 @@ spec:
       annotations:
         checksum/config: fa49c86505f86f19466fb57467a1c1379f2299e6e7202ea10d3d7c54af4de303
         checksum/secret: 8045f7c2ff8fa950c997664b41cb9b101437262f87a59a1b715715201e3b2141
-        checksum/config-file: 272f30be7e401b8a334f9741f0d65e04fcf2456096b6f438f66f1fe3805dba5a
+        checksum/config-file: 69d9f0ffa77cde185b8df196fb279912b64282cfc6be58d0b10db57e5cdd8820
     spec:
       serviceAccountName: flow
       # The kubernetes sandbox provider uses the in-cluster ServiceAccount token.
@@ -250,7 +251,7 @@ spec:
                   divisor: "1"
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/live
               port: http
             periodSeconds: 10
             failureThreshold: 60
@@ -262,10 +263,9 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
             timeoutSeconds: 5
-          # TCP, not /api/health: a Redis outage makes health report 503 and
-          # must take the Pod out of rotation, not restart it.
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/live
               port: http
             periodSeconds: 20
             failureThreshold: 3
@@ -290,7 +290,7 @@ spec:
             claimName: flow-data
         - name: tmp
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: "7Gi"
         - name: config-file
           configMap:
             name: flow-config

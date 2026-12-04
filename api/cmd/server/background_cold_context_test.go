@@ -75,13 +75,16 @@ var reviewed = map[string]string{
 	"server/server.queueCommentActions -> server/server.generateCommentActions: background context.Background()": "The comment-action generator " +
 		"outlives its request. Its writes select the bounded proposal writer (store.ContextWithCommentActionProposal with IsIssueDiscussionMutation: " +
 		"mutateBoundedCommentActionProposal) and its read is BeginIssueBootstrapRead's bounded projection.",
-	"store/OpenDatabase -> store/SQLiteStore.dataMigrationsPending: unknown function literal value": "Startup reads migration versions from SQL " +
+	"server/main -> store/OpenDatabaseContext: background context.Background()":            openStage,
+	"server/metadataPrepare -> store/OpenDatabaseContext: background context.Background()": openStage,
+	"store/OpenDatabase -> store/OpenDatabaseContext: background context.Background()":     openStage,
+	"store/OpenDatabaseContext -> store/SQLiteStore.dataMigrationsPending: unknown function literal value": "Startup reads migration versions from SQL " +
 		"under the schema lock. runDataMigrations later invokes the registered callbacks with WithColdWork.",
 }
 
-// openStage is the review of an OpenDatabase stage or data
+// openStage is the review of an OpenDatabaseContext entry point, stage, or data
 // migration referenced as a value (stage.run / migration.apply).
-const openStage = "OpenDatabase runs it before the store serves under the schema lock. Pending data migrations can use the legacy image " +
+const openStage = "OpenDatabaseContext runs the startup stages under the schema lock before the store serves. Pending data migrations can use the legacy image " +
 	"before admission. The resident loader requires complete coverage. The bounded-startup test checks the persisted rows across startup modes."
 
 // backgroundCOLDContextCallbacks names every function that reaches a COLD consumer or

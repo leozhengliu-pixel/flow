@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -256,6 +257,66 @@ func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 	}
 	if !prepared.Ready || prepared.UncoveredWorkspaces != 0 || prepared.IncompleteCollections != 0 || len(prepared.Catalog.Skipped) != 0 {
 		t.Fatalf("prepare %+v", prepared)
+	}
+}
+
+func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
+	rolloutEnv(t)
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	path := filepath.Join(t.TempDir(), "resume.db")
+	repo, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	workspace := rolloutWorkspaces(t, repo, 1)[0]
+	for i := range 160 {
+		id := fmt.Sprintf("project-%03d", i)
+		rolloutPutRaw(t, repo, workspace, "projects", id, []byte(fmt.Sprintf(`{"id":%q}`, id)))
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	repo, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	repo.db.commitHooks.Store(&commitHooks{afterCommit: func(*sqlTx) { cancel() }})
+	if _, err := repo.RepairRecordJournalPass(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted journal repair returned %v", err)
+	}
+	checkpoint := func() [2]string {
+		t.Helper()
+		var point [2]string
+		if err := repo.db.QueryRowContext(t.Context(), `SELECT last_field,last_key FROM record_journal_coverage WHERE workspace_key=?`, workspace).Scan(&point[0], &point[1]); err != nil {
+			t.Fatal(err)
+		}
+		return point
+	}
+	committed := checkpoint()
+	if committed[0] == "" || committed[1] == "" {
+		t.Fatalf("repair did not persist a checkpoint: %q", committed)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if reopened := checkpoint(); reopened != committed {
+		t.Fatalf("restart changed repair checkpoint from %q to %q", committed, reopened)
+	}
+	if ready, err := repo.prepareStartupMetadata(t.Context()); err != nil || !ready {
+		t.Fatalf("resume ready=%t, err=%v", ready, err)
+	}
+	if pending, err := repo.recordJournalStartupPending(t.Context()); err != nil || pending {
+		t.Fatalf("repair markers after completion: pending=%t, err=%v", pending, err)
 	}
 }
 

@@ -216,6 +216,11 @@
                         "triggers",
                         "application"
                       ]
+                    },
+                    "metadataSpoolBytes": {
+                      "type": "integer",
+                      "minimum": 16777217,
+                      "maximum": 9223372036854775807
                     }
                   }
                 },
@@ -489,6 +494,11 @@
             "triggers",
             "application"
           ]
+        },
+        "metadataSpoolBytes": {
+          "type": ["integer", "null"],
+          "minimum": 16777217,
+          "maximum": 9223372036854775807
         }
       }
     },
@@ -510,6 +520,10 @@
     "storage": {
       "type": "object",
       "properties": {
+        "tmpSizeLimit": {
+          "type": "string",
+          "minLength": 1
+        },
         "driver": {
           "enum": [
             "local",

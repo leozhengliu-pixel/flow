@@ -14,6 +14,8 @@ diagnostic_api=
 diagnostic_image=
 diagnostic_spool_bytes=
 read_slots=
+db_memory=2g
+startup_interrupt=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) profile=${2:?profile}; shift ;;
@@ -26,9 +28,11 @@ while [[ $# -gt 0 ]]; do
     --diagnostic-image) diagnostic_image=${2:?local image}; shift ;;
     --diagnostic-spool-bytes) diagnostic_spool_bytes=${2:?bytes}; shift ;;
     --read-slots) read_slots=${2:?slots}; shift ;;
+    --memory) db_memory=${2:?database memory}; shift ;;
+    --startup-interrupt) startup_interrupt=true ;;
     --help)
       printf '%s\n' 'run.sh [--profile full|ci|authorization|budget] [--db mysql|postgres] [--paged default|true]' \
-        '       [--journey all|document-save|directory-budget]' \
+        '       [--journey all|document-save|directory-budget|startup] [--memory 2g] [--startup-interrupt]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
         '       [--diagnostic-image local-image] [--diagnostic-spool-bytes bytes] [--read-slots slots]'
       exit 0 ;;
@@ -37,8 +41,10 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ $profile == full || $profile == ci || $profile == authorization || $profile == budget ]] || exit 2
-[[ $journey == all || $journey == document-save || $journey == directory-budget ]] || exit 2
-[[ ( $profile != authorization && $profile != budget ) || $journey != document-save ]] || exit 2
+[[ $journey == all || $journey == document-save || $journey == directory-budget || $journey == startup ]] || exit 2
+[[ ( $profile != authorization && $profile != budget ) || $journey == all || $journey == directory-budget ]] || exit 2
+[[ $db_memory =~ ^[1-9][0-9]*[mg]$ ]] || exit 2
+if $startup_interrupt; then [[ $journey == startup ]] || exit 2; fi
 [[ -z $read_slots || $read_slots =~ ^[1-9][0-9]?$ ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
@@ -53,7 +59,7 @@ if [[ -n $diagnostic_spool_bytes ]]; then
 fi
 
 if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
-  args=(--profile "$profile" --journey "$journey" --revision "$revision")
+  args=(--profile "$profile" --journey "$journey" --revision "$revision" --memory "$db_memory")
   if [[ ${#dialects[@]} == 1 ]]; then args+=(--db "${dialects[0]}"); fi
   if [[ ${#arms[@]} == 1 ]]; then args+=(--paged "${arms[0]}"); fi
   if $reuse_images; then args+=(--reuse-images); fi
@@ -61,6 +67,7 @@ if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
   if [[ -n $diagnostic_image ]]; then args+=(--diagnostic-image "$diagnostic_image"); fi
   if [[ -n $diagnostic_spool_bytes ]]; then args+=(--diagnostic-spool-bytes "$diagnostic_spool_bytes"); fi
   if [[ -n $read_slots ]]; then args+=(--read-slots "$read_slots"); fi
+  if $startup_interrupt; then args+=(--startup-interrupt); fi
   exec "$HOME/.flow-local/heavy.sh" "$0" "${args[@]}"
 fi
 
@@ -85,6 +92,7 @@ db_lock=
 printf '%s\n' "$evidence"
 printf 'revision\t%s\nlegacy\t%s\nprofile\t%s\n' "$revision" "$legacy" "$profile" > "$evidence/run.tsv"
 printf 'journey\t%s\n' "$journey" >> "$evidence/run.tsv"
+printf 'database memory\t%s\n' "$db_memory" >> "$evidence/run.tsv"
 printf 'bootstrap read slots\t%s\n' "${read_slots:-default}" >> "$evidence/run.tsv"
 if [[ -n $diagnostic_api ]]; then
   printf 'diagnostic API SHA-256\t%s\n' "$(shasum -a 256 "$diagnostic_api" | awk '{print $1}')" >> "$evidence/run.tsv"
@@ -206,18 +214,21 @@ build_image() {
   git archive "$revision" | docker build --progress=plain -t "$tag" ${build_args[@]+"${build_args[@]}"} -
 }
 
+images=()
 for arm in "${arms[@]}"; do
+  tag=$(image_tag "$arm")
   if [[ -n $diagnostic_image ]]; then
-    logged "record $arm diagnostic image ID" docker image inspect -f '{{.Id}}' "$diagnostic_image" >> "$evidence/run.tsv"
-  elif logged "build $arm image" build_image "$arm" > "$logs/build-$arm.log" 2>&1; then
-    logged "record $arm image ID" docker image inspect -f '{{.Id}}' "$(image_tag "$arm")" >> "$evidence/run.tsv"
-  else
+    tag=$diagnostic_image
+  elif ! logged "build $arm image" build_image "$arm" > "$logs/build-$arm.log" 2>&1; then
     tail -n 24 "$logs/build-$arm.log" > "$evidence/build-$arm.failure.txt"
     exit 1
   fi
+  image=$(logged "record $arm image ID" docker image inspect -f '{{.Id}}' "$tag")
+  images+=("$image")
+  printf 'image %s\t%s\n' "$arm" "$image" >> "$evidence/run.tsv"
 done
 
-if [[ $profile != budget && $journey != directory-budget ]]; then
+if [[ $profile != budget && $journey != directory-budget && $journey != startup ]]; then
   pw="$repo/web/node_modules/.bin/playwright"
   if [[ ! -x $pw ]]; then
     (cd web && logged 'install browser dependencies' npm ci --no-audit --no-fund)
@@ -245,15 +256,114 @@ ready_api() {
   done
 }
 
+wait_startup() {
+  local base=$1 stop_mode=$2 until=$((SECONDS + 600)) live=false sampled=false status
+  while (( SECONDS < until )); do
+    if ! $live; then
+      status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$base/api/live") || true
+      if [[ $status == 200 ]]; then live=true; fi
+    fi
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$base/api/health") || true
+    if [[ $status == 200 ]]; then
+      ! $stop_mode && $live
+      return
+    fi
+    if [[ $status == 503 ]] && ! $sampled; then
+      curl -s -o /dev/null --max-time 2 "$base/api/account/bootstrap" || true
+      sampled=true
+    fi
+    if $stop_mode && [[ $status == 503 ]] && repair_checkpoint; then return; fi
+    [[ $(docker inspect -f '{{.State.Running}}' "$api") == true ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
+repair_checkpoint() {
+  local sql="SELECT COUNT(*) FROM record_journal_coverage WHERE last_field <> '' OR last_key <> ''"
+  local rows
+  # The password is read inside the disposable DB container.
+  if [[ $dialect == mysql ]]; then
+    rows=$(docker exec "$db" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --protocol=tcp -h127.0.0.1 -u flow -NB flow -e "$1"' sh "$sql" 2>/dev/null) || return 1
+  else
+    rows=$(docker exec "$db" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h127.0.0.1 -U flow -d flow -Atc "$1"' sh "$sql" 2>/dev/null) || return 1
+  fi
+  [[ $rows =~ ^[1-9][0-9]*$ ]]
+}
+
+startup_evidence() {
+  local gateway_dir=$1 run=$2 attempt=$3 started=$4 out="$2/$3"
+  mkdir -m 700 "$out" || return
+  logged "collect $attempt startup log" docker logs --since "$started" "$api" > "$gateway_dir/server.log" 2>&1 || return
+  logged "collect $attempt startup evidence" node "$repo/scripts/acceptance/evidence.mjs" readiness "$gateway_dir" "$out" "$started"
+}
+
+startup_bootstrap() {
+  ACCEPTANCE_URL="$1" ACCEPTANCE_SEED_DIR="$logs/$dialect" node --input-type=module -e '
+    import { readFile } from "node:fs/promises"
+    import { join } from "node:path"
+    import { api, drain } from "./scripts/acceptance/load.mjs"
+    const seed = async file => JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, file), "utf8"))
+    const { workspace } = await seed("seed.json")
+    const [session] = await seed("sessions.json")
+    const response = await api(session, workspace, "startup-bootstrap")("GET", "/api/issue-records/bootstrap")
+    await drain(response)
+    if (response.status !== 200) process.exitCode = 1
+  '
+}
+
+measure_startup() {
+  local base=$1 gateway_dir=$2 run=$3 started=$4 addr exit_code attempt=initial
+  if $startup_interrupt; then
+    if ! logged 'wait for committed repair checkpoint' wait_startup "$base" true; then
+      startup_evidence "$gateway_dir" "$run" interrupted "$started"
+      return 1
+    fi
+    logged 'kill API during journal repair' docker kill --signal KILL "$api" >/dev/null || return
+    exit_code=$(logged 'read interrupted API exit' docker inspect -f '{{.State.ExitCode}}' "$api") || return
+    printf 'API interrupted stop\t%s\n' "$exit_code" >> "$status_file"
+    [[ $exit_code == 137 ]] || return 1
+    logged 'verify durable repair checkpoint survives kill' repair_checkpoint || return
+    startup_evidence "$gateway_dir" "$run" interrupted "$started" || return
+    logged 'restart interrupted API' docker start "$api" >/dev/null || return
+    addr=$(logged 'find interrupted restart port' docker port "$api" 8080/tcp) || return
+    printf 'http://%s\n' "$addr" > "$gateway_dir/upstream" || return
+    started=$(logged 'read interrupted restart time' docker inspect -f '{{.State.StartedAt}}' "$api") || return
+    attempt=resumed
+  fi
+  if ! logged "wait for $attempt readiness" wait_startup "$base" false; then
+    startup_evidence "$gateway_dir" "$run" "$attempt" "$started"
+    return 1
+  fi
+  logged "verify $attempt bootstrap after readiness" startup_bootstrap "$base" || result=1
+  sleep 6 # Allow telemetry to export the completed startup phases.
+  startup_evidence "$gateway_dir" "$run" "$attempt" "$started" || return
+  logged 'clean stop of ready API' docker stop -t 25 "$api" >/dev/null || return
+  exit_code=$(logged 'read clean stop exit' docker inspect -f '{{.State.ExitCode}}' "$api") || return
+  printf 'API clean stop\t%s\n' "$exit_code" >> "$status_file"
+  [[ $exit_code == 0 ]] || return 1
+  logged 'restart clean API' docker start "$api" >/dev/null || return
+  addr=$(logged 'find clean restart port' docker port "$api" 8080/tcp) || return
+  printf 'http://%s\n' "$addr" > "$gateway_dir/upstream" || return
+  started=$(logged 'read clean restart time' docker inspect -f '{{.State.StartedAt}}' "$api") || return
+  if ! logged 'wait for clean restart readiness' wait_startup "$base" false; then
+    startup_evidence "$gateway_dir" "$run" clean "$started"
+    return 1
+  fi
+  logged 'verify clean restart bootstrap after readiness' startup_bootstrap "$base" || result=1
+  sleep 6
+  startup_evidence "$gateway_dir" "$run" clean "$started"
+}
+
 run_arm() {
-  local dialect=$1 arm=$2 container_dsn=$3 label="$1-$2"
+  local dialect=$1 arm=$2 container_dsn=$3 image=$4 label="$1-$2"
   local mounts=()
   if [[ -n $diagnostic_api ]]; then
     label="$label-diagnostic"
     mounts=(--mount "type=bind,src=$diagnostic_api,dst=/app/flow-api,readonly")
   fi
   local run="$evidence/$label"
-  local port telemetry_port otlp_bind otlp_prefix base tag
+  local port telemetry_port otlp_bind otlp_prefix base
   local gateway_dir="$logs/$label" code=0
   local db_args=()
   local client=browser summary_mode=summarize
@@ -271,10 +381,9 @@ run_arm() {
     otlp_bind=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}') || return
     db_args=(--add-host host.docker.internal:host-gateway)
   fi
-  if [[ -n $diagnostic_spool_bytes ]]; then db_args+=(-e "FLOW_METADATA_SOURCE_DISK_BYTES=$diagnostic_spool_bytes"); fi
   if [[ $journey == document-save ]]; then db_args+=(-e FLOW_SLOW_MUTATION_MS=1); fi
   if [[ -n $read_slots ]]; then db_args+=(-e "FLOW_METADATA_READ_CONCURRENCY=$read_slots"); fi
-  env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" \
+  env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" ACCEPTANCE_JOURNEY="$journey" \
     "$scratch/acceptance" -test.run '^TestAcceptanceGateway$' -test.timeout 0 > "$gateway_dir/gateway.log" 2>&1 &
   gateway_pid=$!
   if ! logged 'wait for gateway listeners' ready 15 test -s "$gateway_dir/ports.json"; then
@@ -283,7 +392,6 @@ run_arm() {
   fi
   read -r port telemetry_port < <(node -e 'console.log(require(process.argv[1]).join(" "))' "$gateway_dir/ports.json") || return
   base="http://127.0.0.1:$port"
-  tag=${diagnostic_image:-$(image_tag "$arm")}
   cat > "$gateway_dir/server.yaml" <<EOF || return
 version: 1
 server:
@@ -297,16 +405,27 @@ server:
     interval: 5s
     slowRequest: 1s
 EOF
+  if [[ -n $diagnostic_spool_bytes ]]; then
+    printf '  database:\n    metadataSpoolBytes: %s\n' "$diagnostic_spool_bytes" >> "$gateway_dir/server.yaml" || return
+  fi
   chmod 644 "$gateway_dir/server.yaml" || return
   api="$prefix-$dialect-api"
   FLOW_DATABASE_DRIVER=$dialect FLOW_DATABASE_URL=$container_dsn FLOW_APP_URL=$base FLOW_BOUNDED_METADATA=on \
-    logged "start $label API" docker run -d --name "$api" --network "$network" --memory 1800m \
+    logged "start $label API" docker run -d --pull=never --name "$api" --network "$network" --memory 1800m \
       --log-opt max-size=40m --log-opt max-file=2 -p 127.0.0.1::8080 ${db_args[@]+"${db_args[@]}"} \
       --read-only --cap-drop ALL --security-opt no-new-privileges --volume /app/data -e TMPDIR=/app/data \
       -e FLOW_DATABASE_DRIVER -e FLOW_DATABASE_URL -e FLOW_APP_URL -e FLOW_BOUNDED_METADATA \
       --mount "type=bind,src=$gateway_dir/server.yaml,dst=/etc/flow/config.yaml,readonly" \
-      ${mounts[@]+"${mounts[@]}"} "$tag" /app/flow-api --config /etc/flow/config.yaml >/dev/null || return
+      ${mounts[@]+"${mounts[@]}"} "$image" /app/flow-api --config /etc/flow/config.yaml >/dev/null || return
   local api_addr
+  if [[ $journey == startup ]]; then
+    api_addr=$(logged "find $label API port" docker port "$api" 8080/tcp) || return
+    printf 'http://%s\n' "$api_addr" > "$gateway_dir/upstream" || return
+    local started
+    started=$(logged 'read API start time' docker inspect -f '{{.State.StartedAt}}' "$api") || return
+    measure_startup "$base" "$gateway_dir" "$run" "$started"
+    return
+  fi
   if ! api_addr=$(logged "find $label API port" docker port "$api" 8080/tcp) || [[ -z $api_addr ]] ||
     ! printf 'http://%s\n' "$api_addr" > "$gateway_dir/upstream" ||
     ! logged "wait for $label upgrade and health" ready_api "$base"; then
@@ -352,14 +471,14 @@ for dialect in "${dialects[@]}"; do
   if [[ $dialect == mysql ]]; then
     port=3306
     MYSQL_DATABASE=flow MYSQL_USER=flow MYSQL_PASSWORD=$password MYSQL_ROOT_PASSWORD=$(openssl rand -hex 16) \
-      logged 'start MySQL (2 GiB)' docker run -d --name "$db" --network "$network" --memory 2g -p "127.0.0.1::$port" \
+      logged "start MySQL ($db_memory)" docker run -d --name "$db" --network "$network" --memory "$db_memory" -p "127.0.0.1::$port" \
         -e MYSQL_DATABASE -e MYSQL_USER -e MYSQL_PASSWORD -e MYSQL_ROOT_PASSWORD mysql:8.4 --log-bin-trust-function-creators=1 >/dev/null
     logged 'wait for MySQL' ready 240 docker exec "$db" mysqladmin --protocol=tcp --host=127.0.0.1 ping
     suffix=
   else
     port=5432
     POSTGRES_DB=flow POSTGRES_USER=flow POSTGRES_PASSWORD=$password \
-      logged 'start PostgreSQL (2 GiB)' docker run -d --name "$db" --network "$network" --memory 2g -p "127.0.0.1::$port" \
+      logged "start PostgreSQL ($db_memory)" docker run -d --name "$db" --network "$network" --memory "$db_memory" -p "127.0.0.1::$port" \
         -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD postgres:17-alpine >/dev/null
     logged 'wait for PostgreSQL' ready 240 docker exec "$db" pg_isready -h 127.0.0.1 -U flow -d flow
     suffix='?sslmode=disable'
@@ -375,8 +494,8 @@ for dialect in "${dialects[@]}"; do
     exit 1
   fi
   cp "$logs/$dialect/seed.json" "$evidence/seed-$dialect.json"
-  for arm in "${arms[@]}"; do
-    if ! run_arm "$dialect" "$arm" "$container_dsn"; then result=1; fi
+  for arm_index in "${!arms[@]}"; do
+    if ! run_arm "$dialect" "${arms[$arm_index]}" "$container_dsn" "${images[$arm_index]}"; then result=1; fi
     stop_api
     stop_process gateway "$gateway_pid"
     gateway_pid=

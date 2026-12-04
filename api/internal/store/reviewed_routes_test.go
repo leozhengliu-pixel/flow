@@ -6,6 +6,8 @@ var scaleReviewedMCPTools = map[string]string{
 }
 
 var scaleReviewedRoutes = []string{
+	// The early listener answers without consulting workspace state.
+	"/\tstartupUnavailable",
 	"GET /api/documents/{id}/history/{revisionId}\ts.scaleRevision",
 	"GET /api/resource-windows/members\ts.scaleMembers",
 	"GET /api/resource-windows/trash\ts.scaleTrash",
@@ -338,6 +340,7 @@ var scaleReviewedRoutes = []string{
 	"GET /api/files/sign\ts.signFileURLs",
 	"GET /api/files/signed/{name}\ts.serveSignedFile",
 	"GET /api/health\ts.health",
+	"GET /api/live\tlive",
 	"GET /api/identity-providers\ts.listIdentityProviders",
 	"GET /api/imports\ts.listImports",
 	"GET /api/imports/{id}\ts.getImport",

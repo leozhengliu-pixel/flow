@@ -158,13 +158,12 @@ func TestAuthTestFixtureDifferential(t *testing.T) {
 	}
 }
 
-// TestAuthTestFixtureCallset proves the fixture is a
-// constructor-only seed: its single reference is OpenDatabase's
-// seedWorkspaceOwners stage under the "test" fixture profile, and OpenDatabase
-// is called by no request handler or ticker (only main and test helpers).
+// TestAuthTestFixtureCallset proves the fixture is a constructor-only seed:
+// its single reference is the seedWorkspaceOwners stage under the "test"
+// fixture profile. No request handler or ticker calls the constructor.
 func TestAuthTestFixtureCallset(t *testing.T) {
 	references := authTestFixtureReferences(t, ".", "ensureAuthTestFixture")
-	if !reflect.DeepEqual(references, []string{"database.go:OpenDatabase"}) {
+	if !reflect.DeepEqual(references, []string{"database.go:OpenDatabaseContext"}) {
 		t.Fatalf("ensureAuthTestFixture references=%v", references)
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "database.go", nil, 0)
@@ -204,8 +203,8 @@ func TestAuthTestFixtureCallset(t *testing.T) {
 	// Constructors close transitively over wrappers: every caller is a
 	// constructor wrapper, the process entry point or a CLI subcommand that
 	// only main dispatches, never a handler or ticker.
-	constructors := map[string]bool{"OpenDatabase": true}
-	allowed := map[string]bool{"main.go:main": true}
+	constructors := map[string]bool{"OpenDatabaseContext": true}
+	allowed := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
 		names := []string{}
@@ -220,7 +219,7 @@ func TestAuthTestFixtureCallset(t *testing.T) {
 			// opens the database flag-off once and exits.
 			// recordJournalCaptureCommand is `server record-journal-capture`,
 			// reached only through runRecordJournalCaptureCommand from main.
-			case "sqlite.go:OpenSQLite", "sqlite.go:OpenSQLiteTestFixture", "audit_log.go:runAuditVerifyCommand",
+			case "database.go:OpenDatabase", "sqlite.go:OpenSQLite", "sqlite.go:OpenSQLiteTestFixture", "audit_log.go:runAuditVerifyCommand",
 				"metadata_prepare.go:metadataPrepare", "metadata_prepare.go:runMetadataPrepareCommand",
 				"record_journal_capture.go:recordJournalCaptureCommand", "record_journal_capture.go:runRecordJournalCaptureCommand":
 				function := caller[strings.Index(caller, ":")+1:]

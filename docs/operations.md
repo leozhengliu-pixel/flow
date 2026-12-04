@@ -2,16 +2,26 @@
 
 ## Health and readiness
 
-`GET /api/health` returns `200` with `{"status":"ok"}` when the API and
-configured Redis coordinator are healthy, and `503` with `"status":"degraded"`
-when the coordinator does not answer. The container image invokes the same
-endpoint through `/app/flow-api healthcheck`.
+Use `GET /api/live` for startup and liveness probes. It returns `200` with
+`{"status":"ok"}` once the listener opens. The container image uses it through
+`/app/flow-api healthcheck`.
+
+Use `GET /api/health` for readiness and load-balancer checks. It returns `503`
+with `Retry-After` during startup and while a configured Redis coordinator is
+unreachable. It returns `200` after the store and application routes are ready
+and the coordinator answers. Application requests receive a retryable `503`
+during startup. Allow deployments time to become ready when they are upgrading
+large databases.
 
 The endpoint is anonymous, so it reports nothing else: no build version,
 commit or Redis mode, and no error detail. The startup log line names the
 version, commit, database, storage and Redis mode, and a coordinator outage is
 logged once at error level (`health check degraded`, with the Redis mode and
 the error) and once more when it recovers (`health check recovered`).
+The `startup phase started`, `startup phase finished`, and `startup ready`
+log entries show progress. Telemetry exports `flow.startup.ready`,
+`flow.startup.ready.duration`, `flow.startup.phase.active`, and
+`flow.startup.phase.duration`.
 
 ## Handler panics
 

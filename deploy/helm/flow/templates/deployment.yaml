@@ -163,7 +163,7 @@ spec:
           {{- if $v.probes.startup.enabled }}
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/live
               port: http
             periodSeconds: {{ $v.probes.startup.periodSeconds }}
             failureThreshold: {{ $v.probes.startup.failureThreshold }}
@@ -179,10 +179,9 @@ spec:
             timeoutSeconds: 5
           {{- end }}
           {{- if $v.probes.liveness.enabled }}
-          # TCP, not /api/health: a Redis outage makes health report 503 and
-          # must take the Pod out of rotation, not restart it.
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/live
               port: http
             periodSeconds: {{ $v.probes.liveness.periodSeconds }}
             failureThreshold: {{ $v.probes.liveness.failureThreshold }}
@@ -240,7 +239,7 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: {{ $v.storage.tmpSizeLimit | quote }}
         {{- if or $configFile $v.config.fileConfigMap.name }}
         - name: config-file
           configMap:

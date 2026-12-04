@@ -98,12 +98,6 @@ func metadataLogicalDescriptorCap() int64 {
 	return metadataBudgetBytes("FLOW_METADATA_SOURCE_BYTES", metadataMemoryShare(1, 32))
 }
 
-// metadataLogicalDiskCap is the process-wide spool disk budget of logical
-// sources, installed ones included. It defaults to the memory ceiling.
-func metadataLogicalDiskCap() int64 {
-	return metadataBudgetBytes("FLOW_METADATA_SOURCE_DISK_BYTES", metadataMemoryShare(1, 1))
-}
-
 // metadataWorkspacePolicyLimit is the most one workspace's resident policy
 // may take: the total budget, but never more than the whole-policy work an
 // operation admits.

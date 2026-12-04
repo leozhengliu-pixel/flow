@@ -182,8 +182,6 @@ func TestScaleActivationMutationScratchBudget(t *testing.T) {
 	peers, f, issue, project := scaleActivationHTTPPeers(t, "current")
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
-	// The configured process budget exceeds the old 1 GiB spool guard.
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", "1610612736")
 	for _, tc := range []struct {
 		name, method, path, event string
 		input                     string

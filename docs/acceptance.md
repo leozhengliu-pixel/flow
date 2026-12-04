@@ -29,14 +29,19 @@ The collector configuration turns on stage telemetry. `--revision HEAD`
 selects another checked-out commit. `--reuse-images`
 uses local images tagged for that revision and build arm.
 
-For diagnosis of an image startup problem, `--diagnostic-api` accepts the
-absolute path to a compatible Linux API binary built from the selected revision.
-The runner mounts it over the image's API executable and records its SHA-256.
+`--diagnostic-api` accepts the absolute path to a compatible Linux API binary.
+The runner mounts it over the selected image's API executable and records its SHA-256.
 The diagnostic results use their own directory and image identity metadata.
-`--diagnostic-spool-bytes` sets the existing `FLOW_METADATA_SOURCE_DISK_BYTES`
-setting for either API binary. Full comparisons can set it to `4294967296` on
-both runs to accommodate the legacy fixture's spool. The API and database
-container limits stay at 1,800 MiB and 2 GiB respectively.
+`--diagnostic-spool-bytes` writes `server.database.metadataSpoolBytes` into
+the API's YAML configuration. The default is 4 GiB. The API container limit
+is 1,800 MiB and `--memory` sets the database container limit (default `2g`).
+
+`--journey startup` measures liveness and readiness through the gateway on
+the selected fixture, checks the first authenticated issue bootstrap, then stops
+and restarts the API cleanly. Add
+`--startup-interrupt` to kill the initial API after journal repair commits
+a checkpoint and measure the resumed start. Each attempt records the
+probe statuses, startup phases, and exported metrics in `readiness.json`.
 
 ```sh
 scripts/acceptance/run.sh --profile ci --db mysql --paged default --revision HEAD

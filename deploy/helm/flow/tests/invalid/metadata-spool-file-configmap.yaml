@@ -1,0 +1,5 @@
+database:
+  metadataSpoolBytes: 6442450944
+config:
+  fileConfigMap:
+    name: external-flow-config

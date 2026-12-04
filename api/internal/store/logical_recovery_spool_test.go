@@ -79,7 +79,7 @@ func TestRawLogicalRecoveryTightSpool(t *testing.T) {
 	// bodies would exceed the logical disk limit. Compatibility spooling
 	// is disabled independently.
 	disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", strconv.FormatInt(disk+(8<<20), 10))
+	setMetadataSpoolBytes(t, disk+(8<<20))
 	t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "0")
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, metadataResidency: newMetadataResidency()}
 	view.metadataResidency.requireCoverage = false

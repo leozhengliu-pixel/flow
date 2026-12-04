@@ -34,9 +34,9 @@ function serverExcerpt(text) {
     if (!line) continue
     let row
     try { row = JSON.parse(line) } catch { relevant.push({ msg: redact(line) }); continue }
-    if (row.level === 'WARN' || row.level === 'ERROR' || /bounded metadata|migration|listening|prepar/.test(row.msg)) {
+    if (row.level === 'WARN' || row.level === 'ERROR' || /bounded metadata|migration|listening|prepar|startup phase|startup ready|workspace store opened/.test(row.msg)) {
       const fields = Object.fromEntries(Object.entries(row).filter(([, value]) => typeof value === 'number' || typeof value === 'boolean'))
-      for (const key of ['reason', 'cause', 'collection', 'action', 'route']) {
+      for (const key of ['reason', 'cause', 'collection', 'action', 'route', 'phase', 'stages']) {
         if (typeof row[key] === 'string') fields[key] = redact(row[key])
       }
       relevant.push({ ...fields, time: row.time, level: row.level, msg: redact(row.msg),
@@ -57,6 +57,40 @@ if (mode === 'seed') {
     healthResponses: requests.filter(row => row.path === '/api/health').map(({ status, ms }) => ({ status, ms })),
     server: serverExcerpt(await read('server.log')),
   })
+} else if (mode === 'readiness') {
+  const started = Date.parse(dialect)
+  const requests = jsonLines(await read('gateway.jsonl')).filter(row => row.at >= started)
+  const server = serverExcerpt(await read('server.log'))
+  const first = path => requests.find(row => row.path === path && row.status === 200)
+  const firstLive = first('/api/live')
+  const firstReady = first('/api/health')
+  const warming = requests.filter(row => !firstReady || row.at < firstReady.at)
+  const startupMetrics = jsonLines(await read('stage.jsonl')).filter(row => row.kind === 'startup-metric' && row.at >= started)
+  const latest = new Map(startupMetrics.map(({ name, fields, value }) => [`${name}:${fields['flow.kind'] ?? ''}`, value]))
+  const listener = server.find(row => row.msg === 'startup phase finished' && row.phase === 'listener')
+  const bindAt = listener ? Date.parse(listener.time) : Infinity
+  const report = {
+    listenerMs: listener?.elapsed_ms ?? null,
+    firstLivenessMs: firstLive ? firstLive.at + firstLive.firstByteMs - started : null,
+    firstReadinessMs: firstReady ? firstReady.at + firstReady.firstByteMs - started : null,
+    startup502s: warming.filter(row => row.status === 502).length,
+    readiness502s: warming.filter(row => row.path === '/api/health' && row.status === 502).length,
+    afterBind502s: listener ? warming.filter(row => row.at >= bindAt && row.status === 502).length : null,
+    afterLiveness502s: firstLive ? warming.filter(row => row.at >= firstLive.at && row.status === 502).length : null,
+    readiness503s: warming.filter(row => row.path === '/api/health' && row.status === 503).length,
+    readiness503sWithoutRetry: warming.filter(row => row.path === '/api/health' && row.status === 503 && !(Number(row.retryAfter) > 0)).length,
+    warmingAPI: warming.filter(row => row.path === '/api/account/bootstrap')
+      .map(({ status, ms, retryAfter }) => ({ status, ms, retryAfter })),
+    firstBootstrap: requests.filter(row => row.client === 'startup-bootstrap')
+      .map(({ status, ms, firstByteMs }) => ({ status, ms, firstByteMs })),
+    startupMetrics: Object.fromEntries(latest),
+    server,
+  }
+  await writeJSON(join(output, 'readiness.json'), report)
+  if (report.afterBind502s > 0 || report.afterLiveness502s > 0 || report.readiness503sWithoutRetry > 0) {
+    console.error('Unexpected gateway 502 after bind or readiness 503 without Retry-After')
+    process.exitCode = 1
+  }
 } else if (mode === 'directories') {
   const [accessText, stageText, serverText, stateText] = await Promise.all([
     read('gateway.jsonl'), read('stage.jsonl'), read('server.log'), read('state.json'),

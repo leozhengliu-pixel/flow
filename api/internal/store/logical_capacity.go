@@ -12,8 +12,8 @@ import (
 // per storage. Two separate bounds apply to it:
 //
 //   - Disk: every byte written is charged to the process spool disk budget
-//     (metadataLogicalDiskCap, FLOW_METADATA_SOURCE_DISK_BYTES, which
-//     defaults to the metadata memory target) before it is appended. One
+//     (metadataLogicalDiskCap, server.database.metadataSpoolBytes, which
+//     defaults to 4 GiB) before it is appended. One
 //     file may use as much of that budget as is free; there is no smaller
 //     per-file share.
 //   - Addressing: offsets, sizes and the 16-byte frame header (uint64 size,
@@ -225,9 +225,9 @@ func boundedAdmissionAction(err error) string {
 	case errors.As(err, &capacity) && capacity.kind == metadataLogicalCapacityFile:
 		return "the workspace's logical source exceeds the hard per-file capacity of the spool encoding; it keeps legacy reads"
 	case errors.As(err, &capacity):
-		return "raise FLOW_METADATA_SOURCE_DISK_BYTES (Helm config.env; defaults to FLOW_METADATA_MEMORY_BYTES) above the workspaces' spooled sources and check free space in the metadata spool directory"
+		return "raise server.database.metadataSpoolBytes (Helm database.metadataSpoolBytes) above the workspaces' spooled sources and check free space in the metadata spool directory"
 	case errors.Is(err, ErrRecordSpoolBudget), errors.Is(err, ErrRecordSpoolContended):
-		return "raise FLOW_METADATA_SOURCE_DISK_BYTES (Helm config.env) and check free space in the metadata spool directory"
+		return "raise server.database.metadataSpoolBytes (Helm database.metadataSpoolBytes) and check free space in the metadata spool directory"
 	case errors.Is(err, ErrMetadataWorkBudget):
 		return "raise FLOW_METADATA_MEMORY_BYTES or FLOW_METADATA_WORK_BYTES (Helm config.env)"
 	case err == nil:

@@ -40,7 +40,12 @@ func TestMetadataMemoryPlan(t *testing.T) {
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "536870912")
 	t.Setenv("FLOW_METADATA_POLICY_BYTES", "33554432")
 	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "67108864")
-	t.Setenv("FLOW_METADATA_SOURCE_DISK_BYTES", "2147483648")
+	setMetadataSpoolBytes(t, 2*gib)
+	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "3221225472")
+	if metadataLogicalDiskCap() != 2*gib {
+		t.Fatal("the metadata memory ceiling changed the spool quota")
+	}
+	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "4294967296")
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	t.Setenv("FLOW_COLD_SLOTS", "3")
 	t.Setenv("FLOW_COLD_VIEW_LANES", "2")

@@ -101,6 +101,7 @@ type Recorder struct {
 	memory      memorySampler
 	snapshots   *snapshotWriter
 	source      atomic.Pointer[func(bool) LocalStats]
+	startup     atomic.Pointer[Startup]
 	activeMu    sync.Mutex
 	active      map[*request]struct{}
 	workHolders map[workOwner]int64

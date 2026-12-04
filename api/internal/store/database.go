@@ -53,6 +53,12 @@ type DatabaseConfig struct {
 	// that is running the schema work on the same database (default
 	// DefaultStartupLockTimeout).
 	MigrationLockTimeout time.Duration
+	// MetadataSpoolBytes sets the process disk quota from the configuration
+	// file. Zero uses the process default.
+	MetadataSpoolBytes int64
+	// RequireStartupCoverage keeps a serving replica from falling back after
+	// a failed bounded preparation or admission.
+	RequireStartupCoverage bool
 	// RecordJournalCapture is server.database.recordJournalCapture: auto
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
@@ -394,6 +400,18 @@ func boundedMetadataRuntimeFallback(err error) bool {
 }
 
 func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
+	return OpenDatabaseContext(context.Background(), config)
+}
+
+// OpenDatabaseContext uses ctx for startup, including each journal and
+// catalog batch. A successfully opened store owns its worker lifetime.
+func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteStore, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if config.MetadataSpoolBytes != 0 {
+		metadataSpoolBytes.Store(config.MetadataSpoolBytes)
+	}
 	driver := normalizeDatabaseDriver(config.Driver)
 	bounded := boundedMetadataRequested(driver)
 	runtimeFallback := false
@@ -428,7 +446,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	openStartupLock := func(ctx context.Context) (startupLockBackend, error) {
 		return openStartupLockBackend(ctx, driver, sqlDriver, dsn, sqlitePath)
 	}
-	lockCtx, cancelLock := context.WithTimeout(context.Background(), 30*time.Second)
+	lockCtx, cancelLock := context.WithTimeout(ctx, 30*time.Second)
 	lockBackend, err := openStartupLock(lockCtx)
 	cancelLock()
 	if err != nil {
@@ -436,7 +454,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	}
 	var startup *startupLock
 	if lockBackend != nil {
-		if startup, err = acquireStartupLock(context.Background(), lockBackend, startupLockOptions{name: "database schema", timeout: config.MigrationLockTimeout}); err != nil {
+		if startup, err = acquireStartupLock(ctx, lockBackend, startupLockOptions{name: "database schema", timeout: config.MigrationLockTimeout}); err != nil {
 			return nil, err
 		}
 		defer startup.release()
@@ -477,14 +495,15 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	// every full workspace snapshot without disabling durability. Configure it
 	// after pool sizing so the first connection is retained in the pool.
 	if driver == "sqlite" {
-		if err := configureSQLite(db, dsn); err != nil {
+		if err := configureSQLite(ctx, db, dsn); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("configure sqlite: %w", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err = db.PingContext(pingCtx)
+	cancel()
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("connect to %s database: %w", driver, err)
 	}
@@ -525,8 +544,8 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
 	notify := s.publishNotificationSignals
 	s.db.notified.Store(&notify)
-	startupCtx := telemetry.WithRecorder(context.Background(), config.Telemetry)
-	s.lifecycle, s.stopLifecycle = context.WithCancel(startupCtx)
+	startupCtx := telemetry.WithRecorder(ctx, config.Telemetry)
+	s.lifecycle, s.stopLifecycle = context.WithCancel(telemetry.WithRecorder(context.Background(), config.Telemetry))
 	// Startup runs schema checks, loads workspace metadata and applies
 	// idempotent data migrations. Stage timings are logged for slow opens.
 	var admitAfterMigrations bool
@@ -607,7 +626,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 					return s.loadOrSeed(ctx)
 				}
 			}
-			return s.loadStartupMetadata(ctx, bounded, prepare)
+			return s.loadStartupMetadata(ctx, bounded, prepare, config.RequireStartupCoverage)
 		}},
 		{"seedWorkspaceOwners", func(ctx context.Context) error {
 			if strings.EqualFold(strings.TrimSpace(config.FixtureProfile), "test") {
@@ -637,7 +656,7 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 		{"backfillAllProjectProgress", s.backfillAllProjectProgress},
 		{"admitMetadata", func(ctx context.Context) error {
 			if admitAfterMigrations {
-				return s.loadStartupMetadata(ctx, bounded, prepare)
+				return s.loadStartupMetadata(ctx, bounded, prepare, config.RequireStartupCoverage)
 			}
 			return nil
 		}},
@@ -649,6 +668,10 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	opened := time.Now()
 	timings := make([]string, 0, len(stages))
 	for _, stage := range stages {
+		if err := startupCtx.Err(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
 		began := time.Now()
 		if err := stage.run(startupCtx); err != nil {
 			_ = s.Close()
@@ -704,26 +727,26 @@ func (s *SQLiteStore) WithStartupLock(ctx context.Context, name string, action f
 	return withStartupLock(ctx, backend, startupLockOptions{name: name, timeout: s.startupLockTimeout}, func() error { return action(ctx) })
 }
 
-func configureSQLite(db *sql.DB, dsn string) error {
+func configureSQLite(ctx context.Context, db *sql.DB, dsn string) error {
 	// Set the timeout before changing the journal so startup also tolerates a
 	// short-lived lock held by another process (for example a backup job).
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout=5000`); err != nil {
 		return err
 	}
 	// SQLite cannot enable WAL for an anonymous in-memory database. The other
 	// pragmas are safe and useful for both file-backed and named in-memory DBs.
 	if !strings.HasPrefix(strings.TrimSpace(dsn), ":memory:") {
-		if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=WAL`); err != nil {
 			return err
 		}
-		if _, err := db.Exec(`PRAGMA synchronous=NORMAL`); err != nil {
+		if _, err := db.ExecContext(ctx, `PRAGMA synchronous=NORMAL`); err != nil {
 			return err
 		}
 	}
-	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
 		return err
 	}
-	_, err := db.Exec(`PRAGMA temp_store=MEMORY`)
+	_, err := db.ExecContext(ctx, `PRAGMA temp_store=MEMORY`)
 	return err
 }
 

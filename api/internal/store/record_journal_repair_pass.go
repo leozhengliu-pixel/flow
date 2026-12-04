@@ -69,6 +69,9 @@ func (s *SQLiteStore) RepairRecordJournalPass(ctx context.Context) (report Recor
 		byKey := strings.Contains(source, "workspace_key")
 		after, started := "", false
 		for {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
 			query := source
 			if !started {
 				query = strings.ReplaceAll(query, ">?", ">=?")
@@ -222,6 +225,9 @@ func (s *SQLiteStore) discardOrphanRecordJournalBatch(ctx context.Context, works
 
 func (s *SQLiteStore) repairRecordJournalWorkspace(ctx context.Context, workspaceID string) error {
 	for batch := 0; batch < recordJournalRepairBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		remaining, err := s.RepairRecordJournal(ctx, workspaceID)
 		if err != nil {
 			return err

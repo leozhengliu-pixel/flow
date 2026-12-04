@@ -70,6 +70,7 @@ type FileSettings struct {
 	// RecordJournalCapture is server.database.recordJournalCapture
 	// (Config.Database.RecordJournalCapture): auto, triggers or application.
 	RecordJournalCapture     string
+	MetadataSpoolBytes       int64
 	legacySmallWritesIgnored bool
 	// DocumentRequestBodyMaxBytes is server.documents.requestBodyMaxBytes
 	// (Config.DocumentRequestBodyMaxBytes).
@@ -448,6 +449,7 @@ var fileSchema = map[string]*field{
 			"agentTranscriptOffloadBytes": envInt("FLOW_AGENT_TRANSCRIPT_OFFLOAD_BYTES", 1024, 1<<30),
 			// File only (FileSettings): no environment variable.
 			"recordJournalCapture": fileString(store.RecordJournalCaptureModes, func(s *FileSettings, value string) { s.RecordJournalCapture = value }),
+			"metadataSpoolBytes":   fileInt(store.MinMetadataSpoolBytes, math.MaxInt64, func(s *FileSettings, value int64) { s.MetadataSpoolBytes = value }),
 		}),
 		"redis": section(map[string]*field{
 			"mode":           envString("FLOW_REDIS_MODE", "disabled", "standalone", "cluster"),

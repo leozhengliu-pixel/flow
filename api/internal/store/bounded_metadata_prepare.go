@@ -27,7 +27,7 @@ func metadataCatalogAutoEnabled(bounded bool) bool {
 	}
 }
 
-func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare bool) error {
+func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare, requireCoverage bool) error {
 	// The old singleton root and the test fixture still need the existing
 	// seeding path before the bounded loader can read workspace_states.
 	if bounded && prepare {
@@ -46,12 +46,24 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare 
 	}
 	if prepare {
 		ready, err := s.prepareStartupMetadata(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || !ready {
+			if bounded && requireCoverage {
+				if err == nil {
+					err = ErrBoundedMetadataCoverage
+				}
+				return fmt.Errorf("startup metadata preparation: %w", err)
+			}
 			boundedAdmissionFailure("startup metadata preparation incomplete; using legacy reads", err)
 			bounded = false
 		}
 	}
 	if bounded {
+		if err := checkMetadataSpoolSpace(0); err != nil {
+			return err
+		}
 		// A legacy image may have been loaded for historical migrations.
 		// Admission must still account for every workspace and its viewer.
 		s.workspaces, s.copyRevisions = nil, nil
@@ -65,12 +77,20 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare 
 		}
 		// One operation (and one record) may use the whole work budget.
 		setMetadataOperationWork(s.metadataResidency.work.limit)
-		err := s.loadOrSeed(ctx)
+		err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
+			if err := s.loadOrSeed(ctx); err != nil {
+				return err
+			}
+			return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+		})
 		if err == nil {
 			applyMetadataMemoryPlan()
 			return nil
 		}
-		if !prepare && strings.TrimSpace(os.Getenv("FLOW_BOUNDED_METADATA")) != "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if requireCoverage || !prepare && strings.TrimSpace(os.Getenv("FLOW_BOUNDED_METADATA")) != "" {
 			boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
 			return err
 		}
@@ -131,31 +151,46 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 	if !s.RecordJournalReady() {
 		return false, ErrRecordJournalUnavailable
 	}
-	if err := s.boundedMetadataReadiness(ctx, &report); err != nil || report.Ready {
-		return report.Ready, err
-	}
 	began := time.Now()
-	journal, err := s.RepairRecordJournalPass(ctx)
-	if err != nil {
-		return false, err
+	var journal RecordJournalRepairReport
+	repair := func() error {
+		pending, err := s.recordJournalStartupPending(ctx)
+		if err != nil || !pending {
+			return err
+		}
+		return telemetry.RunStartupPhase(ctx, telemetry.StartupJournalRepair, func() error {
+			pass, err := s.RepairRecordJournalPass(ctx)
+			journal.Repaired += pass.Repaired
+			journal.Duration += pass.Duration
+			return err
+		})
 	}
-	catalog, err := s.metadataCatalogPass(ctx, catalogRepairOnly)
-	if err != nil {
+	if err := repair(); err != nil {
 		return false, err
 	}
 	if err := s.boundedMetadataReadiness(ctx, &report); err != nil {
 		return false, err
 	}
+	var catalog MetadataCatalogPassReport
+	if report.IncompleteCollections > 0 {
+		if err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataCatalog, func() error {
+			var err error
+			catalog, err = s.metadataCatalogPass(ctx, catalogRepairOnly)
+			return err
+		}); err != nil {
+			return false, err
+		}
+		if err := s.boundedMetadataReadiness(ctx, &report); err != nil {
+			return false, err
+		}
+	}
 	// A replica running the previous release can still write while this
 	// replica prepares the catalog. Drain those captured keys before trying
 	// to admit the workspace. Admission checks coverage in its own snapshot.
 	if report.UncoveredWorkspaces > 0 && report.IncompleteCollections == 0 {
-		catchup, err := s.RepairRecordJournalPass(ctx)
-		if err != nil {
+		if err := repair(); err != nil {
 			return false, err
 		}
-		journal.Repaired += catchup.Repaired
-		journal.Duration += catchup.Duration
 		if err := s.boundedMetadataReadiness(ctx, &report); err != nil {
 			return false, err
 		}
@@ -166,6 +201,17 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 		"journal_ms", journal.Duration.Milliseconds(), "catalog_ms", catalog.Duration.Milliseconds(),
 		"duration_ms", time.Since(began).Milliseconds())
 	return report.Ready, nil
+}
+
+// A clean stop leaves no activation cursor, old-writer keys or pending
+// events. Check those durable markers before running any journal repair.
+func (s *SQLiteStore) recordJournalStartupPending(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
+		OR EXISTS(SELECT 1 FROM record_journal_dirty)
+		OR EXISTS(SELECT 1 FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+
+		recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`)`).Scan(&pending)
+	return pending, err
 }
 
 // BoundedMetadataPreparation reports PrepareBoundedMetadata: the journal

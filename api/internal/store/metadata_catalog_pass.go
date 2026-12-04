@@ -105,6 +105,9 @@ func (s *SQLiteStore) completeMetadataCatalogCollection(ctx context.Context, wor
 	}
 	conflicts := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return normalized, false, err
+		}
 		began := time.Now()
 		progress, err := s.BackfillMetadataCatalog(ctx, workspace, kind)
 		if errors.Is(err, ErrConcurrentWrite) {

@@ -295,10 +295,14 @@ server:
     # Remove FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
     # FLOW_METADATA_CATALOG=shadow from the deployment environment. Bounded
     # startup prepares the database. Use server metadata-prepare to run it ahead of time.
+    # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
+    # and the deployment environment. Clients negotiate ready sync capabilities.
+    # Replace FLOW_RECORD_PEER_SYNC=shadow with off before rolling upgrades.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
     maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
+    # metadataSpoolBytes: 4294967296         # disk quota in bytes (Helm: database.metadataSpoolBytes)
     # url: is a secret: set FLOW_DATABASE_URL from a Secret.
   documents:
     teamRestrictions: true                  # Default. Set false to block new team restrictions.
@@ -619,6 +623,7 @@ override them. The settings above keep their variables.
 | --- | --- | --- |
 | `storage.uploadMaxBytes` | number: 1048576 to 10737418240 | `104857600` (100 MiB) |
 | `database.recordJournalCapture` | text: auto, triggers, application | `auto` |
+| `database.metadataSpoolBytes` | integer bytes greater than 16 MiB | `4294967296` (4 GiB) |
 | `documents.requestBodyMaxBytes` | number: 1048576 to 1073741824 | derived from the metadata work budget, at least 16 MiB |
 
 #### Record journal capture (MySQL)
@@ -633,6 +638,19 @@ SQLite always use triggers. With the Helm chart, set
 `database.recordJournalCapture`. See the
 [activation runbook](bounded-metadata-activation.md#mysql-without-trigger-authority)
 for switching an existing database and for the way back.
+
+#### Metadata spool size
+
+`server.database.metadataSpoolBytes` sets the process disk budget for bounded
+metadata sources and their logical scratch files. In Helm, set
+`database.metadataSpoolBytes`. Size the filesystem backing `TMPDIR` for the
+installed sources and scratch files during reloads. The Helm chart gives
+`/tmp` a 5 GiB `storage.tmpSizeLimit`. Increase that value and any pod ephemeral
+storage limit if you raise the spool budget. After loading the sources, bounded
+admission checks that both the quota and the filesystem have enough room for
+a second copy of the largest workspace source, with a minimum of 16 MiB.
+Move any existing `FLOW_METADATA_SOURCE_DISK_BYTES` override to the YAML or
+Helm setting when upgrading.
 
 #### Upload size limit
 

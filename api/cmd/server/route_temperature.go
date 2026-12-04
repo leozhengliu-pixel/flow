@@ -236,6 +236,7 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/files/sign":                                                        "hot",
 	"GET /api/files/signed/{name}":                                               "hot",
 	"GET /api/health":                                                            "hot",
+	"GET /api/live":                                                              "hot",
 	"GET /api/identity-providers":                                                "cold: server/server.listIdentityProviders",
 	"GET /api/imports":                                                           "cold: server/server.listImports",
 	"GET /api/imports/{id}":                                                      "cold: server/server.getImport",

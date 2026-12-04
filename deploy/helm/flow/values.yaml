@@ -357,6 +357,9 @@ database:
   # where the database account may create them, otherwise capture in the
   # application (see docs/bounded-metadata-activation.md).
   recordJournalCapture: ""
+  # Spool limit in bytes. Empty keeps the 4 GiB default. Size the spool
+  # filesystem for the installed sources and reload scratch space.
+  metadataSpoolBytes: null
 
 redis:
   # disabled | standalone | cluster
@@ -376,6 +379,9 @@ storage:
   # local | s3. local keeps uploads (and coding snapshot archives) on the
   # data volume; s3 is required for more than one replica.
   driver: local
+  # On-disk /tmp volume for the metadata spool and other temporary files.
+  # Increase this alongside database.metadataSpoolBytes when it exceeds 4 GiB.
+  tmpSizeLimit: 5Gi
   # Largest file one upload stores, in bytes. A config-file-only setting: the
   # chart renders it into config.yaml as server.storage.uploadMaxBytes (a
   # value config.file sets wins; not with config.fileConfigMap). Empty keeps
