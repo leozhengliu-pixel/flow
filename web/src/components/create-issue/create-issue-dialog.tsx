@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
 import { agentsAvailable } from '@/lib/agent-members'
 import { ProjectGlyph } from '@/components/views/project-glyph'
@@ -17,7 +17,6 @@ import { teamTreeOptions } from '@/components/property/team-tree-options'
 import { CalendarIcon, CycleIcon, LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { Avatar } from '@/components/issue/issue-row'
 import { IssueTitleEditor } from '@/components/issue/issue-title-editor'
-import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
 import type { DescriptionSnapshot } from '@/components/issue/editor/editor-content'
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
@@ -37,6 +36,7 @@ import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { teamContentAccessible } from '@/lib/team-access'
 import { teamDefaultState, teamForWorkflowState, teamHasWorkflowState, teamStateIdFor, teamWorkflowStates } from '@/lib/team-workflow'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
+import { lazyPage } from '@/lib/lazy-page'
 import { ComposerStatusGlyph } from './composer-status-glyph'
 
 export interface CreateIssueInput {
@@ -86,6 +86,7 @@ export interface CreateIssueDialogProps {
 
 const priorityNames = ['No priority', 'Urgent', 'High', 'Medium', 'Low']
 const draftStoragePrefix = 'flow:create-issue-draft:'
+const IssueDescriptionEditor = lazyPage(() => import('@/components/issue/issue-description-editor'), 'IssueDescriptionEditor', { mountPreloaded: true })
 
 /** Teams new issues can go to: a workspace admin outside a private team manages it but cannot add issues. */
 function issueTeams(data: BootstrapData) {
@@ -93,10 +94,12 @@ function issueTeams(data: BootstrapData) {
 }
 const defaultIssueTeamId = (data: BootstrapData) => issueTeams(data)[0]?.id || data.teams[0]?.id || ''
 
+type DraftDescription = Pick<DescriptionSnapshot, 'markdown'> & Partial<DescriptionSnapshot>
+
 interface StoredIssueDraft {
   title: string
   teamId: string
-  description: DescriptionSnapshot | null
+  description: DraftDescription | null
   stateId: string
   priority: number
   estimate: number
@@ -135,7 +138,8 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const availableStates = useMemo(() => teamWorkflowStates({ states: data.states, teamSettings: data.teamSettings }, teamId), [data.states, data.teamSettings, teamId])
   const defaultState = useMemo(() => teamDefaultState({ states: data.states, teamSettings: data.teamSettings }, teamId, availableStates), [availableStates, data.states, data.teamSettings, teamId])
   const [title, setTitle] = useState(initialContext?.title ?? '')
-  const [description, setDescription] = useState<DescriptionSnapshot | null>(null)
+  const [description, setDescription] = useState<DraftDescription | null>(null)
+  const [descriptionReady, setDescriptionReady] = useState(false)
   const [stateId, setStateId] = useState(() => teamStateIdFor(data, requestedTeamId || fallbackTeamId, requestedStateId))
   // Where the status came from: a status the user picked is theirs; an automatic one (the explicit, preset,
   // template or draft request, else the team default) is re-applied once the team's statuses can take it.
@@ -159,6 +163,8 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const [createMore, setCreateMore] = useState(false)
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
+  const [submissionHidden, setSubmissionHidden] = useState(false)
+  const submitting = useRef(false)
   const [error, setError] = useState<string>()
   const [files, setFiles] = useState<File[]>([])
   const [quickSuggestions, setQuickSuggestions] = useState<IssueSuggestionPreview[]>([])
@@ -168,12 +174,39 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false)
   const titleEditorRef = useRef<Editor | null>(null)
   const descriptionEditorRef = useRef<Editor | null>(null)
+  const descriptionAction = useRef<((editor: Editor) => void) | null>(null)
+  const setDescriptionEditor = useCallback((editor: Editor | null) => {
+    descriptionEditorRef.current = editor
+    if (!editor) return
+    descriptionAction.current?.(editor)
+    descriptionAction.current = null
+  }, [])
+  const editDescription = (action: (editor: Editor) => void) => {
+    const editor = descriptionEditorRef.current
+    if (editor) action(editor)
+    else descriptionAction.current = action
+  }
+  const applyTemplateBody = useCallback((markdown: string) => {
+    const editor = descriptionEditorRef.current
+    if (!editor) setDescription(markdown ? { markdown } : null)
+    else if (markdown) editor.commands.setContent(markdown, { contentType: 'markdown' })
+    else editor.commands.clearContent(true)
+  }, [])
   const fileRef = useRef<HTMLInputElement>(null)
   const initializationKey = [open, draftId ?? '', initialProjectId ?? '', initialProjectMilestoneId ?? '', requestedStateId ?? '', requestedTeamId ?? '', JSON.stringify(initialContext ?? {})].join('\u001f')
   const initializedKeyRef = useRef('')
   const draftKey = `${draftStoragePrefix}${teamId || data.teams[0]?.key || 'default'}`
-  useEffect(()=>{if(!open||!initialTemplateId)return;const template=data.issueTemplates.find(item=>item.id===initialTemplateId);if(!template)return;setTemplateId(template.id);setTitle(current=>current||template.title||template.name);statusRequestRef.current=statusRequest(template.stateId);setStateId(template.stateId||defaultState?.id||'');setPriority(template.priority);setAssigneeId(template.assigneeId ?? (autoAssignRef.current ? data.viewer.id : ''));setProjectId(template.projectId??'');setLabelIds(template.labelIds);const templateBody=template.body;if(templateBody)requestAnimationFrame(()=>descriptionEditorRef.current?.commands.setContent(templateBody,{contentType:'markdown'}))},[data.issueTemplates,data.viewer.id,defaultState?.id,initialTemplateId,open])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
+
+  useEffect(() => {
+    if (!open || descriptionReady) return
+    let active = true
+    // Let the dialog and title paint before the rich editor mounts.
+    void IssueDescriptionEditor.preload().then(() => {
+      if (active) startTransition(() => setDescriptionReady(true))
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [descriptionReady, open])
 
   useEffect(() => {
     if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return
@@ -187,6 +220,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   useEffect(() => {
     if (!open) {
       initializedKeyRef.current = ''
+      descriptionAction.current = null
       return
     }
     if (initializedKeyRef.current === initializationKey) return
@@ -234,6 +268,21 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     const frame = requestAnimationFrame(() => requestAnimationFrame(() => titleEditorRef.current?.commands.focus('end')))
     return () => cancelAnimationFrame(frame)
   }, [data.drafts, data.projects, data.states, data.teamSettings, data.teams, data.viewer.id, draftId, draftKey, fallbackTeamId, initialContext, initialExpanded, initialProjectId, initialProjectMilestoneId, initializationKey, open, requestedStateId, requestedTeamId, teamId])
+
+  useEffect(() => {
+    if (!open || !initialTemplateId) return
+    const template = data.issueTemplates.find(item => item.id === initialTemplateId)
+    if (!template) return
+    setTemplateId(template.id)
+    setTitle(current => current || template.title || template.name)
+    statusRequestRef.current = statusRequest(template.stateId)
+    setStateId(template.stateId || defaultState?.id || '')
+    setPriority(template.priority)
+    setAssigneeId(template.assigneeId ?? (autoAssignRef.current ? data.viewer.id : ''))
+    setProjectId(template.projectId ?? '')
+    setLabelIds(template.labelIds)
+    if (template.body) applyTemplateBody(template.body)
+  }, [applyTemplateBody, data.issueTemplates, data.viewer.id, defaultState?.id, initialTemplateId, open])
 
   // Every status change (team switch, template, draft, data refresh) settles on a status of
   // the team's workflow: a status it still has is kept, any other becomes the team default.
@@ -306,7 +355,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     if (!template) {
       // "No template": take back only what the previous template filled in.
       setTitle(current => current === previous.title ? '' : current)
-      if (previous.body && description?.markdown.trim() === previous.body.trim()) descriptionEditorRef.current?.commands.clearContent(true)
+      if (previous.body && description?.markdown.trim() === previous.body.trim()) applyTemplateBody('')
       appliedTemplateRef.current = { title: '', body: '' }
       return
     }
@@ -323,10 +372,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     setLabelIds(template.labelIds)
     const body = template.body ?? ''
     const currentBody = description?.markdown.trim() ?? ''
-    if (!currentBody || currentBody === previous.body.trim()) {
-      if (body) descriptionEditorRef.current?.commands.setContent(body, { contentType: 'markdown' })
-      else descriptionEditorRef.current?.commands.clearContent(true)
-    }
+    if (!currentBody || currentBody === previous.body.trim()) applyTemplateBody(body)
     appliedTemplateRef.current = { title: nextTitle, body }
   }
   // A team's default template is preselected for new, untouched issues; team
@@ -428,7 +474,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       setInvalidFields(new Set(missing))
       if (missing.length) { setError(t('Fill in the required fields')); return }
     }
-    if (!cleanTitle || saving) return
+    if (!cleanTitle || saving || submitting.current) return
     // Never send a team/status pair the API would reject.
     if (!teamHasWorkflowState(data, teamId, stateId)) {
       const teamName = data.teams.find(item => item.id === teamId)?.name
@@ -438,7 +484,10 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
         : t(availableStates.length ? 'Choose a status from the {team} workflow' : '{team} has no status for new issues').replace('{team}', () => teamName))
       return
     }
+    submitting.current = true
     setSaving(true)
+    // Keep the draft state for rollback. Flows with follow-up work still report errors in the form.
+    setSubmissionHidden(!createMore && !serverDraftId && !files.length && !initialContext?.related)
     setError(undefined)
     try {
       const issue = await onCreate({
@@ -476,11 +525,14 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not create issue'))
     } finally {
+      submitting.current = false
+      setSubmissionHidden(false)
       setSaving(false)
     }
   }, [assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
+    if (!next && submitting.current) return
     if (!next && serverDraftId && hasDraftContent) {
       void saveDraft()
       return
@@ -498,9 +550,10 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     event.target.value = ''
   }
 
-  const createMotionRef = useCreateMotion(open);
-  return <Dialog.Root open={open} onOpenChange={changeOpen}>
-    <Dialog.Portal>
+  const createMotionRef = useCreateMotion(open && !submissionHidden);
+  const descriptionPreview = <div className={styles.descriptionField} aria-hidden="true"><div className="tiptap description-editor"><p className={description?.markdown ? undefined : 'is-editor-empty'} data-placeholder={t('Add description...')}>{description?.markdown}</p></div></div>
+  return <Dialog.Root open={open && !submissionHidden} onOpenChange={changeOpen}>
+    {!submissionHidden && <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
       <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
@@ -514,10 +567,12 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
           </header>
 
           <div className={styles.document}>
-            <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => focusEditorStart(descriptionEditorRef.current)} onSubmit={() => void submit()} autoFocus={open} className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
+            <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => editDescription(editor => { if (titleEditorRef.current?.isFocused) focusEditorStart(editor) })} onSubmit={() => void submit()} autoFocus={open} className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
             {formTemplate
               ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={formValues} onChange={setFormValues} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
-              : <IssueDescriptionEditor users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className={styles.descriptionField} editorRef={editor => { descriptionEditorRef.current = editor }}/>}
+              : descriptionReady
+                ? <IssueDescriptionEditor users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className={styles.descriptionField} editorRef={setDescriptionEditor} loadingFallback={descriptionPreview}/>
+                : descriptionPreview}
           </div>
 
           <div className={styles.properties}>
@@ -574,13 +629,11 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
         </form>
       </Dialog.Content>
       <AddLinkDialog open={linkOpen} issueLabel="new issue" onOpenChange={setLinkOpen} onAdd={(url, label) => {
-        const editor = descriptionEditorRef.current
-        if (!editor) return
-        editor.chain().focus().insertContent(label ? `<a href="${escapeAttribute(url)}">${escapeHtml(label)}</a>` : url).run()
+        editDescription(editor => editor.chain().focus().insertContent(label ? `<a href="${escapeAttribute(url)}">${escapeHtml(label)}</a>` : url).run())
       }}/>
       <DraftConfirmDialog open={confirmOpen} saving={saving} onCancel={() => setConfirmOpen(false)} onDiscard={() => void discardDraft()} onSave={() => void saveDraft()}/>
       <ExistingDraftDiscardDialog open={discardConfirmOpen} saving={saving} onCancel={() => setDiscardConfirmOpen(false)} onDiscard={() => void discardDraft()}/>
-    </Dialog.Portal>
+    </Dialog.Portal>}
   </Dialog.Root>
 }
 

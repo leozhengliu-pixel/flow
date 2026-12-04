@@ -74,9 +74,9 @@ export type DocumentParent =
   | { type: 'team'; id: string; team: Team }
 
 /** The single parent shown in breadcrumbs and checked in "Move to" (issue > initiative > project > team). */
-export function documentParent(data: BootstrapData, document: FlowDocument): DocumentParent | undefined {
+export function documentParent(data: BootstrapData, document: Pick<FlowDocument, 'issueId' | 'teamIds' | 'projectIds'> & { id?: string }): DocumentParent | undefined {
   if (document.issueId) return { type: 'issue', id: document.issueId }
-  const initiative = documentInitiatives(data, document)[0]
+  const initiative = document.id ? documentInitiatives(data, { id: document.id })[0] : undefined
   if (initiative) return { type: 'initiative', id: initiative.id, initiative }
   const project = data.projects.find(item => document.projectIds.includes(item.id))
   if (project) return { type: 'project', id: project.id, project }

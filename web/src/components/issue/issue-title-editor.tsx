@@ -24,7 +24,7 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
   const enterRef = useLatestRef(onEnter)
   const submitRef = useLatestRef(onSubmit)
   const editor = useEditor({
-    immediatelyRender: false,
+    immediatelyRender: autoFocus,
     editable: !readOnly,
     extensions: [
       FlowStarterKit.configure({
@@ -45,6 +45,7 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
         'aria-label': titleLabel,
       },
       handleKeyDown: (view, event) => {
+        if (event.isComposing || view.composing) return false
         if (handleEditorSubmit(event, submitRef.current)) return true
         if (event.key === 'Enter') {
           event.preventDefault()

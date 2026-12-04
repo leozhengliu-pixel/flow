@@ -5,6 +5,10 @@ import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-bo
 
 export const editor = page => page.locator('.document-editor .ProseMirror[contenteditable=true]').first()
 export const issueRows = page => page.locator('[data-issue-row-id]').first()
+export function teamDocumentFeedback(page) {
+  const selector = '.document-page .document-title'
+  return { feedback: visible(page.locator(selector)), frameFeedback: { selector } }
+}
 const issueTitle = page => page.locator('[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]').filter({ visible: true }).first()
 const documentButton = /^(New document|新建文档)$/
 const docsMenu = /^(Documents|文档)$/
@@ -93,7 +97,10 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await click('Open Add document or link menu', trigger, visible(menu(/Create new document|创建新文档|新建文档/)))
     }
     const create = parent === 'team' ? trigger : menu(/Create new document|创建新文档|新建文档/)
-    const created = await click('Create document and open the editor', create, visible(editor(page)), { write: post('/api/documents'), feedback: visible(promisedNotice) })
+    const created = await click('Create document and open the editor', create, visible(editor(page)), {
+      write: post('/api/documents'),
+      ...(parent === 'team' ? teamDocumentFeedback(page) : { feedback: visible(promisedNotice) }),
+    })
     const documentPath = new URL(page.url()).pathname
     assert.match(documentPath, /\/document\//)
     assert.equal((parent === 'team' ? created.teamIds : created.projectIds).includes(parent === 'team' ? team.id : seed.project), true)
@@ -204,14 +211,16 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const resource = await click('Save the project link', button(/^(Add link|Add|添加链接|添加)$/, dialog), visible(linkRow), { write: post(resources), feedback: gone(dialog) })
     const resourceMenu = linkRow.locator('..').locator('button').first()
     const pinTo = menu(/Pin to team|固定到团队/)
-    const selectedTeam = page.getByRole('menuitemcheckbox', { name: asText(seed.teamNames[0]) }).first()
+    const selectedTeam = checked => page.getByRole('menuitemcheckbox', { name: asText(seed.teamNames[0]), checked }).first()
     async function openPinMenu() {
       await click('Open the project link menu', resourceMenu, visible(pinTo))
-      await act('Open Pin to team submenu', () => pinTo.press('ArrowRight'), visible(selectedTeam))
+      await act('Open Pin to team submenu', () => pinTo.press('ArrowRight'), visible(selectedTeam()))
     }
     await openPinMenu()
-    const pinned = await click('Pin project link to the team', selectedTeam, gone(selectedTeam), { write: patch(`${resources}/${resource.id}`) })
+    const pinned = await click('Pin project link to the team', selectedTeam(false), visible(selectedTeam(true)), { write: patch(`${resources}/${resource.id}`) })
     assert.ok(pinned.pinnedTeamIds.includes(team.id))
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
     const teamLink = tab => visible(tab.locator(`a.team-resource-row[href="${url}"]`))()
     let pinFailure
     try {
@@ -229,7 +238,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await visible(second.locator(`.project-overview__resource a[href="${url}"]`))()
     } finally { await second.close() }
     await openPinMenu()
-    const unpinned = await click('Unpin project link from the team', selectedTeam, gone(selectedTeam), { write: patch(`${resources}/${resource.id}`) })
+    const unpinned = await click('Unpin project link from the team', selectedTeam(true), visible(selectedTeam(false)), { write: patch(`${resources}/${resource.id}`) })
     assert.ok(!unpinned.pinnedTeamIds?.includes(team.id))
     if (pinFailure) throw pinFailure
     const { resources: teamResources } = await read(`/api/teams/${team.id}/resources`)
@@ -252,7 +261,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await title.fill(name)
     const dialog = page.getByRole('dialog').filter({ has: title }).first()
     const submit = button(/^(Create issue|创建事项)$/, dialog)
-    createdIssue = await click('Submit issue', submit, gone(dialog), { write: post(/^\/api\/(issue-records|issues)$/), feedback: visible(promisedNotice) })
+    createdIssue = await click('Submit issue', submit, gone(dialog), { write: post(/^\/api\/(issue-records|issues)$/) })
     assert.equal(createdIssue.title, name)
     assert.equal(createdIssue.team.id, team.id)
     await findOne(`/api/issue-records?teamId=${team.id}&limit=25&q=${encodeURIComponent(name)}`, issue => issue.title === name)
@@ -344,13 +353,16 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     }
     await open('Open workspace Issues for the cross-team filters', `${root}/issues/all`, issueRows(page))
     const addFilter = page.locator('[data-filter-menu-trigger]:visible').first()
-    for (const [category, name] of [['Assignee', /Acceptance Owner/], ['Team', asText(seed.teamNames[0])]]) {
+    for (const [category, name] of [['Assignee', 'Acceptance Owner'], ['Team', seed.teamNames[0]]]) {
       const categoryRow = page.locator(`[data-variant=root] [data-value="${category}"]`).first()
       await click('Open filter menu', addFilter, visible(categoryRow))
       const submenu = page.locator(`[data-field="${category.toLowerCase()}"]:visible`).first()
       await act(`Open ${category} filter`, () => mobile ? categoryRow.tap() : categoryRow.hover(), visible(submenu))
-      const person = submenu.getByRole('option', { name }).first()
-      await click(`Select an option in ${category}`, person, () => poll(async () => await person.getAttribute('aria-checked') === 'true'))
+      const person = submenu.getByRole('option', { name: asText(name) }).first()
+      const chipSelector = '[data-filter-chip]'
+      const chip = page.locator(chipSelector).filter({ hasText: asText(name) }).first()
+      await click(`Select an option in ${category}`, person, visible(chip), { frameFeedback: { selector: chipSelector, text: name } })
+      await gone(submenu)()
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
     }
@@ -446,8 +458,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await open('Open views', `${root}/views/issues`, create)
     const name = page.locator('input[aria-label="View name"], input[aria-label="视图名称"], input[placeholder="All issues"]').filter({ visible: true }).first()
     await click('Create an issue view', create, visible(name))
-    await name.fill(`${prefix} queue`)
-    const saved = await click('Save the view', button(/^(Save|保存|Create view|创建视图)$/), route(page, /\/view\//), { write: post('/api/views'), feedback: visible(promisedNotice) })
+    const viewName = `${prefix} queue`
+    await name.fill(viewName)
+    const viewHeading = '[data-new-content-view-header-title]'
+    const saved = await click('Save the view', button(/^(Save|保存|Create view|创建视图)$/), route(page, /\/view\//), {
+      write: post('/api/views'), feedback: visible(page.locator(viewHeading).getByText(viewName, { exact: true })),
+      frameFeedback: { selector: `${viewHeading} [data-i18n-ignore]`, text: viewName },
+    })
     const path = new URL(page.url()).pathname
     await twoTabs(path, tab => visible(tab.getByText(saved.name, { exact: true }).filter({ visible: true }).first())())
   })

@@ -78,6 +78,7 @@ export const WorkspaceOperationsPage = lazyPage(
 export const DocumentPage = lazyPage(
   () => import("@/components/documents/document-page"),
   "DocumentPage",
+  { mountPreloaded: true },
 );
 export const WorkspaceSecondaryPage = lazyPage(
   () => import("@/components/workspace/workspace-secondary-page"),
@@ -187,4 +188,5 @@ export const BulkActionBar = lazyPage(
 export const CreateIssueDialog = lazyPage(
   () => import("@/components/create-issue/create-issue-dialog"),
   "CreateIssueDialog",
+  { mountPreloaded: true },
 );

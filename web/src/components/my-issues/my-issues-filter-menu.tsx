@@ -160,9 +160,6 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (!next) { setActiveField(undefined); setQuery('') }
     onOpenChange(next)
   }
-  const openValues = (field: MyIssuesFilterKey) => {
-    if (options?.(field)?.length) setActiveField(field)
-  }
   const visibleGroups = (layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
     const field = item.id as MyIssuesFilterKey
     if (field === 'advanced' && (variant === 'advanced' || !onAdvanced)) return false
@@ -240,7 +237,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
               return <Fragment key={groupIndex}>{groupIndex > 0 && (phoneRoot ? <div className={styles.phoneSeparatorSlot}><Command.Separator className={styles.rootSeparator}/></div> : <Command.Separator className={styles.rootSeparator}/>)}<Command.Group className={styles.rootGroup}>
               {visibleItems.map(item => {
                 const field = item.id as MyIssuesFilterKey
-                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : Boolean(options?.(field)?.length)
+                const fieldOptions = options?.(field) ?? []
+                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : fieldOptions.length > 0
                 const hasSubmenu = 'submenu' in item && item.submenu
                 const directApply = field === 'autoClosed' || field === 'advanced'
                 return <Popover.Root key={field} open={activeField === field} onOpenChange={next => setActiveField(next ? field : undefined)}>
@@ -255,13 +253,21 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
                       disabled={!hasValues}
                       onFocus={() => { if (hasValues && !directApply) setActiveField(field) }}
                       onMouseMove={() => setActiveField(hasValues && !directApply ? field : undefined)}
-                      onSelect={() => { if (field === 'advanced') { keepFocus.current = true; close(false); onAdvanced?.() } else if (directApply) { const option=options?.(field)?.[0]; if(option){onToggle(field,option);close(false)} } else openValues(field) }}
+                      onSelect={() => {
+                        if (field === 'advanced') {
+                          keepFocus.current = true
+                          close(false)
+                          onAdvanced?.()
+                        } else if (directApply) {
+                          if (fieldOptions[0]) { onToggle(field, fieldOptions[0]); close(false) }
+                        } else if (hasValues) setActiveField(field)
+                      }}
                     >
                       <span className={styles.rootIcon} aria-hidden="true">{phoneRoot ? <MyIssuesPhoneFilterIcon field={field} fallback={<FilterFieldIcon field={field}/>}/> : <FilterFieldIcon field={field}/>}</span><span>{t(item.label)}</span>{hasSubmenu && <span className={styles.rootChevron} aria-hidden="true">▶</span>}
                     </Command.Item>
                   </Popover.Anchor>
                   </div>
-                  {hasValues && !directApply && <ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={options?.(field) ?? []} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/>}
+                  {hasValues && !directApply && <Popover.Portal><ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={fieldOptions} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/></Popover.Portal>}
                 </Popover.Root>
               })}
             </Command.Group></Fragment>})}
@@ -336,7 +342,7 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
     const aliased = options.filter(option => option.aliases?.some(alias => stored.includes(alias))).map(option => option.id)
     return aliased.length ? [...new Set([...stored, ...aliased])] : stored
   }, [field, filters, options])
-  const { inputRef: commandInputRef, ...command } = usePropertyCommand({ personOptions: isPeopleProperty(field), closeOnSelect: false, highlightOnOpen: false, onOpenChange: open => { if (!open) onClose() }, onSelect: option => onToggle(field, option), open: true, options, selectedIds })
+  const { inputRef: commandInputRef, ...command } = usePropertyCommand({ personOptions: isPeopleProperty(field), autoFocus: false, closeOnSelect: false, highlightOnOpen: false, onOpenChange: open => { if (!open) onClose() }, onSelect: option => onToggle(field, option), open: true, options, selectedIds })
   const [aiPending, setAiPending] = useState(false)
   // Hosts build the next filter list from their current props, so apply AI results one render at a time.
   const toggleAnyRef = useRef(onToggleAny)
@@ -356,8 +362,7 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
   }
 
   const hideSearch = isCategoryList(field, options) || (minSearchOptions !== undefined && options.length < minSearchOptions)
-  return <Popover.Portal>
-    <Popover.Content data-flow-motion="floating" className={styles.valueMenu} data-field={field} data-level={1} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={command.onKeyDown}>
+  return <Popover.Content data-flow-motion="floating" className={styles.valueMenu} data-field={field} data-level={1} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={command.onKeyDown}>
       <div className={styles.valueSearch} data-hidden={hideSearch || undefined}>
         <input ref={commandInputRef} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={field==='content'?t('Filter by content…'):field==='ai'?t('AI filter'):t('Filter…')} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event=>{if(event.key!=='Enter'||!command.query.trim())return;if(field==='content'){event.preventDefault();event.stopPropagation();onToggle(field,{id:`query:${command.query.trim()}`,label:command.query.trim()})}else if(field==='ai'){event.preventDefault();event.stopPropagation();if(!aiPending)runAIFilter(command.query)}}}/>
       </div>
@@ -366,7 +371,6 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
         <FilterValueItems field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={command.isSelected} onActive={command.setActiveId} onChoose={next=>next.id==='content-prompt'?commandInputRef.current?.focus():command.choose(next)}/>
       </div>
     </Popover.Content>
-  </Popover.Portal>
 }
 
 /** Submenus overlap their parent's edge by 2px and line their first row up with the hovered row. */

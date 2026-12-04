@@ -7,7 +7,7 @@
 
 [data-flow-motion="floating"] {
   transform-origin: var(--radix-popper-transform-origin, center);
-  animation: flow-floating-enter 267ms var(--flow-popover-enter) both !important;
+  animation: var(--flow-menu-enter-animation,flow-floating-enter) var(--flow-menu-enter-duration,267ms) var(--flow-popover-enter) both !important;
 }
 [data-flow-motion="floating"][data-state="closed"] {
   animation: flow-floating-exit 200ms var(--flow-popover-exit) both !important;
@@ -16,7 +16,7 @@
 /* The enter effect fills backwards only: once it finishes, the dialog is painted from its own styles. A filled finished
    scale effect kept the layer composited and Chromium could keep a raster from mid-animation, so the Close icon's edge
    pixels varied between otherwise identical dialogs. The end keyframe equals the static style, so nothing moves. */
-[data-flow-motion="dialog"] { animation: flow-dialog-enter 300ms var(--flow-surface-ease) backwards !important; }
+[data-flow-motion="dialog"] { animation: flow-dialog-enter var(--flow-menu-enter-duration,300ms) var(--flow-surface-ease) backwards !important; }
 [data-flow-motion="dialog"][data-state="closed"] { animation: flow-dialog-exit 300ms var(--flow-surface-ease) both !important; pointer-events: none; }
 [data-flow-motion="backdrop"] { animation: flow-fade-enter 150ms ease-out both !important; }
 [data-flow-motion="backdrop"][data-state="closed"] { animation: flow-fade-exit 200ms ease-out both !important; pointer-events: none; }

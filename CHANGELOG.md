@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open newly created team documents and the issue composer sooner, dismiss the composer while an issue saves, and update issue breadcrumbs on title commit. Project link pins, filter and workspace menus, and saved views give earlier feedback.
 - Hide stored triage suggestions that point to their own issue and remove them when those suggestions are regenerated (#285).
 - Keep model-backed triage available in large project directories by reading only the fields needed for routing and permission checks (#301).
 - Report SQL connection acquisition and individual identity and policy read timings for presence heartbeats (#297). Time recent visit upserts separately from authorization (#298).

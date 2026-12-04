@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -84,10 +85,11 @@ import { TabsOverflowIcon } from "@/components/my-issues/my-issues-icons";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import { documentDisplayTitle, type DocumentActionContext } from "@/components/documents/document-actions";
 import { DocumentRowMenu } from "@/components/documents/document-menu";
+import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { IssueActionGlyph } from "@/components/issue/issue-action-glyphs";
 import { FlowGlyph } from "@/components/ui/menu-glyphs";
 import { FlowContextMenuPortal, FlowContextMenuRoot, FlowContextMenuTrigger, FlowMenuContent, FlowMenuItem } from "@/components/ui/row-context-menu";
-import { LoopsDirectory } from "@/lib/route-pages";
+import { DocumentPage, LoopsDirectory } from "@/lib/route-pages";
 import { workspaceFeatureEnabled } from "@/components/layout/sidebar-customization-state";
 import { canManageTeamSettings, viewerOwnsTeam } from "@/lib/settings-permissions";
 import { useI18n } from "@/i18n/i18n";
@@ -118,6 +120,7 @@ export function TeamOverviewPage({
   onNavigate,
   onOpenSidebar,
   onReload,
+  onDocumentCreated,
   onMembershipReload,
   onTeamSaved,
   onTeamSettingsSaved,
@@ -133,6 +136,7 @@ export function TeamOverviewPage({
   onOpenSidebar: () => void;
   /** Refreshes workspace metadata after a team, document or settings edit. */
   onReload: () => Promise<void>;
+  onDocumentCreated?: (document: FlowDocument) => void;
   /** Refreshes after a membership change, which can change the team's visible issues (defaults to onReload). */
   onMembershipReload?: () => Promise<void>;
   onTeamSaved?: (team: Team) => void;
@@ -155,8 +159,9 @@ export function TeamOverviewPage({
   const [resourceState, setResourceState] = useState<TeamResourceState>({ resources: [], sections: [] });
   const { resources, sections } = resourceState;
   const [loading, setLoading] = useState(true);
-  const creatingDocument = useRef(false);
-  const [documentCreating, setDocumentCreating] = useState(false);
+  const creatingDocument = useRef<{ stayOnTeam: boolean } | null>(null);
+  const [pendingDocument, setPendingDocument] = useState<{ source: string; teamIds: string[]; projectIds: string[]; title: string; showPreview: boolean }>();
+  const documentPreview = pendingDocument?.showPreview && pendingDocument.source === window.location.pathname && pendingDocument.teamIds.includes(team.id) ? pendingDocument : undefined;
   const [resourceOpen, setResourceOpen] = useState(false);
   const [resourceSectionId, setResourceSectionId] = useState('');
   const [editingLink, setEditingLink] = useState<TeamPinnedResource>();
@@ -252,57 +257,48 @@ export function TeamOverviewPage({
   );
   // Pinned resources and sections come from the team resources endpoint.
   const reloadResources = load;
-  const newDocument = async (projectId?: string) => {
+  useEffect(() => {
+    if (view === 'documents') void DocumentPage.preload().catch(() => undefined);
+  }, [view]);
+  const newDocument = async (projectId?: string, sectionId?: string) => {
     if (creatingDocument.current) return;
-    creatingDocument.current = true;
-    setDocumentCreating(true);
-    const notice = toast.loading(t('Creating document…'));
+    const creation = { stayOnTeam: false };
+    creatingDocument.current = creation;
+    const source = window.location.pathname;
+    const draft = { title: '', teamIds: [team.id], projectIds: projectId ? [projectId] : [] };
+    setPendingDocument({ ...draft, source, showPreview: true });
+    void DocumentPage.preload().catch(() => undefined);
     try {
       // New documents start untitled; lists show "Untitled" and the page a placeholder.
-      const document = await createDocument({
-        title: "",
-        teamIds: [team.id],
-        ...(projectId ? { projectIds: [projectId] } : {}),
+      const document = await createDocument({ title: '', teamIds: draft.teamIds, ...(projectId ? { projectIds: draft.projectIds } : {}) });
+      if (sectionId !== undefined) {
+        void pinResource(team.id, resources, {
+          sectionId,
+          resourceType: 'document',
+          resourceId: document.id,
+          title: document.title || t('Untitled'),
+        }).catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('Could not update resource')));
+      }
+      onDocumentCreated?.(document);
+      startTransition(() => {
+        if (!creation.stayOnTeam && window.location.pathname === source) onNavigate(documentPath(data.workspace.urlKey, document));
+        setPendingDocument(undefined);
       });
-      // Open the document at once: the page fetches a document the loaded data
-      // does not hold yet, and the team metadata refresh (a full issue
-      // bootstrap on large workspaces) runs behind it.
-      onNavigate(documentPath(data.workspace.urlKey, document));
-      void onReload().catch(() => undefined);
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
+      setPendingDocument(undefined);
       toast.error(
         error instanceof Error ? error.message : t('Could not create document'),
       );
     } finally {
-      toast.dismiss(notice);
-      creatingDocument.current = false;
-      setDocumentCreating(false);
+      creatingDocument.current = null;
     }
   };
-  const newPinnedDocument = async (sectionId = '') => {
-    try {
-      // Untitled like every new document; the pinned row shows the live title or "Untitled".
-      const document = await createDocument({
-        title: "",
-        teamIds: [team.id],
-      });
-      // The pin shows at once and saves while the new document loads.
-      const pinned = pinResource(team.id, resources, {
-        sectionId,
-        resourceType: "document",
-        resourceId: document.id,
-        // The team resources endpoint requires a non-empty title; rows show the document's live title.
-        title: document.title || t("Untitled"),
-      });
-      pinned.catch((error: unknown) => toast.error(error instanceof Error ? error.message : t("Could not update resource")));
-      onNavigate(documentPath(data.workspace.urlKey, document));
-      void onReload().catch(() => undefined);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Could not create document",
-      );
-    }
+  const leaveDocumentPreview = () => {
+    if (creatingDocument.current) creatingDocument.current.stayOnTeam = true;
+    setPendingDocument(current => current && { ...current, showPreview: false });
   };
+  const newPinnedDocument = (sectionId = '') => newDocument(undefined, sectionId);
   const saveTeamVisual = async (visual: { icon: string; color: string }) => {
     const saved = await updateTeam(data.workspace.urlKey, team.id, visual);
     onTeamSaved?.(saved);
@@ -478,8 +474,9 @@ export function TeamOverviewPage({
       </nav>
     </div>
   );
-  return (
-    <main className="main-panel team-home-page">
+  return (<>
+    {documentPreview && <DocumentPagePlaceholder data={data} document={documentPreview} onOpenSidebar={onOpenSidebar} onBack={leaveDocumentPreview} onDocumentsClick={leaveDocumentPreview}/>}
+    <main className="main-panel team-home-page" style={documentPreview ? { display: 'none' } : undefined}>
       <header className={`team-home-topbar${view === "documents" ? " is-documents" : ""}`}>
         <div className="team-home-topbar-row">
         <button
@@ -783,7 +780,7 @@ export function TeamOverviewPage({
       ) : view === "documents" ? (
         <TeamDocuments
           key={team.id}
-          creating={documentCreating}
+          creating={Boolean(pendingDocument)}
           data={data}
           documents={documents}
           onNavigate={onNavigate}
@@ -842,6 +839,7 @@ export function TeamOverviewPage({
         />
       )}
     </main>
+    </>
   );
 }
 

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-body.mjs'
 import { api, memorySample, owner, ownerToken, startLoad } from './load.mjs'
-import { editor, issueRows, poll, runJourneys } from './journeys.mjs'
+import { editor, issueRows, poll, runJourneys, teamDocumentFeedback } from './journeys.mjs'
 import { gone, p50, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url))
@@ -478,7 +478,7 @@ async function profileRun(profile) {
       }
       const create = await meter.step('Immediately choose New document', {
         click: newDoc, done: visible(editor(warmPage)), write: { method: 'POST', path: '/api/documents', status: 201, unique: true },
-        feedback: visible(warmPage.locator('[data-flow-toast], [role="status"]').filter({ hasText: /confirm|creating|确认|创建/i }).first()),
+        ...teamDocumentFeedback(warmPage),
       })
       assert.equal(create.teamIds.includes(seed.teams[0].id), true)
       assert.ok(record.warm.check.staleRowBeforeReopen, 'warm run lacks proof of a stale on-disk row')

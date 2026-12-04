@@ -39,7 +39,7 @@ export type ViewEditorControls = { filterButton: ReactNode; displayButton: React
 
 export function IssueExplorerSurface({
   children, scopeName, scopeHref, scopeTeam, activeView, viewHref, filters, filterBar, footer, viewEditor, viewEditorMode, draftName, draftPlaceholder, draftVisual, viewActions, displayOptions, detailsOpen, itemCount = 0,
-  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
+  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, pendingView, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
 }: {
   children: ReactNode
   scopeName: string
@@ -70,6 +70,7 @@ export function IssueExplorerSurface({
   creatingView?: boolean
   favorite?: boolean
   savedView?: SavedView
+  pendingView?: Pick<SavedView, 'name' | 'color' | 'icon'>
   savedViews?: SavedView[]
   savedViewHref?: (view: SavedView) => string
   filterOpenSignal?: number
@@ -100,7 +101,8 @@ export function IssueExplorerSurface({
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const {changeDisplayOpen,changeFilterOpen,displayOpen,filterOpen}=useIssueSurfaceControls(filterOpenSignal,detailsOpen,onDetailsOpenChange)
-  const mode: 'view' | 'create' | 'edit' = viewEditor && viewEditorMode === 'edit' && savedView ? 'edit' : creatingView || (viewEditor && viewEditorMode !== 'edit') ? 'create' : 'view'
+  const headingView = pendingView ?? savedView
+  const mode = pendingView ? 'view' : viewEditor && viewEditorMode === 'edit' && savedView ? 'edit' : creatingView || (viewEditor && viewEditorMode !== 'edit') ? 'create' : 'view'
   // The reference app: F opens the filter menu, ⇧V the display options.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -147,18 +149,18 @@ export function IssueExplorerSurface({
             </button></ScopedFlowTooltip>
           </span>
         </>
-      ) : savedView ? (
+      ) : headingView ? (
         <NewContentViewHeaderTitle
-          icon={<ViewGlyph className={styles.headerViewIcon} color={(mode === 'edit' && draftVisual?.color) || savedView.color} icon={(mode === 'edit' && draftVisual?.icon) || savedView.icon} />}
-          title={<span data-i18n-ignore>{mode === 'edit' ? draftName || savedView.name : savedView.name}</span>}
-          actions={
+          icon={<ViewGlyph className={styles.headerViewIcon} color={(mode === 'edit' && draftVisual?.color) || headingView.color} icon={(mode === 'edit' && draftVisual?.icon) || headingView.icon} />}
+          title={<span data-i18n-ignore>{mode === 'edit' ? draftName || headingView.name : headingView.name}</span>}
+          actions={!pendingView && (
             <>
               {onToggleFavorite && mode !== 'edit' ? (
                 <ContentViewHeaderFavoriteActionButton favorited={favorite} onClick={onToggleFavorite} icon={<SavedViewFavoriteIcon />} />
               ) : null}
               {viewActions ? <span className={styles.headerViewActions}>{viewActions}</span> : null}
             </>
-          }
+          )}
         />
       ) : resourceHeader ? (
         <NewContentViewHeaderTitle icon={resourceHeader.icon} title={resourceHeader.title} actions={resourceHeader.actions} />
@@ -224,7 +226,7 @@ export function IssueExplorerSurface({
           <nav className={styles.tabs} aria-label="Views">
             {resourceHeader.tabs.map(tab => <a key={tab.id} href={tab.href} className={`${styles.tab} ui-pill`} data-active={tab.active} aria-current={tab.active ? 'page' : undefined} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return; event.preventDefault(); tab.onSelect() }}>{tab.label}</a>)}
           </nav>
-        ) : savedView || resourceHeader ? (
+        ) : headingView || resourceHeader ? (
           <span className={styles.viewCount}>{itemCount} {itemCount === 1 ? 'issue' : 'issues'}</span>
         ) : (
           <nav ref={viewTabsRef} className={styles.tabs} aria-label={t('{name} issue views').replace('{name}', () => scopeName)}>
@@ -293,7 +295,7 @@ export function IssueExplorerSurface({
       {header}
       {mode === 'view' && toolbar}
       {mode === 'edit' && <ContentViewSubheader borderless start={<span className={styles.viewCount}>{itemCount} {itemCount === 1 ? 'issue' : 'issues'}</span>} />}
-      {renderedEditor && <div className={styles.createPanel} data-mode={mode}>{renderedEditor}</div>}
+      {renderedEditor && <div className={styles.createPanel} data-mode={mode} hidden={Boolean(pendingView)}>{renderedEditor}</div>}
       {filterBar}
       <div className={styles.body} data-insights-open={insightsOpen} data-saved-panel-open={Boolean((savedView || mode === 'create') && (detailsOpen || insightsOpen))}>
         {children}

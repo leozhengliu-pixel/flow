@@ -76,3 +76,5 @@
     border-top: .5px solid var(--pk-divider);
   }
 }
+.workspace-primary-menu,.workspace-switch-menu,.workspace-phone-menu{--flow-menu-enter-duration:120ms}
+.workspace-primary-menu,.workspace-switch-menu{--flow-menu-enter-animation:flow-fade-enter}

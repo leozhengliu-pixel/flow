@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreVertical } from 'lucide-react'
 import { toast } from '@/lib/toast'
@@ -42,6 +42,23 @@ export function ProjectResourceMenu({ data, document, onDeleteLink, onEditLink, 
 }) {
   const { t } = useI18n()
   const navigate = useOptionalRouteNavigation()
+  const [pendingPins, setPendingPins] = useState<string[]>()
+  const pinRequest = useRef(false)
+  const pinned = pendingPins ?? resource.pinnedTeamIds ?? []
+  const togglePin = async (teamId: string) => {
+    if (pinRequest.current) return
+    const next = pinned.includes(teamId) ? pinned.filter(id => id !== teamId) : [...pinned, teamId]
+    pinRequest.current = true
+    setPendingPins(next)
+    try {
+      await onUpdate(resource.id, { pinnedTeamIds: next })
+    } catch {
+      // The caller reports the failure. Clearing the overlay restores the latest confirmed pins.
+    } finally {
+      pinRequest.current = false
+      setPendingPins(undefined)
+    }
+  }
   const ctx = useMemo<DocumentActionContext | undefined>(() => data ? { data, reload: () => onReload?.() ?? Promise.resolve(), navigate, t } : undefined, [data, navigate, onReload, t])
   const title = resourceChipTitle(resource, document, t)
   const onUiAction = document && onOpenDocumentHistory ? (action: DocumentUiAction) => { if (action === 'history') onOpenDocumentHistory(document) } : undefined
@@ -55,7 +72,7 @@ export function ProjectResourceMenu({ data, document, onDeleteLink, onEditLink, 
         : <DropdownMenu.Content data-flow-motion="floating" align="end" className="project-action-menu project-resource-action-menu" data-kind={document ? 'document' : 'link'} collisionPadding={16} sideOffset={4}>
           <ProjectMenuItem icon={null} label="Copy link" onSelect={() => copyText(t, resourceAbsoluteURL(resource.url), 'Resource link copied')}/>
           {!document && <>
-            <PinToTeam onUpdate={onUpdate} resource={resource} teams={teams}/>
+            <PinToTeam pinned={pinned} pending={Boolean(pendingPins)} onToggle={togglePin} teams={teams}/>
             <ProjectMenuItem icon={null} label="Edit" onSelect={onEditLink}/>
             <ProjectMenuItem icon={null} label="Delete" onSelect={onDeleteLink}/>
           </>}
@@ -64,13 +81,12 @@ export function ProjectResourceMenu({ data, document, onDeleteLink, onEditLink, 
   </DropdownMenu.Root>
 }
 
-function PinToTeam({ onUpdate, resource, teams }: { onUpdate: ResourceUpdate; resource: ProjectResource; teams: Team[] }) {
+function PinToTeam({ onToggle, pending, pinned, teams }: { onToggle: (teamId: string) => Promise<void>; pending: boolean; pinned: string[]; teams: Team[] }) {
   const { t } = useI18n()
-  const pinned = resource.pinnedTeamIds ?? []
   return <ProjectSubmenu label="Pin to team" icon={null} className="project-resource-submenu">
     {teams.map(team => {
       const checked = pinned.includes(team.id)
-      return <DropdownMenu.CheckboxItem checked={checked} key={team.id} onCheckedChange={() => void onUpdate(resource.id, { pinnedTeamIds: checked ? pinned.filter(id => id !== team.id) : [...pinned, team.id] })}>
+      return <DropdownMenu.CheckboxItem checked={checked} disabled={pending} key={team.id} onSelect={event => event.preventDefault()} onCheckedChange={() => void onToggle(team.id)}>
         <span className="project-menu-checkbox project-resource-menu__check" data-checked={checked || undefined}>{checked && <CheckboxMark/>}</span>
         <TeamRow team={team}/>
       </DropdownMenu.CheckboxItem>

@@ -185,6 +185,7 @@ import {
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument } from '@/lib/confirmed-write';
+import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authority';
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
@@ -802,8 +803,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const createPresent = useExitPresence(createOpen);
+  const createOpenRef = useLatestRef(createOpen);
   const openCreateIssue = useCallback(
     (contextOrState?: MyIssuesCreateContext | string, options?: { expanded?: boolean }) => {
+      if (createOpenRef.current) return;
+      void CreateIssueDialog.preload().catch(() => undefined);
       const context: MyIssuesCreateContext = typeof contextOrState === "string"
         ? { stateId: contextOrState }
         : contextOrState ?? {};
@@ -819,7 +823,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setCreateProjectMilestoneId(context.projectMilestoneId);
       setCreateOpen(true);
     },
-    [],
+    [createOpenRef],
   );
   usePrefilledIssueRoute({ route, data, location, navigateTo, openCreateIssue });
   useEffect(() => {
@@ -838,6 +842,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const requestedWorkspaceKey =
     "workspaceSlug" in route ? route.workspaceSlug : "";
   const loadedWorkspaceKey = data?.workspace.urlKey;
+  useEffect(() => {
+    // Warm the composer during bootstrap, before the keyboard shortcut can open it.
+    if (requestedWorkspaceKey && !localStartup) void CreateIssueDialog.preload().catch(() => undefined);
+  }, [requestedWorkspaceKey, localStartup]);
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
@@ -874,6 +882,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const preloadOnIdle = !retainedIssues || (dataRef.current?.issues.length ?? 0) <= LOCAL_STARTUP_ISSUE_LIMIT;
     const warmDetails = () => {
       void DetailPane.preload().catch(() => undefined);
+      void CreateIssueDialog.preload().catch(() => undefined);
       if (!retainedIssues) void ProjectDetailPage.preload().catch(() => undefined);
     };
     const onIntent = (event: Event) => {
@@ -881,6 +890,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!(target instanceof Element)) return;
       if (target.closest('a[href*="/issue/"], .flow-inbox-row, [data-issue-row-id]')) void DetailPane.preload().catch(() => undefined);
       if (target.closest('a[href*="/project/"], .lp-project-row, .lp-project-card')) void ProjectDetailPage.preload().catch(() => undefined);
+      if (target.closest('.sidebar-compose, .phone-create-issue, [data-board-add-issue]')) void CreateIssueDialog.preload().catch(() => undefined);
     };
     const idle = typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function';
     let timer: number | undefined;
@@ -2555,6 +2565,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const addIssue = async (input: CreateIssueInput): Promise<Issue> => {
     if (!data) throw new Error("Workspace is not loaded");
+    const source = window.location.pathname;
+    const sameWorkspace = (current: BootstrapData | null): current is BootstrapData =>
+      current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id;
     const issue = await run(
       () =>
         createIssue({
@@ -2564,7 +2577,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not create issue",
     );
     setData((current) =>
-      current
+      sameWorkspace(current) && !current.issues.some(item => item.id === issue.id)
         ? deriveResourceCounts({
             ...current,
             issues: [issue, ...current.issues],
@@ -2572,8 +2585,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           })
         : current,
     );
-    toastIssueCreated(issue, issuePath(data.workspace.urlKey, issue), translateTitle);
-    if (!input.createMore) navigateTo(issuePath(data.workspace.urlKey, issue));
+    if (sameWorkspace(dataRef.current)) {
+      const path = issuePath(data.workspace.urlKey, issue);
+      toastIssueCreated(issue, path, translateTitle);
+      if (!input.createMore && window.location.pathname === source) navigateTo(path);
+    }
     return issue;
   };
   // "Create issue from selection" (a description, document or comment composer) creates the issue in place, like
@@ -4016,7 +4032,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const changeProjectResource = async (
     projectId: string,
     resourceId: string,
-    input: { type?: "link" | "document"; title?: string; url?: string },
+    input: { type?: "link" | "document"; title?: string; url?: string; pinnedTeamIds?: string[] },
   ) => {
     const resource = await run(
       () => updateProjectResource(projectId, resourceId, input),
@@ -4580,7 +4596,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not create view",
     );
     setData((current) =>
-      current
+      current?.workspace.id === data?.workspace.id && current && current.viewer.id === data?.viewer.id &&
+        !(current.savedViews ?? []).some(item => item.id === view.id)
         ? { ...current, savedViews: [...(current.savedViews ?? []), view] }
         : current,
     );
@@ -6130,6 +6147,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }
               onNavigate={navigateTo}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
+              onDocumentCreated={(document) => setData(current =>
+                current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+                  ? withCreatedDocument(current, document)
+                  : current)}
               onReload={() => refreshBehindWrite(data.workspace.urlKey)}
               onMembershipReload={() => refreshMembershipBehindWrite(data.workspace.urlKey, route.teamKey)}
               onTeamSaved={(saved) => setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
@@ -6425,8 +6446,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             />
           )}
         {page === "document-detail" && pageDocument && (
+          <Suspense key={pageDocument.id} fallback={hasCreatedDocumentBody(pageDocument) ? (
+            <DocumentPagePlaceholder
+              data={data}
+              document={pageDocument}
+              onOpenSidebar={() => setMobileSidebarOpen(true)}
+              onBack={() => navigateTo(navigationReturnPath(location.state, data.workspace.urlKey, documentsRedirectPath(data)))}
+            />
+          ) : <main className="main-panel" aria-busy="true"><LoadingContainer loading label="Loading document"/></main>}>
           <DocumentPage
-            key={pageDocument.id}
             data={data}
             deletedEntry={trashedDocument?.entry}
             bodyPending={snapshotUnconfirmed}
@@ -6493,6 +6521,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               );
             }}
           />
+          </Suspense>
         )}
         {page === "document-detail" && !pageDocument && routeDocument === "loading" && (
           <main className="main-panel" aria-busy="true"><LoadingContainer loading label="Loading document"/></main>

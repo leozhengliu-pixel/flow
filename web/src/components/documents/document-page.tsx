@@ -33,7 +33,6 @@ import { documentSelectionActions } from '@/components/documents/document-select
 import { addSubscription, createDocument, listDocumentPermissions, removeSubscription, replaceDocumentPermissions, restoreDocumentRevision, updateDocument, uploadDocumentAttachment } from '@/lib/api'
 import type { BootstrapData, Comment, DocumentPermission, FlowDocument, TrashEntry, User, WorkspaceMember } from '@/types/flow'
 
-import './document-page.css'
 import './document-print.css'
 import { useRegisterCommandContext } from '@/components/command/command-context'
 import { isActiveSubscription } from '@/lib/subscription-records'
@@ -44,6 +43,7 @@ import {
 import { DocumentAccessDialog, type DocumentAccessChange } from './document-access-dialog'
 import { DocumentAuthorLabels } from './document-author-labels'
 import { DocumentBreadcrumb, type DocumentOrigin } from './document-breadcrumb'
+import { DocumentEditorPlaceholder } from './document-page-placeholder'
 import { DeletedDocumentMenuItems } from './document-deleted-menu'
 import { DocumentMetaLine } from './document-meta-line'
 import { DocumentShare } from './document-share'
@@ -332,9 +332,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   }, !deleted)
 
   const documentUrlLabel = t('Copy document URL')
-  const editorPlaceholder = <div className="issue-description-root document-editor">
-    <div className="description-editor document-editor-placeholder"><p role="status">{t('Loading document')}</p></div>
-  </div>
+  const editorPlaceholder = <DocumentEditorPlaceholder/>
 
   // One agent task directory for the page: comment cards show their own sessions (the reference app answers inside the thread).
   // An issue made from a comment's selection goes to the document's team and project.

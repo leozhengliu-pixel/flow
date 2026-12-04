@@ -20,6 +20,7 @@ import { documentDisplayTitle, documentParent } from './document-actions'
 import { DEFAULT_DOCUMENT_COLOR, DocumentGlyph } from './document-icon'
 
 export interface DocumentOrigin { label: string; entity?: boolean }
+export type DocumentBreadcrumbRecord = Pick<FlowDocument, 'title' | 'issueId' | 'teamIds' | 'projectIds' | 'icon' | 'color'> & { id?: string }
 
 /** The reference draws every parent with the page glyph in the parent's own colour (not the parent's icon). */
 function ParentGlyph({ color }: { color?: string }) {
@@ -27,16 +28,17 @@ function ParentGlyph({ color }: { color?: string }) {
 }
 
 /** An untouched document icon takes the header's dim glyph colour; a chosen colour is kept. */
-function documentCrumbColor(document: FlowDocument) {
+function documentCrumbColor(document: Pick<FlowDocument, 'color'>) {
   const color = document.color?.trim().toLowerCase()
   return !color || color === DEFAULT_DOCUMENT_COLOR ? 'var(--issue-header-icon)' : document.color
 }
 
-export function DocumentBreadcrumb({ data, document, origin, onBack }: {
+export function DocumentBreadcrumb({ data, document, origin, onBack, onDocumentsClick }: {
   data: BootstrapData
-  document: FlowDocument
+  document: DocumentBreadcrumbRecord
   origin?: DocumentOrigin
   onBack: () => void
+  onDocumentsClick?: () => void
 }) {
   const { t } = useI18n()
   const workspace = data.workspace.urlKey
@@ -51,7 +53,9 @@ export function DocumentBreadcrumb({ data, document, origin, onBack }: {
   if (parent?.type === 'team') {
     crumbs = <>
       {ancestor(hover(<AppLink className="document-breadcrumb-link document-breadcrumb-parent document-breadcrumb-team" href={teamHomePath(workspace, parent.team.key)}><ParentGlyph color={parent.team.color}/><span data-i18n-ignore>{parent.team.name}</span></AppLink>, { kind: 'team', team: parent.team }))}
-      {ancestor(<AppLink className="document-breadcrumb-link document-breadcrumb-documents" href={teamDocumentsPath(workspace, parent.team.key)}><span>{documentsLabel}</span></AppLink>)}
+      {ancestor(<AppLink className="document-breadcrumb-link document-breadcrumb-documents" href={teamDocumentsPath(workspace, parent.team.key)} onClick={event => {
+        if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onDocumentsClick?.()
+      }}><span>{documentsLabel}</span></AppLink>)}
     </>
   } else if (parent?.type === 'project') {
     crumbs = ancestor(hover(<AppLink className="document-breadcrumb-link document-breadcrumb-parent" href={projectPath(workspace, parent.project)}><ParentGlyph color={parent.project.color}/><span data-i18n-ignore>{parent.project.name}</span></AppLink>, { kind: 'project', project: parent.project }))

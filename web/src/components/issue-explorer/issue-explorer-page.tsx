@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { startTransition, useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
@@ -161,6 +161,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [pagedGroups, setPagedGroups] = useState<IssueGroupSummary[]>([])
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
   const [viewSaving, setViewSaving] = useState(false)
+  const [pendingView, setPendingView] = useState<Pick<SavedView, 'name' | 'color' | 'icon'>>()
   // The reference app's new-view page has no details panel.
   const detailsOpen = storedDetailsOpen && !(creatingView || viewEditor === 'create')
   // The reference app: filters added on a saved view (outside edit mode) are temporary — a band with Clear / Save,
@@ -508,12 +509,27 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         if (personalViewKey) removeValue(personalViewKey)
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
+        const origin = window.location.pathname
+        setPendingView({ name, ...visual })
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
-        onNavigateSavedView?.(created)
+        if (onNavigateSavedView && window.location.pathname === origin) {
+          startTransition(() => {
+            onNavigateSavedView(created)
+            setPendingView(undefined)
+          })
+        } else {
+          setPendingView(undefined)
+        }
       }
       setViewEditor(undefined)
+      setBandCreateRestore(undefined)
       if (viewEditor === 'edit') onFinishEditSavedView?.()
-    } finally { setViewSaving(false) }
+    } catch {
+      // The mutation handler reports the failure. Keep the editor and its draft available for retry.
+      setPendingView(undefined)
+    } finally {
+      setViewSaving(false)
+    }
   }
   // Band: "Save to this view" merges the temporary filters into the view (nothing else changes).
   const saveBandToView = () => {
@@ -529,6 +545,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     setViewEditor('create')
   }
   const cancelViewEditor = () => {
+    if (viewSaving) return
     const mode = viewEditor
     setViewEditor(undefined)
     setEditorDraft(undefined)
@@ -582,7 +599,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     saving={viewSaving}
     onCancel={cancelViewEditor}
     onDraftChange={setEditorDraft}
-    onSave={(name, description, target, visual) => { void saveViewEditor(name, description, target, visual).then(() => setBandCreateRestore(undefined)) }}
+    onSave={(name, description, target, visual) => { void saveViewEditor(name, description, target, visual) }}
     actions={editorMode === 'edit'
       ? <MyIssuesFilterBar {...filterBarProps('base')} className={explorerStyles.cardBar} compact showEmpty wrap commands={<div className={explorerStyles.editorButtons}>{controls.filterButton}{controls.displayButton}</div>}/>
       : <>
@@ -634,6 +651,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       activeView={view}
       viewHref={viewHref}
       savedView={savedView}
+      pendingView={pendingView}
       favorite={savedViewFavorite}
       savedViews={savedViews}
       savedViewHref={savedViewHref}
@@ -669,7 +687,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       onAdvancedFilter={addAdvancedFilter}
       filterBar={bandActive
         ? extraFilters.length > 0 && <MyIssuesFilterBar {...filterBarProps('extra')} className={bandStyles.band} compact wrap commands={<SavedViewBandCommands canUpdate={Boolean(onUpdateSavedView)} onClear={() => setExtraFilters([])} onCreate={createViewFromBand} onUpdate={saveBandToView}/>}/>
-        : !editorMode && <MyIssuesFilterBar {...filterBarProps('base')} className={explorerStyles.filterBar}/>}
+        : (!editorMode || pendingView) && <MyIssuesFilterBar {...filterBarProps('base')} className={explorerStyles.filterBar}/>}
       footer={bandActive && hiddenByFilters > 0 && (!desktop || visibleCount > 0) && <HiddenByFiltersFooter hidden={hiddenByFilters} onClear={clearPersonalFilters}/>}
     >
       <IssuesSplitLayout

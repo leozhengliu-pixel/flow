@@ -181,3 +181,4 @@
 /* Label values: the reference's 9px colour dot, and the 14px box 1px further in (its 12px control sits at 16px). */
 .valueItem[data-label-value] .optionMark{width:9px;height:9px}
 .valueItem[data-label-value] .checkbox{position:relative;left:1px}
+.rootMenu,.valueMenu{--flow-menu-enter-duration:120ms;--flow-menu-enter-animation:flow-fade-enter}

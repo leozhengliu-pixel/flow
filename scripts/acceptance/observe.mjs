@@ -111,6 +111,35 @@ export function route(page, pattern) {
   return () => page.waitForURL(pattern, { timeout, waitUntil: 'commit' })
 }
 
+function armVisibleFeedback(trigger, { selector, text, limit }) {
+  let finish
+  const result = new Promise(resolve => { finish = resolve })
+  let frame, clickAt
+  function stop(ms = null) {
+    clearTimeout(deadline)
+    cancelAnimationFrame(frame)
+    trigger.removeEventListener('click', measure, true)
+    finish(ms)
+  }
+  function measure(event) {
+    clickAt = Date.now()
+    const observe = () => {
+      const visible = Array.from(document.querySelectorAll(selector)).some(element => {
+        if (text && !element.textContent?.includes(text)) return false
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
+          rect.right > 0 && rect.left < innerWidth && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      })
+      if (visible) stop(performance.now() - event.timeStamp)
+      else frame = requestAnimationFrame(observe)
+    }
+    frame = requestAnimationFrame(observe)
+  }
+  const deadline = setTimeout(stop, limit)
+  trigger.addEventListener('click', measure, { capture: true, once: true })
+  return { get clickAt() { return clickAt }, result, stop }
+}
+
 function responseFor(page, { method, path, status }) {
   const responseBody = page.waitForResponse(response => {
     const pathname = new URL(response.url()).pathname
@@ -132,21 +161,25 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
   let journey, actions, lastFailure
   const label = () => `.${actions.length}`
   const short = error => String(error.message ?? error).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' ').slice(0, 500)
-  async function step(name, { click, act, done, feedback, write, firstUsable, navigation }) {
+  async function step(name, { click, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
     const entry = { name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }) }
     actions.push(entry)
     const match = write && (item => item.method === write.method && (typeof write.path === 'string' ? item.path === write.path : write.path.test(item.path)))
     const startIndex = monitor.requests.length
     let clickAt, visibleAt, completeAt
-    let response
+    let response, frameObserver
     try {
       let handle
       if (click) {
         await click.waitFor({ state: 'visible', timeout })
-        handle = `${scenario}-${journey}${label()}`
-        await click.evaluate((element, key) => element.addEventListener('click', () => {
-          window[key] = Date.now()
-        }, { capture: true, once: true }), handle)
+        if (frameFeedback) {
+          frameObserver = await click.evaluateHandle(armVisibleFeedback, { ...frameFeedback, limit: timeout })
+        } else {
+          handle = `${scenario}-${journey}${label()}`
+          await click.evaluate((element, key) => element.addEventListener('click', () => {
+            window[key] = Date.now()
+          }, { capture: true, once: true }), handle)
+        }
       }
       entry.at = Date.now()
       const sent = write ? responseFor(page, write) : Promise.resolve()
@@ -155,6 +188,7 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       else if (touch) await click.tap({ timeout })
       else await click.click({ timeout })
       if (handle) clickAt = await page.evaluate(key => window[key], handle).catch(() => undefined)
+      if (frameObserver) clickAt = await frameObserver.evaluate(state => state.clickAt)
       const start = clickAt ?? entry.at
       entry.at = start
       const effect = (done?.() ?? Promise.resolve()).then(() => { completeAt = Date.now() })
@@ -169,6 +203,17 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       if (visibleAt) entry.feedbackMs = round(visibleAt - (clickAt ?? entry.at))
       entry.elapsedMs = Date.now() - entry.at
       lastFailure = entry
+    } finally {
+      if (frameObserver) {
+        // Keep the polling measurement for comparison with older replays.
+        entry.observerFeedbackMs = entry.feedbackMs
+        const elapsed = await frameObserver.evaluate((state, failed) => {
+          if (failed) state.stop()
+          return state.result
+        }, lastFailure === entry).catch(() => null)
+        entry.feedbackMs = elapsed === null ? null : round(Math.max(0, elapsed))
+        await frameObserver.dispose()
+      }
     }
     entry.end = Date.now()
     if (match) {

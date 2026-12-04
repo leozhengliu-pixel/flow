@@ -181,7 +181,9 @@ export function WorkspaceMenu({
             )}
             <DropdownMenuSeparator />
             <DropdownMenuSub open={switching} onOpenChange={setSwitching}>
-              <DropdownMenuSubTrigger data-workspace-switch-trigger className="workspace-switch-trigger">
+              <DropdownMenuSubTrigger data-workspace-switch-trigger className="workspace-switch-trigger" onPointerEnter={event => {
+                if (event.pointerType === 'mouse') setSwitching(true)
+              }}>
                 {t('Switch workspace')}
                 <WorkspaceMenuShortcut>{t('O then W')}</WorkspaceMenuShortcut>
                 <SubmenuChevron/>
