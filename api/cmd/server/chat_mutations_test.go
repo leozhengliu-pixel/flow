@@ -57,17 +57,24 @@ func statusClock(value any, started, finished time.Time) {
 	}
 }
 
-func TestChatMutationAdaptersDifferential(t *testing.T) {
+func TestChatMutationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
+	defaultTransport := http.DefaultTransport
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw197-")
 	baseline, found := repo.BootstrapFor(workspace)
 	if !found {
 		t.Fatal("owned chat adapter fixture missing")
+	}
+	receiver := newWebhookReceiver(t, http.StatusOK)
+	hook := domain.Webhook{ID: idgen.New("chat-golden-webhook-"), URL: receiver.server.URL, ResourceTypes: []string{"issues"}, Enabled: true, PayloadVersion: 2}
+	baseline.Webhooks = append(baseline.Webhooks, hook)
+	if err := repo.SetWebhookSigningSecret(t.Context(), store.WebhookSecretRef(hook.ID), workspace, "chat golden signing key"); err != nil {
+		t.Fatal(err)
 	}
 	nextNumber := baseline.NextIssueNumber
 	for _, item := range baseline.Issues {
@@ -97,8 +104,8 @@ func TestChatMutationAdaptersDifferential(t *testing.T) {
 	for _, operation := range []string{"dm-create", "message-create", "group-create", "group-state", "group-assignee", "group-comment", "file-request", "process-request"} {
 		for _, refusal := range []string{"", "invalid-input", "expired-consent"} {
 			t.Run(operation+"/"+refusal, func(t *testing.T) {
-				var expected any
-				for _, source := range []*store.SQLiteStore{repo, probe} {
+				{
+					source := probe
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
 					probe.SetWebhookSink(nil)
@@ -160,17 +167,15 @@ func TestChatMutationAdaptersDifferential(t *testing.T) {
 						}
 					}
 					got := discussionWriteOutcome{}
+					var webhooks []domain.DomainEvent
 					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
+						webhooks = append(webhooks, event)
 					})
 					captureRealtime := func(_ string, event domain.RealtimeEvent) {
 						got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
 					}
 					source.SetRealtimeSink(captureRealtime)
-					if source != repo {
-						repo.SetRealtimeSink(captureRealtime)
-					}
-					started := time.Now().UTC().Truncate(time.Millisecond)
+					repo.SetRealtimeSink(captureRealtime)
 					var operationErr error
 					func() {
 						ctx, closeOutput := beginMetadataOutputReads(t.Context())
@@ -243,7 +248,6 @@ func TestChatMutationAdaptersDifferential(t *testing.T) {
 							operationErr = f.s.processChatRequest(ctx, f.record, job, command)
 						}
 					}()
-					finished := time.Now().UTC()
 					source.SetWebhookSink(nil)
 					source.SetRealtimeSink(nil)
 					repo.SetRealtimeSink(nil)
@@ -266,55 +270,35 @@ func TestChatMutationAdaptersDifferential(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					jobs := []any{}
-					rows := database.query(t, `SELECT kind,dedup_key,payload,status,attempts,last_error FROM chat_jobs WHERE workspace_key=? ORDER BY kind,dedup_key`, workspace)
-					for rows.Next() {
-						var kind, dedup, status, lastError string
-						var payload []byte
-						var attempts int
-						if err := rows.Scan(&kind, &dedup, &payload, &status, &attempts, &lastError); err != nil {
-							t.Fatal(err)
-						}
-						jobs = append(jobs, []any{kind, dedup, json.RawMessage(payload), status, attempts, lastError})
-					}
-					if err := rows.Err(); err != nil {
-						t.Fatal(err)
-					}
-					rows.Close()
-					calls := []any{}
-					for _, call := range platform.calls {
-						body := map[string]any{}
-						for key, value := range call.body {
-							if key == "content" {
-								if text, ok := value.(string); ok {
-									var card any
-									if json.Unmarshal([]byte(text), &card) == nil {
-										value = card
-									}
-								}
-							}
-							body[key] = value
-						}
-						calls = append(calls, []any{call.method, call.path, body})
-					}
-					got.Response, err = json.Marshal(map[string]any{
-						"error": scaleChatPointError(operationErr), "requests": requests, "jobs": jobs, "platform": calls,
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-					normalized := discussionWriteNormalized(t, got, before, started, finished)
-					statusClock(normalized, started, finished)
-					if source == repo {
-						expected = normalized
-					} else if !reflect.DeepEqual(expected, normalized) {
-						oldJSON, _ := json.Marshal(expected)
-						newJSON, _ := json.Marshal(normalized)
-						t.Fatalf("chat adapter differs:\nlegacy=%s\nbounded=%s", oldJSON, newJSON)
-					}
 					if refusal == "" {
-						if operationErr != nil || len(got.Events) == 0 {
+						if operationErr != nil || len(got.Events) == 0 || len(webhooks) == 0 || len(got.Realtime) == 0 {
 							t.Fatal("successful adapter did not commit", operationErr, len(got.Events))
+						}
+						if !slices.ContainsFunc(webhooks, func(event domain.DomainEvent) bool {
+							return event.ActorID == identity.UserID
+						}) {
+							t.Fatal("chat webhook lost bound user attribution")
+						}
+						if operation == "message-create" {
+							fakeChatTransport := http.DefaultTransport
+							http.DefaultTransport = defaultTransport
+							defer func() { http.DefaultTransport = fakeChatTransport }()
+							delivery := &server{store: source, authDisabled: true}
+							cleanupTestServer(t, delivery)
+							for _, event := range webhooks {
+								delivery.dispatchWebhookEvent(workspace, event)
+							}
+							envelope, _ := receiver.waitFor(t, func(envelope map[string]any, _ http.Header) bool {
+								data, _ := envelope["data"].(map[string]any)
+								return envelope["type"] == "Issue" && envelope["action"] == "create" && data["id"] == createdID
+							})
+							actor, _ := envelope["actor"].(map[string]any)
+							if actor["id"] != identity.UserID {
+								t.Fatal("delivered webhook lost the bound user")
+							}
+							waitForDelivery(t, delivery, workspace, hook.ID, func(row domain.WebhookDelivery) bool {
+								return row.Status == domain.WebhookDeliverySucceeded
+							})
 						}
 						if operation == "file-request" || operation == "process-request" {
 							if len(requests) != 1 || requests[0].Status != domain.ChatRequestCreated || requests[0].AskID == "" ||
@@ -322,6 +306,33 @@ func TestChatMutationAdaptersDifferential(t *testing.T) {
 								t.Fatal("request adapter lost durable Ask completion", requests)
 							}
 						}
+						reopened, err := store.OpenDatabase(database.config)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer reopened.Close()
+						data, _ := reopened.BootstrapFor(workspace)
+						if strings.HasPrefix(operation, "group-") && operation != "group-create" {
+							index := slices.IndexFunc(data.Issues, func(row domain.Issue) bool { return row.ID == issue.ID })
+							if index < 0 {
+								t.Fatal("updated issue disappeared on reload")
+							}
+							saved := data.Issues[index]
+							if operation == "group-state" && (saved.State.ID != targetState || saved.Version != issue.Version+1) {
+								t.Fatal("stored state or version differs")
+							}
+							if operation == "group-comment" && !slices.ContainsFunc(data.Comments[issue.ID], func(row domain.Comment) bool {
+								return row.User.ID == identity.UserID && row.Body == "Exact chat adapter title"
+							}) {
+								t.Fatal("stored issue lost its attributed comment")
+							}
+						} else if !slices.ContainsFunc(data.Issues, func(row domain.Issue) bool {
+							return row.ID == createdID && row.Title == "Exact chat adapter title" && row.Creator.ID == identity.UserID && row.Version == 1
+						}) {
+							t.Fatal("reloaded issue lost its title, creator or version")
+						}
+					} else if len(got.Events)+len(webhooks)+len(got.Realtime) != 0 || !reflect.DeepEqual(got.Rows, before) {
+						t.Fatal("refused chat operation changed issue rows or published an event")
 					}
 				}
 			})

@@ -1,11 +1,11 @@
 {
   "source": "server/agent_runtime_session_tools.go",
-  "unmigrated": 2,
+  "unmigrated": 0,
   "consumers": {
     "workerChatAsksLoopQuestions": {
       "owner": "P18",
-      "status": "unmigrated",
-      "reason": "Accepted ordinary typed producer states change this predicate: agent.session_updated callbacks can retain a warm AgentSession.UserID or Loop.Status containing NUL while split canonical JSON removes NUL, giving legacy false versus bounded true. Duplicate accepted AgentSession IDs keep the collection inline; legacy selects its first owned session while the raw SQL predicate sees no split rows, giving true versus false. TestRuntimeTypedSourceHold executes those three producers and the actual workerChatAsksLoopQuestions off/on branches without reloading the legacy oracle. Request-reference NUL rejection and ordinary permission differentials do not certify stored logical source parity. Keep pending until the bounded predicate preserves that source.",
+      "status": "reviewed",
+      "reason": "Bounded stores check live access around AgentSessionHasDraftLoop. That predicate reads the retained source and selects the first owned session. TestRuntimeTypedSourceHold covers inline duplicates and native NUL values before SQL reload.",
       "accessors": [
         "WorkspaceMetadataFields"
       ],
@@ -17,8 +17,8 @@
     },
     "workerChatSession": {
       "owner": "P18",
-      "status": "unmigrated",
-      "reason": "The legacy metadata branch can return assembled warm-cache Agent messages while canonical point readers retain offloaded references; it also accepts legal session headers beyond the ordinary 256 KiB selected-record limit. A scoped body read or unconditional native authorization would change this helper's existing contracts. Keep pending until bounded full-session output and both internal-record flag branches are covered.",
+      "status": "reviewed",
+      "reason": "Bounded stores use the owned attachment projection. The installed field reader serves nonresident stores and preserves exact ID and owner matching.",
       "accessors": [
         "WorkspaceMetadataFields"
       ],
@@ -27,6 +27,19 @@
       "callers": [
         "server/server.agentRunSessionToolContext",
         "server/server.workerChatAsksLoopQuestions"
+      ]
+    },
+    "workerChatSessionFiles": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "The session reader projects attachment fields and transfers the projection's work to the session tool's output owner. It validates current access before returning.",
+      "accessors": [
+        "BeginAgentSessionRead"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "Session tool enumeration, invocation and result title formatting",
+      "callers": [
+        "server/server.workerChatSession"
       ]
     }
   }

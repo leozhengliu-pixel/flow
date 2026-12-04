@@ -260,3 +260,48 @@ func (r *AgentSessionRead) FirstMessage(ctx context.Context, sessionID, userID, 
 	}
 	return message, found, err
 }
+
+// Attachments projects the first exact session's file inputs into the
+// caller's output scope. Deleted sessions remain available to recovery.
+func (r *AgentSessionRead) Attachments(ctx context.Context, sessionID, userID string) (domain.AgentSession, bool, error) {
+	owner := &ResourceRead{store: r.store}
+	var transferred bool
+	defer func() {
+		if !transferred {
+			owner.Close()
+		}
+	}()
+	files := domain.AgentSession{ID: sessionID, UserID: userID}
+	err := r.visitAgentSessions(ctx, AgentSessionMatch{ID: &sessionID, UserID: &userID}, func(session metadataLogicalNode) error {
+		value, err := owner.projectNode(ctx, session, "DeletedAt")
+		if err != nil {
+			return err
+		}
+		files.DeletedAt = value.Interface().(domain.AgentSession).DeletedAt
+		if err := session.Children(ctx, func(key reflect.Value, messages metadataLogicalNode) error {
+			if key.String() != "Messages" {
+				return nil
+			}
+			return messages.Children(ctx, func(_ reflect.Value, message metadataLogicalNode) error {
+				value, err := owner.projectNode(ctx, message, "Attachments")
+				if err == nil {
+					if item := value.Interface().(domain.AgentMessage); len(item.Attachments) != 0 {
+						files.Messages = append(files.Messages, item)
+					}
+				}
+				return err
+			})
+		}); err != nil {
+			return err
+		}
+		return ErrMetadataIterationDone
+	})
+	if !errors.Is(err, ErrMetadataIterationDone) {
+		return domain.AgentSession{}, false, err
+	}
+	if !registerMetadataOutputClose(ctx, owner.Close) {
+		return domain.AgentSession{}, false, ErrBoundedMetadataCoverage
+	}
+	transferred = true
+	return files, true, nil
+}

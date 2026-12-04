@@ -12,16 +12,6 @@ import (
 // replies when requested. Coding sessions, worker cursors, outcomes and Loop
 // progress retain their dedicated persistence and recovery protocols.
 func (s *SQLiteStore) AgentConversationRecord(ctx context.Context, access AccessContext, ref string, bodies bool) (domain.AgentSession, error) {
-	return s.agentConversationRecord(ctx, access, ref, bodies, false)
-}
-
-// AgentConversationByID keeps worker recovery's exact-ID and deleted-session
-// semantics separate from a browser's active slug lookup.
-func (s *SQLiteStore) AgentConversationByID(ctx context.Context, access AccessContext, id string, bodies bool) (domain.AgentSession, error) {
-	return s.agentConversationRecord(ctx, access, id, bodies, true)
-}
-
-func (s *SQLiteStore) agentConversationRecord(ctx context.Context, access AccessContext, ref string, bodies, exact bool) (domain.AgentSession, error) {
 	if s.metadataResidency != nil {
 		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
 		if err != nil {
@@ -37,15 +27,9 @@ func (s *SQLiteStore) agentConversationRecord(ctx context.Context, access Access
 		return domain.AgentSession{}, err
 	}
 	p := access.policy
-	where := s.metadataRecordKeyEquals("record_key", "?")
-	args := []any{p.workspace, ref}
-	if !exact {
-		where = "(" + where + " OR " + s.jsonText("data", "slugId") + "=?) AND " + s.jsonText("data", "deletedAt") + " IS NULL"
-		args = append(args, ref)
-	}
-	args = append(args, access.PrincipalID)
+	where := "(" + s.metadataRecordKeyEquals("record_key", "?") + " OR " + s.jsonText("data", "slugId") + "=?) AND " + s.jsonText("data", "deletedAt") + " IS NULL"
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND `+where+` AND `+s.jsonText("data", "userId")+`=? ORDER BY collection_order,record_key LIMIT 1`, args...).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND `+where+` AND `+s.jsonText("data", "userId")+`=? ORDER BY collection_order,record_key LIMIT 1`, p.workspace, ref, ref, access.PrincipalID).Scan(&raw)
 	if err != nil {
 		return domain.AgentSession{}, err
 	}
@@ -56,7 +40,7 @@ func (s *SQLiteStore) agentConversationRecord(ctx context.Context, access Access
 	if err := json.Unmarshal(raw, &session); err != nil {
 		return domain.AgentSession{}, err
 	}
-	if session.UserID != access.PrincipalID || exact && session.ID != ref || !exact && (session.DeletedAt != nil || session.ID != ref && session.SlugID != ref) {
+	if session.UserID != access.PrincipalID || session.DeletedAt != nil || session.ID != ref && session.SlugID != ref {
 		return domain.AgentSession{}, sql.ErrNoRows
 	}
 	if bodies {

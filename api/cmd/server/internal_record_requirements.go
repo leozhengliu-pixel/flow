@@ -3,13 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -50,17 +50,19 @@ func internalJSONRequest(ctx context.Context, method, path string, values map[st
 
 func (s *server) mutateInternalConversation(r *http.Request, input any, mutate func(*domain.Bootstrap) error) error {
 	ctx := r.Context()
-	scoped := internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") && store.RecordHydrationEnabled(ctx)
-	if scoped {
-		ctx = store.WithMetadataRecords(ctx, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "aiConversations", ID: r.PathValue("id")}}})
+	id := r.PathValue("id")
+	const event = "ai.conversation_updated"
+	if id != "" && len(id) <= 191 && !strings.ContainsRune(id, '\x00') && store.RecordHydrationEnabled(ctx) {
+		selected := store.WithMetadataRecords(ctx, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "aiConversations", ID: id}}})
+		err := s.store.MutateWorkspace(selected, workspaceKey(r), event, id, input, mutate)
+		if !errors.Is(err, store.ErrMetadataPageBudget) && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "ai.conversation_updated", r.PathValue("id"), input, mutate)
-	if scoped && errors.Is(err, store.ErrMetadataPageBudget) {
-		// The bounded transaction rolled back. Large legal contexts retain
-		// the complete legacy mutation rather than failing or truncating.
-		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "ai.conversation_updated", r.PathValue("id"), input, mutate)
-	}
-	return err
+	// Inline and oversized conversations use the cold write admission and
+	// the conversation collection. The point transaction has rolled back.
+	ctx = store.WithMetadataFields(store.WithColdWork(ctx, "edit AI conversation"), "aiConversations")
+	return s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, mutate)
 }
 
 // The older in-process JSON adapter has no URL. Register its actual HTTP
@@ -128,66 +130,20 @@ func (s *server) internalAuthorizeRequester(r *http.Request, actor mcpActor) err
 	return nil
 }
 
-func internalRecordsEnabled(flag string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(flag))) {
-	case "1", "true", "on":
+func mcpAgentSessionTool(name string) bool {
+	switch name {
+	case "list_agent_sessions", "get_agent_session", "archive_agent_session":
 		return true
 	}
 	return false
 }
 
-// Each family keeps its established adapter when disabled. Unknown tools
-// retain that adapter as well; absence of a requirement never means empty.
-func internalToolRecordFamily(name string) string {
+func mcpIssueQueryTool(name string) bool {
 	switch name {
-	case "list_projects", "get_project", "list_milestones":
-		return "FLOW_MCP_PROJECT_RECORDS"
 	case "get_issue", "list_issues", "count_issues", "search_issues":
-		return "FLOW_MCP_ISSUE_RECORDS"
-	case "list_agent_sessions", "get_agent_session", "archive_agent_session":
-		return "FLOW_MCP_AGENT_RECORDS"
-	case "save_issue", "save_comment":
-		return "FLOW_MCP_WRITE_RECORDS"
+		return true
 	}
-	if tool, ok := flowToolByName(name); ok && tool.Access == "write" {
-		return "FLOW_MCP_WRITE_RECORDS"
-	}
-	return ""
-}
-
-func (s *server) internalAgentConversation(ctx context.Context, workspace, userID, ref string, bodies bool) (domain.AgentSession, error) {
-	access, err := s.store.ResolveAccess(ctx, workspace, userID, nil)
-	if err != nil {
-		return domain.AgentSession{}, err
-	}
-	return s.store.AgentConversationByID(ctx, access, ref, bodies)
-}
-
-func (s *server) internalRequestConversation(r *http.Request, ref string) (domain.AgentSession, error) {
-	userID := authUser(r).ID
-	workspace := workspaceKey(r)
-	if s.authDisabled && (userID == "" || workspace == "") {
-		data, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{}, "viewer")
-		if err != nil {
-			return domain.AgentSession{}, err
-		}
-		if !ok {
-			return domain.AgentSession{}, errNotFound
-		}
-		workspace = data.Workspace.URLKey
-		if userID == "" {
-			userID = data.Viewer.ID
-		}
-	}
-	access, err := s.store.ResolveAccess(r.Context(), workspace, userID, nil)
-	if err != nil {
-		return domain.AgentSession{}, err
-	}
-	session, err := s.store.AgentConversationRecord(r.Context(), access, ref, false)
-	if err != nil {
-		return domain.AgentSession{}, err
-	}
-	return s.withAgentBodies(r, session), nil
+	return false
 }
 
 func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActor, error) {
@@ -213,15 +169,17 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 }
 
 func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, bool, error) {
-	if internalToolRecordFamily(name) != "FLOW_MCP_PROJECT_RECORDS" || !internalRecordsEnabled("FLOW_MCP_PROJECT_RECORDS") {
+	switch name {
+	case "list_projects", "get_project", "list_milestones":
+	default:
 		return nil, false, nil
 	}
 	access, err := s.store.ResolveAccess(ctx, actor.WorkspaceKey, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID), &actor.APIKey)
 	if err != nil {
 		return nil, true, err
 	}
-	// Friendly names and stale slugs keep MCP's matching precedence through
-	// the compatibility adapter. Exact IDs can use the HTTP point reader.
+	// The cold projection resolves friendly names, aliases and ambiguous IDs
+	// in MCP order. An unambiguous ID can use the point reader directly.
 	if name != "list_projects" {
 		ref := stringArg(args, "query")
 		if name == "list_milestones" {
@@ -247,7 +205,7 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 	if slices.ContainsFunc([]string{"query", "state", "team", "member", "initiative"}, func(key string) bool { return stringArg(args, key) != "" }) {
 		// Directory filters need only these small identity collections.
 		data, err := s.store.InternalProjectFilterMetadata(ctx, access)
-		if errors.Is(err, store.ErrResourceAccessChanged) {
+		if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataPageBudget) {
 			return nil, false, nil
 		}
 		if err != nil {
@@ -258,17 +216,14 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 		}
 	}
 	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), match)
-	if errors.Is(err, store.ErrResourceAccessChanged) {
+	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataPageBudget) {
 		return nil, false, nil
 	}
 	return map[string]any{"items": items, "nextCursor": next}, true, err
 }
 
 func internalIssueToolFields(name string, args map[string]any, fields []string) []string {
-	if !internalRecordsEnabled(internalToolRecordFamily(name)) {
-		return fields
-	}
-	if internalToolRecordFamily(name) == "FLOW_MCP_ISSUE_RECORDS" {
+	if mcpIssueQueryTool(name) {
 		if stringArg(args, "project") == "" {
 			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" })
 		}

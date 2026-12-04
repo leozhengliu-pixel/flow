@@ -21,8 +21,8 @@ import (
 )
 
 func TestScaleEnabledPermissionsAndSideEffects(t *testing.T) {
-	t.Run("permissions", TestScalePermissionDifferentialPermissions)
-	t.Run("sql-events-webhooks", TestScaleMutationSideEffectsDifferentialMutations)
+	t.Run("permissions", TestScalePortfolioPermissionsGolden)
+	t.Run("sql-events-webhooks", TestScalePortfolioMutationsGolden)
 	t.Run("queued-and-replayed-revocation", TestScaleQueuedAndReplayRevocationPermissions)
 }
 
@@ -140,37 +140,87 @@ func scaleDatabaseState(t *testing.T, db *scaleDatabase) map[string]string {
 	return result
 }
 
-func TestScalePaginatedCascadesDifferential(t *testing.T) {
+func TestScalePortfolioCascadesGolden(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	var want map[string]string
-	for _, mode := range []string{"off", "on"} {
-		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-		t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", mode)
-		db := newScaleDatabase(t)
-		project, initiative, team := scaleCascadeFixture(t, db)
-		base := db.handler(t, true)
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Header.Set("X-Request-ID", "scale-p16-cascade")
-			base.ServeHTTP(w, r)
-		})
-		requestJSON[any](t, handler, "PATCH", "/api/projects/"+project, map[string]any{"archived": true}, 200)
-		requestJSON[any](t, handler, "PATCH", "/api/projects/"+project, map[string]any{"archived": false, "teamIds": []string{team}}, 200)
-		requestJSON[any](t, handler, "PATCH", "/api/initiatives/"+initiative, map[string]any{"name": "Reconcile links"}, 200)
-		requestJSON[any](t, handler, "DELETE", "/api/initiatives/"+initiative, nil, 204)
-		requestJSON[any](t, handler, "DELETE", "/api/projects/"+project, nil, 204)
-		got := scaleDatabaseState(t, db)
-		if mode == "off" {
-			want = got
-		} else {
-			for kind, value := range want {
-				if got[kind] != value {
-					i := 0
-					for i < len(value) && i < len(got[kind]) && value[i] == got[kind][i] {
-						i++
-					}
-					t.Errorf("%s differs at %d: old %.350s new %.350s", kind, i, value[i:], got[kind][i:])
-				}
-			}
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	db := newScaleDatabase(t)
+	project, initiative, team := scaleCascadeFixture(t, db)
+	handler := db.handler(t, true)
+	archived := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/"+project, map[string]any{"archived": true}, 200)
+	if archived.ArchivedAt == nil {
+		t.Fatal("project was not archived")
+	}
+	moved := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/"+project, map[string]any{"archived": false, "teamIds": []string{team}}, 200)
+	if moved.ArchivedAt != nil || !slices.Equal(moved.TeamIDs, []string{team}) {
+		t.Fatal("unarchive and team move did not persist")
+	}
+	edited := requestJSON[domain.Initiative](t, handler, "PATCH", "/api/initiatives/"+initiative, map[string]any{"name": "Reconcile links"}, 200)
+	if edited.Name != "Reconcile links" || !slices.Equal(edited.ProjectIDs, []string{project}) {
+		t.Fatalf("initiative reconciliation kept %d project links", len(edited.ProjectIDs))
+	}
+	key := store.RecordKey{Kind: "initiatives", ID: initiative}
+	version, deleted, err := db.repo.RecordVersion(t.Context(), db.key, key)
+	if err != nil || version == "" || deleted {
+		t.Fatalf("live initiative version=%q deleted=%t: %v", version, deleted, err)
+	}
+	db.reopen(t)
+	if got, deleted, err := db.repo.RecordVersion(t.Context(), db.key, key); err != nil || got != version || deleted {
+		t.Fatalf("reopened initiative version=%q want=%q deleted=%t: %v", got, version, deleted, err)
+	}
+	data, _ := db.repo.BootstrapFor(db.key)
+	for _, row := range data.Projects {
+		if slices.Contains(row.Initiatives, initiative) != slices.Contains(edited.ProjectIDs, row.ID) {
+			t.Fatalf("reopened project %s has incorrect initiative link", row.ID)
+		}
+	}
+	for _, row := range data.Documents {
+		if strings.HasPrefix(row.ID, "document-p16-linked-") && !slices.Contains(row.InheritedTeamIDs, team) {
+			t.Fatalf("linked document %s lost the moved team", row.ID)
+		}
+	}
+	handler = db.handler(t, true)
+	var manyProjects []string
+	for _, row := range data.Projects {
+		if strings.HasPrefix(row.ID, "p16-linked-") {
+			manyProjects = append(manyProjects, row.ID)
+		}
+	}
+	if len(manyProjects) <= store.MetadataRecordBatchMaxKeys {
+		t.Fatal("project fixture must exceed the point-key budget")
+	}
+	wide := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/"+project, map[string]any{"dependencyIds": manyProjects}, 200)
+	if !slices.Equal(wide.DependencyIDs, manyProjects) {
+		t.Fatal("large legal project edit lost dependency order")
+	}
+	linked := requestJSON[domain.Initiative](t, handler, "PATCH", "/api/initiatives/"+initiative, map[string]any{"projectIds": manyProjects}, 200)
+	if !slices.Equal(linked.ProjectIDs, manyProjects) {
+		t.Fatal("large legal initiative edit lost project order")
+	}
+	db.reopen(t)
+	data, _ = db.repo.BootstrapFor(db.key)
+	for _, row := range data.Projects {
+		if row.ID == project && !slices.Equal(row.DependencyIDs, manyProjects) || slices.Contains(row.Initiatives, initiative) != slices.Contains(manyProjects, row.ID) {
+			t.Fatalf("large legal edit lost persisted links on project %s", row.ID)
+		}
+	}
+	handler = db.handler(t, true)
+	requestJSON[any](t, handler, "DELETE", "/api/initiatives/"+initiative, nil, 204)
+	requestJSON[any](t, handler, "DELETE", "/api/projects/"+project, nil, 204)
+	db.reopen(t)
+	data, _ = db.repo.BootstrapFor(db.key)
+	for _, row := range data.Projects {
+		if row.ID == project || slices.Contains(row.Initiatives, initiative) || slices.Contains(row.DependencyIDs, project) {
+			t.Fatalf("deleted portfolio record survives on project %s", row.ID)
+		}
+	}
+	for _, row := range data.Initiatives {
+		if row.ID == initiative || slices.Contains(row.ParentInitiativeIDs, initiative) {
+			t.Fatalf("deleted initiative survives on %s", row.ID)
+		}
+	}
+	for _, issue := range data.Issues {
+		if strings.HasPrefix(issue.ID, "p16-issue-") && (issue.Project != nil || issue.ArchivedAt == nil) {
+			t.Fatalf("project cascade missed %s", issue.ID)
 		}
 	}
 }
@@ -207,8 +257,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 		t.Fatal("crash probe did not reach the second issue page")
 	}
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-	t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
 	db := newScaleDatabase(t)
 	project, _, _ := scaleCascadeFixture(t, db)
 	_ = db.handler(t, true)
@@ -279,12 +327,9 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 	}
 }
 
-func TestScaleUpdateNotificationsDifferential(t *testing.T) {
+func TestScalePortfolioUpdateNotificationsGolden(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	var want map[string]string
-	for _, mode := range []string{"off", "on"} {
-		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-		t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", mode)
+	{
 		db := newScaleDatabase(t)
 		data, _ := db.repo.BootstrapFor(db.key)
 		base := db.handler(t, false)
@@ -315,17 +360,7 @@ func TestScaleUpdateNotificationsDifferential(t *testing.T) {
 			}
 		}
 		if comments != 2 || reactions != 2 {
-			t.Fatalf("%s: missing author notifications: comments=%d reactions=%d", mode, comments, reactions)
-		}
-		got := scaleDatabaseState(t, db)
-		if mode == "off" {
-			want = got
-		} else {
-			for key, value := range want {
-				if got[key] != value {
-					t.Errorf("%s notification differential differs", key)
-				}
-			}
+			t.Fatalf("author notifications: comments=%d reactions=%d", comments, reactions)
 		}
 	}
 }
@@ -354,17 +389,13 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 		second.ServeHTTP(w, r)
 	})}
 	path := "/api/projects/" + data.Projects[0].ID
-	for i, step := range []struct {
-		mode  string
-		input any
-	}{
-		{"off", map[string]string{"name": "Legacy writer"}},
-		{"on", map[string]string{"description": "Record writer"}},
-		{"off", map[string]int{"priority": 3}},
-		{"on", map[string]string{"color": "#123456"}},
+	for i, input := range []any{
+		map[string]string{"name": "First replica"},
+		map[string]string{"description": "Second replica"},
+		map[string]int{"priority": 3},
+		map[string]string{"color": "#123456"},
 	} {
-		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", step.mode)
-		requestJSON[domain.Project](t, handlers[i%2], "PATCH", path, step.input, 200)
+		requestJSON[domain.Project](t, handlers[i%2], "PATCH", path, input, 200)
 	}
 	rows := db.query(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='project_aut'", db.key)
 	defer rows.Close()
@@ -379,14 +410,13 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 	if err := json.Unmarshal(raw, &project); err != nil {
 		t.Fatal(err)
 	}
-	if project.Name != "Legacy writer" || project.Description != "Record writer" || project.Priority != 3 || project.Color != "#123456" {
-		t.Fatalf("mixed writers lost fields: %+v", project)
+	if project.Name != "First replica" || project.Description != "Second replica" || project.Priority != 3 || project.Color != "#123456" {
+		t.Fatalf("replica writes lost fields: %+v", project)
 	}
 }
 
 func TestScaleTeamMoveWithEarlierValidationRecord(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	ctx := store.ContextWithActor(t.Context(), db.users[0])

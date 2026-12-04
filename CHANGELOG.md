@@ -8,6 +8,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Reuse caller-supplied idempotency keys on TypeScript SDK POST retries. The SDK and web client can retry POSTs on HTTP 429 with or without a key and require a key to retry 5xx responses and network failures.
+- Remove `FLOW_INTERNAL_CONVERSATION_RECORDS` from deployment environments. Flow ignores it and uses the retained conversation readers for agent reply recovery and session tools.
+- Remove `FLOW_INTERNAL_CHAT_RECORDS` from deployment environments. Flow ignores it and checks chat consent through workspace policy without copying metadata.
+- Remove `FLOW_MCP_PROJECT_RECORDS`, `FLOW_MCP_ISSUE_RECORDS`, `FLOW_MCP_AGENT_RECORDS`, and `FLOW_MCP_WRITE_RECORDS` from deployment environments. Flow ignores these overrides and checks both the acting and requesting principals on the retained MCP adapters.
+- Remove `FLOW_PROJECT_RECORD_MUTATIONS` and `FLOW_INITIATIVE_RECORD_MUTATIONS` from deployment environments. Flow ignores both overrides and selects the required records, with bounded handling for larger edits.
+- Remove `server.database.legacySmallWrites` from server YAML and `database.legacySmallWrites` from Helm values. The server logs a warning and ignores the old YAML key. Eligible small writes use their point writers.
 - Remove `FLOW_SYNC_V2` from server environments. Clients negotiate Sync V2 against ready journal and authorization state, and deployments with unavailable journals continue serving the classic realtime feed.
 - Remove `FLOW_RECORD_PEER_SYNC=shadow` from deployment settings. Use `off` for classic Redis envelopes during rolling upgrades. Switch every replica together to use `on` for compact journal hints.
 - Remove `FLOW_SYNC_MANIFEST` from server environments. Sync manifests advertise capabilities according to current workspace readiness and viewer access.
@@ -37,7 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Authorize document attachment uploads using the document header and its grants (#299).
 - Authorize document trash using the document header and look up only its notification recipients (#300).
 - Load triage suggestions using point authorization. Manual refresh runs in the background and the suggestions card shows progress until the run finishes (#301).
-- Size bounded label deletion work to the label and affected records (#294). Set `server.database.legacySmallWrites: true` in the server file or `database.legacySmallWrites: true` in Helm to restore the previous small-write paths.
+- Size bounded label deletion work to the label and affected records (#294).
 - Mark an Agent conversation read by updating its read stamp in bounded workspaces (#296).
 - Record file attachments on the owning document in bounded workspaces (#299).
 - Create and trash documents without taking the workspace writer lock in bounded workspaces (#300).

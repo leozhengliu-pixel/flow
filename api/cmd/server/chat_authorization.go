@@ -154,13 +154,9 @@ func (s *server) chatAuthorizedMutation(ctx context.Context, workspace, userID, 
 		if result != nil && !ok {
 			return errors.New("unsupported chat operation")
 		}
-		if metadata == nil {
-			// Only the authorization is wanted.
-			metadata = &domain.Bootstrap{}
-		}
 		inProcess = true
 		handler = func(w http.ResponseWriter, r *http.Request) {
-			if result == nil && (s.store.BoundedMetadataEnabled() || internalRecordsEnabled("FLOW_INTERNAL_CHAT_RECORDS")) {
+			if metadata == nil {
 				// Workspace/session/resource policy was checked by the same
 				// middleware; a consent check does not need a metadata copy.
 				w.WriteHeader(http.StatusOK)

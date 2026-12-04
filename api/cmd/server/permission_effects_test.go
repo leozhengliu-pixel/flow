@@ -8,7 +8,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScalePermissionSideEffectsDifferential(t *testing.T) {
+func TestScalePortfolioPermissionEffectsGolden(t *testing.T) {
 	permissionsScalePermissionMatrix(t, true)
 }
 

@@ -185,17 +185,7 @@ func documentAuthRoutesCredentials(f policyDifferentialFixture, visit func(name 
 	}
 }
 
-// TestProjectRecordAuthorizationDifferential drives the record mutation
-// project and initiative write authorization, the only caller that reached
-// the arbitrary selector with the flag on, through the real middleware for
-// every principal and credential and development mode. With the flag on the
-// record mutation record flags must change nothing: the answer equals the literal
-// authorization with them off, no statement runs inside the selector and the
-// workspace is never decoded. With the flag off the selector still serves
-// the flags (a positive control for the statement probe) with the answer the
-// flags-off authorization gives. HOT reads (GET/HEAD) are compared in every
-// FLOW_RECORD_ACCESS mode.
-func TestProjectRecordAuthorizationDifferential(t *testing.T) {
+func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -230,31 +220,26 @@ func TestProjectRecordAuthorizationDifferential(t *testing.T) {
 			{"read-initiative", http.MethodGet, "/api/initiatives/sw284-private-initiative", nil},
 			{"read-missing", http.MethodGet, "/api/initiatives/sw284-missing", nil},
 		}
-		flags := func(t *testing.T, value string) {
-			t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", value)
-			t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", value)
-		}
 		compare := func(t *testing.T, user domain.User, key *domain.APIKey, development bool, route documentAuthRoutesRoute) (allowed bool) {
 			t.Helper()
 			token := sessions[user.ID]
-			flags(t, "off")
-			literal, _ := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
-			bounded, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
-			flags(t, "on")
-			literalRecords, selected := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
-			boundedRecords, _ := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
-			flags(t, "off")
-			if !reflect.DeepEqual(bounded, boundedRecords) {
-				t.Fatalf("%s %s: bounded answer depends on the P16 record flags: off=%d %s on=%d %s", route.method, route.path, bounded.Code, bounded.Body, boundedRecords.Code, boundedRecords.Body)
+			literal, selected := documentAuthRoutesAuthorize(t, f, repo, user, key, token, route.method, route.path, route.body, development)
+			bounded, queries := documentAuthRoutesAuthorize(t, f, f.probe, user, key, token, route.method, route.path, route.body, development)
+			if bounded.Code != literal.Code || queries != 0 {
+				t.Fatalf("%s %s: bounded status=%d selected status=%d selector queries=%d", route.method, route.path, bounded.Code, literal.Code, queries)
 			}
-			if !reflect.DeepEqual(literal, literalRecords) {
-				t.Fatalf("%s %s: literal answer depends on the P16 record flags: off=%d %s on=%d %s", route.method, route.path, literal.Code, literal.Body, literalRecords.Code, literalRecords.Body)
-			}
-			// The probe sees the selector with the flag off whenever the record mutation
-			// selection applies (non-GET, authorized membership, resource
-			// authorization reached).
 			if !development && route.method != http.MethodGet && route.method != http.MethodHead && literal.Code == http.StatusNoContent && selected == 0 {
-				t.Fatalf("%s %s: the flag-off P16 selector was not observed; the statement probe is blind", route.method, route.path)
+				t.Fatalf("%s %s did not reach the portfolio selector", route.method, route.path)
+			}
+			switch route.name {
+			case "delete-missing", "read-missing":
+				if !development && literal.Code == http.StatusNoContent {
+					t.Fatalf("%s authorized a missing resource", route.name)
+				}
+			case "edit-private", "edit-private-initiative", "relation-create", "relation-update", "initiative-relation-create":
+				if key != nil && key.TeamRestriction == "selected" && literal.Code == http.StatusNoContent {
+					t.Fatalf("%s escaped the credential's public team scope", route.name)
+				}
 			}
 			return literal.Code == http.StatusNoContent
 		}
@@ -275,7 +260,7 @@ func TestProjectRecordAuthorizationDifferential(t *testing.T) {
 			})
 		})
 		if allowed == 0 {
-			t.Fatal("no literal write authorization was allowed; the differential compared only refusals")
+			t.Fatal("the portfolio matrix must include allowed writes")
 		}
 		t.Run("development", func(t *testing.T) {
 			for _, route := range append(slices.Clone(writes), reads...) {

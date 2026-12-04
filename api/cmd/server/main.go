@@ -3706,16 +3706,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
 	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
-	var err error
-	if projectRecordMutationsEnabled(ctx, "project") {
-		if input.UpdateSchedule != nil || input.StartDate != nil {
-			ctx = store.WithMutationScope(ctx, store.MutationScope{Resources: []string{id}})
-		}
-		ctx = projectRecordScope(ctx, "project", "edit", id, input, &updated, &input)
-		err = s.store.MutateWorkspace(ctx, workspaceKey(r), "project.updated", id, input, mutate)
-	} else {
-		err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
-	}
+	err := s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -3801,12 +3792,13 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Initiative
 	ctx := r.Context()
+	event := favoriteMutationEvent("initiative.updated", input)
 	// An initiative edit can reconcile reciprocal project links even when
 	// projectIds is omitted. The bounded point writer cannot own that cascade.
-	if !s.store.BoundedMetadataEnabled() {
+	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input, &updated, &input)
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), favoriteMutationEvent("initiative.updated", input), id, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err

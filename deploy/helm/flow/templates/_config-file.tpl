@@ -51,7 +51,7 @@ environment variable) added under server:. A key config.file sets itself
 wins over the chart's value. Empty when there is no file to render.
 
   storage.uploadMaxBytes -> server.storage.uploadMaxBytes
-  database.{recordJournalCapture,legacySmallWrites} -> server.database
+  database.recordJournalCapture -> server.database.recordJournalCapture
   documents.{requestBodyMaxBytes,checkpoints,teamRestrictions} -> server.documents
   telemetry -> server.telemetry, with Secret keys projected as header files
 */ -}}
@@ -71,15 +71,6 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $database := default dict $server.database -}}
 {{- if not (hasKey $database "recordJournalCapture") -}}
 {{- $_ := set $database "recordJournalCapture" . -}}
-{{- end -}}
-{{- $_ := set $server "database" $database -}}
-{{- $_ := set $file "server" $server -}}
-{{- end -}}
-{{- with .Values.database.legacySmallWrites -}}
-{{- $server := default dict $file.server -}}
-{{- $database := default dict $server.database -}}
-{{- if not (hasKey $database "legacySmallWrites") -}}
-{{- $_ := set $database "legacySmallWrites" . -}}
 {{- end -}}
 {{- $_ := set $server "database" $database -}}
 {{- $_ := set $file "server" $server -}}

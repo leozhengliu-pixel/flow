@@ -50,7 +50,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 			return err
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: id, Payload: payload, CreatedAt: now}
-		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: []byte(payload), PreviousValues: []byte(nil), CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: current.Workspace.ID}); err != nil {
+		if err := insertLabelDeletionEvent(ctx, tx, event, workspace, current.Workspace.ID); err != nil {
 			return err
 		}
 		// Construct replacement slices before commit without copying unrelated bodies.

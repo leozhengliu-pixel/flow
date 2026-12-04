@@ -54,9 +54,8 @@ describe encoding shape. Admission still depends on the actual size and depth.
 unsupported JSON and text encoders before any codec runs.
 `TestBoundedChildMutationPayloads` runs the nine HTTP operations, checks
 committed payloads, realtime and journal markers, and checks that publication
-releases its work. The project and initiative record-mutation flags are enabled
-and the test-only narrow mutation oracle is disabled so the milestone create
-and edit run through the resident writer. `TestChildPublicationWireGolden`
+releases its work. The test-only narrow mutation oracle is disabled so the
+milestone create and edit run through the resident writer. `TestChildPublicationWireGolden`
 compares exact v1 and v2 webhook bodies and an SSE frame from the same
 deterministic deletion fixture.
 
@@ -69,7 +68,7 @@ Run from `api/` with the machine-wide lock.
   go test -p 1 ./internal/store ./cmd/server \
   -run 'Guard|Inventory|Reviewed|Invariant|TestResidentImageReaders|TestBorrowedSourceOriginGuard' -v -count=1
 
-selection='^Test(BoundedChildMutationPayloads|ChildPublicationWireGolden|PayloadWork.*|AggregatePublication(Differential|PayloadShapesAndWinnerPrecedence)|MetadataJSONEncoding(Parity|PageSizes|ResidentRecordPublication)|ScaleSupportedProducerCodecs|ScaleActivationRealtimeDifferential|ScaleWebhookJSONRoutingDifferential|ScaleMutationSideEffectsDifferentialMutations|ScaleSync(V2JSONSizes|IssueProjectionBudgetInvalidatesTransaction|PageKeepsSummariesChargedThroughWrite|SharedPageKeepsSummariesCharged)|RealtimeSSEEncodingWork|CollaborationSyncEncoding)$'
+selection='^Test(BoundedChildMutationPayloads|ChildPublicationWireGolden|PayloadWork.*|AggregatePublication(Differential|PayloadShapesAndWinnerPrecedence)|MetadataJSONEncoding(Parity|PageSizes|ResidentRecordPublication)|ScaleSupportedProducerCodecs|ScaleActivationRealtimeDifferential|ScaleWebhookJSONRoutingDifferential|ScalePortfolioMutationsGolden|ScaleSync(V2JSONSizes|IssueProjectionBudgetInvalidatesTransaction|PageKeepsSummariesChargedThroughWrite|SharedPageKeepsSummariesCharged)|RealtimeSSEEncodingWork|CollaborationSyncEncoding)$'
 ~/.flow-local/heavy.sh env GOMAXPROCS=2 \
   go test -p 1 ./internal/store ./cmd/server -run "$selection" -count=1 -v
 

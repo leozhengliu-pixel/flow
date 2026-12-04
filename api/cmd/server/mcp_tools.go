@@ -63,7 +63,8 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	if agentToolBaseName(name) == attachSessionFileTool {
 		return s.attachAgentSessionFile(ctx, actor, args)
 	}
-	if internalRecordsEnabled(internalToolRecordFamily(name)) {
+	tool, known := flowToolByName(name)
+	if known && tool.Access == "write" || mcpIssueQueryTool(name) || mcpAgentSessionTool(name) || name == "list_projects" || name == "get_project" || name == "list_milestones" {
 		var err error
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {
 			authentication, authErr := s.store.AuthenticateAPIKeyRecord(ctx, actor.WorkspaceKey, actor.APIKey.SecretHash, applicationApproved)
@@ -72,7 +73,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 			authentication.User.Via = actor.User.Via
 			actor.User, actor.APIKey = authentication.User, authentication.Key
-			if tool, known := flowToolByName(name); known && !mcpToolAllowed(tool, actor.APIKey, false, args) {
+			if known && !mcpToolAllowed(tool, actor.APIKey, false, args) {
 				return nil, fmt.Errorf("this API key's scopes do not allow this action")
 			}
 		}
@@ -490,10 +491,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		"list_cycles": true, "list_projects": true, "get_team": true, "list_users": true,
 		"save_issue": true, "save_comment": true,
 	}
-	if internalRecordsEnabled("FLOW_MCP_AGENT_RECORDS") && internalToolRecordFamily(name) == "FLOW_MCP_AGENT_RECORDS" {
-		common[name] = true
-	}
-	if !common[name] {
+	if !common[name] && !mcpAgentSessionTool(name) {
 		return s.mcpWorkspaceData(ctx, actor)
 	}
 	userID := actor.User.ID
@@ -521,8 +519,8 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if name == "list_projects" {
 		fields = []string{"users", "members", "projects", "initiatives", "labels"}
 	}
-	if internalToolRecordFamily(name) == "FLOW_MCP_AGENT_RECORDS" {
-		fields = []string{"users", "members"}
+	if mcpAgentSessionTool(name) {
+		fields = nil
 	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
@@ -540,7 +538,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
 	}
-	if internalToolRecordFamily(name) == "FLOW_MCP_AGENT_RECORDS" {
+	if mcpAgentSessionTool(name) {
 		data.Members, err = s.store.ListMembers(ctx, data.Workspace.ID)
 		if err != nil {
 			return domain.Bootstrap{}, err

@@ -69,8 +69,8 @@ type FileSettings struct {
 	UploadMaxBytes int64
 	// RecordJournalCapture is server.database.recordJournalCapture
 	// (Config.Database.RecordJournalCapture): auto, triggers or application.
-	RecordJournalCapture string
-	LegacySmallWrites    bool
+	RecordJournalCapture     string
+	legacySmallWritesIgnored bool
 	// DocumentRequestBodyMaxBytes is server.documents.requestBodyMaxBytes
 	// (Config.DocumentRequestBodyMaxBytes).
 	DocumentRequestBodyMaxBytes int64
@@ -448,7 +448,6 @@ var fileSchema = map[string]*field{
 			"agentTranscriptOffloadBytes": envInt("FLOW_AGENT_TRANSCRIPT_OFFLOAD_BYTES", 1024, 1<<30),
 			// File only (FileSettings): no environment variable.
 			"recordJournalCapture": fileString(store.RecordJournalCaptureModes, func(s *FileSettings, value string) { s.RecordJournalCapture = value }),
-			"legacySmallWrites":    fileBool(func(s *FileSettings, value bool) { s.LegacySmallWrites = value }),
 		}),
 		"redis": section(map[string]*field{
 			"mode":           envString("FLOW_REDIS_MODE", "disabled", "standalone", "cluster"),
@@ -735,6 +734,10 @@ func (p fileParser) section(node *yaml.Node, prefix string, children map[string]
 			return p.errorf(keyNode, path, "is set twice")
 		}
 		seen[key] = true
+		if path == "server.database.legacySmallWrites" {
+			p.file.Settings.legacySmallWritesIgnored = true
+			continue
+		}
 		if env, ok := secretFields[path]; ok {
 			return p.errorf(keyNode, path, "is a secret and is not read from the config file; set %s (or %s_FILE) from a Kubernetes Secret or the environment", env, env)
 		}

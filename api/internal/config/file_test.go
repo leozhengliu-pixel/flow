@@ -358,14 +358,17 @@ func TestConfigFileRecordJournalCapture(t *testing.T) {
 	}
 }
 
-func TestConfigFileLegacySmallWrites(t *testing.T) {
-	if file := mustParse(t, "server:\n  database: {}\n"); file.Settings.LegacySmallWrites {
-		t.Fatal("the rollback switch must default to false")
-	}
-	for _, setting := range []string{"true", "false"} {
+func TestConfigFileRetiredSmallWritesWarning(t *testing.T) {
+	previous := fileSettings()
+	t.Cleanup(func() { useFileSettings(previous) })
+	for _, setting := range []string{"true", "false", "null", "{old: value}"} {
 		file := mustParse(t, "server:\n  database:\n    legacySmallWrites: "+setting+"\n")
-		if file.Settings.LegacySmallWrites != (setting == "true") || len(file.Env) != 0 {
-			t.Fatalf("legacySmallWrites %q did not reach settings", setting)
+		useFileSettings(file.Settings)
+		cfg, err := Load()
+		if err != nil || len(file.Env) != 0 || !slices.ContainsFunc(cfg.Warnings, func(warning string) bool {
+			return strings.Contains(warning, "server.database.legacySmallWrites has been removed and is ignored")
+		}) {
+			t.Fatalf("legacySmallWrites %q did not produce an ignored-key warning: %v", setting, err)
 		}
 	}
 }

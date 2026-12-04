@@ -326,7 +326,6 @@ func outageMutationCounts(t *testing.T, db *sql.DB) [5]int {
 }
 
 func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
-	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
 	config := store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "legacy-outage.db")}
 	repo := openOutageStore(t, config, false)
 	handler := newHandler(&server{

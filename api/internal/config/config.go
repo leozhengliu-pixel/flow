@@ -315,7 +315,6 @@ func Load() (Config, error) {
 			SearchIndexMaxChars:       integer("FLOW_SEARCH_INDEX_MAX_CHARS", 20000),
 			MigrationLockTimeout:      duration("FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT", store.DefaultStartupLockTimeout),
 			RecordJournalCapture:      fileSettings().RecordJournalCapture,
-			LegacySmallWrites:         fileSettings().LegacySmallWrites,
 		},
 		Retention: RetentionConfig{
 			DomainEvents:           time.Duration(integer("FLOW_DOMAIN_EVENT_RETENTION_DAYS", 90)) * 24 * time.Hour,
@@ -395,6 +394,9 @@ func Load() (Config, error) {
 	config.Coding = loadCoding(appURL)
 	config.Outbound = outbound.LoadConfig()
 	config.SecurityHeaders = loadSecurityHeaders()
+	if fileSettings().legacySmallWritesIgnored {
+		config.Warnings = append(config.Warnings, "server.database.legacySmallWrites has been removed and is ignored. Remove it from the configuration file.")
+	}
 	config.resolveTTSCredential()
 	config.resolveAgentMedia()
 	config.clampRetention()

@@ -369,18 +369,6 @@ func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap,
 
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
 func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
-	if internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
-		session, err := s.internalAgentConversation(ctx, workspace, owner, sessionID, false)
-		if err != nil {
-			return domain.AgentMessage{}, false
-		}
-		for _, message := range session.Messages {
-			if message.ID == messageID {
-				return message, message.Status == agentMessageStreaming
-			}
-		}
-		return domain.AgentMessage{}, false
-	}
 	if s.store.BoundedMetadataEnabled() {
 		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
 	}
@@ -420,7 +408,7 @@ func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspa
 }
 
 func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, sessionID, owner, messageID string) bool {
-	if s.store.BoundedMetadataEnabled() && !internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
+	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 		ctx = owned
 		defer closeReply()
@@ -621,47 +609,8 @@ func (c *workerChatReply) cursorStart(cursor *domain.AgentWorkerCursor) (int64, 
 // saved the reply first), each time on a fresh draft. It reports whether the reply is finished; errAgentLiveSkip
 // when the conversation no longer holds it streaming (finished, stopped or edited away).
 func (c *workerChatReply) update(ctx context.Context, final bool, change func(*workerChatDraft)) (bool, error) {
-	if c.s.store.BoundedMetadataEnabled() && !internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
-		return c.updateBounded(ctx, final, change)
-	}
 	for range workerChatUpdateAttempts {
-		stored, streaming := c.s.workerChatStoredReply(ctx, c.run.WorkspaceKey, c.run.SessionID, c.owner.ID, c.info.MessageID)
-		if !streaming {
-			return true, errAgentLiveSkip
-		}
-		draft, err := c.draft(ctx, stored)
-		if err != nil {
-			return false, err
-		}
-		waiting, err := draft.applyStored(ctx, final)
-		if err != nil {
-			return false, err
-		}
-		if change != nil && !draft.finished {
-			change(draft)
-		}
-		if waiting {
-			c.updateLater("gap", workerChatGapWait)
-		}
-		if !draft.changed {
-			return draft.finished, nil
-		}
-		err = c.save(ctx, stored, draft)
-		if errors.Is(err, errWorkerChatStale) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		workerChatPublish(c.info.MessageID, draft.events...)
-		return draft.finished, nil
-	}
-	return false, errWorkerChatStale
-}
-
-func (c *workerChatReply) updateBounded(ctx context.Context, final bool, change func(*workerChatDraft)) (bool, error) {
-	for range workerChatUpdateAttempts {
-		finished, err := c.updateBoundedOnce(ctx, final, change)
+		finished, err := c.updateOnce(ctx, final, change)
 		if errors.Is(err, errWorkerChatStale) {
 			continue
 		}
@@ -670,9 +619,12 @@ func (c *workerChatReply) updateBounded(ctx context.Context, final bool, change 
 	return false, errWorkerChatStale
 }
 
-func (c *workerChatReply) updateBoundedOnce(ctx context.Context, final bool, change func(*workerChatDraft)) (bool, error) {
-	ctx, closeReply := beginIndependentMetadataOutputReads(ctx)
-	defer closeReply()
+func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change func(*workerChatDraft)) (bool, error) {
+	if c.s.store.BoundedMetadataEnabled() {
+		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
+		ctx = owned
+		defer closeReply()
+	}
 	stored, streaming := c.s.workerChatStoredReply(ctx, c.run.WorkspaceKey, c.run.SessionID, c.owner.ID, c.info.MessageID)
 	if !streaming {
 		return true, errAgentLiveSkip
@@ -1707,7 +1659,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
 	}
-	if s.store.BoundedMetadataEnabled() && !internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
+	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 		ctx = owned
 		defer closeReply()
@@ -1749,7 +1701,7 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 	if err != nil {
 		return domain.AgentMessage{}, false
 	}
-	if s.store.BoundedMetadataEnabled() && !internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
+	if s.store.BoundedMetadataEnabled() {
 		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
 	}
 	return s.workerChatStoredReply(context.Background(), run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)

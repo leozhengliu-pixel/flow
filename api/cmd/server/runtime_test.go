@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +11,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestWorkerDraftLoopDifferential(t *testing.T) {
+func TestWorkerDraftLoopGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -68,73 +67,55 @@ func TestWorkerDraftLoopDifferential(t *testing.T) {
 			}
 			return store.AgentRun{WorkspaceKey: workspace, Kind: store.AgentRunKindChat, SessionID: sessionID, Principal: rawPrincipal, Payload: rawPayload}
 		}
-		off, bounded := &server{store: repo}, &server{store: f.probe}
-		for _, native := range []string{"off", "on"} {
-			t.Run("conversation-records="+native, func(t *testing.T) {
-				t.Setenv("FLOW_INTERNAL_CONVERSATION_RECORDS", native)
-				f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-					id := prefix + user.ID
-					for _, spec := range []struct {
-						name, session string
-						question      bool
-						change        func(*store.AgentRun)
-						want          bool
-					}{
-						{"owned-large", id, true, nil, true},
-						{"deleted-retained", id + "-deleted", true, nil, true},
-						{"published-only", id + "-no-draft", true, nil, false},
-						{"wrong-loop-case", id + "-wrong-loop-case", true, nil, false},
-						{"loop-slug", id + "-loop-slug", true, nil, false},
-						{"missing", id + "-missing", true, nil, false},
-						{"session-slug", id + "-old-slug", true, nil, false},
-						{"long-id", strings.Repeat("x", 192), true, nil, false},
-						{"nul-id", id + "\x00", true, nil, false},
-						{"nul-id-prefix", "\x00" + id, true, nil, false},
-						{"questions-disabled", id, false, nil, false},
-						{"foreign-owner", id, true, func(run *store.AgentRun) {
-							run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user.ID + "-other"})
-						}, false},
-						{"nul-owner", id, true, func(run *store.AgentRun) {
-							run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user.ID + "\x00"})
-						}, false},
-						{"app-mode-uses-original-user-boundary", id, true, func(run *store.AgentRun) {
-							run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeApp, UserID: user.ID, AppUserID: "sw16-app-user"})
-						}, true},
-						{"invalid-app-principal", id, true, func(run *store.AgentRun) {
-							run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeApp, UserID: user.ID})
-						}, false},
-						{"missing-workspace", id, true, func(run *store.AgentRun) { run.WorkspaceKey += "-missing" }, false},
-						{"nul-workspace", id, true, func(run *store.AgentRun) { run.WorkspaceKey += "\x00" }, false},
-						{"invalid-principal", id, true, func(run *store.AgentRun) { run.Principal = json.RawMessage(`{"mode":"unknown"}`) }, false},
-						{"invalid-chat", id, true, func(run *store.AgentRun) { run.Kind = "other" }, false},
-					} {
-						t.Run(spec.name, func(t *testing.T) {
-							run := makeRun(user, key, spec.session, spec.question)
-							if spec.change != nil {
-								spec.change(&run)
-							}
-							old, next := off.workerChatAsksLoopQuestions(run), bounded.workerChatAsksLoopQuestions(run)
-							if old != spec.want || next != old {
-								t.Fatalf("draft-question old=%t bounded=%t want=%t", old, next, spec.want)
-							}
-						})
-					}
-				})
-			})
-		}
-		t.Setenv("FLOW_INTERNAL_CONVERSATION_RECORDS", "off")
-		run := makeRun(f.data.Viewer, nil, prefix+f.data.Viewer.ID, true)
-		for _, service := range []*server{off, bounded} {
-			runtime.GC()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			for range 5 {
-				if !service.workerChatAsksLoopQuestions(run) {
-					t.Fatal("measurement fixture stopped advertising the question")
+		bounded := &server{store: f.probe}
+		{
+			f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+				id := prefix + user.ID
+				for _, spec := range []struct {
+					name, session string
+					question      bool
+					change        func(*store.AgentRun)
+					want          bool
+				}{
+					{"owned-large", id, true, nil, true},
+					{"deleted-retained", id + "-deleted", true, nil, true},
+					{"published-only", id + "-no-draft", true, nil, false},
+					{"wrong-loop-case", id + "-wrong-loop-case", true, nil, false},
+					{"loop-slug", id + "-loop-slug", true, nil, false},
+					{"missing", id + "-missing", true, nil, false},
+					{"session-slug", id + "-old-slug", true, nil, false},
+					{"long-id", strings.Repeat("x", 192), true, nil, false},
+					{"nul-id", id + "\x00", true, nil, false},
+					{"nul-id-prefix", "\x00" + id, true, nil, false},
+					{"questions-disabled", id, false, nil, false},
+					{"foreign-owner", id, true, func(run *store.AgentRun) {
+						run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user.ID + "-other"})
+					}, false},
+					{"nul-owner", id, true, func(run *store.AgentRun) {
+						run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user.ID + "\x00"})
+					}, false},
+					{"app-mode-uses-original-user-boundary", id, true, func(run *store.AgentRun) {
+						run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeApp, UserID: user.ID, AppUserID: "sw16-app-user"})
+					}, true},
+					{"invalid-app-principal", id, true, func(run *store.AgentRun) {
+						run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeApp, UserID: user.ID})
+					}, false},
+					{"missing-workspace", id, true, func(run *store.AgentRun) { run.WorkspaceKey += "-missing" }, false},
+					{"nul-workspace", id, true, func(run *store.AgentRun) { run.WorkspaceKey += "\x00" }, false},
+					{"invalid-principal", id, true, func(run *store.AgentRun) { run.Principal = json.RawMessage(`{"mode":"unknown"}`) }, false},
+					{"invalid-chat", id, true, func(run *store.AgentRun) { run.Kind = "other" }, false},
+				} {
+					t.Run(spec.name, func(t *testing.T) {
+						run := makeRun(user, key, spec.session, spec.question)
+						if spec.change != nil {
+							spec.change(&run)
+						}
+						if got := bounded.workerChatAsksLoopQuestions(run); got != spec.want {
+							t.Fatalf("draft-question = %t, want %t", got, spec.want)
+						}
+					})
 				}
-			}
-			runtime.ReadMemStats(&after)
-			t.Logf("bounded=%t draft-loop predicate bytes/op=%d allocs/op=%d", service.store.BoundedMetadataEnabled(), (after.TotalAlloc-before.TotalAlloc)/5, (after.Mallocs-before.Mallocs)/5)
+			})
 		}
 		if pointRecordFingerprint(t, repo, workspace, "agentSessions") != beforeSessions ||
 			pointRecordFingerprint(t, repo, workspace, "loops") != beforeLoops || f.probe.WorkspaceMetadataDecodes() != 0 {
@@ -145,17 +126,9 @@ func TestWorkerDraftLoopDifferential(t *testing.T) {
 		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
 			t.Fatal(err)
 		}
-		for _, native := range []string{"off", "on"} {
-			t.Setenv("FLOW_INTERNAL_CONVERSATION_RECORDS", native)
-			for _, phase := range []string{"queued", "replayed"} {
-				// This selector preserves its established boundary. Native
-				// conversation reads enforce live membership; the old metadata
-				// selector delegates that check to the actual run tool boundary.
-				want := native == "off"
-				old, next := off.workerChatAsksLoopQuestions(queued), bounded.workerChatAsksLoopQuestions(queued)
-				if old != want || next != old {
-					t.Fatalf("%s native=%s revoked predicate old=%t bounded=%t want=%t", phase, native, old, next, want)
-				}
+		for _, phase := range []string{"queued", "replayed"} {
+			if bounded.workerChatAsksLoopQuestions(queued) {
+				t.Fatalf("%s run retained revoked access", phase)
 			}
 		}
 	}

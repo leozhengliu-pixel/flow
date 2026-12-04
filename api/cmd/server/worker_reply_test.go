@@ -56,11 +56,10 @@ func messageFields(before, after domain.AgentMessage) []string {
 	return fields
 }
 
-func TestWorkerReplyDifferential(t *testing.T) {
+func TestWorkerReplyGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_INTERNAL_CONVERSATION_RECORDS", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -71,23 +70,21 @@ func TestWorkerReplyDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, spec := range []struct{ name, operation, internal string }{
-			{"full-native", "read", "off"}, {"full-native-internal", "read", "on"},
-			{"finished", "read", "off"}, {"deleted", "read", "off"}, {"deleted-internal", "read", "on"},
-			{"duplicate-sessions", "read", "off"}, {"duplicate-messages", "read", "off"},
-			{"first-finished-duplicate", "read", "off"}, {"nil-parts", "read", "off"}, {"empty-parts", "read", "off"},
-			{"empty-session", "read", "off"}, {"empty-owner", "read", "off"}, {"empty-message", "read", "off"},
-			{"nul-session", "read", "off"}, {"nul-owner", "read", "off"}, {"nul-message", "read", "off"}, {"nul-status", "read", "off"},
-			{"missing-message", "read", "off"}, {"missing-session", "read", "off"}, {"missing-workspace", "read", "off"},
-			{"foreign-owner", "read", "off"}, {"slug-shadow", "read", "off"}, {"reloaded", "read", "off"},
-			{"retained-after-replace", "read", "off"}, {"cancel-after-output", "read", "off"},
-			{"canceled", "read", "off"}, {"canceled-internal", "read", "on"}, {"of-canceled", "of", "off"}, {"of-canceled-internal", "of", "on"},
-			{"of-invalid-principal", "of", "off"}, {"pinned-old-source", "read", "off"},
-			{"streaming-only", "streaming", "off"}, {"streaming-only-finished", "streaming", "off"},
-			{"reply-for", "reply-for", "off"}, {"reply-for-finished", "reply-for", "off"},
-			{"update-draft", "update", "off"}, {"update-writer", "update", "off"}, {"update-skip", "update", "off"}, {"update-canceled", "update", "off"},
-			{"resume-approved", "resume", "off"}, {"resume-pending", "resume", "off"},
-			{"unowned", "read", "off"}, {"closed-owner", "read", "off"}, {"budget-refused", "read", "off"},
+		for _, spec := range []struct{ name, operation string }{
+			{"full-native", "read"}, {"finished", "read"}, {"deleted", "read"},
+			{"duplicate-sessions", "read"}, {"duplicate-messages", "read"},
+			{"first-finished-duplicate", "read"}, {"nil-parts", "read"}, {"empty-parts", "read"},
+			{"empty-session", "read"}, {"empty-owner", "read"}, {"empty-message", "read"},
+			{"nul-session", "read"}, {"nul-owner", "read"}, {"nul-message", "read"}, {"nul-status", "read"},
+			{"missing-message", "read"}, {"missing-session", "read"}, {"missing-workspace", "read"},
+			{"foreign-owner", "read"}, {"slug-shadow", "read"}, {"reloaded", "read"},
+			{"retained-after-replace", "read"}, {"cancel-after-output", "read"},
+			{"canceled", "read"}, {"of-canceled", "of"}, {"of-invalid-principal", "of"}, {"pinned-old-source", "read"},
+			{"streaming-only", "streaming"}, {"streaming-only-finished", "streaming"},
+			{"reply-for", "reply-for"}, {"reply-for-finished", "reply-for"},
+			{"update-draft", "update"}, {"update-writer", "update"}, {"update-skip", "update"}, {"update-canceled", "update"},
+			{"resume-approved", "resume"}, {"resume-pending", "resume"},
+			{"unowned", "read"}, {"closed-owner", "read"}, {"budget-refused", "read"},
 		} {
 			t.Run(spec.name, func(t *testing.T) {
 				type outcome struct {
@@ -99,12 +96,10 @@ func TestWorkerReplyDifferential(t *testing.T) {
 					Saved        []domain.AgentSession
 					Resume       *workerChatResume
 				}
-				var outputs []outcome
-				var legacyDraft domain.AgentMessage
 				prefix := idgen.New("sw159-")
 				sessionID, owner, messageID := prefix+"session", f.data.Viewer.ID, workerChatMessagePrefix+prefix
 				at := time.Now().UTC()
-				for _, source := range []*store.SQLiteStore{repo, probe} {
+				{
 					id, userID, mid, key := sessionID, owner, messageID, workspace
 					switch spec.name {
 					case "empty-session":
@@ -152,7 +147,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 					session := domain.AgentSession{ID: id, UserID: userID, SlugID: prefix + "slug", Title: strings.Repeat("ignored session ", 1000), Messages: []domain.AgentMessage{message}, CreatedAt: at, UpdatedAt: at}
 					sessions := []domain.AgentSession{session}
 					switch spec.name {
-					case "deleted", "deleted-internal":
+					case "deleted":
 						sessions[0].DeletedAt = &at
 					case "duplicate-sessions":
 						sessions = []domain.AgentSession{{ID: id, UserID: userID}, {ID: id, UserID: userID, Messages: []domain.AgentMessage{}}, session, session}
@@ -181,7 +176,6 @@ func TestWorkerReplyDifferential(t *testing.T) {
 					if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 						t.Fatal(err)
 					}
-					t.Setenv("FLOW_INTERNAL_CONVERSATION_RECORDS", spec.internal)
 					readCtx := t.Context()
 					var pin *store.InstalledMetadataRead
 					if spec.name == "pinned-old-source" {
@@ -228,7 +222,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 					if spec.name != "reloaded" && spec.name != "pinned-old-source" && !reflect.DeepEqual(original.AgentSessions, sessions) {
 						t.Fatal("typed producer changed the native selector/message witness")
 					}
-					service := &server{store: source}
+					service := &server{store: probe}
 					result := outcome{}
 					beforeDecodes := probe.WorkspaceMetadataDecodes()
 					baseline := probe.MetadataWorkUsedForTesting()
@@ -241,15 +235,13 @@ func TestWorkerReplyDifferential(t *testing.T) {
 						ownedCtx = readCtx
 					}
 					var closedOutput *store.MetadataJSONRead
-					if spec.name == "closed-owner" && source == probe {
+					if spec.name == "closed-owner" {
 						closedOutput, err = probe.BeginMetadataJSONRead(t.Context())
 						if err != nil {
 							t.Fatal(err)
 						}
 						closedOutput.Close()
 						ownedCtx = closedOutput.Context(readCtx)
-					} else if spec.name == "closed-owner" {
-						ownedCtx = store.WithMetadataOutputOwner(readCtx, func(func()) bool { return false })
 					}
 					var holds []*store.MetadataJSONRead
 					t.Cleanup(func() {
@@ -260,7 +252,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 							hold.Close()
 						}
 					})
-					if spec.name == "budget-refused" && source == probe {
+					if spec.name == "budget-refused" {
 						for len(holds) < 4096 {
 							hold, err := probe.BeginMetadataJSONRead(t.Context())
 							if errors.Is(err, store.ErrMetadataWorkBudget) {
@@ -302,17 +294,12 @@ func TestWorkerReplyDifferential(t *testing.T) {
 					case "update":
 						reply := &workerChatReply{s: service, run: run, info: info, owner: f.data.Viewer}
 						result.Finished, err = reply.update(readCtx, false, func(draft *workerChatDraft) {
-							if source == probe && probe.MetadataWorkUsedForTesting() <= baseline {
+							if probe.MetadataWorkUsedForTesting() <= baseline {
 								t.Error("saved reply lost its owner before draft use")
 							}
-							if source == repo {
-								var snapshotErr error
-								legacyDraft, snapshotErr = cloneAgentMessage(draft.message)
-								if snapshotErr != nil {
-									t.Fatal("snapshot legacy draft", snapshotErr)
-								}
-							} else if !reflect.DeepEqual(draft.message, legacyDraft) {
-								t.Error("complete draft fields differ while stored reply is owned", messageFields(legacyDraft, draft.message))
+							expected, err := cloneAgentMessage(message)
+							if err != nil || !reflect.DeepEqual(draft.message, expected) {
+								t.Error("draft differs from the seeded reply", messageFields(expected, draft.message), err)
 							}
 							result.DraftChecked = true
 							if spec.name == "update-draft" {
@@ -362,7 +349,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 						}
 						heldThroughEnqueue := false
 						ctx := store.WithSQLStatementObserver(readCtx, func(query string) {
-							if strings.Contains(query, "agent_run_states") && source == probe {
+							if strings.Contains(query, "agent_run_states") {
 								heldThroughEnqueue = true
 								if probe.MetadataWorkUsedForTesting() <= baseline {
 									t.Error("reply owner ended before resume decisions/enqueue")
@@ -387,7 +374,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 								t.Fatal(err)
 							}
 						}
-						if spec.name == "resume-approved" && (result.Resume == nil || source == probe && !heldThroughEnqueue) {
+						if spec.name == "resume-approved" && (result.Resume == nil || !heldThroughEnqueue) {
 							t.Fatal("approved reply did not resume through owned final use")
 						}
 						if spec.name == "resume-approved" && !reflect.DeepEqual(result.Resume, &workerChatResume{Decisions: map[string]string{"approved-call": "approved", "rejected-call": "rejected"}}) ||
@@ -416,7 +403,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 							t.Fatal("returned native reply changed after installed replacement")
 						}
 					}
-					refusal := source == probe && (spec.name == "unowned" || spec.name == "closed-owner" || spec.name == "budget-refused")
+					refusal := spec.name == "unowned" || spec.name == "closed-owner" || spec.name == "budget-refused"
 					if refusal {
 						if !reflect.DeepEqual(result.Message, domain.AgentMessage{}) || result.Streaming || len(closes) != 0 || probe.MetadataWorkUsedForTesting() != baseline {
 							t.Fatal("unowned/refused reply escaped or retained partial work", spec.name)
@@ -424,7 +411,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 						if closedOutput != nil && !errors.Is(closedOutput.Err(), store.ErrBoundedMetadataCoverage) {
 							t.Fatal("closed output owner did not retain the refusal error", closedOutput.Err())
 						}
-					} else if source == probe && spec.internal == "off" && !reflect.DeepEqual(result.Message, domain.AgentMessage{}) {
+					} else if !reflect.DeepEqual(result.Message, domain.AgentMessage{}) {
 						if probe.MetadataWorkUsedForTesting() <= baseline || len(closes) != 1 {
 							t.Fatal("complete reply escaped its source/output owner")
 						}
@@ -434,13 +421,25 @@ func TestWorkerReplyDifferential(t *testing.T) {
 							t.Fatal("returned reply outlived ownership during encoding", err)
 						}
 					}
-					if source == probe {
-						if !refusal && (!reflect.DeepEqual(result.Message, outputs[0].Message) || result.Streaming != outputs[0].Streaming) {
-							t.Fatal("complete native reply/status differ before output close", spec.name, messageFields(outputs[0].Message, result.Message), outputs[0].Streaming, result.Streaming)
+					if spec.operation == "read" || spec.operation == "of" {
+						want := message
+						switch spec.name {
+						case "reloaded":
+							want = original.AgentSessions[0].Messages[0]
+						case "pinned-old-source":
+							want = original.AgentSessions[0].Messages[0]
+							if want.Content != "fresh contextless reply" {
+								t.Fatal("fixture did not replace the pinned reply")
+							}
+						case "missing-message", "missing-session", "missing-workspace", "foreign-owner", "of-invalid-principal", "unowned", "closed-owner", "budget-refused":
+							want = domain.AgentMessage{}
 						}
-						// Compare native values while owned; the remaining effect
-						// comparison retains the independent legacy oracle value.
-						result.Message, result.Streaming = outputs[0].Message, outputs[0].Streaming
+						if !reflect.DeepEqual(result.Message, want) || result.Streaming != (want.Status == agentMessageStreaming) {
+							t.Fatal("native reply differs from the seeded fields", messageFields(want, result.Message), result.Streaming)
+						}
+					}
+					if spec.operation == "streaming" && result.Streaming != (spec.name == "streaming-only") {
+						t.Fatal("streaming predicate changed", result.Streaming)
 					}
 					for _, close := range closes {
 						close()
@@ -450,7 +449,7 @@ func TestWorkerReplyDifferential(t *testing.T) {
 						hold.Close()
 					}
 					if spec.name == "update-writer" {
-						// The bounded view shares SQL, not the oracle's native copy.
+						// Check the committed SQL row independently of publication.
 						if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
 							t.Fatal(err)
 						}
@@ -486,15 +485,9 @@ func TestWorkerReplyDifferential(t *testing.T) {
 							t.Fatal("contextless reply retained the caller's old source")
 						}
 					}
-					outputs = append(outputs, result)
-				}
-				if spec.name == "update-writer" {
-					if !outputs[0].DraftChecked || !outputs[1].DraftChecked {
-						t.Fatal("writer fixture did not reach owned full draft use")
+					if spec.name == "update-writer" && !result.DraftChecked {
+						t.Fatal("writer fixture did not reach owned draft use")
 					}
-				}
-				if !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatalf("worker reply result/error/effects differ: legacy=%+v bounded=%+v", outputs[0], outputs[1])
 				}
 			})
 		}

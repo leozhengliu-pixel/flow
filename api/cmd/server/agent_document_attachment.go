@@ -31,7 +31,7 @@ var agentDocumentAttachmentDefinition = agentProviderTool{
 
 func (s *server) canOfferAgentDocumentAttachment(ctx context.Context) bool {
 	scope, _ := ctx.Value(agentSessionFilesKey{}).(agentSessionFileScope)
-	return s.agent.ToolsEnabled && s.agent.WriteTools && scope.userID != ""
+	return s.agent.ToolsEnabled && s.agent.WriteTools && scope.userID != "" && !scope.deleted
 }
 
 func (s *server) attachAgentSessionFile(ctx context.Context, actor mcpActor, args map[string]any) (any, error) {

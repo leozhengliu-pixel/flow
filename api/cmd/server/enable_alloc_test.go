@@ -66,12 +66,10 @@ func TestScaleEnableEditMemory(t *testing.T) {
 		}
 	}
 	for pair := range 5 {
-		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-			t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", mode)
+		{
 			for _, target := range edits {
 				write := func(i int) {
-					value := fmt.Sprintf("Memory %s %d %d", mode, pair, i)
+					value := fmt.Sprintf("Memory %d %d", pair, i)
 					if target.field == "startDate" {
 						value = fmt.Sprintf("2026-11-%02d", i+2)
 					}
@@ -79,7 +77,7 @@ func TestScaleEnableEditMemory(t *testing.T) {
 				}
 				write(-1)
 				runtime.GC()
-				if pair == 0 && mode == "on" {
+				if pair == 0 {
 					profile(target.kind + "-before")
 				}
 				var before, after, retained runtime.MemStats
@@ -90,13 +88,13 @@ func TestScaleEnableEditMemory(t *testing.T) {
 				runtime.ReadMemStats(&after)
 				runtime.GC()
 				runtime.ReadMemStats(&retained)
-				if pair == 0 && mode == "on" {
+				if pair == 0 {
 					profile(target.kind + "-after")
 				}
-				s := sample{target.kind, mode, pair + 1, after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs, int64(retained.HeapAlloc) - int64(before.HeapAlloc), float64(latency) / float64(time.Millisecond)}
+				s := sample{target.kind, "records", pair + 1, after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs, int64(retained.HeapAlloc) - int64(before.HeapAlloc), float64(latency) / float64(time.Millisecond)}
 				samples = append(samples, s)
 				t.Logf("%+v", s)
-				if os.Getenv("FLOW_P16_ENFORCE_MEMORY") == "1" && mode == "on" && (s.Allocated > 2<<20 || s.Retained > 2<<20) {
+				if os.Getenv("FLOW_P16_ENFORCE_MEMORY") == "1" && (s.Allocated > 2<<20 || s.Retained > 2<<20) {
 					t.Errorf("%s pair %d exceeds 2 MiB: %+v", target.kind, pair+1, s)
 				}
 			}

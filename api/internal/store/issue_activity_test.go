@@ -112,8 +112,6 @@ func TestIssueActivityRulesPersistAcrossStores(t *testing.T) {
 				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 				t.Setenv("FLOW_RECORD_JOURNAL", "on")
 				t.Setenv("FLOW_RECORD_HYDRATION", "on")
-				t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-				t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
 			}
 			testIssueActivityRulesPersistAcrossStores(t)
 		})

@@ -67,7 +67,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			return errProjectRecordFallback
 		}
 		if err := validateMetadataRecordSelection(stored, scope); err != nil {
-			return err
+			return errProjectRecordFallback
 		}
 		base, known := s.copyRevisionLocked(workspace)
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspace, base, known)
@@ -231,7 +231,8 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 	if errors.Is(err, errProjectRecordFallback) {
 		ctx = context.WithValue(ctx, projectRecordSelectionKey{}, nil)
 		if scope, scoped := metadataRecordScopeFromContext(ctx); scoped {
-			ctx = WithMetadataFields(ctx, metadataRecordFields(scope)...)
+			fields := metadataRecordFields(scope)
+			ctx = WithMetadataFields(WithMetadataRecords(ctx, MetadataRecordScope{Fields: fields}), fields...)
 			callback := metadataRecordMutationAdapter(ctx, mutate)
 			// The collector is already inside this fallback's adapter. Restore
 			// its original staging buffer just as the normal outer collector does.

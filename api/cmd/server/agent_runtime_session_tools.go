@@ -53,22 +53,15 @@ var agentRunSessionToolDefinitions = sync.OnceValue(func() map[string]flowMCPToo
 
 // agentRunSessionToolContext keeps the conversation read open until the tool finishes with its files.
 func (s *server) agentRunSessionToolContext(ctx context.Context, run store.AgentRun) (context.Context, func()) {
-	release := func() {}
-	if info, chat := workerChatInfo(run); chat {
-		principal, err := decodeAgentRunPrincipal(run)
-		if err == nil {
-			read, err := s.store.ReadAgentConversation(ctx, run.WorkspaceKey, principal.UserID, run.SessionID, false)
-			if err == nil {
-				ctx = withAgentSessionFiles(ctx, read.Session)
-				release = read.Close
-			}
-		}
-		if info.GroupRequests != nil {
-			ctx = withChatGroupRequests(ctx, *info.GroupRequests)
-		}
+	ctx, release := beginIndependentMetadataOutputReads(ctx)
+	if session, ok := s.workerChatSession(ctx, run); ok {
+		ctx = withAgentSessionFiles(ctx, session)
 	}
 	if s.agentRunWebAccess(run) {
 		ctx = withAgentWebTools(ctx)
+	}
+	if info, chat := workerChatInfo(run); chat && info.GroupRequests != nil {
+		ctx = withChatGroupRequests(ctx, *info.GroupRequests)
 	}
 	return ctx, release
 }
@@ -139,21 +132,17 @@ func (s *server) workerChatAsksLoopQuestions(run store.AgentRun) bool {
 			return false
 		}
 		ctx := context.Background()
-		var access store.AccessContext
-		checkAccess := internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS")
-		if checkAccess {
-			access, err = s.store.ResolveAccess(ctx, run.WorkspaceKey, principal.UserID, nil)
-			if err != nil {
-				return false
-			}
+		access, err := s.store.ResolveAccess(ctx, run.WorkspaceKey, principal.UserID, nil)
+		if err != nil {
+			return false
 		}
 		draft, err := s.store.AgentSessionHasDraftLoop(ctx, run.WorkspaceKey, run.SessionID, principal.UserID)
 		if err != nil || !draft {
 			return false
 		}
-		return !checkAccess || s.store.ValidateAccess(ctx, access) == nil
+		return s.store.ValidateAccess(ctx, access) == nil
 	}
-	session, ok := s.workerChatSession(run)
+	session, ok := s.workerChatSession(context.Background(), run)
 	if !ok || len(session.LoopIDs) == 0 {
 		return false
 	}
@@ -199,7 +188,7 @@ func (s *server) agentRunSessionTool(ctx context.Context, run store.AgentRun, na
 }
 
 // workerChatSession is the conversation a chat run answers, as stored (its owner's).
-func (s *server) workerChatSession(run store.AgentRun) (domain.AgentSession, bool) {
+func (s *server) workerChatSession(ctx context.Context, run store.AgentRun) (domain.AgentSession, bool) {
 	if _, chat := workerChatInfo(run); !chat {
 		return domain.AgentSession{}, false
 	}
@@ -207,9 +196,12 @@ func (s *server) workerChatSession(run store.AgentRun) (domain.AgentSession, boo
 	if err != nil {
 		return domain.AgentSession{}, false
 	}
-	if internalRecordsEnabled("FLOW_INTERNAL_CONVERSATION_RECORDS") {
-		session, err := s.internalAgentConversation(context.Background(), run.WorkspaceKey, principal.UserID, run.SessionID, false)
-		return session, err == nil
+	access, err := s.store.ResolveAccess(ctx, run.WorkspaceKey, principal.UserID, nil)
+	if err != nil {
+		return domain.AgentSession{}, false
+	}
+	if s.store.BoundedMetadataEnabled() {
+		return s.workerChatSessionFiles(ctx, run, access)
 	}
 	data, ok := s.store.WorkspaceMetadataFields(run.WorkspaceKey, "agentSessions")
 	if !ok {
@@ -217,10 +209,20 @@ func (s *server) workerChatSession(run store.AgentRun) (domain.AgentSession, boo
 	}
 	for _, session := range data.AgentSessions {
 		if session.ID == run.SessionID && session.UserID == principal.UserID {
-			return session, true
+			return session, s.store.ValidateAccess(ctx, access) == nil
 		}
 	}
 	return domain.AgentSession{}, false
+}
+
+func (s *server) workerChatSessionFiles(ctx context.Context, run store.AgentRun, access store.AccessContext) (domain.AgentSession, bool) {
+	read, found, err := s.store.BeginAgentSessionRead(ctx, run.WorkspaceKey)
+	if err != nil || !found {
+		return domain.AgentSession{}, false
+	}
+	defer read.Close()
+	session, found, err := read.Attachments(ctx, run.SessionID, access.PrincipalID)
+	return session, found && err == nil && s.store.ValidateAccess(ctx, access) == nil
 }
 
 // inlineAgentRunImages reads the image inputs of a run's conversation into the payload, as the in-process turn reads

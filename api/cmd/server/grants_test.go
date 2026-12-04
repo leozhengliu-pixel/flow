@@ -30,22 +30,24 @@ func TestScaleGuestGrantAndRevocation(t *testing.T) {
 		authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, f.host.URL+permissions, map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": guest.ID, "role": "commenter"}}}, workspace, http.StatusOK)
 		actor := mcpActor{WorkspaceKey: workspace, User: f.data.Viewer, AuthorizationUserID: guest.ID, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
 		ctx := context.WithValue(t.Context(), authUserContextKey{}, actor.User)
-		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_MCP_ISSUE_RECORDS", mode)
-			t.Setenv("FLOW_MCP_WRITE_RECORDS", mode)
-			if _, err := f.service.callFlowTool(ctx, actor, "get_issue", map[string]any{"id": issue.ID}); err != nil {
-				t.Fatalf("%s denied explicit issue grant: %v", mode, err)
-			}
-			if _, err := f.service.callFlowTool(ctx, actor, "save_comment", map[string]any{"issueId": issue.ID, "body": "P18 delegated comment " + mode}); err != nil {
-				t.Fatalf("%s denied explicit commenter grant: %v", mode, err)
-			}
+		if _, err := f.service.callFlowTool(ctx, actor, "get_issue", map[string]any{"id": issue.ID}); err != nil {
+			t.Fatalf("explicit issue grant: %v", err)
+		}
+		const body = "P18 delegated comment"
+		result, err := f.service.callFlowTool(ctx, actor, "save_comment", map[string]any{"issueId": issue.ID, "body": body})
+		if err != nil {
+			t.Fatalf("explicit commenter grant: %v", err)
+		}
+		comment, ok := result.(domain.Comment)
+		if !ok || comment.ID == "" || comment.User.ID != actor.User.ID || comment.Body != body || comment.Version != 1 {
+			t.Fatalf("delegated comment lost its acting principal or fields: %+v", result)
+		}
+		if _, err := f.service.callFlowTool(ctx, actor, "save_issue", map[string]any{"id": issue.ID, "title": "Forbidden delegated edit"}); err == nil {
+			t.Fatal("commenter grant allowed an issue edit")
 		}
 		authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, f.host.URL+permissions, map[string]any{"permissions": []any{}}, workspace, http.StatusOK)
-		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_MCP_ISSUE_RECORDS", mode)
-			if _, err := f.service.callFlowTool(ctx, actor, "get_issue", map[string]any{"id": issue.ID}); err == nil {
-				t.Fatalf("%s reused a revoked grant on replay", mode)
-			}
+		if _, err := f.service.callFlowTool(ctx, actor, "get_issue", map[string]any{"id": issue.ID}); err == nil {
+			t.Fatal("replay reused a revoked grant")
 		}
 	}
 }
@@ -62,7 +64,6 @@ func TestScaleQueuedKeyRechecksCurrentScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor.APIKey = key
-	t.Setenv("FLOW_MCP_PROJECT_RECORDS", "on")
 	if _, err := s.callFlowTool(ctx, actor, "list_projects", nil); err != nil {
 		t.Fatal(err)
 	}

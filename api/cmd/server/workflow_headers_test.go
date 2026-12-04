@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -115,12 +113,7 @@ func workflowHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Co
 	defer closeOutput()
 	service := &server{store: source}
 	data := domain.Bootstrap{ViewerRole: "unchanged-destination"}
-	var err error
-	if source.BoundedMetadataEnabled() {
-		err = service.chatAuthorizedWorkflowHeaders(ctx, workspace, userID, &data)
-	} else {
-		err = service.chatAuthorizedMutation(ctx, workspace, userID, http.MethodGet, "/api/issue-records/bootstrap", nil, &data)
-	}
+	err := service.chatAuthorizedWorkflowHeaders(ctx, workspace, userID, &data)
 	result := workflowHeadersOutput{Error: scaleChatPointError(err)}
 	if err != nil {
 		if data.ViewerRole != "unchanged-destination" {
@@ -145,7 +138,7 @@ func workflowHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Co
 	return encoded
 }
 
-func TestWorkflowHeadersDifferential(t *testing.T) {
+func TestWorkflowHeadersGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -221,44 +214,42 @@ func TestWorkflowHeadersDifferential(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pair := func(t *testing.T, ctx context.Context, userID string) workflowHeadersOutput {
+	call := func(t *testing.T, ctx context.Context, userID string) workflowHeadersOutput {
 		t.Helper()
-		var outputs []json.RawMessage
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			outputs = append(outputs, workflowHeadersCall(t, source, ctx, workspace, userID, prefix, f.public, private, child, creator, guest.ID))
-		}
-		if !bytes.Equal(outputs[0], outputs[1]) {
-			t.Fatalf("workflow options/validation differ:\nlegacy=%s\nbounded=%s", outputs[0], outputs[1])
-		}
+		raw := workflowHeadersCall(t, f.probe, ctx, workspace, userID, prefix, f.public, private, child, creator, guest.ID)
 		var result workflowHeadersOutput
-		if err := json.Unmarshal(outputs[1], &result); err != nil {
+		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
-	for _, records := range []string{"off", "on"} {
-		t.Run("records="+records, func(t *testing.T) {
-			t.Setenv("FLOW_INTERNAL_CHAT_RECORDS", records)
-			for _, reloaded := range []bool{false, true} {
-				t.Run(fmt.Sprint("reloaded=", reloaded), func(t *testing.T) {
-					if reloaded {
-						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-						t.Fatal(err)
-					}
-					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-						ctx := scaleChatPointIdentity(f.literalRequest(user, key, nil).Context(), user.ID)
-						pair(t, ctx, user.ID)
-					})
-				})
+	for _, reloaded := range []bool{false, true} {
+		t.Run(fmt.Sprint("reloaded=", reloaded), func(t *testing.T) {
+			if reloaded {
+				if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
 			}
+			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+			f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+				ctx := scaleChatPointIdentity(f.literalRequest(user, key, nil).Context(), user.ID)
+				got := call(t, ctx, user.ID)
+				if got.Error != "" || len(got.Languages) != 2 {
+					t.Fatalf("workflow headers unavailable to bound member: %s", got.Error)
+				}
+				if user.ID == guest.ID && key == nil && got.Roles["direct-guest"] != "commenter" {
+					t.Fatal("guest lost its explicit commenter grant")
+				}
+			})
 		})
 	}
 	t.Run("nonempty-success-witnesses", func(t *testing.T) {
-		result := pair(t, scaleChatPointIdentity(t.Context(), f.data.Viewer.ID), f.data.Viewer.ID)
+		result := call(t, scaleChatPointIdentity(t.Context(), f.data.Viewer.ID), f.data.Viewer.ID)
 		if result.Error != "" || result.DefaultPriority != 4 || result.RequestState == nil || *result.RequestState != prefix+"backlog" ||
 			result.RequestProject != nil || result.TemplatePermitted["form-fields"] || result.TemplatePermitted["form-type"] || result.TemplatePermitted["duplicate"] ||
 			!result.TemplatePermitted["template"] || result.Defaults["template"].Action.Title != "Exact template title" ||
@@ -271,7 +262,9 @@ func TestWorkflowHeadersDifferential(t *testing.T) {
 	t.Run("canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(scaleChatPointIdentity(t.Context(), f.data.Viewer.ID))
 		cancel()
-		pair(t, ctx, f.data.Viewer.ID)
+		if call(t, ctx, f.data.Viewer.ID).Error == "" {
+			t.Fatal("canceled workflow read succeeded")
+		}
 	})
 	for _, state := range []string{"missing", "closed"} {
 		t.Run("owner="+state, func(t *testing.T) {
@@ -347,7 +340,7 @@ func TestWorkflowHeadersDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer closeSnapshot()
-		result := pair(t, ctx, guest.ID)
+		result := call(t, ctx, guest.ID)
 		if result.Error != "" || result.Roles["handed-child"] != "commenter" {
 			t.Fatal("handed bootstrap parent grant was not used by real issueRole", result.Error, result.Roles)
 		}

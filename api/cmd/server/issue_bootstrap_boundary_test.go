@@ -348,13 +348,13 @@ func TestIssueBootstrapLegacyBoundaries(t *testing.T) {
 			issueBootstrapBoundaryNode(clause.List[0]) == `path == "/api/issue-records/bootstrap" && method == http.MethodGet` {
 			bootstrapCases++
 			block := &ast.BlockStmt{List: clause.Body}
-			if len(block.List) != 5 || !issueBootstrapBoundaryStatements(block,
+			if len(block.List) != 4 || !issueBootstrapBoundaryStatements(block,
 				"metadata, ok := result.(*domain.Bootstrap)",
 				"if result != nil && !ok {\n\treturn errors.New(\"unsupported chat operation\")\n}") {
 				t.Error("bootstrap gateway lost its early checked result type")
 				return true
 			}
-			assign, ok := block.List[4].(*ast.AssignStmt)
+			assign, ok := block.List[3].(*ast.AssignStmt)
 			if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) != 1 || issueBootstrapBoundaryNode(assign.Lhs[0]) != "handler" {
 				t.Error("bootstrap gateway changed handler construction")
 				return true
@@ -369,7 +369,7 @@ func TestIssueBootstrapLegacyBoundaries(t *testing.T) {
 				return true
 			}
 			if !ownedBranch(handler.Body.List[0], "",
-				`result == nil && (s.store.BoundedMetadataEnabled() || internalRecordsEnabled("FLOW_INTERNAL_CHAT_RECORDS"))`,
+				"metadata == nil",
 				"w.WriteHeader(http.StatusOK)") {
 				t.Error("consent-only branch changed; bootstrap reachability needs review")
 			}

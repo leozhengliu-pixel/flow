@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -39,12 +38,7 @@ func chatHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Contex
 	if len(statements) == 1 {
 		readContext = store.WithSQLStatementObserver(owned, func(string) { *statements[0] += 1 })
 	}
-	var err error
-	if source.BoundedMetadataEnabled() {
-		err = service.chatAuthorizedBootstrapHeaders(readContext, workspace, userID, &metadata)
-	} else {
-		err = service.chatAuthorizedMutation(readContext, workspace, userID, http.MethodGet, "/api/issue-records/bootstrap", nil, &metadata)
-	}
+	err := service.chatAuthorizedBootstrapHeaders(readContext, workspace, userID, &metadata)
 	output := chatHeadersOutput{Error: scaleChatPointError(err)}
 	if err != nil {
 		if metadata.ViewerRole != "preexisting-destination" {
@@ -92,7 +86,7 @@ func chatHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Contex
 	return output
 }
 
-func TestChatBootstrapHeadersDifferential(t *testing.T) {
+func TestChatBootstrapHeadersGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -180,50 +174,44 @@ func TestChatBootstrapHeadersDifferential(t *testing.T) {
 			t.Fatalf("unexpected chat header rendering request %s", request.URL.Path)
 			return nil, nil
 		})
-		pair := func(t *testing.T, ctx context.Context, key, userID string, render bool) {
+		call := func(t *testing.T, ctx context.Context, key, userID string, render bool) chatHeadersOutput {
 			t.Helper()
-			var results []chatHeadersOutput
-			for _, source := range []*store.SQLiteStore{repo, f.probe} {
-				active = source
-				results = append(results, chatHeadersCall(t, source, ctx, key, userID, record, prefix, render, &cards))
-			}
-			if !reflect.DeepEqual(results[0], results[1]) {
-				t.Fatal("chat header authorization/rendering differs", policyFirstDifference(results[0], results[1]))
-			}
+			active = f.probe
+			return chatHeadersCall(t, f.probe, ctx, key, userID, record, prefix, render, &cards)
 		}
-		for _, records := range []string{"off", "on"} {
-			t.Run("records="+records, func(t *testing.T) {
-				t.Setenv("FLOW_INTERNAL_CHAT_RECORDS", records)
-				for _, reloaded := range []bool{false, true} {
-					t.Run(fmt.Sprint("reloaded=", reloaded), func(t *testing.T) {
-						if reloaded {
-							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-								t.Fatal(err)
-							}
-						}
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
-						}
-						f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-							ctx := scaleChatPointIdentity(f.literalRequest(user, key, nil).Context(), user.ID)
-							pair(t, ctx, workspace, user.ID, true)
-						})
-					})
+		for _, reloaded := range []bool{false, true} {
+			t.Run(fmt.Sprint("reloaded=", reloaded), func(t *testing.T) {
+				if reloaded {
+					if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+						t.Fatal(err)
+					}
+					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+						t.Fatal(err)
+					}
 				}
+				if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+					t.Fatal(err)
+				}
+				f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+					ctx := scaleChatPointIdentity(f.literalRequest(user, key, nil).Context(), user.ID)
+					got := call(t, ctx, workspace, user.ID, false)
+					if got.Error != "" {
+						t.Fatalf("bound workspace member could not read headers: %s", got.Error)
+					}
+					for _, card := range got.HeaderCards {
+						raw, _ := json.Marshal(card)
+						if bytes.Contains(raw, []byte("Unconsumed project body")) {
+							t.Fatal("project header exposed the full description")
+						}
+					}
+				})
 			})
 		}
 		t.Run("sql-and-rendered-branch-witness", func(t *testing.T) {
 			ctx := scaleChatPointIdentity(t.Context(), f.data.Viewer.ID)
-			var outputs []chatHeadersOutput
-			var counts [2]int
-			for index, source := range []*store.SQLiteStore{repo, f.probe} {
-				active = source
-				outputs = append(outputs, chatHeadersCall(t, source, ctx, workspace, f.data.Viewer.ID, record, prefix, true, &cards, &counts[index]))
-			}
-			if !reflect.DeepEqual(outputs[0], outputs[1]) {
-				t.Fatal("measured header rendering changed", policyFirstDifference(outputs[0], outputs[1]))
-			}
-			got := outputs[1]
+			var count int
+			active = f.probe
+			got := chatHeadersCall(t, f.probe, ctx, workspace, f.data.Viewer.ID, record, prefix, true, &cards, &count)
 			if got.Error != "" || got.FormError != "" || len(got.Cards) != 4 || got.Group.Requests == nil || got.RequestScope == nil ||
 				!strings.Contains(got.Group.Prompt, "Visible team <>&") || !strings.Contains(got.Group.Prompt, "Project header <>&") {
 				t.Fatal("successful form/project/group header branch was not reached", got.Error, got.FormError, len(got.Cards), got.Group)
@@ -243,10 +231,10 @@ func TestChatBootstrapHeadersDifferential(t *testing.T) {
 			if !bytes.Contains(card, summary) {
 				t.Fatal("project card did not retain the real consumed Summary")
 			}
-			if counts[0] == 0 || counts[1] == 0 {
-				t.Fatal("header SQL measurement missed a read", counts)
+			if count == 0 {
+				t.Fatal("header SQL measurement missed a read")
 			}
-			t.Logf("successful_header_SQL_legacy=%d bounded=%d", counts[0], counts[1])
+			t.Logf("successful_header_SQL=%d", count)
 		})
 		// The handed SQL snapshot must remain the metadata source; the new
 		// helper must not silently swap to its installed generation.
@@ -268,8 +256,12 @@ func TestChatBootstrapHeadersDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pair(t, snapshot, workspace, f.data.Viewer.ID, false)
+		handed := call(t, snapshot, workspace, f.data.Viewer.ID, false)
 		closeSnapshot()
+		raw, _ := json.Marshal(handed.HeaderCards)
+		if handed.Error != "" || !bytes.Contains(raw, []byte("New handed generation")) {
+			t.Fatal("metadata read ignored the handed SQL generation", handed.Error)
+		}
 
 		inactive, err := repo.ProvisionSCIMUser(t.Context(), f.data.Workspace.ID, idgen.New("sw170-inactive-"), idgen.New("sw170-inactive-"), "Inactive header actor", idgen.New("sw170-inactive-")+"@example.test", "", "member", false)
 		if err != nil {
@@ -319,7 +311,10 @@ func TestChatBootstrapHeadersDifferential(t *testing.T) {
 					ctx, cancel = context.WithCancel(ctx)
 					cancel()
 				}
-				pair(t, ctx, selectedWorkspace, userID, false)
+				got := call(t, ctx, selectedWorkspace, userID, false)
+				if name != "application" && got.Error == "" {
+					t.Fatal("invalid identity or workspace was accepted")
+				}
 			})
 		}
 		member := f.principals[2].user
@@ -329,7 +324,9 @@ func TestChatBootstrapHeadersDifferential(t *testing.T) {
 		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
 		}
-		pair(t, scaleChatPointIdentity(t.Context(), member.ID), workspace, member.ID, false)
+		if call(t, scaleChatPointIdentity(t.Context(), member.ID), workspace, member.ID, false).Error == "" {
+			t.Fatal("former member retained chat access")
+		}
 
 		for _, state := range []string{"missing", "closed"} {
 			t.Run("owner="+state, func(t *testing.T) {

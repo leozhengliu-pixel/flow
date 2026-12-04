@@ -17,11 +17,8 @@ func TestScaleEqualCollectionsKeepGeneratedReferenceBindings(t *testing.T) {
 		different         bool
 	}{{"same-generated-reference", x, x, false}, {"different-alias", x, y, true}, {"independent-generated-ids", y, z, false}} {
 		t.Run(test.name, func(t *testing.T) {
-			for _, mode := range []string{"off", "on"} {
-				t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-				if got := compareMutationCallbacks(t.Context(), result(test.left), result(test.right), nil) != ""; got != test.different {
-					t.Fatalf("%s: alias difference=%t, want %t", mode, got, test.different)
-				}
+			if got := compareMutationCallbacks(t.Context(), result(test.left), result(test.right), nil) != ""; got != test.different {
+				t.Fatalf("alias difference=%t, want %t", got, test.different)
 			}
 		})
 	}

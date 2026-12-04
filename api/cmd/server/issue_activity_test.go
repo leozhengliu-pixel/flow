@@ -40,13 +40,10 @@ func setActivityMutationMode(t *testing.T, mode string) {
 	t.Helper()
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 	if mode == "records" {
-		// The opt-in record paths: journal, hydration and the project and
-		// initiative record mutations, with main's narrow inputs.
+		// Enable journal and hydration with the narrow mutation inputs.
 		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 		t.Setenv("FLOW_RECORD_JOURNAL", "on")
 		t.Setenv("FLOW_RECORD_HYDRATION", "on")
-		t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-		t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
 	}
 }
 

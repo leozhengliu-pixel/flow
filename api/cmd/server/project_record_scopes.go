@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 
@@ -11,22 +10,8 @@ import (
 	"flow/api/internal/store"
 )
 
-func projectRecordMutationsEnabled(ctx context.Context, kind string) bool {
-	flag := "FLOW_PROJECT_RECORD_MUTATIONS"
-	if kind == "initiative" {
-		flag = "FLOW_INITIATIVE_RECORD_MUTATIONS"
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(flag))) {
-	case "1", "true", "on":
-		return store.RecordHydrationEnabled(ctx)
-	}
-	return false
-}
-
 // These requirements describe callback inputs, including validation and
-// reciprocal links. Persistence, authorization and side effects stay in the
-// existing mutation adapter. Complete fields serve the legacy fallback and
-// full-input oracle; the point writer resolves selections and cascade pages.
+// reciprocal links. The point writer resolves selections and cascade pages.
 func projectRecordRequirements(kind, operation, id string, input any) store.MetadataRecordScope {
 	var scope store.MetadataRecordScope
 	if operation != "edit" {
@@ -78,12 +63,6 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			}
 			if value.LabelIDs != nil {
 				fields("labels", "labelGroups", "teams", "teamSettings", "teamParents")
-			}
-			if value.TeamIDs != nil {
-				fields("teams", "teamSettings", "teamParents", "projects", "documents")
-			}
-			if value.UpdateSchedule != nil && value.UpdateSchedule.Mode == "never" {
-				fields("projectUpdates")
 			}
 			if value.DependencyIDs != nil || value.DependencyRelations != nil {
 				fields("projectRelations")
@@ -145,8 +124,8 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			read("projects", relation.RelatedProjectID)
 		}
 	}
-	// Large validation lists retain the complete-field adapter instead of
-	// rejecting a request that the legacy endpoint accepts.
+	// For large validation lists, the admitted field fallback owns the
+	// validation collection instead of exceeding the point-key limit.
 	if len(scope.Read)+len(scope.Write) > store.MetadataRecordBatchMaxKeys {
 		for _, key := range scope.Read {
 			fields(key.Kind)
@@ -159,16 +138,19 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 }
 
 func projectRecordScope(ctx context.Context, kind, operation, id string, input any, results ...any) context.Context {
-	if !projectRecordMutationsEnabled(ctx, kind) {
+	if !store.RecordHydrationEnabled(ctx) {
 		return ctx
 	}
-	// Reminders keep the full issue/content path: it refreshes counts used
-	// in the legacy realtime entity, even though the callback only appends.
-	ctx = store.WithMetadataRecords(ctx, projectRecordRequirements(kind, operation, id, input))
-	ctx = store.WithMetadataRecordVerification(ctx, results...)
+	requirements := projectRecordRequirements(kind, operation, id, input)
+	ctx = store.WithMetadataRecords(ctx, requirements)
+	ctx = store.ContextWithMutationResults(ctx, results...)
 	if slices.Contains([]string{"edit", "delete", "resource", "comment", "milestone", "update", "relation"}, operation) {
 		ctx = store.WithProjectRecordSelection(ctx, func(data domain.Bootstrap) (store.MetadataRecordScope, bool) {
-			scope := projectRecordRequirements(kind, operation, id, input)
+			scope := requirements
+			if id != "" && len(scope.Write) == 0 {
+				return scope, false
+			}
+			scope.Fields = slices.Clone(scope.Fields)
 			scope.Fields = slices.DeleteFunc(scope.Fields, func(field string) bool {
 				return slices.Contains([]string{"projects", "initiatives", "documents", "projectRelations", "initiativeRelations", "trash", "drafts", "favorites", "subscriptions", "threadSubscriptions"}, field)
 			})
@@ -202,24 +184,14 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 			if operation != "edit" {
 				return scope, len(scope.Read)+len(scope.Write) <= store.MetadataRecordBatchMaxKeys
 			}
-			if value, ok := input.(domain.ProjectMutationInput); ok {
-				if value.StartDate != nil {
-					scope.Fields = append(scope.Fields, "states", "teamSettings")
-				}
-				if value.DependencyIDs != nil || value.DependencyRelations != nil {
-					for _, relation := range data.ProjectRelations {
-						if relation.ProjectID == id {
-							scope.Write = append(scope.Write, store.RecordKey{Kind: "projectRelations", ID: relation.ID})
-						}
-					}
-				}
-				return scope, len(scope.Read)+len(scope.Write) <= store.MetadataRecordBatchMaxKeys
-			}
 			if value, ok := input.(domain.InitiativeMutationInput); ok {
 				if value.ParentInitiativeIDs != nil {
 					return scope, false
 				}
 				if value.ProjectIDs != nil {
+					if len(*value.ProjectIDs)+len(scope.Read)+len(scope.Write) > store.MetadataRecordBatchMaxKeys {
+						return scope, false
+					}
 					for _, projectID := range *value.ProjectIDs {
 						scope.Read = append(scope.Read, store.RecordKey{Kind: "projects", ID: projectID})
 					}
@@ -231,19 +203,15 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 			}
 			return scope, false
 		})
-		ctx = store.WithProjectRecordCascades(ctx, projectRecordCascades(kind, operation, id, input))
+		ctx = store.WithProjectRecordCascades(ctx, projectRecordCascades(kind, operation, id))
 	}
 	return ctx
 }
 
-// Route-owned callbacks outside main.go use the same family gate. Their
+// Route-owned callbacks outside main.go declare the same inputs. Their
 // uploads and object deletion still happen once, outside the transaction.
 func projectRecordHandler(kind, operation string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !projectRecordMutationsEnabled(r.Context(), kind) {
-			next(w, r)
-			return
-		}
 		next(w, r.WithContext(projectRecordScope(r.Context(), kind, operation, r.PathValue("id"), nil)))
 	}
 }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,31 +20,57 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleSmallWriteDifferential(t *testing.T) {
+func TestScaleSmallWriteGolden(t *testing.T) {
+	// The previous writer's normalized outcomes are stored by section. The
+	// digests keep large bodies and credential exchange responses out of the fixture.
+	columns := []string{"response", "records", "events", "webhooks", "realtime", "journal", "audit"}
+	raw, err := os.ReadFile("testdata/small_write_goldens.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		cells := strings.Fields(line)
+		if len(cells) != len(columns)+1 || want[cells[0]] != nil {
+			t.Fatalf("invalid small-write golden row %q", line)
+		}
+		want[cells[0]] = cells[1:]
+	}
+	check := func(t *testing.T, capture string) {
+		seen := map[string]bool{}
+		measureSmallWrites(t, capture, func(t *testing.T, route string, outcome any) {
+			sections, ok := want[route]
+			values := outcome.([]any)
+			if !ok || seen[route] || len(values) != len(columns) {
+				t.Fatalf("unexpected small-write outcome for %s", route)
+			}
+			seen[route] = true
+			for i, value := range values {
+				raw, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != sections[i] {
+					t.Errorf("%s changed: got %s, want %s", columns[i], got, sections[i])
+				}
+			}
+		})
+		for route := range want {
+			if !seen[route] {
+				t.Errorf("golden %s was not exercised", route)
+			}
+		}
+	}
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "mysql" {
 		for _, capture := range []string{store.RecordJournalCaptureApplication, store.RecordJournalCaptureTriggers} {
-			t.Run(capture, func(t *testing.T) { smallWriteDifferential(t, capture) })
+			t.Run(capture, func(t *testing.T) { check(t, capture) })
 		}
 		return
 	}
-	smallWriteDifferential(t, "")
-}
-
-func smallWriteDifferential(t *testing.T, capture string) {
-	legacy := map[string]any{}
-	t.Run("legacy", func(t *testing.T) {
-		measureSmallWrites(t, true, capture, func(route string, outcome any) { legacy[route] = outcome })
-	})
-	t.Run("point", func(t *testing.T) {
-		measureSmallWrites(t, false, capture, func(route string, outcome any) {
-			want, ok := legacy[route]
-			if !ok {
-				t.Errorf("%s has no legacy outcome", route)
-			} else if !reflect.DeepEqual(want, outcome) {
-				t.Errorf("%s response, rows or publication differ: %s", route, policyFirstDifference(want, outcome))
-			}
-		})
-	})
+	check(t, "")
 }
 
 func checkRefusedLabelCascade(t *testing.T, repo *store.SQLiteStore, workspace, workspaceID, head string, keys []store.RecordKey, before any) {

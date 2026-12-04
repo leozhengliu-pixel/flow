@@ -125,24 +125,24 @@ func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
 // A write that waits for the write lock past its admission deadline is
 // refused with a retryable 503 naming write.lock_wait.
 func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "legacy-small-writes")
+	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
 	peer := peers[0]
-	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	restore := store.SetInteractiveWriteAdmissionBudgetForTesting(time.Second)
 	defer restore()
-	before := loadErrorsEventCount(t, repo, "document.created")
+	before := loadErrorsEventCount(t, repo, "project.updated")
 	release := repo.HoldWriteLockForTesting()
 	defer release()
-	got := writeAdmissionRequest(t, f.admin, http.MethodPost, peer.URL+"/api/documents", workspace, map[string]any{"title": "Behind a held lock", "teamIds": []string{team}})
+	got := writeAdmissionRequest(t, f.admin, http.MethodPatch, peer.URL+"/api/projects/"+project, workspace, map[string]any{"name": "Behind a held lock"})
 	release()
 	if got.status != http.StatusServiceUnavailable || got.retryAfter == "" {
-		t.Fatalf("a create behind a held write lock = %d, Retry-After %q: %s", got.status, got.retryAfter, got.body)
+		t.Fatalf("a project edit behind a held write lock = %d, Retry-After %q: %s", got.status, got.retryAfter, got.body)
 	}
 	if got.elapsed > 6*time.Second {
 		t.Fatalf("the refusal took %s", got.elapsed)
 	}
-	if after := loadErrorsEventCount(t, repo, "document.created"); after != before {
-		t.Fatalf("a refused create wrote %d documents", after-before)
+	if after := loadErrorsEventCount(t, repo, "project.updated"); after != before {
+		t.Fatalf("a refused edit recorded %d project updates", after-before)
 	}
 	if got.refusedStage != "write.lock_wait" || got.refused != "write_lock_busy" || !strings.Contains(got.timing, "write-lock;dur=") {
 		t.Fatalf("the refusal named %q/%q (Server-Timing %q)", got.refusedStage, got.refused, got.timing)
@@ -153,9 +153,9 @@ func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
 // write lock gives it back to a person's write at its next checkpoint: the
 // write is made promptly instead of after the background write.
 func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "legacy-small-writes")
+	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
 	peer := peers[0]
-	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	locked := make(chan struct{})
@@ -174,12 +174,12 @@ func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
 		t.Fatal("the background write never took the lock")
 	}
 	before := store.BackgroundWriteYieldsForTesting()
-	got := writeAdmissionRequest(t, f.admin, http.MethodPost, peer.URL+"/api/documents", workspace, map[string]any{"title": "Beside a background write", "teamIds": []string{team}})
-	if got.status != http.StatusCreated || got.elapsed > 5*time.Second {
-		t.Fatalf("a create beside a long background write = %d after %s: %s", got.status, got.elapsed, got.body)
+	got := writeAdmissionRequest(t, f.admin, http.MethodPatch, peer.URL+"/api/projects/"+project, workspace, map[string]any{"name": "Beside a background write"})
+	if got.status != http.StatusOK || got.elapsed > 5*time.Second {
+		t.Fatalf("a project edit beside a long background write = %d after %s: %s", got.status, got.elapsed, got.body)
 	}
 	if store.BackgroundWriteYieldsForTesting() == before {
-		t.Fatal("the create did not wait for the background write to yield")
+		t.Fatal("the project edit did not wait for the background write to yield")
 	}
 	cancel()
 	select {

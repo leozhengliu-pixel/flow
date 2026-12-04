@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"maps"
 	"net/http"
-	"reflect"
-	"slices"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -15,11 +12,12 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScalePermissionDifferentialPermissions(t *testing.T) {
+func TestScalePortfolioPermissionsGolden(t *testing.T) {
 	permissionsScalePermissionMatrix(t, false)
 }
 
 func permissionsScalePermissionMatrix(t *testing.T, mutations bool) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -76,16 +74,12 @@ func permissionsScalePermissionMatrix(t *testing.T, mutations bool) {
 				t.Run(principal.name, func(t *testing.T) {
 					for workspaceIndex, key := range []string{workspace, other.Workspace.URLKey} {
 						for routeIndex, path := range []string{"projects/p16-public-project", "projects/p16-old-slug", "projects/collision-012345abcdef", "projects/p16-secret-project", "projects/p16-child-project", "initiatives/p16-public-initiative", "initiatives/p16-old-initiative", "initiatives/collision-abcdef012345", "initiatives/p16-secret-initiative", "initiatives/p16-child-initiative"} {
-							var oldStatus int
-							var old any
-							var oldEffects map[string]string
-							for _, mode := range []string{"off", "on"} {
-								t.Setenv("FLOW_RECORD_HYDRATION", "on")
-								t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-								t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", mode)
+							{
 								body := `{"summary":""}`
+								var before map[string]string
 								if mutations {
 									probe.reset(t)
+									before = probe.result(t)
 									encoded, _ := json.Marshal(map[string]string{"summary": "P16 " + principal.name + " " + path})
 									body = string(encoded)
 								}
@@ -114,25 +108,29 @@ func permissionsScalePermissionMatrix(t *testing.T, mutations bool) {
 								if principal.name == "admin" && key == workspace && path == "projects/p16-public-project" && response.StatusCode != http.StatusOK {
 									t.Fatalf("owner mutation did not reach the callback: status=%d", response.StatusCode)
 								}
+								allowed := response.StatusCode == http.StatusOK
+								private := routeIndex == 3 || routeIndex == 4 || routeIndex == 8 || routeIndex == 9
+								publicOnly := principal.name == "admin-private-outsider" || principal.name == "member-private-outsider" || principal.name == "guest-explicit-grant" || principal.name == "key-selected-set"
+								if allowed && (workspaceIndex != 0 || principal.name == "key-selected-empty" || private && publicOnly) {
+									t.Fatalf("%s escaped its workspace or team scope on %s", principal.name, path)
+								}
+								if !allowed && response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusUnauthorized {
+									t.Fatalf("unexpected status %d on %s", response.StatusCode, path)
+								}
 								if mutations {
-									effects := probe.result(t)
-									value = scaleNormalize(raw)
-									if mode == "off" {
-										oldEffects = effects
-									} else if !maps.Equal(oldEffects, effects) {
-										var changed []string
-										for _, name := range slices.Sorted(maps.Keys(effects)) {
-											if oldEffects[name] != effects[name] {
-												changed = append(changed, name)
+									after := probe.result(t)
+									if allowed {
+										item, ok := value.(map[string]any)
+										if !ok || item["summary"] != "P16 "+principal.name+" "+path || after["realtime"] == before["realtime"] || after["webhooks"] == before["webhooks"] {
+											t.Fatalf("allowed action did not update and publish %s", path)
+										}
+									} else {
+										for name, want := range before {
+											if after[name] != want {
+												t.Fatalf("refused action on %s changed %s", path, name)
 											}
 										}
-										t.Fatalf("route %d workspace %d: effects differ in %v (status %d -> %d)", routeIndex, workspaceIndex, changed, oldStatus, response.StatusCode)
 									}
-								}
-								if mode == "off" {
-									oldStatus, old = response.StatusCode, value
-								} else if oldStatus != response.StatusCode || !reflect.DeepEqual(old, value) {
-									t.Fatalf("route %d workspace %d: status %d -> %d, response differs=%t", routeIndex, workspaceIndex, oldStatus, response.StatusCode, !reflect.DeepEqual(old, value))
 								}
 							}
 						}
@@ -150,7 +148,5 @@ func permissionsScalePermissionMatrix(t *testing.T, mutations bool) {
 }
 
 func TestScaleQueuedAndReplayRevocationPermissions(t *testing.T) {
-	t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-	t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
 	t.Run("permission-and-replay", TestScalePermissionDifferentialRecordHydrationPermissions)
 }

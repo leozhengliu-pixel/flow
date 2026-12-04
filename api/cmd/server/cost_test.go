@@ -74,7 +74,7 @@ func TestScaleReadCosts(t *testing.T) {
 				}
 			})
 			t.Logf("projects=%d sql/op=%d %s %s", count, queries, result.String(), result.MemString())
-			if internalRecordsEnabled("FLOW_MCP_PROJECT_RECORDS") && result.AllocedBytesPerOp() > 2<<20 {
+			if result.AllocedBytesPerOp() > 2<<20 {
 				t.Fatalf("small project page allocated %d bytes", result.AllocedBytesPerOp())
 			}
 		})

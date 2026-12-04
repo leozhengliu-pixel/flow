@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,37 +16,13 @@ import (
 )
 
 type agentSessionLifecycleState struct {
-	Root, Rows [][]any
-	Native     map[string]json.RawMessage
-	Error      string
-	Swept      int
+	Native map[string]json.RawMessage
 }
 
 func stateFor(t *testing.T, f scaleIssueUpdateFixture, repo *store.SQLiteStore) agentSessionLifecycleState {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
-	got := agentSessionLifecycleState{
-		Root:   f.rows(t, `SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?`, workspace),
-		Rows:   f.rows(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key`, workspace),
-		Native: map[string]json.RawMessage{},
-	}
-	if !repo.BoundedMetadataEnabled() {
-		data, found := repo.WorkspaceMetadataFields(workspace, "agentSessions", "agentActivities", "viewer", "users", "members")
-		if !found {
-			t.Fatal("owned session fixture missing")
-		}
-		for name, value := range map[string]any{
-			"agentSessions": data.AgentSessions, "agentActivities": data.AgentActivities,
-			"viewer": data.Viewer, "users": data.Users, "members": data.Members,
-		} {
-			raw, err := json.Marshal(value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got.Native[name] = raw
-		}
-		return got
-	}
+	got := agentSessionLifecycleState{Native: map[string]json.RawMessage{}}
 	read, found, err := repo.BeginInstalledMetadataRead(t.Context(), workspace)
 	if err != nil || !found {
 		t.Fatal("owned installed session fixture", found, err)
@@ -195,7 +172,23 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 		}
 	}
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-	name := operation + "/" + shape
+	var event, aggregate string
+	wantCommits := 1
+	var before agentSessionLifecycleState
+	var beforeInline, beforeRows [][]any
+	workspace := f.data.Workspace.URLKey
+	checkVersion := reload && shape == "native" && owner.ID == f.data.Viewer.ID && key == nil
+	var versionKey store.RecordKey
+	var committedVersion string
+	liveVersion := func(repo *store.SQLiteStore) string {
+		version, deleted, err := repo.RecordVersion(t.Context(), workspace, versionKey)
+		if err != nil || version == "" || deleted {
+			t.Fatalf("session %q has no live record version: %v", versionKey.ID, err)
+		}
+		return version
+	}
+	const inlineSQL = `SELECT data FROM workspace_states WHERE workspace_key=?`
+	const sessionsSQL = `SELECT record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' ORDER BY record_key`
 	call := func(service *server) *httptest.ResponseRecorder {
 		if reload && service.store.BoundedMetadataEnabled() {
 			// Reuse the owned view instead of retaining a fresh complete
@@ -203,6 +196,20 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 			// forces the actual bounded loader, rather than its exact-copy
 			// early exit or the test-view constructor's owner capture.
 			agentSessionLifecycleReloadSource(t, f, service.store)
+		}
+		before = stateFor(t, f, service.store)
+		if shape == "nul-id" {
+			beforeInline = f.rows(t, inlineSQL, workspace)
+			beforeRows = f.rows(t, sessionsSQL, workspace)
+		}
+		var priorSessions []domain.AgentSession
+		if err := json.Unmarshal(before.Native["agentSessions"], &priorSessions); err != nil {
+			t.Fatal(err)
+		}
+		var priorVersion string
+		if checkVersion {
+			versionKey = store.RecordKey{Kind: "agentSessions", ID: sessionID}
+			priorVersion = liveVersion(service.store)
 		}
 		ctx := f.literalRequest(owner, key, nil).Context()
 		ctx, cancel := context.WithCancel(ctx)
@@ -228,10 +235,22 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 		if shape == "missing-session" {
 			sessionID += "-missing"
 		}
+		aggregate = sessionID
+		if operation == "sweep" && len(priorSessions) == 1 {
+			aggregate = priorSessions[0].ID
+		}
 		switch operation {
 		case "marker":
+			event = "agent.session_read"
+			if slices.Contains([]string{"already-read", "old-slug", "missing-session", "foreign-workspace", "cancel-before", "cancel-persist"}, shape) {
+				wantCommits = 0
+			}
 			service.chatDMMarkSessionRead(ctx, workspace, owner.ID, sessionID)
 		case "worker", "terminal":
+			event = "agent.message_updated"
+			if operation == "terminal" {
+				event = "agent.message_completed"
+			}
 			reply := &workerChatReply{
 				s: service, owner: owner,
 				run:  store.AgentRun{WorkspaceKey: workspace, SessionID: sessionID, ID: "sw198-run"},
@@ -260,7 +279,31 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 				next.activity = &activity
 			}
 			saveErr = reply.save(ctx, saved, next)
+			if slices.Contains([]string{"first-missing-message", "first-finished-message", "nil-messages", "empty-messages", "missing-session", "nul-id"}, shape) {
+				if !errors.Is(saveErr, errAgentLiveSkip) {
+					t.Fatalf("expected the first owned message to be skipped: %v", saveErr)
+				}
+				wantCommits = 0
+			} else if slices.Contains([]string{"stale-time", "stale-cursor"}, shape) {
+				if !errors.Is(saveErr, errWorkerChatStale) {
+					t.Fatalf("expected a stale-reply conflict: %v", saveErr)
+				}
+				wantCommits = 0
+			} else if shape == "foreign-workspace" {
+				wantCommits = 0
+				if saveErr == nil {
+					t.Fatal("unexpected successful save")
+				}
+			} else if saveErr != nil {
+				t.Fatal(saveErr)
+			}
 		case "sweep":
+			event = "agent.message_completed"
+			if slices.Contains([]string{"nil-messages", "empty-messages", "foreign-workspace", "local-active", "cancel-before", "cancel-persist"}, shape) {
+				wantCommits = 0
+			} else if shape == "large-user-message-duplicate-id" || shape == "deleted-first" || shape == "foreign-owner-first" {
+				wantCommits = 2
+			}
 			if shape == "local-active" {
 				service.agentLiveReplies.Store(saved.ID, &agentLiveReply{})
 				defer service.agentLiveReplies.Delete(saved.ID)
@@ -273,12 +316,24 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 				swept = service.sweepAgentLiveWorkspace(ctx, workspace, time.Now().Add(time.Hour))
 			}
 		}
+		if operation == "marker" && reload && shape == "nul-id" {
+			wantCommits = 0
+		}
+		if operation == "sweep" && shape != "cancel-persist" && swept != wantCommits {
+			t.Fatalf("swept %d replies, want %d", swept, wantCommits)
+		}
 		if shape == "cancel-persist" && !cancelled {
 			t.Fatal("cancellation did not reach the event insert")
 		}
 		if strings.HasPrefix(shape, "large-user-message") && service.store.BoundedMetadataEnabled() &&
 			(errors.Is(saveErr, store.ErrMetadataWorkBudget) || errors.Is(saveErr, store.ErrBoundedMetadataCoverage)) {
 			t.Fatal("legal large session refused", saveErr)
+		}
+		if checkVersion {
+			committedVersion = liveVersion(service.store)
+			if committedVersion == priorVersion {
+				t.Fatal("committed lifecycle action did not advance the record version")
+			}
 		}
 		result := stateFor(t, f, service.store)
 		if shape == "future-updated" {
@@ -290,50 +345,105 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 				t.Fatal("future read marker did not use the exact session UpdatedAt")
 			}
 		}
-		result.Swept = swept
-		if saveErr != nil {
-			result.Error = saveErr.Error()
-		}
 		w := httptest.NewRecorder()
 		if err := json.NewEncoder(w).Encode(result); err != nil {
 			t.Fatal(err)
 		}
 		return w
 	}
-	// Native warm values and SQL-loaded values can legitimately differ
-	// (NUL persistence and offloaded-body references). Compare both against
-	// their matching literal oracle instead of normalizing that difference.
-	var outcomes []scaleIssueUpdateOutcome
-	var expected string
-	for index, source := range []string{"legacy", "warm"} {
-		got, started := f.run(t, source, call)
-		outcomes = append(outcomes, got)
-		normalized := scaleIssueUpdateNormalize(t, got, started)
-		if index == 0 {
-			expected = normalized
-		} else if normalized != expected {
-			t.Fatalf("%s source=%s reload=%t changed: %s", name, source, reload, policyFirstDifference(expected, normalized))
+	got, _ := f.run(t, "warm", call)
+	if len(got.State.Events) != wantCommits {
+		t.Fatalf("committed %d events, want %d", len(got.State.Events), wantCommits)
+	}
+	var result agentSessionLifecycleState
+	if err := json.Unmarshal(got.Body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if wantCommits == 0 {
+		sameSessions := string(before.Native["agentSessions"]) == string(result.Native["agentSessions"])
+		if shape == "nul-id" {
+			// Inline rows can be normalized when the installed image is refreshed.
+			sameSessions = reflect.DeepEqual(beforeInline, f.rows(t, inlineSQL, workspace)) && reflect.DeepEqual(beforeRows, f.rows(t, sessionsSQL, workspace))
+		}
+		if !sameSessions || string(before.Native["agentActivities"]) != string(result.Native["agentActivities"]) || len(got.Webhooks)+len(got.Realtime) != 0 {
+			t.Fatal("refused lifecycle action changed stored rows or published effects")
+		}
+		return
+	}
+	for _, row := range got.State.Events {
+		if row[0] != event {
+			t.Fatalf("event type %v, want %s", row[0], event)
 		}
 	}
-	if strings.HasPrefix(shape, "large-user-message") {
-		expected := 1
-		if shape == "large-user-message-duplicate-id" && operation == "sweep" {
-			expected = 2
+	for _, raw := range append(got.Webhooks, got.Realtime...) {
+		var published domain.RealtimeEvent
+		if err := json.Unmarshal(raw, &published); err != nil || published.Type != event || published.AggregateID != aggregate {
+			t.Fatalf("wrong lifecycle publication: type=%s aggregate=%s, %v", published.Type, published.AggregateID, err)
 		}
-		for _, outcome := range outcomes {
-			if len(outcome.State.Events) != expected {
-				t.Fatal("legal large session changed its commit count", len(outcome.State.Events), expected)
+		if shape == "native" && published.ActorID != owner.ID {
+			t.Fatalf("lifecycle event actor=%q, want %q", published.ActorID, owner.ID)
+		}
+	}
+	if len(got.Webhooks) != wantCommits || len(got.Realtime) != wantCommits {
+		t.Fatalf("lifecycle published %d webhooks and %d realtime events for %d commits", len(got.Webhooks), len(got.Realtime), wantCommits)
+	}
+	if checkVersion {
+		reopened, err := store.OpenDatabase(f.reader.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		if got := liveVersion(reopened); got != committedVersion {
+			t.Fatalf("reopened session version=%q, want %q", got, committedVersion)
+		}
+	}
+	var sessions []domain.AgentSession
+	var activities []domain.AgentActivity
+	if json.Unmarshal(result.Native["agentSessions"], &sessions) != nil || json.Unmarshal(result.Native["agentActivities"], &activities) != nil {
+		t.Fatal("invalid persisted lifecycle rows")
+	}
+	if operation == "marker" {
+		if !slices.ContainsFunc(sessions, func(s domain.AgentSession) bool {
+			return s.UserID == owner.ID && s.ID == strings.TrimSuffix(sessionID, "\x00") && s.DeletedAt == nil && agentSessionRead(s)
+		}) {
+			t.Fatal("owned session lost its read stamp")
+		}
+		return
+	}
+	if operation == "terminal" && !slices.ContainsFunc(activities, func(a domain.AgentActivity) bool {
+		return a.ID == "sw198-terminal-activity" && a.SessionID == sessionID
+	}) {
+		t.Fatal("terminal reply lost its linked response activity")
+	}
+	if operation == "sweep" && shape == "nul-id" && reload {
+		if !slices.ContainsFunc(activities, func(a domain.AgentActivity) bool {
+			return a.SessionID == aggregate && a.Status == agentOutcomeInterrupted && a.Metadata["messageId"] == saved.ID
+		}) {
+			t.Fatal("reloaded inline session lost its interruption activity")
+		}
+		return
+	}
+	if !slices.ContainsFunc(sessions, func(s domain.AgentSession) bool {
+		return (strings.TrimSuffix(s.ID, "\x00") == strings.TrimSuffix(sessionID, "\x00") || s.SlugID == sessionID) && slices.ContainsFunc(s.Messages, func(m domain.AgentMessage) bool {
+			if m.ID != saved.ID {
+				return false
 			}
-		}
+			if operation == "sweep" {
+				return m.Outcome != nil && m.Outcome.Status == agentOutcomeInterrupted
+			}
+			if shape == "duplicate-message" && !reload {
+				// The SQL rebase of a warm duplicate retains its last occurrence.
+				return len(s.Messages) == 1 && m.Status == saved.Status && len(m.Parts) == len(saved.Parts) && m.Parts[0].Text == saved.Parts[0].Text && reflect.DeepEqual(m.WorkerCursor, saved.WorkerCursor)
+			}
+			return len(m.Parts) > 0 && m.Parts[0].Text == "new text" && (m.Status == agentMessageStreaming) == (operation == "worker")
+		})
+	}) {
+		t.Fatal("stored session is missing the expected reply change")
 	}
 }
 
-// The lifecycle differential and permission matrix run one top-level test
-// per operation: each case is a complete legacy/warm and warm/reloaded
-// differential (about 1-2 s without the race detector), and a single test of
-// all four operations ran 13 (differential) and 22 (matrix) minutes under
-// the race detector on CI, too long for one shard.
-func agentSessionLifecycleDifferential(t *testing.T, operation string) {
+// Keep each operation independently selectable by the CI shards.
+func agentSessionLifecycleGolden(t *testing.T, operation string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -366,20 +476,20 @@ func agentSessionLifecycleDifferential(t *testing.T, operation string) {
 	}
 }
 
-func TestAgentSessionLifecycleDifferentialMarker(t *testing.T) {
-	agentSessionLifecycleDifferential(t, "marker")
+func TestAgentSessionLifecycleGoldenMarker(t *testing.T) {
+	agentSessionLifecycleGolden(t, "marker")
 }
 
-func TestAgentSessionLifecycleDifferentialWorker(t *testing.T) {
-	agentSessionLifecycleDifferential(t, "worker")
+func TestAgentSessionLifecycleGoldenWorker(t *testing.T) {
+	agentSessionLifecycleGolden(t, "worker")
 }
 
-func TestAgentSessionLifecycleDifferentialTerminal(t *testing.T) {
-	agentSessionLifecycleDifferential(t, "terminal")
+func TestAgentSessionLifecycleGoldenTerminal(t *testing.T) {
+	agentSessionLifecycleGolden(t, "terminal")
 }
 
-func TestAgentSessionLifecycleDifferentialSweep(t *testing.T) {
-	agentSessionLifecycleDifferential(t, "sweep")
+func TestAgentSessionLifecycleGoldenSweep(t *testing.T) {
+	agentSessionLifecycleGolden(t, "sweep")
 }
 
 func agentSessionLifecycleMatrix(t *testing.T, operation string) {
@@ -412,7 +522,7 @@ func TestAgentSessionLifecycleMatrixSweep(t *testing.T) {
 
 // This is an activation gate, not an expected-budget-refusal test. Keep its
 // consumers pending until the complete native/row ownership plan passes.
-func TestLargeSessionLifecycleDifferential(t *testing.T) {
+func TestLargeSessionLifecycleGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")

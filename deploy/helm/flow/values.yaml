@@ -357,8 +357,6 @@ database:
   # where the database account may create them, otherwise capture in the
   # application (see docs/bounded-metadata-activation.md).
   recordJournalCapture: ""
-  # Roll back the small-write paths in the mounted server configuration.
-  legacySmallWrites: false
 
 redis:
   # disabled | standalone | cluster

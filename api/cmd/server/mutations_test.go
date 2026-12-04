@@ -18,36 +18,17 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleMutationSideEffectsDifferentialMutations(t *testing.T) {
+func TestScalePortfolioMutationsGolden(t *testing.T) {
 	for _, journal := range []string{"off", "on"} {
 		t.Run(journal, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_JOURNAL", journal)
 			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "off")
-			t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "off")
-			old := scaleMutationScript(t)
-			t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", "on")
-			t.Setenv("FLOW_INITIATIVE_RECORD_MUTATIONS", "on")
-			got := scaleMutationScript(t)
-			scaleSaveDifferential(t, journal+"-old", old)
-			scaleSaveDifferential(t, journal+"-new", got)
-			for name, value := range old {
-				if got[name] != value {
-					i := 0
-					for i < len(value) && i < len(got[name]) && value[i] == got[name][i] {
-						i++
-					}
-					t.Errorf("%s differs at %d: old %.500s new %.500s", name, i, value[i:], got[name][i:])
-				}
-			}
-			if len(old) != len(got) {
-				t.Fatal("missing differential outputs")
-			}
+			scaleMutationScript(t)
 		})
 	}
 }
 
-func scaleMutationScript(t *testing.T) map[string]string {
+func scaleMutationScript(t *testing.T) {
 	t.Helper()
 	db := newScaleDatabase(t)
 	baseHandler := db.handler(t, true)
@@ -132,7 +113,15 @@ func scaleMutationScript(t *testing.T) map[string]string {
 	project := call("POST", "/api/projects", map[string]any{"name": "P16 project", "teamIds": []string{fixture.Teams[0].ID}}, 201)
 	other := call("POST", "/api/projects", map[string]any{"name": "P16 dependency", "teamIds": []string{fixture.Teams[0].ID}}, 201)
 	path := "/api/projects/" + id(project)
-	call("PATCH", path, map[string]any{"name": "P16 renamed", "description": "First description", "dependencyIds": []string{id(other)}, "leadId": fixture.Users[1].ID}, 200)
+	projectEventCount := len(outputs["webhooks"])
+	edited := call("PATCH", path, map[string]any{"name": "P16 renamed", "description": "First description", "dependencyIds": []string{id(other)}, "leadId": fixture.Users[1].ID}, 200)
+	if edited["id"] != id(project) || edited["name"] != "P16 renamed" || edited["description"] != "First description" || len(outputs["webhooks"]) != projectEventCount+1 {
+		t.Fatal("project edit lost its fields or webhook")
+	}
+	var webhook []json.RawMessage
+	if err := json.Unmarshal(outputs["webhooks"][projectEventCount], &webhook); err != nil || len(webhook) != 4 || string(webhook[0]) != `"project.updated"` || string(webhook[1]) != fmt.Sprintf("%q", id(project)) || !strings.Contains(string(webhook[3]), `"name":"P16 project"`) {
+		t.Fatal("project webhook lost its previous name or target")
+	}
 	call("PATCH", path, map[string]any{"description": "Second description", "startDate": "2026-01-01"}, 200)
 	call("PATCH", path, map[string]any{"dependencyIds": []string{"missing"}}, 403)
 	call("PATCH", path, map[string]any{"priority": 9}, 400)
@@ -145,9 +134,15 @@ func scaleMutationScript(t *testing.T) map[string]string {
 	issue := call("POST", "/api/issue-records", map[string]string{"title": "P16 linked issue", "teamId": fixture.Teams[0].ID, "projectId": id(project), "projectMilestoneId": id(milestone)}, 201)
 	call("DELETE", path+"/milestones/"+id(milestone), nil, 204)
 	mention := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "mention", "userId": fixture.Users[1].ID}}}
-	for _, item := range []struct{ kind, path string }{{"project", path}, {"initiative", "/api/initiatives/" + id(call("POST", "/api/initiatives", map[string]any{"name": "P16 initiative", "projectIds": []string{id(project)}}, 201))}} {
+	initiative := call("POST", "/api/initiatives", map[string]any{"name": "P16 initiative", "projectIds": []string{id(project)}}, 201)
+	for _, item := range []struct{ kind, path string }{{"project", path}, {"initiative", "/api/initiatives/" + id(initiative)}} {
 		upload(item.path + "/comment-attachments")
 		comment := call("POST", item.path+"/comments", map[string]any{"body": "Mention", "bodyData": mention}, 201)
+		var created domain.Comment
+		raw, _ := json.Marshal(comment)
+		if err := json.Unmarshal(raw, &created); err != nil || created.User.ID != db.users[0].ID || created.Body != "Mention" || created.Version != 1 {
+			t.Fatalf("%s comment lost its body, author or version", item.kind)
+		}
 		call("PUT", item.path+"/comments/"+id(comment)+"/subscription", map[string]string{"state": "subscribed"}, 200)
 		call("DELETE", item.path+"/comments/"+id(comment)+"/subscription", nil, 204)
 		call("POST", item.path+"/comments", map[string]any{"body": "Reply", "parentId": id(comment)}, 201)
@@ -174,7 +169,16 @@ func scaleMutationScript(t *testing.T) map[string]string {
 			relation := call("POST", item.path+"/relations", map[string]string{"relatedInitiativeId": id(parent), "type": "parent"}, 201)
 			call("PATCH", item.path+"/relations/"+id(relation), map[string]string{"type": "related"}, 200)
 			call("DELETE", item.path+"/relations/"+id(relation), nil, 204)
-			call("PATCH", item.path, map[string]any{"summary": "P16 initiative edit", "projectIds": []string{id(other)}}, 200)
+			edited := call("PATCH", item.path, map[string]any{"summary": "P16 initiative edit", "projectIds": []string{id(other)}}, 200)
+			data, ok := db.repo.WorkspaceMetadata(db.key)
+			if !ok || edited["summary"] != "P16 initiative edit" {
+				t.Fatal("initiative edit lost its summary")
+			}
+			for _, row := range data.Projects {
+				if slices.Contains(row.Initiatives, id(initiative)) != (row.ID == id(other)) {
+					t.Fatalf("incorrect reciprocal link on project %s", row.ID)
+				}
+			}
 			call("DELETE", item.path, nil, 204)
 		}
 	}
@@ -260,9 +264,9 @@ func scaleMutationScript(t *testing.T) map[string]string {
 		t.Fatal("no webhook oracle output")
 	}
 	if previousValues == 0 {
-		t.Fatal("webhook oracle did not compare previous values")
+		t.Fatal("portfolio webhooks omitted previous values")
 	}
-	return result
+	scaleSaveDifferential(t, "portfolio-mutations", result)
 }
 
 func TestScaleInvalidRecordKeysKeepBusinessErrors(t *testing.T) {
@@ -280,20 +284,13 @@ func TestScaleInvalidRecordKeysKeepBusinessErrors(t *testing.T) {
 		{"nul-target", "invalid\x00key", domain.ProjectMutationInput{}, errNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			for _, mode := range []string{"off", "on"} {
-				t.Setenv("FLOW_PROJECT_RECORD_MUTATIONS", mode)
-				ctx := store.ContextWithActor(t.Context(), fixture.Viewer)
-				ctx = projectRecordScope(ctx, "project", "edit", test.id, test.input)
-				err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "project.updated", test.id, test.input, func(data *domain.Bootstrap) error {
-					project, err := fullProjectByID(data, test.id)
-					if err != nil {
-						return err
-					}
-					return applyProjectUpdate(data, project, test.input)
-				})
-				if !errors.Is(err, test.want) {
-					t.Fatalf("mode=%s: got %v, want %v", mode, err, test.want)
-				}
+			ctx := store.ContextWithActor(t.Context(), fixture.Viewer)
+			ctx, finish := beginMetadataOutputReads(ctx)
+			defer finish()
+			var updated domain.Project
+			err := db.repo.UpdatePortfolioProject(ctx, db.key, test.id, test.input, projectEditCallback(test.id, test.input, &updated))
+			if !errors.Is(err, test.want) {
+				t.Fatalf("got %v, want %v", err, test.want)
 			}
 		})
 	}

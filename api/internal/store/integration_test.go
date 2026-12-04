@@ -135,8 +135,8 @@ func TestScaleConversationReadsAndBackgroundWritesShareAdmission(t *testing.T) {
 	if _, err := probe.AIConversationRecord(t.Context(), access, "p21-large-context"); !errors.Is(err, ErrMetadataPageBudget) {
 		t.Fatalf("oversized conversation bypassed admission: %v", err)
 	}
-	if item, err := probe.AgentConversationByID(t.Context(), access, "p21-session", false); err != nil || item.Title != "Owned" {
-		t.Fatalf("native worker lookup failed: %v", err)
+	if item, err := probe.AgentConversationRecord(t.Context(), access, "p21-session", false); err != nil || item.Title != "Owned" {
+		t.Fatalf("conversation lookup failed: %v", err)
 	}
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"aiConversations", "p21-conversation"}}})
 	if err := probe.MutateWorkspace(ctx, workspace, "ai.conversation_updated", "p21-conversation", nil, func(data *domain.Bootstrap) error {

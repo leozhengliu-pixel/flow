@@ -38,10 +38,10 @@ var smallWriteWorkBudgetMiB = map[string]int{
 }
 
 func TestScaleSmallWriteBudget(t *testing.T) {
-	t.Run("point", func(t *testing.T) { measureSmallWrites(t, false, store.RecordJournalCaptureApplication, nil) })
+	t.Run("point", func(t *testing.T) { measureSmallWrites(t, store.RecordJournalCaptureApplication, nil) })
 }
 
-func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome func(string, any)) {
+func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, string, any)) {
 	t.Helper()
 	samples, projects := 16, 2000
 	if outcome != nil {
@@ -197,7 +197,6 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 		t.Fatalf("prepare bounded metadata: ready=%t: %v", prepared.Ready, err)
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	config.LegacySmallWrites = legacyWrites
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +208,7 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 	if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
-	if outcome != nil && !legacyWrites {
+	if outcome != nil {
 		t.Run("refused-label-cascade", func(t *testing.T) {
 			keys := []store.RecordKey{{Kind: "labels", ID: "used-label-0000"}, {Kind: "projects", ID: "project-0000"}}
 			before := policyCanonicalRecords(t, repo, key, keys...)
@@ -352,7 +351,7 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 				path, body, kind := route.request(0)
 				r := httptest.NewRequestWithContext(t.Context(), route.method, path, strings.NewReader(body))
 				r.Header.Set("Content-Type", kind)
-				outcome(route.name, captureSmallWriteOutcome(t, database, handler, r, data.Workspace.ID, route.name, route.status, replacements))
+				outcome(t, route.name, captureSmallWriteOutcome(t, database, handler, r, data.Workspace.ID, route.name, route.status, replacements))
 				return
 			}
 			var elapsed, waits, holds []time.Duration
@@ -378,16 +377,16 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 					defer func() { <-gate }()
 					if load {
 						firstLoad.Do(func() {
-							if i == 0 && !legacyWrites {
+							if i == 0 {
 								release := repo.HoldWriteLockForTesting()
 								defer release()
 							}
-							if i == 0 && !legacyWrites && config.Driver == "mysql" {
+							if i == 0 && config.Driver == "mysql" {
 								heldRowErr = holdSmallWriteMySQLRow(ctx, lockDB, key, writerID, strings.HasPrefix(route.name, "oauth-"), entered, releaseLoad)
 								return
 							}
 							close(entered)
-							if i == 0 && !legacyWrites {
+							if i == 0 {
 								<-releaseLoad
 							} else {
 								time.Sleep(125 * time.Millisecond)
@@ -442,7 +441,7 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 				if w.Code != route.status {
 					t.Fatalf("response status = %d, want %d", w.Code, route.status)
 				}
-				if _, count := admission.LockWait(); !legacyWrites && count != 0 {
+				if _, count := admission.LockWait(); count != 0 {
 					t.Fatalf("point write waited %d times for writeMu", count)
 				}
 				if i == 0 {
@@ -459,7 +458,7 @@ func measureSmallWrites(t *testing.T, legacyWrites bool, capture string, outcome
 			}
 			t.Logf("%s n=%d p50=%s p95=%s lock_wait_p50=%s lock_wait_p95=%s lock_held_p50=%s lock_held_p95=%s lock_acquisitions=%d max_sql=%d request_work=%d combined_peak_work=%d", config.Driver, samples,
 				p(elapsed, 50), p(elapsed, 95), p(waits, 50), p(waits, 95), p(holds, 50), p(holds, 95), locks, statements, requestPeak, combinedPeak)
-			if !legacyWrites && (locks != 0 || statements > 150 || requestPeak > smallWriteWorkBudgetMiB[route.name]<<20) {
+			if locks != 0 || statements > 150 || requestPeak > smallWriteWorkBudgetMiB[route.name]<<20 {
 				t.Fatalf("point write exceeded budget: coordinator acquisitions=%d, SQL statements=%d, work bytes=%d", locks, statements, requestPeak)
 			}
 		})

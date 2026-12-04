@@ -8,7 +8,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func projectRecordCascades(kind, operation, id string, input any) store.ProjectRecordCascadePlan {
+func projectRecordCascades(kind, operation, id string) store.ProjectRecordCascadePlan {
 	return func(source, before, next *domain.Bootstrap) []store.ProjectRecordCascade {
 		var pages []store.ProjectRecordCascade
 		links := func() *domain.TrashLinks {
@@ -30,35 +30,6 @@ func projectRecordCascades(kind, operation, id string, input any) store.ProjectR
 				return slices.Contains(project.Initiatives, id) || slices.Contains(initiative.ProjectIDs, project.ID)
 			}, Apply: func(_ *domain.Bootstrap, page *domain.Bootstrap) error {
 				syncInitiativeProjects(page, id, nil, initiative.ProjectIDs)
-				return nil
-			}})
-		}
-		if operation == "edit" && kind == "project" {
-			value, ok := input.(domain.ProjectMutationInput)
-			if !ok || value.TeamIDs == nil {
-				return pages
-			}
-			updatedProject, err := fullProjectByID(next, id)
-			if err != nil {
-				return pages
-			}
-			pages = append(pages, store.ProjectRecordCascade{Field: "documents", Match: func(data *domain.Bootstrap, index int) bool {
-				return slices.Contains(data.Documents[index].ProjectIDs, id)
-			}, Apply: func(source *domain.Bootstrap, page *domain.Bootstrap) error {
-				for index := range page.Documents {
-					document := &page.Documents[index]
-					policy := domain.Bootstrap{Teams: source.Teams}
-					for _, project := range source.Projects {
-						if !slices.Contains(document.ProjectIDs, project.ID) {
-							continue
-						}
-						if project.ID == id {
-							project = *updatedProject
-						}
-						policy.Projects = append(policy.Projects, domain.Project{ID: project.ID, TeamIDs: project.TeamIDs})
-					}
-					inheritDocumentTeams(&policy, document)
-				}
 				return nil
 			}})
 		}

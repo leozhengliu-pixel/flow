@@ -106,6 +106,11 @@ func legacyPortfolioRecords(ctx context.Context, data domain.Bootstrap, event st
 	// Old imports may have duplicate or unkeyable IDs. Keep the canonical
 	// scoped issue/content path for these shapes and for very wide cascades.
 	if validateMetadataRecordScope(scope) != nil || validateMetadataRecordSelection(data, scope) != nil {
+		if event == "project.updated" {
+			// The callback still needs to see every occurrence in the affected
+			// collections. Leave unrelated workspace metadata out of its input.
+			return MetadataRecordScope{Fields: metadataRecordFields(scope)}, true
+		}
 		return MetadataRecordScope{}, false
 	}
 	return scope, true

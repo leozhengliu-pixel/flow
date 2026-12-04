@@ -65,7 +65,7 @@ bounded-activation	./cmd/server	TestScaleRedisLossDuplicationAndReordering
 bounded-activation	./cmd/server	TestScaleReloadWaitReturnsTimeoutAndSharedError
 bounded-activation	./cmd/server	TestScaleRoutineCredentialEventsStaySilent
 bounded-activation	./cmd/server	TestScaleSmallWriteBudget
-bounded-activation	./cmd/server	TestScaleSmallWriteDifferential
+bounded-activation	./cmd/server	TestScaleSmallWriteGolden
 bounded-activation	./cmd/server	TestScaleUnavailableJournalLogsOnce
 bounded-activation	./cmd/server	TestSyncChangesPulsePagesDifferential
 bounded-activation	./cmd/server	TestSyncChangesReprojectsAPageRacedByAWrite
@@ -89,10 +89,10 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapDifferential
 dialect	./cmd/server	TestAdvancedScheduleTickerSLADifferential
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentRunOwnerDifferential
-dialect	./cmd/server	TestAgentSessionLifecycleDifferentialMarker
-dialect	./cmd/server	TestAgentSessionLifecycleDifferentialSweep
-dialect	./cmd/server	TestAgentSessionLifecycleDifferentialTerminal
-dialect	./cmd/server	TestAgentSessionLifecycleDifferentialWorker
+dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
+dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
+dialect	./cmd/server	TestAgentSessionLifecycleGoldenTerminal
+dialect	./cmd/server	TestAgentSessionLifecycleGoldenWorker
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixMarker
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixSweep
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
@@ -125,13 +125,13 @@ dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBorrowedQueryServerFields
 dialect	./cmd/server	TestChatBindablePolicyDifferential
-dialect	./cmd/server	TestChatBootstrapHeadersDifferential
+dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationDifferential
 dialect	./cmd/server	TestChatInboundWorkflowHeaderDifferential
-dialect	./cmd/server	TestChatMutationAdaptersDifferential
+dialect	./cmd/server	TestChatMutationGolden
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
@@ -268,7 +268,7 @@ dialect	./cmd/server	TestIntegrationHTTPRawUTF8
 dialect	./cmd/server	TestIntegrationOAuthDifferential
 dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
-dialect	./cmd/server	TestInternalConversationIdentityDifferential
+dialect	./cmd/server	TestInternalConversationIdentityGolden
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
@@ -303,7 +303,7 @@ dialect	./cmd/server	TestLargeIssueReleasesPeerDifferential
 dialect	./cmd/server	TestLargeIssueReleasesPlainDescriptionDifferential
 dialect	./cmd/server	TestLargeIssueReleasesRemoveDescriptionAtMaxDifferential
 dialect	./cmd/server	TestLargeIssueReleasesRemoveDifferential
-dialect	./cmd/server	TestLargeSessionLifecycleDifferential
+dialect	./cmd/server	TestLargeSessionLifecycleGolden
 dialect	./cmd/server	TestLegacyCollectionHotBoundaries
 dialect	./cmd/server	TestLegacyCommentActionReadAllocations
 dialect	./cmd/server	TestLegacyIssueBoundary
@@ -363,7 +363,7 @@ dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
-dialect	./cmd/server	TestProjectRecordAuthorizationDifferential
+dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestProjectTemplateLegacyLargeBaseline
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold
@@ -471,7 +471,7 @@ dialect	./cmd/server	TestScaleConcurrentFreshnessUsesOneConsumer
 dialect	./cmd/server	TestScaleConcurrentProjection
 dialect	./cmd/server	TestScaleConnectorDifferential
 dialect	./cmd/server	TestScaleConnectorDiscoveryDifferential
-dialect	./cmd/server	TestScaleConversationSlugAndWorkerIDCompatibility
+dialect	./cmd/server	TestScaleConversationIdentityGolden
 dialect	./cmd/server	TestScaleCoreReadsDifferential
 dialect	./cmd/server	TestScaleCountReauthenticatesAfterMetadataDrift
 dialect	./cmd/server	TestScaleCredentialRevocationDifferential
@@ -527,7 +527,7 @@ dialect	./cmd/server	TestScaleExistingGatePanicAndNesting
 dialect	./cmd/server	TestScaleExistingLimits
 dialect	./cmd/server	TestScaleExistingMCPLimiterCancellationAndNesting
 dialect	./cmd/server	TestScaleFailedApplyKeepsCursorAndPublishesNothing
-dialect	./cmd/server	TestScaleFamilyRollbackAndHydrationGate
+dialect	./cmd/server	TestScalePortfolioScopeHydrationGate
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountCoverageDatabase
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountDatabase
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountPlatformDatabaseFixture
@@ -601,7 +601,7 @@ dialect	./cmd/server	TestScaleJSONByteDifferential
 dialect	./cmd/server	TestScaleJiraLinkDifferential
 dialect	./cmd/server	TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions
 dialect	./cmd/server	TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounded
-dialect	./cmd/server	TestScaleLargeAIContextKeepsCompatibility
+dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
 dialect	./cmd/server	TestScaleLargestLegalCollaborationUpdateReconnect
 dialect	./cmd/server	TestScaleLegacyCollaborativeDocumentSaveBudget
@@ -611,7 +611,7 @@ dialect	./cmd/server	TestScaleLiveFanoutMeasurements
 dialect	./cmd/server	TestScaleLoopContractStoreWaitsOutBusyColdSlot
 dialect	./cmd/server	TestScaleLoopFeedbackDifferential
 dialect	./cmd/server	TestScaleLoopFinishDifferential
-dialect	./cmd/server	TestScaleMCPHTTPVisibility
+dialect	./cmd/server	TestScaleMCPVisibilityGolden
 dialect	./cmd/server	TestScaleManifestAllocationWithBodyGrowth
 dialect	./cmd/server	TestScaleMeasurementsMeasure
 dialect	./cmd/server	TestScaleMeasurementsRecordSelectionMeasurement
@@ -620,7 +620,7 @@ dialect	./cmd/server	TestScaleMinimalPresenceCompatibilityAndNoRosterScan
 dialect	./cmd/server	TestScaleMinimalPresenceDefaultsOn
 dialect	./cmd/server	TestScaleMixedReplicaWrites
 dialect	./cmd/server	TestScaleMutationSideEffectsDifferentialMutationInputs
-dialect	./cmd/server	TestScaleMutationSideEffectsDifferentialMutations
+dialect	./cmd/server	TestScalePortfolioMutationsGolden
 dialect	./cmd/server	TestScaleMutationSideEffectsDifferentialSideEffects
 dialect	./cmd/server	TestScaleNormalizeScanMatchesRegexp
 dialect	./cmd/server	TestScaleNotificationPreferencesDifferential
@@ -630,7 +630,7 @@ dialect	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 dialect	./cmd/server	TestScaleOffKeepsLegacyQueue
 dialect	./cmd/server	TestScaleOffPreservesLegacyCoordination
 dialect	./cmd/server	TestScaleOlderDocumentSuffixLink
-dialect	./cmd/server	TestScalePaginatedCascadesDifferential
+dialect	./cmd/server	TestScalePortfolioCascadesGolden
 dialect	./cmd/server	TestScaleParallelProjectEncodingDifferential
 dialect	./cmd/server	TestScalePeerAllocation
 dialect	./cmd/server	TestScalePeerCompatibilityPermission
@@ -640,7 +640,7 @@ dialect	./cmd/server	TestScalePermissionDifferentialAccessPermissions
 dialect	./cmd/server	TestScalePermissionDifferentialAndQueuedRevocation
 dialect	./cmd/server	TestScalePermissionDifferentialEventSource
 dialect	./cmd/server	TestScalePermissionDifferentialPermission
-dialect	./cmd/server	TestScalePermissionDifferentialPermissions
+dialect	./cmd/server	TestScalePortfolioPermissionsGolden
 dialect	./cmd/server	TestScalePermissionDifferentialRecordHydrationPermissions
 dialect	./cmd/server	TestScalePermissionDifferentialResourceAccess
 dialect	./cmd/server	TestScalePermissionDifferentialResourceWindowPermissions
@@ -648,7 +648,7 @@ dialect	./cmd/server	TestScalePermissionMatrix
 dialect	./cmd/server	TestScalePermissionMatrixAdmission
 dialect	./cmd/server	TestScalePermissionMatrixMutationInputs
 dialect	./cmd/server	TestScalePermissionMatrixPointAuthorization
-dialect	./cmd/server	TestScalePermissionSideEffectsDifferential
+dialect	./cmd/server	TestScalePortfolioPermissionEffectsGolden
 dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePointAuthorizationBudget
 dialect	./cmd/server	TestScalePresencePermissionDifferential
@@ -747,7 +747,7 @@ dialect	./cmd/server	TestScaleTeamMoveWithEarlierValidationRecord
 dialect	./cmd/server	TestScaleTeamSlackNotificationsDifferential
 dialect	./cmd/server	TestScaleThousandMemberTransport
 dialect	./cmd/server	TestScaleTombstonesUseRecordedGrantsAndStringVersions
-dialect	./cmd/server	TestScaleToolFamilyCompatibility
+dialect	./cmd/server	TestScaleMCPRecordGolden
 dialect	./cmd/server	TestScaleTransferMeasurement
 dialect	./cmd/server	TestScaleTriageGenerateWriterDifferential
 dialect	./cmd/server	TestScaleTriageListSuggestionsDifferential
@@ -762,7 +762,7 @@ dialect	./cmd/server	TestScaleTwoThousandSlowConnectionsBounded
 dialect	./cmd/server	TestScaleTwoThousandUniqueACLsHaveBoundedFramesAndSourceSQL
 dialect	./cmd/server	TestScaleUnavailableJournalLogsOnce
 dialect	./cmd/server	TestScaleUnmigratedDocumentHandlersKeepCompleteInputs
-dialect	./cmd/server	TestScaleUpdateNotificationsDifferential
+dialect	./cmd/server	TestScalePortfolioUpdateNotificationsGolden
 dialect	./cmd/server	TestScaleWebhookDeliveryDifferential
 dialect	./cmd/server	TestScaleWebhookJSONRoutingDifferential
 dialect	./cmd/server	TestScaleWorkReservationsReleaseOnPanic
@@ -846,12 +846,12 @@ dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
-dialect	./cmd/server	TestWorkerDraftLoopDifferential
-dialect	./cmd/server	TestWorkerReplyDifferential
+dialect	./cmd/server	TestWorkerDraftLoopGolden
+dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerDifferential
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
-dialect	./cmd/server	TestWorkflowHeadersDifferential
+dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity

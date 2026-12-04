@@ -156,7 +156,7 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 	}
 }
 
-func TestInternalConversationIdentityDifferential(t *testing.T) {
+func TestInternalConversationIdentityGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -178,40 +178,55 @@ func TestInternalConversationIdentityDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		service := &server{store: f.probe}
+		readSession := func(service *server, request *http.Request, ref string, check func(domain.AgentSession)) error {
+			read, err := service.readAgentConversation(request, ref, true)
+			if err != nil {
+				return err
+			}
+			defer read.Close()
+			if check != nil {
+				check(read.Session)
+			}
+			return nil
+		}
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 			seed(user.ID)
 			for _, ref := range []string{sessionID, sessionID + "-missing", "sw23-session-old"} {
-				var outcomes []any
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					session, err := (&server{store: source}).internalRequestConversation(f.request(user, key, nil), ref)
-					message := ""
-					if err != nil {
-						message = err.Error()
+				err := readSession(service, f.request(user, key, nil), ref, func(session domain.AgentSession) {
+					if session.ID != sessionID || session.UserID != user.ID || session.SlugID != "sw23-session-old" || len(session.Messages) != 1 || session.Messages[0].ID != "sw23-message" || session.Messages[0].Content != "Complete request" || session.Messages[0].Role != "user" {
+						t.Fatalf("owned conversation %q: %+v", ref, session)
 					}
-					outcomes = append(outcomes, []any{session, message})
+				})
+				if ref == sessionID+"-missing" {
+					if !errors.Is(err, errNotFound) {
+						t.Fatalf("missing conversation: %v", err)
+					}
+					continue
 				}
-				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					t.Fatalf("conversation differential: %s", policyFirstDifference(outcomes[0], outcomes[1]))
+				if err != nil {
+					t.Fatalf("owned conversation %q: %v", ref, err)
 				}
 			}
 		})
 		seed(f.data.Viewer.ID)
-		var outcomes []any
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			request := f.request(domain.User{}, nil, nil)
-			session, err := (&server{store: source, authDisabled: true}).internalRequestConversation(request, sessionID)
-			if err != nil || session.ID != sessionID || session.UserID != f.data.Viewer.ID {
-				t.Fatal("stored-viewer fallback changed", err)
+		request := f.request(domain.User{}, nil, nil)
+		development := &server{store: f.probe, authDisabled: true}
+		err := readSession(development, request, sessionID, func(session domain.AgentSession) {
+			if session.ID != sessionID || session.UserID != f.data.Viewer.ID {
+				t.Fatal("stored-viewer fallback changed")
 			}
-			outcomes = append(outcomes, session)
-			ctx, cancel := context.WithCancel(request.Context())
-			cancel()
-			if _, err := (&server{store: source, authDisabled: true}).internalRequestConversation(request.WithContext(ctx), sessionID); !errors.Is(err, context.Canceled) {
-				t.Fatalf("cancelled conversation identity lookup: %v", err)
-			}
+		})
+		if err != nil {
+			t.Fatal("stored-viewer fallback changed", err)
 		}
-		if !reflect.DeepEqual(outcomes[0], outcomes[1]) || f.probe.WorkspaceMetadataDecodes() != 0 {
-			t.Fatal("stored-viewer fallback differs or decoded complete metadata")
+		ctx, cancel := context.WithCancel(request.Context())
+		cancel()
+		if err := readSession(development, request.WithContext(ctx), sessionID, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled conversation identity lookup: %v", err)
+		}
+		if f.probe.WorkspaceMetadataDecodes() != 0 {
+			t.Fatal("conversation identity decoded complete metadata")
 		}
 		foreign, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "SW23 conversation foreign", idgen.New("sw23-conversation-workspace-"), "us")
 		if err != nil {
@@ -222,14 +237,13 @@ func TestInternalConversationIdentityDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			request := f.request(f.data.Viewer, nil, nil)
-			request.Header.Set("X-Workspace-Key", foreign.Workspace.URLKey)
-			request.SetPathValue("workspaceKey", foreign.Workspace.URLKey)
-			request.SetPathValue("workspace", foreign.Workspace.URLKey)
-			if _, err := (&server{store: source}).internalRequestConversation(request, sessionID); err == nil {
-				t.Fatal("conversation escaped its workspace")
-			}
+		service.store = f.probe
+		request = f.request(f.data.Viewer, nil, nil)
+		request.Header.Set("X-Workspace-Key", foreign.Workspace.URLKey)
+		request.SetPathValue("workspaceKey", foreign.Workspace.URLKey)
+		request.SetPathValue("workspace", foreign.Workspace.URLKey)
+		if err := readSession(service, request, sessionID, nil); err == nil {
+			t.Fatal("conversation escaped its workspace")
 		}
 		member := f.principals[2].user
 		seed(member.ID)
@@ -242,10 +256,8 @@ func TestInternalConversationIdentityDifferential(t *testing.T) {
 		}
 		for range 2 {
 			for _, request := range queued {
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					if _, err := (&server{store: source}).internalRequestConversation(request, sessionID); err == nil {
-						t.Fatal("queued/replayed conversation read retained revoked authority")
-					}
+				if err := readSession(service, request, sessionID, nil); err == nil {
+					t.Fatal("queued/replayed conversation read retained revoked authority")
 				}
 			}
 		}

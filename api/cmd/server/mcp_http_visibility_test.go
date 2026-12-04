@@ -15,7 +15,7 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestScaleMCPHTTPVisibility(t *testing.T) {
+func TestScaleMCPVisibilityGolden(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -87,18 +87,12 @@ func TestScaleMCPHTTPVisibility(t *testing.T) {
 					}
 					actor := mcpActor{WorkspaceKey: workspace, User: user, APIKey: key}
 					ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
-					var previous []byte
-					for _, mode := range []string{"off", "on"} {
-						t.Setenv("FLOW_MCP_PROJECT_RECORDS", mode)
+					{
 						result, err := f.service.callFlowTool(ctx, actor, "list_projects", map[string]any{"limit": float64(250)})
 						if err != nil {
 							t.Fatal(err)
 						}
 						raw, _ := json.Marshal(result)
-						if previous != nil && string(previous) != string(raw) {
-							t.Fatalf("off/on differ: off=%s on=%s", previous, raw)
-						}
-						previous = raw
 						var page struct {
 							Items []domain.Project `json:"items"`
 						}
@@ -133,6 +127,12 @@ func TestScaleMCPHTTPVisibility(t *testing.T) {
 							if (httpResult.Code == http.StatusOK) != visible[id] {
 								t.Fatalf("%s MCP=%v HTTP=%d", id, visible[id], httpResult.Code)
 							}
+						}
+						if restriction == "selected-empty" && len(visible) != 0 {
+							t.Fatalf("empty credential scope returned projects: %v", visible)
+						}
+						if restriction == "selected-set" && (!visible["p18-open"] || visible["p18-secret"] || visible["p18-child"]) {
+							t.Fatalf("public credential scope returned %v", visible)
 						}
 						if restriction != "unrestricted" && strings.Contains(string(raw), `"appTeamIds":["p18-public","p18-private"]`) {
 							t.Fatal("actor leaked hidden team")

@@ -46,8 +46,9 @@ var agentFileToolDefinitions = map[string]agentProviderTool{
 type agentSessionFilesKey struct{}
 
 type agentSessionFileScope struct {
-	userID string
-	files  []domain.AgentMessageAttachment
+	userID  string
+	files   []domain.AgentMessageAttachment
+	deleted bool
 }
 
 // withAgentSessionFiles records the stored attachments of the session's messages, which is all the file tools open.
@@ -58,7 +59,7 @@ func withAgentSessionFiles(ctx context.Context, session domain.AgentSession) con
 			files = append(files, attachment)
 		}
 	}
-	return context.WithValue(ctx, agentSessionFilesKey{}, agentSessionFileScope{userID: session.UserID, files: files})
+	return context.WithValue(ctx, agentSessionFilesKey{}, agentSessionFileScope{userID: session.UserID, files: files, deleted: session.DeletedAt != nil})
 }
 
 func agentSessionFiles(ctx context.Context) []domain.AgentMessageAttachment {
