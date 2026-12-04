@@ -118,6 +118,7 @@ type server struct {
 	triageRuns                     sync.Map
 	triageEdits                    sync.Map      // debounced regeneration after material title/description edits
 	triageUpgrades                 sync.Map      // last attempt to replace heuristic suggestions with model ones
+	triageRecoveryCursor           sync.Map      // next indexed recovery page per workspace and team
 	triageRefreshFailures          sync.Map      // recent manual refresh failures by issue
 	triageEditDebounce             time.Duration // zero means triageAIEditDebounce
 	recurringNormalized            sync.Map      // workspace keys whose legacy recurring schedules were upgraded
@@ -1370,8 +1371,6 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		s.generalBootstrapBounded(w, r)
 		return
 	}
-	s.maintainCycleSchedule(r.Context(), workspaceKey(r))
-	s.maintainAdvancedSchedules(r.Context(), workspaceKey(r))
 	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), workspaceKey(r))
 	if err != nil {
 		issueRecordsError(w, err)
@@ -2216,6 +2215,20 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 	if input.Color == "" {
 		input.Color = "#5E6AD2"
 	}
+	teamDefaults := domain.CurrentCreationDefaults().Team
+	creatorTimezone := ""
+	if input.Timezone == "" && teamDefaults.Timezone == nil && input.ParentTeamID == "" && input.CopyFromTeamID == "" {
+		actor := requestActor(s, r)
+		preferences, _, err := s.requestAccountSettings(r.Context(), workspaceKey, actor.ID)
+		if err != nil {
+			respondMutation(w, err, http.StatusCreated, nil)
+			return
+		}
+		creatorTimezone = preferences.Timezone
+		if creatorTimezone == "UTC" {
+			creatorTimezone = "Etc/UTC"
+		}
+	}
 	var persistedTeamMembers []domain.TeamMember
 	if data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey); ok {
 		var err error
@@ -2251,7 +2264,6 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		settings := domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: sharedDefaultStateID(data), Access: "public", MembershipRestriction: "open", SettingsPermission: "allMembers", LabelPermission: "allMembers", TemplatePermission: "allMembers", AgentSkillPermission: "allMembers", LoopPermission: "allMembers", MemberPermission: "allMembers", PinnedViewPermission: "allMembers", SlackNotifications: map[string]bool{}, PRAutomations: map[string]string{}, StaleMonths: 6, AutoArchiveMonths: 6, ProgressOrder: "first", TriageEnabled: true, TriageAction: "none", ReleaseAutomations: []domain.TeamAutomationRule{}, TriageRules: []domain.TeamAutomationRule{}, AgentSkills: []domain.TeamAgentSkill{}, ResolvedSummaries: true}
 		// The operator's team defaults (defaults.team in the config file); a
 		// team that copies another team's settings takes that team's instead.
-		teamDefaults := domain.CurrentCreationDefaults().Team
 		teamDefaults.Apply(&settings)
 		sourceTeamID := input.CopyFromTeamID
 		if input.ParentTeamID != "" {
@@ -2266,6 +2278,8 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.Timezone != "" {
 			settings.Timezone = input.Timezone
+		} else if creatorTimezone != "" {
+			settings.Timezone = creatorTimezone
 		}
 		if input.Private {
 			settings.Access = "private"
@@ -2290,9 +2304,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		data.CycleSettings[team.ID] = cycleSettings
 		if !copiedCycles && cycleSettings.Enabled && cycleSettings.AutoCreate {
-			// Cycles on by default: the team starts with its current cycle and
-			// the upcoming ones, as when cycles are turned on in its settings.
-			startTeamCycles(data, team.ID, now)
+			ensureUpcomingCycles(data, team.ID, now)
 		}
 		if sourceTeamID != "" {
 			stateMap := map[string]string{}
@@ -3203,18 +3215,7 @@ func (s *server) updateCycleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		data.CycleSettings[teamID] = settings
 		if settings.Enabled && settings.AutoCreate {
-			current := currentCycle(data, teamID)
-			if current != nil {
-				ensureUpcomingCycles(data, teamID)
-			} else if latest := latestCycle(data, teamID); latest != nil {
-				for countUpcomingCycles(data, teamID) < settings.UpcomingCount {
-					appendFutureCycle(data, teamID, latestCycle(data, teamID))
-				}
-			} else {
-				first := appendFutureCycle(data, teamID, nil)
-				startCycleOn(first, cycleClock(data, teamID, time.Now()))
-				ensureUpcomingCycles(data, teamID)
-			}
+			ensureUpcomingCycles(data, teamID, time.Now().UTC())
 		}
 		syncInheritedCycles(data, teamID)
 		updated = settings
@@ -3408,43 +3409,37 @@ func startCycleOn(target *domain.Cycle, clock time.Time) {
 	target.UpdatedAt = time.Now().UTC()
 }
 
-// startTeamCycles gives a team without cycles its first (current) cycle and
-// the upcoming ones its cycle settings ask for.
-func startTeamCycles(data *domain.Bootstrap, teamID string, now time.Time) {
-	if latestCycle(data, teamID) != nil {
-		return
-	}
-	first := appendFutureCycle(data, teamID, nil)
-	startCycleOn(first, cycleClock(data, teamID, now))
-	ensureUpcomingCycles(data, teamID)
-}
-
-func ensureUpcomingCycles(data *domain.Bootstrap, teamID string) {
+func ensureUpcomingCycles(data *domain.Bootstrap, teamID string, now time.Time) {
 	settings := data.CycleSettings[teamID]
 	wanted := settings.UpcomingCount
 	if wanted < 1 {
 		wanted = 2
 	}
 	for countUpcomingCycles(data, teamID) < wanted {
-		appendFutureCycle(data, teamID, latestCycle(data, teamID))
+		appendFutureCycle(data, teamID, latestCycle(data, teamID), now)
 	}
 }
 
-func appendFutureCycle(data *domain.Bootstrap, teamID string, previous *domain.Cycle) *domain.Cycle {
+func appendFutureCycle(data *domain.Bootstrap, teamID string, previous *domain.Cycle, now time.Time) *domain.Cycle {
 	settings := data.CycleSettings[teamID]
 	weeks := settings.DurationWeeks
 	if weeks < 1 {
 		weeks = 2
 	}
 	cooldown := settings.CooldownWeeks
-	// A team's first cycle starts on the team's today.
-	start := cycleDay(cycleClock(data, teamID, time.Now()))
+	var start time.Time
 	number := 1
 	if previous != nil {
 		start = previous.EndsAt.AddDate(0, 0, 1+cooldown*7)
 		number = previous.Number + 1
+	} else {
+		today := cycleDay(cycleClock(data, teamID, now))
+		days := (settings.StartsOn - int(today.Weekday()) + 7) % 7
+		if days == 0 {
+			days = 7
+		}
+		start = today.AddDate(0, 0, days)
 	}
-	now := time.Now().UTC()
 	// Capacity is automatic (cycle_capacity.go) until someone overrides it.
 	cycle := domain.Cycle{ID: idgen.New("cycle_"), Number: number, Name: fmt.Sprintf("Cycle %d", number), TeamID: teamID, StartsAt: start, EndsAt: start.AddDate(0, 0, weeks*7-1), Status: "upcoming", Resources: []domain.CycleResource{}, CreatedAt: now, UpdatedAt: now}
 	data.Cycles = append(data.Cycles, cycle)
@@ -6205,14 +6200,21 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 	// Cycle graphs replay membership history, so every cycle change records its previous cycle.
 	cycleBeforeUpdate := optionalID(issue.CycleID)
 	triageSettings := teamSettings(data, issue.Team.ID)
-	if input.StateID != nil && issue.State.Type == "backlog" && issue.TriagedAt == nil && triageSettings.TriageEnabled && triageSettings.TriageRequirePriority && slices.ContainsFunc(data.Issues, func(existing domain.Issue) bool { return existing.ID == issue.ID }) {
+	checkTriagePriority := func() error {
+		if input.StateID == nil || issue.State.Type != "backlog" || issue.TriagedAt != nil || !triageSettings.TriageEnabled || !triageSettings.TriageRequirePriority || !slices.ContainsFunc(data.Issues, func(existing domain.Issue) bool { return existing.ID == issue.ID }) {
+			return nil
+		}
 		priority := issue.Priority
 		if input.Priority != nil {
 			priority = *input.Priority
 		}
 		if next := stateForTeam(data, issue.Team.ID, *input.StateID); next != nil && next.Type != "backlog" && priority == 0 {
-			return nil, fmt.Errorf("%w: set a priority before leaving triage", errInvalid)
+			return fmt.Errorf("%w: set a priority before leaving triage", errInvalid)
 		}
+		return nil
+	}
+	if err := checkTriagePriority(); err != nil {
+		return nil, err
 	}
 	if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == issue.Team.ID }); index >= 0 && data.Teams[index].RetiredAt != nil {
 		return nil, fmt.Errorf("%w: team is retired", errInvalid)
@@ -6279,6 +6281,17 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		input.StateID = stateID
 		startedByDelegate = agentID
 	}
+	addedFromBacklog := false
+	if input.StateID == nil && issue.State.Type == "backlog" && input.CycleID != nil && *input.CycleID != "" && *input.CycleID != optionalID(issue.CycleID) {
+		if state := stateForTeamByType(data, issue.Team.ID, "unstarted"); state != nil {
+			input.StateID = &state.ID
+			addedFromBacklog = true
+			triageSettings = teamSettings(data, issue.Team.ID)
+			if err := checkTriagePriority(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if input.StateID != nil {
 		value := stateForTeam(data, issue.Team.ID, *input.StateID)
 		if value == nil {
@@ -6322,7 +6335,10 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 				issue.CanceledAt = nil
 			}
 			issue.State = *value
-			applyStatusWorkflow(data, issue, previousState, now)
+			// Cycle assignment preserves rank and only promotes to an unstarted state.
+			if !addedFromBacklog {
+				applyStatusWorkflow(data, issue, previousState, now)
+			}
 			if startedByDelegate != "" {
 				changes[delegationStatusActorChange] = startedByDelegate
 			}

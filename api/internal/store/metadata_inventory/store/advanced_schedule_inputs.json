@@ -5,11 +5,11 @@
     "BeginAdvancedScheduleRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains the actual installed logical generation under an owned ResourceRead and admits only scheduler settings, SLA inputs and project/update/trash headers. Unchanged bodies stay in source frames; nil/empty shapes, occurrences and first-update semantics are preserved. Cancellation and errors release the retained owner, and Close is idempotent. advanced schedule proves exact warm/actual-reload decisions and downstream effects, large unrelated-body independence, admission recovery and release, with normal, persistent SQLite count2 and complete race coverage.",
+      "reason": "Retains the actual installed logical generation under an owned ResourceRead. Preflight reads scheduler settings, SLA inputs, project headers and only the latest update header per project. Unchanged bodies and history stay in source frames. Cancellation and errors release the retained owner, and Close is idempotent. Advanced schedule tests compare warm and reloaded decisions and effects in both metadata modes.",
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
-      "temperatureReason": "Advanced reminder/SLA/trash checks precede ordinary bootstrap output.",
-      "callers": ["server/advanced_features.go:maintainAdvancedSchedules"]
+      "temperatureReason": "The minute delivery sweep checks advanced schedules.",
+      "callers": ["server/advanced_features.go:maintainAdvancedSchedulesAt"]
     }
   }
 }

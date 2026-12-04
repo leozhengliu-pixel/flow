@@ -24,6 +24,12 @@ async function seedReferenceCycle(request: APIRequestContext, workspaceKey: stri
   const team = data.teams[0]
   expect((await request.patch(`/api/teams/${team.id}/settings`, { headers, data: { estimateType: 'flow', timezone: 'Etc/UTC' } })).ok()).toBeTruthy()
   expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, autoCreate: true, autoMigrate: true, durationWeeks: 2, cooldownWeeks, upcomingCount: 2 } })).ok()).toBeTruthy()
+  const planned = await (await request.get('/api/issue-records/bootstrap', { headers })).json() as BootstrapData
+  expect(planned.cycles.filter(cycle => cycle.teamId === team.id).map(cycle => cycle.status)).toEqual(['upcoming', 'upcoming'])
+  const first = planned.cycles.find(cycle => cycle.teamId === team.id && cycle.number === 1)!
+  expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { upcomingCount: 3 } })).ok()).toBeTruthy()
+  expect((await request.post(`/api/cycles/${first.id}/start`, { headers })).ok()).toBeTruthy()
+  expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { upcomingCount: 2 } })).ok()).toBeTruthy()
   const boot = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
   const current = boot.cycles.find(cycle => cycle.teamId === team.id && cycle.status === 'current')!
   const upcoming = boot.cycles.filter(cycle => cycle.teamId === team.id && cycle.status === 'upcoming').sort((a, b) => a.startsAt.localeCompare(b.startsAt))
@@ -49,6 +55,24 @@ async function seedReferenceCycle(request: APIRequestContext, workspaceKey: stri
 const box = async (page: Page, selector: string) => page.locator(selector).first().evaluate(element => {
   const rect = element.getBoundingClientRect(), style = getComputedStyle(element)
   return { x: rect.x, y: rect.y, w: rect.width, h: rect.height, fontSize: style.fontSize, fontWeight: style.fontWeight, color: style.color, background: style.backgroundColor, padding: style.padding, gap: style.gap }
+})
+
+test('enabling cycles shows Upcoming and Planned before any cycle is current', async ({ page, request, workspaceKey }) => {
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  const data = await (await request.get('/api/issue-records/bootstrap', { headers })).json() as BootstrapData
+  const team = data.teams[0]
+  await page.goto(`/${workspaceKey}/settings/teams/${team.key}/cycles`)
+  const enable = page.getByRole('checkbox', { name: 'Enable cycles', exact: true })
+  await expect(enable).not.toBeChecked()
+  const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(`/api/teams/${team.id}/cycle-settings`))
+  await enable.click()
+  expect((await saved).ok()).toBeTruthy()
+  await page.goto(`/${workspaceKey}/team/${team.key}/cycles`)
+  const first = page.getByTestId('cycle-timeline-1')
+  await expect(first.locator('.cycle-timeline-status')).toHaveText('Upcoming')
+  await expect(page.getByTestId('cycle-timeline-2').locator('.cycle-timeline-status')).toHaveText('Planned')
+  await expect(page.locator('[data-current="true"]')).toHaveCount(0)
+  if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/cycle-first-upcoming.png`, animations: 'disabled' })
 })
 
 test('reads the cycle figures as the reference does: canceled issues out, sub-issues and unestimated issues in', async ({ page, request, workspaceKey }) => {
@@ -123,8 +147,7 @@ test('rolls an ended cycle over in the background: the next cycle becomes curren
   await patch(current, { startsAt: isoDay(now - 14 * DAY), endsAt: isoDay(now - DAY) })
   await patch(next, { startsAt: isoDay(now) })
   await patch(current, { status: 'current' })
-  // Nothing calls the legacy bootstrap that also maintains cycles; the app's own bootstrap does
-  // not. The background sweep runs once a minute.
+  // Only the delivery sweep advances the cycle; the app's bootstrap simply reads its status.
   const status = async (id: string) => ((await (await request.get('/api/issue-records/bootstrap', { headers })).json()) as BootstrapData).cycles.find(cycle => cycle.id === id)?.status
   await expect.poll(() => status(current.id), { timeout: 130_000, intervals: [5_000] }).toBe('completed')
   expect(await status(next.id)).toBe('current')

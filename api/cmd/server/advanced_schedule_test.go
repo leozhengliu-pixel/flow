@@ -56,7 +56,7 @@ func advancedScheduleNative(t *testing.T, source *store.SQLiteStore, workspace s
 	}
 	defer headers.Close()
 	data := headers.Data
-	for _, name := range []string{"trash", "issueSlas", "slaEvents"} {
+	for _, name := range []string{"projectUpdates", "trash", "issueSlas", "slaEvents"} {
 		work, err := source.BeginMetadataJSONRead(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -71,6 +71,28 @@ func advancedScheduleNative(t *testing.T, source *store.SQLiteStore, workspace s
 			t.Fatal(err)
 		}
 		switch name {
+		case "projectUpdates":
+			var updates map[string][]struct {
+				CreatedAt time.Time
+				DueAt     *time.Time
+				Missing   bool
+			}
+			err = json.Unmarshal(buffer.Bytes(), &updates)
+			data.ProjectUpdates = nil
+			if updates != nil {
+				data.ProjectUpdates = make(map[string][]domain.ProjectUpdate, len(updates))
+			}
+			for project, rows := range updates {
+				if rows == nil {
+					data.ProjectUpdates[project] = nil
+					continue
+				}
+				projectUpdates := make([]domain.ProjectUpdate, len(rows))
+				for i, row := range rows {
+					projectUpdates[i] = domain.ProjectUpdate{CreatedAt: row.CreatedAt, DueAt: row.DueAt, Missing: row.Missing}
+				}
+				data.ProjectUpdates[project] = projectUpdates
+			}
 		case "trash":
 			err = json.Unmarshal(buffer.Bytes(), &data.Trash)
 		case "issueSlas":
@@ -539,7 +561,13 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 								key = prefix + "missing"
 							}
 							started := time.Now().UTC()
-							(&server{store: source, uploadPath: t.TempDir()}).maintainAdvancedSchedulesAt(ctx, key, func() time.Time { return anchor })
+							svc := &server{store: source, uploadPath: t.TempDir()}
+							_ = svc.maintainAdvancedSchedulesAt(ctx, key, anchor)
+							if test.name == "expired-document" {
+								if count, err := svc.purgeExpiredTrash(ctx, key, anchor); count != 1 || err != nil {
+									t.Fatalf("storage sweep purged %d trash entries: %v", count, err)
+								}
+							}
 							finished := time.Now().UTC()
 							source.SetWebhookSink(nil)
 							source.SetRealtimeSink(nil)

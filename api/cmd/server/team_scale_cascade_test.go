@@ -69,7 +69,7 @@ func runIssueCascadeScaleRoutes(t *testing.T, srv *server, repository *store.SQL
 		if current, _ := cycles(); current != "" {
 			expireCurrentCycle(t, repository, "test-workspace", team)
 			begin := time.Now()
-			srv.maintainCycleSchedule(context.Background(), "test-workspace")
+			srv.maintainCycleSchedule(context.Background(), "test-workspace", time.Now().UTC())
 			timedSample("cycle maintenance", time.Since(begin))
 		}
 		if _, upcoming := cycles(); upcoming != "" {

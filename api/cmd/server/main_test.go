@@ -1149,6 +1149,9 @@ func TestCyclePlanningAndRollover(t *testing.T) {
 		t.Fatalf("issue cycle assignment failed: %#v", issue.CycleID)
 	}
 	expireCurrentCycle(t, repository, bootstrap.Workspace.URLKey, current.TeamID)
+	if err := (&server{store: repository}).maintainCycleSchedule(t.Context(), bootstrap.Workspace.URLKey, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	bootstrap = requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	if currentCycle(&bootstrap, current.TeamID) != nil {
 		t.Fatal("maintenance started the next cycle during the cooldown")

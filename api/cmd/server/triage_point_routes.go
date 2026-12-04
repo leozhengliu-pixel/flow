@@ -142,16 +142,6 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 		}
 		cancel()
 	}
-	if !failed && !running && s.agent.Enabled && triageIntelligenceEnabled(read.metadata.WorkspaceSettings) && isTriageIssue(&read.metadata, &issue) {
-		lost := issue.SuggestionsGeneratedAt == nil && time.Since(issue.UpdatedAt) > s.triageIntelligenceTimeout()+30*time.Second
-		if lost || issue.SuggestionsGeneratedAt != nil {
-			actor := mcpActor{WorkspaceKey: workspace, User: point.Viewer}
-			if credential := documentRecordCredential(r); credential != nil {
-				actor.APIKey = *credential
-			}
-			running = s.refreshTriageIntelligence(ctx, actor, &issue, triageRefreshScope{upgrade: true})
-		}
-	}
 	response := map[string]any{
 		"issueId": issue.ID, "suggestionsGeneratedAt": issue.SuggestionsGeneratedAt,
 		"suggestions": suggestions, "pending": running || !failed && issue.SuggestionsGeneratedAt == nil,

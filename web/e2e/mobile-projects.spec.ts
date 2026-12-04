@@ -38,7 +38,7 @@ test.describe('mobile cycles timeline', () => {
       const headers = { 'X-Flow-Workspace': workspaceKey, 'X-Workspace-Key': workspaceKey }
       const bootstrap = await (await request.get('/api/bootstrap', { headers })).json()
       const team = bootstrap.teams[0] as { id: string; key: string }
-      expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, autoCreate: true, durationWeeks: 3, cooldownWeeks: 2, upcomingCount: 1 } })).ok()).toBe(true)
+      expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, autoCreate: true, durationWeeks: 3, cooldownWeeks: 2, upcomingCount: 2 } })).ok()).toBe(true)
       const data = await (await request.get('/api/bootstrap', { headers })).json()
       const cycles = data.cycles as { id: string; number: number; startsAt: string; endsAt: string }[]
       const first = cycles.find(cycle => cycle.number === 1)!
@@ -100,6 +100,7 @@ test.describe('mobile cycle detail', () => {
       expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, autoCreate: true, durationWeeks: 3, cooldownWeeks: 2, upcomingCount: 1 } })).ok()).toBe(true)
       const cycles = (await (await request.get('/api/bootstrap', { headers })).json()).cycles as { id: string; number: number }[]
       const cycle = cycles.find(item => item.number === 1)!
+      expect((await request.post(`/api/cycles/${cycle.id}/start`, { headers })).ok()).toBe(true)
       const create = async (title: string, input: Record<string, unknown> = {}) => {
         const response = await request.post('/api/issues', { headers, data: { title, teamId: team.id, cycleId: cycle.id, stateId: 'state_todo', ...input } })
         expect(response.status()).toBe(201)

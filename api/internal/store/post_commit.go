@@ -31,13 +31,14 @@ type PostCommitJob struct {
 	Attempts            int       `json:"-"`
 	AvailableAt         time.Time `json:"-"`
 
-	Subject      string    `json:"subject,omitempty"`
-	IDs          []string  `json:"ids,omitempty"`
-	UserID       string    `json:"userId,omitempty"`
-	CredentialID string    `json:"credentialId,omitempty"`
-	UseModel     bool      `json:"useModel,omitempty"`
-	FirstOnly    bool      `json:"firstOnly,omitempty"`
-	Before       time.Time `json:"before,omitzero"`
+	Subject        string    `json:"subject,omitempty"`
+	IDs            []string  `json:"ids,omitempty"`
+	UserID         string    `json:"userId,omitempty"`
+	CredentialID   string    `json:"credentialId,omitempty"`
+	UseModel       bool      `json:"useModel,omitempty"`
+	FirstOnly      bool      `json:"firstOnly,omitempty"`
+	Before         time.Time `json:"before,omitzero"`
+	RecoveryTeamID string    `json:"recoveryTeamId,omitempty"`
 }
 
 type postCommitPlanKey struct{}

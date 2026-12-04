@@ -227,8 +227,8 @@ func TestScaleHotTeamMaintenanceIdleAndAutomation(t *testing.T) {
 			if !reflect.DeepEqual(activities, expectedActivities) || len(data.Notifications) != 0 {
 				t.Fatalf("automation effects differ reload=%t bounded=%t\nliteral=%v\nbounded=%v notifications=%v", reload, bounded, expectedActivities, activities, data.Notifications)
 			}
-			if project.ID != projectID || project.ArchivedAt != nil || projectState != expectedProject {
-				t.Fatal("omitted project collection changed or linked progress diverged", expectedProject, projectState)
+			if project.ID != projectID || project.ArchivedAt == nil || !project.ArchivedAt.Equal(now) || projectState != expectedProject {
+				t.Fatal("project archive time or linked progress diverged", expectedProject, projectState)
 			}
 			if pageQueries != expectedPageQueries || !reload && pageQueries != 2 {
 				t.Fatal("grouped stale/archive queries changed", expectedPageQueries, pageQueries)

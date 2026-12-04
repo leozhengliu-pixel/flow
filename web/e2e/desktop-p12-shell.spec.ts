@@ -133,6 +133,9 @@ test('matching team capabilities expose triage and cycle links, with working cyc
   const team = boot.teams[0]
   expect((await request.patch(`/api/teams/${team.id}/settings`, { headers, data: { triageEnabled: true } })).ok()).toBeTruthy()
   expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, durationWeeks: 1, upcomingCount: 2, autoCreate: true } })).ok()).toBeTruthy()
+  const planned = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+  const first = planned.cycles.find(cycle => cycle.teamId === team.id && cycle.number === 1)!
+  expect((await request.post(`/api/cycles/${first.id}/start`, { headers })).ok()).toBeTruthy()
   await page.goto(`/${workspaceKey}/team/${team.key}/all`)
   const sidebar = page.locator('.sidebar')
   await expect(sidebar.getByRole('link', { name: 'Triage', exact: true })).toBeVisible()

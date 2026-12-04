@@ -92,24 +92,31 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			log.Printf("Chat history retention: %v", err)
 		}
 	}
+	var sweepErr error
 	for _, key := range s.store.WorkspaceKeys() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
-			// Cycles end, start and roll their open issues over on schedule, whether or
-			// not anyone loads the workspace.
-			s.maintainCycleSchedule(ctx, key)
+			if err := s.maintainCycleSchedule(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Cycle maintenance", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
+			if err := s.maintainAdvancedSchedulesAt(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Advanced schedules", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			s.sweepIssueSLAWebhooks(ctx, key, now)
 			if err := s.maintainTeamSettings(ctx, key, now); err != nil {
-				if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-					continue
+				if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					sweepErr = errors.Join(sweepErr, err)
 				}
-				return err
+				continue
 			}
 			if err := s.preparePulseSummaries(ctx, key, now); err != nil {
-				if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-					continue
+				if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					sweepErr = errors.Join(sweepErr, err)
 				}
-				return err
+				continue
 			}
 			s.runDueLoops(key, now)
 			s.rotateDueGitLabTokens(ctx, key, now)
@@ -118,10 +125,10 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			}
 		}
 		if err := s.prepareDueNotificationDeliveries(ctx, key, now); err != nil {
-			if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-				continue
+			if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
 			}
-			return err
+			continue
 		}
 		s.streamAuditLog(ctx, key, now)
 		s.dispatchNotificationEmails(ctx, key)
@@ -134,14 +141,14 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			return nil
 		})
 		if err != nil {
-			if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-				continue
+			if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
 			}
-			return err
+			continue
 		}
 		s.coveredWorkspacePassed("Delivery scheduler", key)
 	}
-	return nil
+	return sweepErr
 }
 
 const (

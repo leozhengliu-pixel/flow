@@ -50,6 +50,10 @@ func triageIntelligenceEnabled(settings domain.WorkspaceSettings) bool {
 // Dismissed suggestions are retained and never re-suggested; "auto" actions
 // are applied immediately and recorded as accepted.
 func storeTriageSuggestions(data *domain.Bootstrap, issue *domain.Issue, generated []domain.IssueSuggestion, now time.Time, source, thinking string) []domain.IssueSuggestion {
+	return persistTriageSuggestions(data, issue, generated, now, source, thinking, true)
+}
+
+func persistTriageSuggestions(data *domain.Bootstrap, issue *domain.Issue, generated []domain.IssueSuggestion, now time.Time, source, thinking string, applyActions bool) []domain.IssueSuggestion {
 	dismissed := slices.DeleteFunc(slices.Clone(data.IssueSuggestions), func(item domain.IssueSuggestion) bool {
 		return item.IssueID != issue.ID || item.State != "dismissed" || item.IsSelfTarget()
 	})
@@ -64,7 +68,7 @@ func storeTriageSuggestions(data *domain.Bootstrap, issue *domain.Issue, generat
 		if suggestion.IsSelfTarget() || dismissedTargets[issueSuggestionTargetKey(suggestion)] {
 			continue
 		}
-		if applyTriageSuggestionAction(data, issue, &suggestion, now) {
+		if applyActions && applyTriageSuggestionAction(data, issue, &suggestion, now) {
 			suggestion.State = "accepted"
 			suggestion.StateChangedAt = now
 		}
@@ -1275,17 +1279,6 @@ func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
 	if metadata, ok := s.store.WorkspaceMetadata(actor.WorkspaceKey); ok {
 		runActor := actor
 		runActor.WorkspaceKey = firstNonEmpty(metadata.Workspace.URLKey, actor.WorkspaceKey)
-		if s.agent.Enabled && triageIntelligenceEnabled(metadata.WorkspaceSettings) && isTriageIssue(&metadata, &issue) {
-			// Viewing the card is when suggestions matter: self-heal a pending
-			// issue whose background run was lost (e.g. a restart; only issues
-			// untouched for longer than a full run qualify), and replace
-			// suggestions the heuristic generated while the model was not
-			// configured. Clients poll this endpoint while it reports pending.
-			lost := issue.SuggestionsGeneratedAt == nil && time.Since(issue.UpdatedAt) > s.triageIntelligenceTimeout()+30*time.Second
-			if lost || issue.SuggestionsGeneratedAt != nil {
-				s.refreshTriageIntelligence(r.Context(), runActor, &issue, triageRefreshScope{upgrade: true})
-			}
-		}
 		running = s.triageRunActive(runActor.WorkspaceKey, issue.ID)
 		data.IssueSuggestions = slices.DeleteFunc(metadata.IssueSuggestions, func(item domain.IssueSuggestion) bool {
 			if item.IssueID != issue.ID || item.IsSelfTarget() {

@@ -19,8 +19,6 @@ import (
 
 func (s *server) generalBootstrapBounded(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	s.maintainCycleSchedule(r.Context(), workspaceKey(r))
-	s.maintainAdvancedSchedules(r.Context(), workspaceKey(r))
 	userID := ""
 	if !s.authDisabled {
 		userID = authUser(r).ID

@@ -211,7 +211,7 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 		if len(batch) == 0 {
 			return purged, nil
 		}
-		inBatch := func(entry domain.TrashEntry) bool { return batch[entry.ID] }
+		inBatch := func(entry domain.TrashEntry) bool { return batch[entry.ID] && trashExpired(entry, now) }
 		scope := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(current domain.Bootstrap) store.MutationScope {
 			documentIDs, _ := trashedDocumentOwners(current.Trash, inBatch)
 			return store.MutationScope{Resources: documentIDs}

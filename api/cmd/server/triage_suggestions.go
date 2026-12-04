@@ -69,26 +69,6 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 	defer core.Close()
 	runActor := actor
 	runActor.WorkspaceKey = firstNonEmpty(core.Data.Workspace.URLKey, actor.WorkspaceKey)
-	if s.agent.Enabled {
-		selection := store.MetadataRecordScope{Fields: []string{"workspaceSettings"}}
-		if issue.Team.ID != "" {
-			selection.Read = []store.RecordKey{{Kind: "teamSettings", ID: issue.Team.ID}}
-		}
-		settings, err := installed.Select(context.WithoutCancel(ctx), selection)
-		if err != nil {
-			issueRecordsError(w, errors.Join(errors.New("installed settings"), err))
-			return
-		}
-		defer settings.Close()
-		if triageIntelligenceEnabled(settings.Data.WorkspaceSettings) && isTriageIssue(&settings.Data, &issue) {
-			// See listIssueSuggestions: self-heal a lost pending run and
-			// replace heuristic suggestions once the model is available.
-			lost := issue.SuggestionsGeneratedAt == nil && time.Since(issue.UpdatedAt) > s.triageIntelligenceTimeout()+30*time.Second
-			if lost || issue.SuggestionsGeneratedAt != nil {
-				s.refreshTriageIntelligence(ctx, runActor, &issue, triageRefreshScope{upgrade: true})
-			}
-		}
-	}
 	running := s.triageRunActive(runActor.WorkspaceKey, issue.ID)
 	selected, err := installed.ReadIssueSuggestions(context.WithoutCancel(ctx), issue.ID)
 	if err != nil {

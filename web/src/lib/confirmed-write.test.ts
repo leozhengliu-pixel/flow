@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument } from './confirmed-write'
+import { upsertDocument } from './realtime-entity-sync'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { FlowDocument } from '@/types/flow'
 
@@ -63,6 +64,22 @@ describe('confirmed-write helpers', () => {
     expect(next.resourceDetailsOmitted).toBe(true)
     expect(hasCreatedDocumentBody(next.documents[0])).toBe(true)
     expect(hasCreatedDocumentBody({ ...response })).toBe(false)
+  })
+
+  it.each([false, true])('retains a confirmed body across a realtime echo (echo first: %s)', echoFirst => {
+    const data = makeBootstrap({ documents: [], resourceDetailsOmitted: true })
+    const summary = { ...created, version: 1 }
+    const response = { ...summary, content: 'Template body' }
+    const next = echoFirst
+      ? withCreatedDocument(upsertDocument(data, summary), response)
+      : upsertDocument(withCreatedDocument(data, response), summary)
+    expect(hasCreatedDocumentBody(next.documents[0])).toBe(true)
+    expect(next.documents[0].content).toBe('Template body')
+    for (const newer of [{ ...summary, version: 2 }, { ...summary, updatedAt: '2026-12-02T03:00:00Z' }]) {
+      const updated = upsertDocument(next, newer)
+      expect(hasCreatedDocumentBody(updated.documents[0])).toBe(false)
+      expect(updated.documents[0].content).toBe('')
+    }
   })
 
   it('does not replace a newer revision with a late create response', () => {

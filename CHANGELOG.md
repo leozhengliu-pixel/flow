@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Run SLA deadlines, project update reminders, and triage suggestion recovery in the background for every workspace. Automatically archive completed projects with bounded metadata enabled.
+- Start a team's first cycle on its next configured start day. Default new teams to the creator's timezone, move Backlog issues to the first unstarted status when added to a cycle, and clear the selected cycle when Backlog is chosen in the issue composer.
+- Keep a newly created document open when its realtime update lands before the workspace refresh finishes.
 - Check that Projects and Initiatives use compatibility reads when the sync manifest advertises no query windows.
 - Load sidebar triage counts in one grouped request so they do not delay issue, document, project, or chat writes in large workspaces.
 - Start attachment uploads before rendering the pending file card so editor work does not hold up the request.

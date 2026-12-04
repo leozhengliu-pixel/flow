@@ -41,7 +41,7 @@ var issueAttributePrefixes = []string{"relation:", "suggestedLabel:", "suggested
 
 // issueAttributeVersion is stored in issue_attribute_migrations.complete; bump it
 // when issueAttributes gains fields so existing issues are re-indexed once.
-const issueAttributeVersion = 5
+const issueAttributeVersion = 6
 
 func isIssueAttributeField(field string) bool {
 	if issueAttributeFields[field] {
@@ -104,6 +104,13 @@ func issueAttributes(issue domain.Issue) map[string]string {
 	}
 	for _, relation := range issue.Relations {
 		values["relation:"+relation.Type] = "true"
+	}
+	if issue.State.Type == "backlog" && issue.TriagedAt == nil && issue.ArchivedAt == nil && issue.Creator.ID != "" {
+		if issue.SuggestionsGeneratedAt == nil {
+			values[triageRecoveryField(issue.Team.ID, true)] = issue.UpdatedAt.UTC().Format(issueRecordTimestamp)
+		} else if issue.SuggestionsSource != "ai" {
+			values[triageRecoveryField(issue.Team.ID, false)] = issue.SuggestionsGeneratedAt.UTC().Format(issueRecordTimestamp)
+		}
 	}
 	for kind, ids := range map[string][]string{"Label": issue.SuggestedLabelIDs, "Assignee": issue.SuggestedAssigneeIDs, "Project": issue.SuggestedProjectIDs, "Team": issue.SuggestedTeamIDs, "Duplicate": issue.SuggestedDuplicateIDs, "Related": issue.SuggestedRelatedIDs} {
 		for _, id := range ids {

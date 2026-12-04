@@ -155,9 +155,8 @@
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
-      "temperatureReason": "Every ordinary workspace bootstrap checks cycle maintenance before constructing its response, and the delivery scheduler's once-a-minute settings sweep runs it for every workspace so cycles roll over without a bootstrap.",
+      "temperatureReason": "The delivery scheduler checks cycle maintenance every minute for each workspace.",
       "callers": [
-        "GET /api/bootstrap -> bootstrap -> maintainCycleSchedule",
         "startDeliveryScheduler -> runDeliverySchedulerTick -> processDueDeliveries -> maintainCycleSchedule"
       ]
     },

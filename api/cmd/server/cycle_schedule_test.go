@@ -168,7 +168,7 @@ func TestStartCycleTodayDoesNotTopUpOverHTTP(t *testing.T) {
 	handler := newHandler(api)
 	workspace := repository.Bootstrap().Workspace.URLKey
 	expireCurrentCycle(t, repository, workspace, "team_test")
-	api.maintainCycleSchedule(t.Context(), workspace)
+	api.maintainCycleSchedule(t.Context(), workspace, time.Now().UTC())
 	before := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	if currentCycle(&before, "team_test") != nil || countUpcomingCycles(&before, "team_test") != 2 {
 		t.Fatalf("expected a cooldown with two upcoming cycles: %#v", before.Cycles)
@@ -212,7 +212,7 @@ func TestStartCycleRequiresNextUpcomingAndNoCurrent(t *testing.T) {
 		t.Fatal("rejected start changed the team's cycles")
 	}
 	expireCurrentCycle(t, repository, before.Workspace.URLKey, "team_test")
-	api.maintainCycleSchedule(t.Context(), before.Workspace.URLKey)
+	api.maintainCycleSchedule(t.Context(), before.Workspace.URLKey, time.Now().UTC())
 	for _, cycle := range before.Cycles {
 		if cycle.TeamID == "team_test" && cycle.ID != next.ID {
 			requestJSON[any](t, handler, http.MethodPost, "/api/cycles/"+cycle.ID+"/start", nil, http.StatusBadRequest)

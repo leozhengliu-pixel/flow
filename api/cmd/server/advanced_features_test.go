@@ -25,7 +25,8 @@ func TestProjectUpdateReminderLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	svc := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(svc)
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	project := bootstrap.Projects[0]
 	requestJSON[map[string]any](t, handler, http.MethodPut, "/api/project-update-settings", map[string]any{"cadenceDays": 1}, http.StatusOK)
@@ -42,6 +43,10 @@ func TestProjectUpdateReminderLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	now := time.Now().UTC()
+	if err := svc.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), now); err != nil {
+		t.Fatal(err)
+	}
 	bootstrap = requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	reminders := slices.DeleteFunc(append([]domain.Notification{}, bootstrap.Notifications...), func(item domain.Notification) bool {
 		return item.ProjectID != project.ID || item.Type != "projectUpdateReminder"
@@ -50,6 +55,9 @@ func TestProjectUpdateReminderLifecycle(t *testing.T) {
 		t.Fatalf("missing project update reminder was not generated: %#v", reminders)
 	}
 	reminderCount := len(reminders)
+	if err := svc.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	bootstrap = requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	if count := len(slices.DeleteFunc(append([]domain.Notification{}, bootstrap.Notifications...), func(item domain.Notification) bool {
 		return item.ProjectID != project.ID || item.Type != "projectUpdateReminder"

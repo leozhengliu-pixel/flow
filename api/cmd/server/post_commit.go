@@ -281,6 +281,14 @@ func (s *server) runCommittedTriage(ctx context.Context, job store.PostCommitJob
 		}
 		return err
 	}
+	if job.RecoveryTeamID != "" {
+		// Recovery has no original request credential. Use the live creator
+		// with a scope limited to the issue's team.
+		if !s.agent.Enabled || s.workspaceAIPolicy(ctx, job.Workspace, actor.User.ID) != nil {
+			return s.store.FinishPostCommitJob(ctx, job)
+		}
+		actor.APIKey.TeamIDs = []string{job.RecoveryTeamID}
+	}
 	ctx = store.WithPostCommitCompletion(ctx, "issue.suggestions_generated", job)
 	ctx = context.WithValue(ctx, authUserContextKey{}, actor.User)
 	ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)
@@ -317,7 +325,18 @@ func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, jo
 	}
 	reason := triageRunPending
 	key := triageRunKey(job.Workspace, issue.ID)
-	if issue.SuggestionsGeneratedAt != nil && !job.FirstOnly {
+	if job.RecoveryTeamID != "" {
+		if job.FirstOnly {
+			if issue.UpdatedAt.After(job.Before) {
+				return s.store.FinishPostCommitJob(ctx, job)
+			}
+		} else {
+			if issue.SuggestionsGeneratedAt == nil || issue.SuggestionsGeneratedAt.After(job.Before) {
+				return s.store.FinishPostCommitJob(ctx, job)
+			}
+			reason = triageRunUpgrade
+		}
+	} else if issue.SuggestionsGeneratedAt != nil && !job.FirstOnly {
 		switch {
 		case triageRunUpgrade.wanted(&issue) && s.workspaceAIPolicy(ctx, job.Workspace, "") == nil:
 			if last, ok := s.triageUpgrades.Load(key); ok && time.Since(last.(time.Time)) < triageAIUpgradeRetry {
@@ -344,7 +363,7 @@ func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, jo
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	updated, _, err := s.runTriageIntelligence(ctx, actor, issue.ID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated"})
+	updated, _, err := s.runTriageIntelligence(ctx, actor, issue.ID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated", recoveryTeam: job.RecoveryTeamID})
 	if err == nil && updated.ID != "" {
 		return nil
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 type advancedScheduleMaintenanceKey struct{}
 
 // ContextWithAdvancedScheduleMaintenance carries the ticker's captured clock
-// and the already configured trash retention into its closed write profile.
+// into its closed write profile. Only the storage job supplies trash retention.
 func ContextWithAdvancedScheduleMaintenance(ctx context.Context, now time.Time, retention time.Duration) context.Context {
 	ctx = context.WithValue(ctx, advancedScheduleStreamKey{}, true)
 	return context.WithValue(ctx, advancedScheduleMaintenanceKey{}, &advancedScheduleState{now: now, retention: retention})
@@ -164,66 +165,76 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 				update = value.Interface().(domain.ProjectUpdate)
 			}
 			updates = append(updates, update)
+			if preflight {
+				return errMetadataAggregateStop
+			}
 			return nil
 		})
 		data.ProjectUpdates[name.String()] = updates
+		if errors.Is(err, errMetadataAggregateStop) {
+			return nil
+		}
 		return err
 	})
 	if err != nil {
 		return data, err
 	}
-	trashIndex, _, _ := metadataLogicalField("trash")
-	missing, err = source.fields[trashIndex].isNil(ctx)
+	if preflight {
+		return data, ctx.Err()
+	}
+	state := advancedScheduleMaintenance(ctx)
+	if state == nil {
+		return data, ErrBoundedMetadataCoverage
+	}
+	if state.retention > 0 {
+		if err := loadAdvancedScheduleTrash(ctx, owner, source, state, &data); err != nil {
+			return data, err
+		}
+	}
+	index, _, _ := metadataLogicalField("slaEvents")
+	missing, err = source.fields[index].isNil(ctx)
 	if err != nil {
 		return data, err
 	}
 	if !missing {
-		data.Trash = []domain.TrashEntry{}
+		data.SLAEvents = []domain.SLAEvent{}
 	}
-	err = scopedImageVisit(ctx, source, "trash", func(_ int, node metadataLogicalNode) error {
-		value, err := cycleScheduleProjectNode(ctx, owner, node, "DeletedAt", "ExpiresAt")
-		if err != nil {
+	err = source.fields[index].Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error {
+		if err := owner.reserve(ctx, uint64(reflect.TypeFor[domain.SLAEvent]().Size())*2+64); err != nil {
 			return err
 		}
-		entry := value.Interface().(domain.TrashEntry)
-		if !preflight {
-			state := advancedScheduleMaintenance(ctx)
-			if state == nil {
-				return ErrBoundedMetadataCoverage
-			}
-			if advancedScheduleExpired(entry, state) {
-				value, err = cycleScheduleNativeValue(ctx, owner, node)
-				if err != nil {
-					return err
-				}
-				entry = value.Interface().(domain.TrashEntry)
-			}
-		}
-		data.Trash = append(data.Trash, entry)
+		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{})
 		return nil
 	})
 	if err != nil {
 		return data, err
 	}
-	if !preflight {
-		index, _, _ := metadataLogicalField("slaEvents")
-		missing, err := source.fields[index].isNil(ctx)
+	return data, ctx.Err()
+}
+
+func loadAdvancedScheduleTrash(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, state *advancedScheduleState, data *domain.Bootstrap) error {
+	trashIndex, _, _ := metadataLogicalField("trash")
+	missing, err := source.fields[trashIndex].isNil(ctx)
+	if err != nil {
+		return err
+	}
+	if !missing {
+		data.Trash = []domain.TrashEntry{}
+	}
+	return scopedImageVisit(ctx, source, "trash", func(_ int, node metadataLogicalNode) error {
+		value, err := cycleScheduleProjectNode(ctx, owner, node, "DeletedAt", "ExpiresAt")
 		if err != nil {
-			return data, err
+			return err
 		}
-		if !missing {
-			data.SLAEvents = []domain.SLAEvent{}
-		}
-		err = source.fields[index].Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error {
-			if err := owner.reserve(ctx, uint64(reflect.TypeFor[domain.SLAEvent]().Size())*2+64); err != nil {
+		entry := value.Interface().(domain.TrashEntry)
+		if advancedScheduleExpired(entry, state) {
+			value, err = cycleScheduleNativeValue(ctx, owner, node)
+			if err != nil {
 				return err
 			}
-			data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{})
-			return nil
-		})
-		if err != nil {
-			return data, err
+			entry = value.Interface().(domain.TrashEntry)
 		}
-	}
-	return data, ctx.Err()
+		data.Trash = append(data.Trash, entry)
+		return nil
+	})
 }

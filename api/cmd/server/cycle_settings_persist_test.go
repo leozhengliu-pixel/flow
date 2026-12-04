@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -63,7 +64,7 @@ func cycleSettingsPersistRun(t *testing.T, bounded bool, input map[string]any, w
 	}
 	warm, _ := repo.BootstrapFor(key)
 	check("warm", warm)
-	service.maintainCycleSchedule(t.Context(), key)
+	service.maintainCycleSchedule(t.Context(), key, time.Now().UTC())
 	warm, _ = repo.BootstrapFor(key)
 	check("warm after maintenance", warm)
 	if err := repo.Close(); err != nil {
@@ -74,7 +75,7 @@ func cycleSettingsPersistRun(t *testing.T, bounded bool, input map[string]any, w
 		fresh := openCycleSettingsStore(t, path, reload == "bounded")
 		data, _ := fresh.BootstrapFor(key)
 		check("reload "+reload, data)
-		(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key)
+		(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key, time.Now().UTC())
 		data, _ = fresh.BootstrapFor(key)
 		check("reload "+reload+" after maintenance", data)
 		fresh.Close()
@@ -160,7 +161,7 @@ func TestCycleSettingsLegacyRowsUpgradeOnce(t *testing.T) {
 
 			for _, reopen := range []string{"first open", "second open"} {
 				fresh := openCycleSettingsStore(t, path, bounded)
-				(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key)
+				(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key, time.Now().UTC())
 				data, _ := fresh.BootstrapFor(key)
 				if got := data.CycleSettings[legacy]; !got.AutoCreate || !got.AutoMigrate || got.Capacity != 4 {
 					t.Fatalf("%s: legacy settings = %+v", reopen, got)
@@ -205,7 +206,7 @@ func TestCycleSettingsExplicitZeroCapacityRowIsKept(t *testing.T) {
 			db.Exec(`DELETE FROM schema_migrations WHERE version=1013`)
 			db.Close()
 			fresh := openCycleSettingsStore(t, path, bounded)
-			(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key)
+			(&server{store: fresh, authDisabled: true, uploadPath: t.TempDir()}).maintainCycleSchedule(t.Context(), key, time.Now().UTC())
 			data, _ := fresh.BootstrapFor(key)
 			if data.CycleSettings[team] != want || len(data.Cycles) != 0 {
 				t.Fatalf("settings = %+v cycles = %d, want %+v and none", data.CycleSettings[team], len(data.Cycles), want)

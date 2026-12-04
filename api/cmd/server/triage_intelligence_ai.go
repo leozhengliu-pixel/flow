@@ -102,11 +102,12 @@ func (reason triageRunReason) wanted(issue *domain.Issue) bool {
 }
 
 type triageRunOptions struct {
-	useAI       bool
-	reason      triageRunReason
-	bumpVersion bool
-	eventType   string
-	beforeWrite func() error
+	useAI        bool
+	reason       triageRunReason
+	bumpVersion  bool
+	eventType    string
+	beforeWrite  func() error
+	recoveryTeam string
 }
 
 // triageIntelligenceTimeout follows the configured Agent timeout, capped at 120s.
@@ -281,6 +282,11 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 	if !options.reason.wanted(&issue) {
 		return domain.Issue{}, nil, store.ErrNoMutation
 	}
+	recovering := options.recoveryTeam != ""
+	if recovering && (issue.Team.ID != options.recoveryTeam || issue.Creator.ID != actor.User.ID || issue.ArchivedAt != nil ||
+		!slices.Contains(query.Access.VisibleTeamIDs, issue.Team.ID) || agentWorkspacePolicy(metadata.WorkspaceSettings, "") != nil) {
+		return domain.Issue{}, nil, store.ErrNoMutation
+	}
 	candidateTiming := telemetry.Begin(ctx, telemetry.TriageCandidates)
 	candidates, err := s.triageCandidateIssues(ctx, &issue, query)
 	candidateTiming.End()
@@ -303,6 +309,10 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		plan, aiErr := s.requestTriageAIPlan(ctx, actor, query, &issue, candidates)
 		modelTiming.End()
 		if aiErr != nil {
+			if recovering && options.reason == triageRunUpgrade {
+				// Keep existing suggestions and let the durable job retry.
+				return domain.Issue{}, nil, postCommitDeferred{due: now.Add(triageAIUpgradeRetry)}
+			}
 			log.Printf("triage intelligence model issue=%s: %v (using heuristic)", issueID, aiErr)
 			// Retrying the model to replace this fallback waits for triageAIUpgradeRetry.
 			s.triageUpgrades.Store(triageRunKey(actor.WorkspaceKey, issueID), time.Now())
@@ -321,7 +331,7 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 	// so the inverse relation is persisted too.
 	scope := []string{issueID}
 	for _, item := range generated {
-		if action, _ := triageActionForTarget(settings, item.Type, triageSuggestionTarget(&item)); action == "auto" && item.SuggestedIssueID != "" && !slices.Contains(scope, item.SuggestedIssueID) {
+		if action, _ := triageActionForTarget(settings, item.Type, triageSuggestionTarget(&item)); !recovering && action == "auto" && item.SuggestedIssueID != "" && !slices.Contains(scope, item.SuggestedIssueID) {
 			scope = append(scope, item.SuggestedIssueID)
 		}
 	}
@@ -333,7 +343,7 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		}
 	}
 	defer telemetry.Begin(ctx, telemetry.TriageWrite).End()
-	writeCtx, release, err := write(ctx, scope, generated, triageTeamAutoMove(settings))
+	writeCtx, release, err := write(ctx, scope, generated, !recovering && triageTeamAutoMove(settings))
 	if err != nil {
 		return domain.Issue{}, nil, err
 	}
@@ -352,8 +362,12 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		if !options.reason.wanted(target) {
 			return store.ErrNoMutation
 		}
+		if recovering && (target.Team.ID != options.recoveryTeam || target.Creator.ID != actor.User.ID || target.ArchivedAt != nil ||
+			target.Version != issue.Version || agentWorkspacePolicy(data.WorkspaceSettings, "") != nil) {
+			return store.ErrNoMutation
+		}
 		now := time.Now().UTC()
-		stored = storeTriageSuggestions(data, target, generated, now, source, thinking)
+		stored = persistTriageSuggestions(data, target, generated, now, source, thinking, !recovering)
 		// Fingerprint the text the suggestions were generated from (it may
 		// have been edited while the model was thinking).
 		target.SuggestionsInputSketch = triageInputSketch(&issue)

@@ -168,6 +168,27 @@ describe('new issue: the status comes from the target team workflow', () => {
 })
 
 describe('new issue: switching team', () => {
+  it('promotes Backlog when a cycle is selected and clears the cycle when Backlog is chosen', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const data = workspace({
+      cycles: [{ id: 'next-cycle', teamId: 'team-custom', name: 'Cycle 1', status: 'upcoming', number: 1 } as BootstrapData['cycles'][number]],
+      cycleSettings: { 'team-custom': { enabled: true } as BootstrapData['cycleSettings'][string] },
+    })
+    const { onCreate } = mount({ initialTeamId: 'team-custom', initialStateId: 'cus-triage' }, data)
+    await settle()
+    const cycle = screen.getByRole('combobox', { name: 'Add to cycle' })
+    await user.click(cycle)
+    await user.click(await screen.findByRole('option', { name: 'Cycle 1', hidden: true }))
+    expect(statusTrigger()).toHaveTextContent(/^Ready$/)
+    expect(cycle).toHaveTextContent('Cycle 1')
+    await chooseStatus(user, 'Intake')
+    expect(cycle).not.toHaveTextContent('Cycle 1')
+    await chooseStatus(user, 'Ready')
+    await submit(user)
+    await waitFor(() => expect(onCreate).toHaveBeenCalled())
+    expect(onCreate.mock.calls[0][0].cycleId).toBe('')
+  })
+
   it('selects the new team default when the chosen status is not in its workflow', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const { onCreate } = mount({ initialTeamId: 'team-custom' })

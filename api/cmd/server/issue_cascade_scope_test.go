@@ -148,7 +148,7 @@ func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
 	call(http.MethodDelete, "/api/projects/"+project.ID+"/milestones/"+id(milestone), nil, http.StatusNoContent)
 	check(issueByID(withMilestone).ProjectMilestoneID == nil, "milestone deletion left the issue on the milestone")
 
-	// Cycles: enabling creates a current cycle; scheduled completion migrates open
+	// Cycles: the fixture has a current cycle; scheduled completion migrates open
 	// issues; maintenance and inherited settings reconcile; deletion detaches.
 	call(http.MethodPatch, "/api/teams/"+team.ID+"/cycle-settings", map[string]any{"enabled": true, "autoCreate": true, "autoMigrate": true, "upcomingCount": 2}, http.StatusOK)
 	cycles := func() (current domain.Cycle, upcoming []domain.Cycle) {
@@ -167,11 +167,11 @@ func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
 		return current, upcoming
 	}
 	current, _ := cycles()
-	check(current.ID != "", "enabling cycles created no current cycle")
+	check(current.ID != "", "fixture has no current cycle")
 	inCycle := newIssue("In cycle", map[string]any{"cycleId": current.ID, "stateId": startedState})
 	pinCreatedIssueAges(t, repository, workspace, false, inCycle)
 	expireCurrentCycle(t, repository, workspace, team.ID)
-	api.maintainCycleSchedule(context.Background(), workspace)
+	api.maintainCycleSchedule(context.Background(), workspace, time.Now().UTC())
 	active, upcoming := cycles()
 	switch {
 	case active.ID == current.ID:
@@ -184,7 +184,7 @@ func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
 	default:
 		t.Fatal("maintenance left the team without another cycle")
 	}
-	api.maintainCycleSchedule(context.Background(), workspace)
+	api.maintainCycleSchedule(context.Background(), workspace, time.Now().UTC())
 	call(http.MethodPatch, "/api/teams/"+team.ID+"/cycle-settings", map[string]any{"capacity": 12}, http.StatusOK)
 	call(http.MethodPatch, "/api/teams/"+team.ID+"/cycle-settings", map[string]any{"enabled": false}, http.StatusOK)
 	call(http.MethodDelete, "/api/teams/"+team.ID+"/cycles", nil, http.StatusOK)

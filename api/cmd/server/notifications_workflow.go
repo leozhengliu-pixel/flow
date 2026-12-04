@@ -2212,7 +2212,7 @@ func applyCycleAutomation(data *domain.Bootstrap, issue *domain.Issue) {
 	}
 }
 
-func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
+func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time.Time) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
 	if s.store.BoundedMetadataEnabled() {
@@ -2221,7 +2221,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 		defer closeOutputs()
 		read, found, err := s.store.BeginCycleScheduleRead(ctx, key)
 		if err != nil || !found {
-			return
+			return err
 		}
 		defer read.Close()
 		releasePreflight = read.Close
@@ -2230,10 +2230,9 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 		var found bool
 		data, found = s.store.WorkspaceMetadataFields(key, "teams", "teamSettings", "cycleSettings", "cycles")
 		if !found {
-			return
+			return nil
 		}
 	}
-	now := time.Now().UTC()
 	needed := false
 	for _, team := range data.Teams {
 		if cycleScheduleDue(&data, team.ID, now) {
@@ -2246,7 +2245,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 		data = domain.Bootstrap{}
 	}
 	if !needed {
-		return
+		return nil
 	}
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
@@ -2262,11 +2261,16 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 		}
 		return teams
 	})
-	_ = s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
+	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
+		changed := false
 		for _, team := range next.Teams {
 			if cycleScheduleDue(next, team.ID, now) {
 				advanceCycleSchedule(next, team.ID, now)
+				changed = true
 			}
+		}
+		if !changed {
+			return store.ErrNoMutation
 		}
 		return nil
 	})
@@ -2275,7 +2279,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string) {
 // cycleScheduleDue reports whether automatic cycles need maintenance: the current cycle's last
 // day is over or the next cycle's start day has come (after a cooldown). Days begin at midnight
 // in the team's timezone.
-// An early start's upcoming shortfall waits for a boundary, not the next bootstrap read.
+// An early start's upcoming shortfall waits for a boundary.
 func cycleScheduleDue(data *domain.Bootstrap, teamID string, now time.Time) bool {
 	settings := data.CycleSettings[teamID]
 	if !settings.Enabled || !settings.AutoCreate {
@@ -2326,7 +2330,7 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 		}
 		next := earliestUpcomingCycle(data, teamID)
 		if next == nil {
-			next = appendFutureCycle(data, teamID, latestCycle(data, teamID))
+			next = appendFutureCycle(data, teamID, latestCycle(data, teamID), now)
 			// Appending can move the slice: the current cycle is looked up again.
 			current = currentCycle(data, teamID)
 		}
@@ -2345,7 +2349,7 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 		startCycleOn(next, clock)
 		break
 	}
-	ensureUpcomingCycles(data, teamID)
+	ensureUpcomingCycles(data, teamID, now)
 }
 
 func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment) {

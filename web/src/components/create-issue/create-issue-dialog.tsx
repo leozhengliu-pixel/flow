@@ -141,16 +141,31 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const [description, setDescription] = useState<DraftDescription | null>(null)
   const [descriptionReady, setDescriptionReady] = useState(false)
   const [stateId, setStateId] = useState(() => teamStateIdFor(data, requestedTeamId || fallbackTeamId, requestedStateId))
+  const state = availableStates.find(item => item.id === stateId) ?? defaultState
+  const [selectedCycleId, setCycleId] = useState(initialContext?.cycleId ?? '')
+  const cycleId = state?.type === 'backlog' ? '' : selectedCycleId
+  const firstUnstarted = availableStates.find(item => item.type === 'unstarted' && !item.reserved)
+    ?? availableStates.find(item => item.type === 'unstarted')
   // Where the status came from: a status the user picked is theirs; an automatic one (the explicit, preset,
   // template or draft request, else the team default) is re-applied once the team's statuses can take it.
   const statusRequestRef = useRef<StatusRequest>(statusRequest(requestedStateId))
-  const pickStatus = (id: string) => { statusRequestRef.current = { candidates: [], picked: true }; setStateId(id) }
+  const pickStatus = (id: string) => {
+    statusRequestRef.current = { candidates: [], picked: true }
+    setStateId(id)
+    if (availableStates.find(item => item.id === id)?.type === 'backlog') setCycleId('')
+  }
+  const pickCycle = (id: string) => {
+    if (id && state?.type === 'backlog') {
+      if (!firstUnstarted) return
+      pickStatus(firstUnstarted.id)
+    }
+    setCycleId(id)
+  }
   const [priority, setPriority] = useState<number>(initialContext?.priority ?? 0)
   const [estimate, setEstimate] = useState(NO_ESTIMATE)
   const [assigneeId, setAssigneeId] = useState(defaultAssigneeId)
   const [projectId, setProjectId] = useState(initialContext?.projectId ?? '')
   const [projectMilestoneId, setProjectMilestoneId] = useState(initialContext?.projectMilestoneId ?? '')
-  const [cycleId, setCycleId] = useState(initialContext?.cycleId ?? '')
   const [dueDate, setDueDate] = useState('')
   const [labelIds, setLabelIds] = useState<string[]>(initialContext?.labelIds ?? [])
   const [templateId, setTemplateId] = useState('')
@@ -292,9 +307,16 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     if (!open || !availableStates.length) return
     const request = statusRequestRef.current
     const requested = request.picked ? undefined : request.candidates.find(id => id && availableStates.some(state => state.id === id))
-    if (requested && requested !== stateId) setStateId(requested)
-    else if (!requested && !availableStates.some(state => state.id === stateId)) setStateId(defaultState?.id ?? '')
-  }, [availableStates, defaultState?.id, open, stateId])
+    const next = availableStates.find(state => state.id === (requested || stateId)) ?? defaultState
+    if (next?.type === 'backlog' && selectedCycleId) {
+      if (!request.picked && !requested && firstUnstarted) {
+        setStateId(firstUnstarted.id)
+        return
+      }
+      setCycleId('')
+    }
+    if ((next?.id ?? '') !== stateId) setStateId(next?.id ?? '')
+  }, [availableStates, defaultState, firstUnstarted, open, selectedCycleId, stateId])
 
   useEffect(() => {
     const query = title.trim()
@@ -323,7 +345,6 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     }
   }, [data.workspaceSettings.featureFlags, description?.markdown, open, teamId, title])
 
-  const state = availableStates.find(item => item.id === stateId) ?? defaultState
   // A backlog status of a triage team files the issue into Triage, which the reference app shows as the Triage status.
   const inTriage = Boolean(data.teamSettings?.[teamId]?.triageEnabled && state?.type === 'backlog')
   const team = data.teams.find(item => item.id === teamId) ?? data.teams[0]
@@ -365,7 +386,9 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     const nextTitle = template.title ?? ''
     setTitle(current => !current.trim() || current === previous.title ? nextTitle : current)
     statusRequestRef.current = statusRequest(template.stateId)
-    setStateId(teamStateIdFor(data, nextTeamId, template.stateId))
+    const nextStateId = teamStateIdFor(data, nextTeamId, template.stateId)
+    setStateId(nextStateId)
+    if (teamWorkflowStates(data, nextTeamId).find(item => item.id === nextStateId)?.type === 'backlog') setCycleId('')
     setPriority(template.priority)
     setAssigneeId(template.assigneeId ?? (autoAssignRef.current ? data.viewer.id : ''))
     setProjectId(template.projectId ?? '')
@@ -584,7 +607,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
             {project && project.milestones.length > 0 && <MiniProperty label="Milestone" value={projectMilestone?.name ?? 'Milestone'} valueIsEntityName={Boolean(projectMilestone)} selectedId={projectMilestoneId} icon={<Diamond size={14}/>} options={[{id:'',label:'No milestone',icon:<Diamond size={14}/>},...project.milestones.map(item => ({id:item.id,label:item.name,icon:<Diamond size={14}/>,i18nIgnore:true}))]} onChange={setProjectMilestoneId}/>}
             {estimateType!=='notUsed'&&<MiniProperty {...estimateMenuProps(estimate, estimateSettings)} value={estimate >= 0 ? estimateShortLabel(estimate, estimateType) : 'Estimate'} ariaLabel={estimate >= 0 ? `Change estimate. Current estimate is ${estimateLabel(estimate, estimateType)}` : 'Change estimate. No estimate is selected'} icon={<EstimateIcon/>} onChange={value=>setEstimate(Number(value))}/>}
             <MiniProperty multiple label="Labels" ariaLabel={t('Change labels')} value={selectedLabels.length ? selectedLabels.map(label => label.name).join(', ') : 'Labels'} selectedIds={labelIds} icon={<LabelIcon/>} groupHeading={phone ? 'Workspace labels' : undefined} searchPlaceholder={phone ? 'Add labels…' : undefined} phoneSurfaceClassName={styles.labelsMenu} options={availableLabels.map(item => ({ id: item.id, label: item.name, color: item.color, description: item.description, issueCount: item.issueCount, scope: item.scope, resourceType: item.resourceType, groupId: item.groupId, groupLabel: item.groupId ? labelGroupNames.get(item.groupId) : undefined, groupColor: item.groupId ? labelGroupColors.get(item.groupId) : undefined }))} onChange={toggleLabel} emptyLabel="Start typing to create a new label" onCreate={onCreateLabel ? async (name, groupId) => { const label = await onCreateLabel(name, groupId); setLabelIds(current => toggleGroupedLabelIds(current, label.id, [...availableLabels, label])) } : undefined}/>
-            {(cyclesEnabled || cycle) && <MiniProperty label="Cycle" value={cycle?.name ?? 'Cycle'} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(cycle.id)}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={0}/>} triggerClassName={cycle ? undefined : `mini-property-trigger ${styles.cycleChip}`} options={[{id:'',label:'No cycle',icon:<CycleIcon noCycle/>},...cycles.map(item=>({id:item.id,label:item.name,icon:<CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(item.id)}/>,i18nIgnore:true}))]} onChange={setCycleId} ariaLabel="Add to cycle"/>}
+            {(cyclesEnabled || cycle) && <MiniProperty label="Cycle" value={cycle?.name ?? 'Cycle'} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(cycle.id)}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={0}/>} triggerClassName={cycle ? undefined : `mini-property-trigger ${styles.cycleChip}`} options={[{id:'',label:'No cycle',icon:<CycleIcon noCycle/>},...cycles.map(item=>({id:item.id,label:item.name,icon:<CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(item.id)}/>,i18nIgnore:true}))]} onChange={pickCycle} ariaLabel="Add to cycle"/>}
             <MoreActions active={open && !linkOpen} dueDate={dueDate} recurrence={recurrence} onDueDateChange={setDueDate} onRecurrenceChange={(value, firstDue) => { setRecurrence(value); if (value && firstDue) setDueDate(firstDue) }} onInsertLink={() => setLinkOpen(true)}/>
             </div>
           </div>

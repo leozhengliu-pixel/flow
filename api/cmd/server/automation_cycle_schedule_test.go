@@ -723,7 +723,7 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 	started := time.Now().UTC()
 	// Deliberately no caller-installed metadata frame or ForceFull override:
 	// the original ticker's actual scope resolver is part of this contract.
-	(&server{store: source}).maintainCycleSchedule(ctx, key)
+	(&server{store: source}).maintainCycleSchedule(ctx, key, time.Now().UTC())
 	finished := time.Now().UTC()
 	result.Started, result.Finished = started, finished
 	result.SQL, result.Peak, result.Writes, result.Stopped = int(statements.Load()), int(peak.Load()), int(writes.Load()), stopped.Load()
@@ -1084,7 +1084,7 @@ func TestCycleScheduleAdmissionShape(t *testing.T) {
 		t.Run(fmt.Sprintf("duplicate-teams=%d", duplicates), func(t *testing.T) {
 			test := automationCycleScheduleCase{name: "future-batch", schedule: "empty", duplicates: duplicates, upcoming: 256}
 			result := automationCycleSchedulePair(t, f, test, false, f.data.Workspace.URLKey)
-			if len(result.Cycles) != 258 {
+			if len(result.Cycles) != 257 {
 				t.Fatal("literal duplicate headers generated a second future batch", len(result.Cycles))
 			}
 			if singlePeak == 0 {

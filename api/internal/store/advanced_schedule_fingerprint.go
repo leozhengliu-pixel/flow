@@ -93,7 +93,11 @@ func AdvancedScheduleFingerprint(ctx context.Context, data domain.Bootstrap) []b
 		return err
 	}
 	err = write("[")
-	for ordinal, name := range []string{"projects", "projectUpdates", "notifications", "notificationDeliveries", "trash", "issueSlas", "slaEvents"} {
+	fields := []string{"projects", "projectUpdates", "notifications", "notificationDeliveries", "issueSlas", "slaEvents"}
+	if state.retention > 0 {
+		fields = append(fields, "trash")
+	}
+	for ordinal, name := range fields {
 		if err != nil {
 			break
 		}

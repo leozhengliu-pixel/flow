@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -24,11 +25,12 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 			metadata = read.Data
 		}
 	} else {
-		metadata, ok = s.store.WorkspaceMetadataFields(key, "teams", "teamSettings")
+		metadata, ok = s.store.WorkspaceMetadataFields(key, "teams", "teamSettings", "projects")
 	}
 	if !ok {
 		return nil
 	}
+	triageErr := s.queueTriageRecovery(ctx, key, metadata.TeamSettings, now)
 	// Teams sharing a mode and age limit are checked together, five per
 	// indexed query (the page limit keeps up to 100 candidates per team), so
 	// an idle sweep costs a fifth of the per-team queries.
@@ -78,9 +80,19 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 				if perTeam[team.ID]++; perTeam[team.ID] > 100 || !slices.Contains(batch, team.ID) {
 					continue
 				}
-				settings := metadata.TeamSettings[team.ID]
 				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
-					if issue.ArchivedAt != nil || !issue.UpdatedAt.Before(cutoff) {
+					if issue.Team.ID != team.ID || issue.ArchivedAt != nil {
+						return store.ErrNoMutation
+					}
+					settings := data.TeamSettings[team.ID]
+					months := settings.AutoArchiveMonths
+					if mode == "stale" {
+						if !settings.AutoCloseStale {
+							return store.ErrNoMutation
+						}
+						months = settings.StaleMonths
+					}
+					if months <= 0 || !issue.UpdatedAt.Before(now.AddDate(0, -months, 0)) {
 						return store.ErrNoMutation
 					}
 					if mode == "archive" {
@@ -113,6 +125,7 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 						return store.ErrNoMutation
 					}
 					issue.AutoClosed = true
+					issue.AutoClosedAt = &now
 					issue.UpdatedAt = now
 					issue.StatusChangedAt = &now
 					if state.Type == "completed" {
@@ -125,45 +138,11 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 					appendIssueNotifications(data, *issue, activity, nil)
 					return nil
 				})
-				if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, store.ErrIssueVersion) {
+				if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, store.ErrIssueVersion) && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
 			}
 		}
 	}
-	eligible := func(project domain.Project) bool {
-		if project.ArchivedAt != nil || (project.Status.Type != "completed" && project.Status.Type != "canceled") || len(project.TeamIDs) == 0 {
-			return false
-		}
-		months := 0
-		for _, id := range project.TeamIDs {
-			value := metadata.TeamSettings[id].AutoArchiveMonths
-			if value <= 0 {
-				return false
-			}
-			if value > months {
-				months = value
-			}
-		}
-		return project.UpdatedAt.Before(now.AddDate(0, -months, 0))
-	}
-	needsUpdate := false
-	for _, project := range metadata.Projects {
-		if eligible(project) {
-			needsUpdate = true
-			break
-		}
-	}
-	if !needsUpdate {
-		return nil
-	}
-	return s.store.MutateWorkspace(ctx, key, "settings.project_archive", "workspace", nil, func(data *domain.Bootstrap) error {
-		for i := range data.Projects {
-			if eligible(data.Projects[i]) {
-				data.Projects[i].ArchivedAt = &now
-				data.Projects[i].UpdatedAt = now
-			}
-		}
-		return nil
-	})
+	return errors.Join(triageErr, s.store.ArchiveStaleProjects(ctx, key, metadata, now))
 }

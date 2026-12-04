@@ -12,6 +12,9 @@ async function seedCycles(request: import('@playwright/test').APIRequestContext,
   const team = data.teams[0]
   expect((await request.patch(`/api/teams/${team.id}/settings`, { headers, data: { estimateType: 'fibonacci' } })).ok()).toBeTruthy()
   expect((await request.patch(`/api/teams/${team.id}/cycle-settings`, { headers, data: { enabled: true, autoCreate: true, durationWeeks: 2, cooldownWeeks: 1, upcomingCount: 2 } })).ok()).toBeTruthy()
+  const planned = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+  const first = planned.cycles.find(cycle => cycle.teamId === team.id && cycle.number === 1)!
+  expect((await request.post(`/api/cycles/${first.id}/start`, { headers })).ok()).toBeTruthy()
   const boot = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
   const current = boot.cycles.find(cycle => cycle.status === 'current')!
   const state = (type: string) => boot.states.find(item => item.type === type)!

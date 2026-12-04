@@ -2651,8 +2651,12 @@ func applySLARules(data *domain.Bootstrap, issue *domain.Issue, now time.Time) {
 			if rule.BusinessHours {
 				sla.RemainingMinutes = businessMinutes(now, sla.DueAt, slaTimezone(data, *issue), slaWorkWeek(data))
 			}
-			if now.After(sla.DueAt) && sla.BreachedAt == nil {
-				sla.BreachedAt, sla.Status = &now, "breached"
+			if now.After(sla.DueAt) {
+				sla.Status = "breached"
+				if sla.BreachedAt != nil {
+					continue
+				}
+				sla.BreachedAt = &now
 				recordSLAEvent(data, issue.ID, sla.ID, "breached", now)
 				activity := appendActivity(data, issue.ID, "issue.sla_breached", data.Viewer, map[string]string{"slaId": sla.ID, "ruleId": rule.ID})
 				appendIssueNotifications(data, *issue, activity, nil)
@@ -4333,12 +4337,35 @@ func csvText(value string) string {
 	return value
 }
 
-func (s *server) maintainAdvancedSchedules(ctx context.Context, key string) {
-	s.maintainAdvancedSchedulesAt(ctx, key, time.Now)
+const advancedScheduleSLAIssueBatch = 100
+
+// Issue writes and SLA rule changes apply the rules. Clock maintenance only
+// needs issues whose existing SLA is due, even for a workspace-wide rule.
+func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string {
+	if !slaEnabled(&data) {
+		return nil
+	}
+	rules := make(map[string]bool, len(data.SLARules))
+	for _, rule := range data.SLARules {
+		rules[rule.ID] = true
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	var ids []string
+	for _, sla := range data.IssueSLAs {
+		if sla.Status != "active" || !now.After(sla.DueAt) || !rules[sla.RuleID] || slices.Contains(ids, sla.IssueID) {
+			continue
+		}
+		ids = append(ids, sla.IssueID)
+		if len(ids) == advancedScheduleSLAIssueBatch {
+			break
+		}
+	}
+	return ids
 }
 
-func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, clock func() time.Time) {
-	// Page loads run this check; read only what it inspects.
+func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
 	if s.store.BoundedMetadataEnabled() {
@@ -4347,20 +4374,18 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 		defer closeOutputs()
 		read, found, err := s.store.BeginAdvancedScheduleRead(ctx, key)
 		if err != nil || !found {
-			return
+			return err
 		}
 		defer read.Close()
 		releasePreflight, data = read.Close, read.Data
 	} else {
 		var found bool
-		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "trash", "projects", "projectUpdates")
+		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates")
 		if !found {
-			return
+			return nil
 		}
 	}
-	now := clock().UTC()
-	needsMutation := slaEnabled(&data) && slices.ContainsFunc(data.IssueSLAs, func(item domain.IssueSLA) bool { return item.Status == "active" && now.After(item.DueAt) })
-	needsMutation = needsMutation || slices.ContainsFunc(data.Trash, func(item domain.TrashEntry) bool { return trashExpired(item, now) })
+	needsMutation := len(advancedScheduleSLAIssueIDs(data, now)) > 0
 	settings, _ := data.Settings["projectUpdates"].(map[string]any)
 	defaultCadence := intFromAny(settings["cadenceDays"])
 	leadReminders := boolFromAny(settings["reminders"])
@@ -4384,7 +4409,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 			var err error
 			reminderFlags, err = s.store.ProjectReminderFlags(ctx, data.Workspace.URLKey, ids)
 			if err != nil {
-				return
+				return err
 			}
 			reminder = reminderFlags[project.ID]
 		}
@@ -4407,44 +4432,55 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 		data = domain.Bootstrap{}
 	}
 	if !needsMutation {
-		return
+		return nil
 	}
 	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, trashRetention)
+		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
 	}
-	// The job touches project updates, the projects' reminder notifications,
-	// the trash and — with SLAs on — the issues applySLARules can change.
+	// Resolve the scope from the write snapshot so an intervening edit to a
+	// project schedule or an SLA takes effect immediately.
 	mutationCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(current domain.Bootstrap) store.MutationScope {
-		scope := store.MutationScope{}
-		if slaEnabled(&current) {
-			scope = slaIssueScope(current, current.SLARules)
-		}
+		scope := store.MutationScope{IssueIDs: advancedScheduleSLAIssueIDs(current, now)}
+		settings, _ := current.Settings["projectUpdates"].(map[string]any)
 		for _, project := range current.Projects {
-			scope.Resources = append(scope.Resources, project.ID)
+			if projectScheduleDays(project, intFromAny(settings["cadenceDays"])) > 0 {
+				scope.Resources = append(scope.Resources, project.ID)
+			}
 		}
-		// Expiring documents take their comment threads with them.
-		expiredDocuments, _ := trashedDocumentOwners(current.Trash, func(entry domain.TrashEntry) bool { return trashExpired(entry, now) })
-		scope.Resources = append(scope.Resources, expiredDocuments...)
 		return scope
 	}})
-	mutationCtx, postCommit := store.WithPostCommitPlan(mutationCtx, "schedules.maintained")
-	_ = s.store.MutateWorkspace(mutationCtx, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
-		postCommit.Reset()
+	return s.store.MutateWorkspace(mutationCtx, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
 		// The trigger above can stay true when a reminder cannot be
 		// delivered (for example the recipient's inbox is off). Skip the
-		// write and realtime event when nothing changed, so page loads do not
-		// keep rewriting the workspace and re-triggering each other.
+		// write and realtime event when nothing changed.
 		fingerprint := func() []byte {
 			if s.store.BoundedMetadataEnabled() {
 				return store.AdvancedScheduleFingerprint(mutationCtx, *next)
 			}
-			raw, _ := json.Marshal([]any{next.Projects, next.ProjectUpdates, next.Notifications, next.NotificationDeliveries, next.Trash, next.IssueSLAs, next.SLAEvents})
+			raw, _ := json.Marshal([]any{next.Projects, next.ProjectUpdates, next.Notifications, next.NotificationDeliveries, next.IssueSLAs, next.SLAEvents})
 			return raw
 		}
 		before := fingerprint()
+		dueIssueIDs := advancedScheduleSLAIssueIDs(*next, now)
 		for index := range next.Issues {
-			applySLARules(next, &next.Issues[index], now)
+			if i := slices.Index(dueIssueIDs, next.Issues[index].ID); i >= 0 {
+				applySLARules(next, &next.Issues[index], now)
+				dueIssueIDs = slices.Delete(dueIssueIDs, i, i+1)
+			}
 		}
+		// Old imports can leave SLA rows without a corresponding issue. They
+		// cannot generate a breach or keep taking a slot in the next sweep.
+		if len(dueIssueIDs) > 0 {
+			for i := range next.IssueSLAs {
+				if next.IssueSLAs[i].Status == "active" && slices.Contains(dueIssueIDs, next.IssueSLAs[i].IssueID) {
+					next.IssueSLAs[i].Status = "removed"
+				}
+			}
+		}
+		settings, _ := next.Settings["projectUpdates"].(map[string]any)
+		defaultCadence := intFromAny(settings["cadenceDays"])
+		leadReminders := boolFromAny(settings["reminders"])
+		missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 		for projectIndex := range next.Projects {
 			project := &next.Projects[projectIndex]
 			cadence := projectScheduleDays(*project, defaultCadence)
@@ -4478,17 +4514,9 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, cl
 				}
 			}
 		}
-		expiredDocuments, expiredCollaborationIDs := trashedDocumentOwners(next.Trash, func(entry domain.TrashEntry) bool { return trashExpired(entry, now) })
-		for _, documentID := range expiredDocuments {
-			delete(next.Comments, documentID)
-		}
-		expiredLoops := trashedLoopIDs(next.Trash, func(entry domain.TrashEntry) bool { return trashExpired(entry, now) })
-		expiredUploads := trashedUploads(next.Trash, func(entry domain.TrashEntry) bool { return trashExpired(entry, now) })
-		next.Trash = slices.DeleteFunc(next.Trash, func(item domain.TrashEntry) bool { return trashExpired(item, now) })
-		if bytes.Equal(before, fingerprint()) && len(expiredDocuments) == 0 {
+		if bytes.Equal(before, fingerprint()) {
 			return store.ErrNoMutation
 		}
-		stageTrashCleanup(postCommit, key, expiredCollaborationIDs, expiredLoops, expiredUploads)
 		return nil
 	})
 }

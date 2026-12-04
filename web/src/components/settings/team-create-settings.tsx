@@ -58,14 +58,13 @@ export function TeamCreateSettings({
   const [icon, setIcon] = useState("Team");
   const [parentTeamId, setParentTeamId] = useState(hierarchy.byId.has(initialParentTeamId) ? initialParentTeamId : "");
   const [privateTeam, setPrivateTeam] = useState(false);
-  const [timezone, setTimezone] = useState(() =>
-    defaultTeamTimezone(teams.map((team) => data.teamSettings?.[team.id]?.timezone ?? "")),
-  );
+  const preferredTimezone = data.userSettings?.[data.viewer.id]?.timezone;
+  const [timezone, setTimezone] = useState(() => defaultTeamTimezone(preferredTimezone));
   const [copyFromId, setCopyFromId] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState("");
-  const timezones = useMemo(() => timezoneOptions(), []);
+  const timezones = useMemo(() => timezoneOptions(defaultTeamTimezone(preferredTimezone)), [preferredTimezone]);
 
   const parent = hierarchy.byId.get(parentTeamId);
   const copySourceId = parentTeamId || copyFromId;

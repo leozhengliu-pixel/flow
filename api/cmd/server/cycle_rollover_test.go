@@ -158,10 +158,7 @@ func TestDeliverySweepMaintainsCycles(t *testing.T) {
 			api := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			if bounded {
-				// The sweep's cycle step on the scheduler's own context: COLD background work.
-				api.maintainCycleSchedule(store.WithColdWork(ctx, "delivery-scheduler"), workspace)
-			} else if err := api.processDueDeliveries(ctx, time.Now().UTC()); err != nil {
+			if err := api.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), time.Now().UTC()); err != nil {
 				t.Fatal(err)
 			}
 			after, _ := repository.WorkspaceMetadataFields(workspace, "cycles")

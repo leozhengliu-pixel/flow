@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
-import { defaultTeamTimezone, timezoneLabel, timezoneOptions } from '@/lib/team-timezones'
+import { browserTimezone, defaultTeamTimezone, timezoneLabel, timezoneOptions } from '@/lib/team-timezones'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 
 import { suggestTeamKey } from '@/lib/team-key'
@@ -52,8 +52,7 @@ describe('TeamCreateSettings', () => {
     expect(screen.getByRole('textbox', { name: 'Identifier' })).toHaveAttribute('placeholder', 'e.g. ENG')
     expect(screen.getByRole('combobox', { name: 'Set parent team' })).toHaveTextContent('No parent team')
     expect(screen.getByRole('combobox', { name: 'Copy from team' })).toHaveTextContent('Don’t copy')
-    // The default timezone is the one the workspace's teams use.
-    expect(screen.getByRole('combobox', { name: 'Set timezone' })).toHaveTextContent(timezoneLabel('America/Los_Angeles'))
+    expect(screen.getByRole('combobox', { name: 'Set timezone' })).toHaveTextContent(timezoneLabel(browserTimezone()))
     expect(screen.queryByText(/upgrade|Business|plan/i)).not.toBeInTheDocument()
   })
 
@@ -71,7 +70,7 @@ describe('TeamCreateSettings', () => {
     expect(identifier).toHaveValue('GW')
     await user.click(screen.getByRole('button', { name: 'Create team' }))
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1))
-    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Growth ops two', key: 'GW', private: false, parentTeamId: '', copyFromTeamId: '', timezone: 'America/Los_Angeles' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Growth ops two', key: 'GW', private: false, parentTeamId: '', copyFromTeamId: '', timezone: browserTimezone() }))
     expect(onCreated).toHaveBeenCalledWith('GW')
   })
 
@@ -136,10 +135,12 @@ describe('team timezones', () => {
     expect(options.findIndex(option => option.value === 'Etc/UTC')).toBeLessThan(options.findIndex(option => option.value === 'Asia/Tokyo'))
   })
 
-  it('defaults to the most used team timezone, or the browser zone when it is used or no team exists', () => {
-    expect(defaultTeamTimezone([], 'Asia/Tokyo')).toBe('Asia/Tokyo')
-    expect(defaultTeamTimezone(['America/Los_Angeles', 'America/Los_Angeles', 'Europe/London'], 'Asia/Tokyo')).toBe('America/Los_Angeles')
-    expect(defaultTeamTimezone(['America/Los_Angeles', 'Europe/London'], 'Europe/London')).toBe('Europe/London')
-    expect(defaultTeamTimezone(['Nowhere/Land'], 'Asia/Tokyo')).toBe('Etc/UTC')
+  it('uses the creator preference and falls back to the browser timezone', () => {
+    expect(defaultTeamTimezone('Asia/Tokyo')).toBe('Asia/Tokyo')
+    expect(defaultTeamTimezone('Europe/London')).toBe('Europe/London')
+    expect(defaultTeamTimezone('US/Pacific')).toBe('US/Pacific')
+    expect(timezoneOptions('US/Pacific').some(option => option.value === 'US/Pacific')).toBe(true)
+    expect(defaultTeamTimezone('UTC')).toBe('Etc/UTC')
+    expect(defaultTeamTimezone('Nowhere/Land')).toBe(browserTimezone())
   })
 })

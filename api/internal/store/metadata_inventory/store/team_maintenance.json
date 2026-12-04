@@ -5,7 +5,7 @@
     "BeginTeamMaintenanceRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Owned trusted ticker projection pins the exact installed physical/default workspace generation, copies Team.ID in original order including duplicates, and selects only AutoCloseStale/StaleMonths/AutoArchiveMonths/StaleStatusID by exact settings map key. Keys decode under a transient size-aware allowance with O(1) needed lookup; unrelated larger keys/bodies and opaque settings are skipped. Retained IDs, settings, sweep grouping and processing remain charged until Close. Projects stays nil like the original fields-only accessor. TestScaleHotTeamMaintenanceInstalledProjection and WarmReloadAndBodyBound compare native/default/missing registry, duplicates/NUL/empty/mismatched keys, huge matching keys, partial-admission failure, cancellation, warm/reloaded installed state and 10x unrelated bodies with constant 81408-byte work and zero SQL. This reader review does not certify the downstream issue mutation path.",
+      "reason": "The ticker pins the installed generation and reads team IDs and automation settings. When project auto-archive is enabled it reads only project IDs, status, team memberships and archive timestamps. Retained inputs remain charged until Close. The team-maintenance projection tests cover key and row shape, admission failure, cancellation and unrelated bodies. TestDeliverySweepMaintainsTeamSettings covers the archive writer on SQLite in both modes.",
       "accessors": [
         "WorkspaceMetadataFields",
         "BeginInstalledMetadataRead"
@@ -15,6 +15,13 @@
       "callers": [
         "server/server.maintainTeamSettings"
       ]
+    },
+    "ArchiveStaleProjects": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Only the rollback branch uses a field-scoped mutation. The bounded writer checks the live metadata stamp under the workspace row lock, reads the selected project headers and team retention settings, and persists an overlay of the two archive timestamps.",
+      "accessors": ["MutateWorkspace"],
+      "callers": ["server/server.maintainTeamSettings"]
     }
   }
 }

@@ -95,7 +95,7 @@ func TestGeneratedCycleIDsAreUnique(t *testing.T) {
 	data := domain.Bootstrap{CycleSettings: map[string]domain.CycleSettings{"team_a": {DurationWeeks: 2}}}
 	seen := map[string]bool{}
 	for range 50 {
-		cycle := appendFutureCycle(&data, "team_a", latestCycle(&data, "team_a"))
+		cycle := appendFutureCycle(&data, "team_a", latestCycle(&data, "team_a"), time.Now().UTC())
 		if seen[cycle.ID] {
 			t.Fatalf("duplicate cycle id %s", cycle.ID)
 		}
@@ -111,7 +111,8 @@ func TestCycleCapacityOverrideAndVelocityHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	svc := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(svc)
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	var current domain.Cycle
 	for _, cycle := range bootstrap.Cycles {
@@ -158,6 +159,9 @@ func TestCycleCapacityOverrideAndVelocityHTTP(t *testing.T) {
 		requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", input, http.StatusCreated)
 	}
 	expireCurrentCycle(t, repository, bootstrap.Workspace.URLKey, teamID)
+	if err := svc.maintainCycleSchedule(t.Context(), bootstrap.Workspace.URLKey, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	after := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	next := upcomingOf(after)
 	if next.Capacity != 8 || next.CapacitySource != "velocity" {

@@ -18,6 +18,14 @@ export function hasCreatedDocumentBody(document: FlowDocument): boolean {
   return createdDocumentBodies.has(document)
 }
 
+export function retainCreatedDocumentBody(document: FlowDocument, confirmed: FlowDocument): FlowDocument {
+  if (!hasCreatedDocumentBody(confirmed) || hasCreatedDocumentBody(document) ||
+      document.id !== confirmed.id || document.version !== confirmed.version || document.updatedAt !== confirmed.updatedAt) return document
+  const withBody = { ...document, content: confirmed.content, contentData: confirmed.contentData, contentState: confirmed.contentState }
+  createdDocumentBodies.add(withBody)
+  return withBody
+}
+
 /** The project resource the server derives for a document linked to the project (the document's id, its page URL). */
 export function projectDocumentResource(projectId: string, document: Pick<FlowDocument, 'id' | 'slugId' | 'title' | 'createdAt'> & { creator?: { id: string } }, workspaceKey: string, untitled: string): ProjectResource {
   return {

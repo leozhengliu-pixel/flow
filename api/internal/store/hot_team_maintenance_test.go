@@ -18,7 +18,7 @@ func scaleTeamMaintenanceProjection(data domain.Bootstrap) domain.Bootstrap {
 		if settings, found := data.TeamSettings[team.ID]; found {
 			result.TeamSettings[team.ID] = domain.TeamSettings{
 				AutoCloseStale: settings.AutoCloseStale, StaleMonths: settings.StaleMonths,
-				AutoArchiveMonths: settings.AutoArchiveMonths, StaleStatusID: settings.StaleStatusID,
+				AutoArchiveMonths: settings.AutoArchiveMonths, StaleStatusID: settings.StaleStatusID, TriageEnabled: settings.TriageEnabled,
 			}
 		}
 	}
@@ -34,11 +34,11 @@ func TestScaleHotTeamMaintenanceInstalledProjection(t *testing.T) {
 		},
 		TeamSettings: map[string]domain.TeamSettings{
 			"duplicate":    {TeamID: "different", AutoCloseStale: true, StaleMonths: 7, StaleStatusID: "status\x00id", AutoArchiveMonths: -3, AgentGuidance: strings.Repeat("unrelated settings ", 400000), IssueViewDefaults: map[string]json.RawMessage{"opaque": json.RawMessage("not-json")}},
-			"native\x00id": {AutoArchiveMonths: 19, StaleMonths: 0},
+			"native\x00id": {AutoArchiveMonths: 19, StaleMonths: 0, TriageEnabled: true},
 			"":             {AutoCloseStale: true, StaleMonths: 2},
 			"orphan":       {AutoCloseStale: true, StaleMonths: 97, AgentGuidance: strings.Repeat("orphan ", 800000)},
 		},
-		Projects: []domain.Project{{ID: "must-remain-omitted"}},
+		Projects: []domain.Project{{ID: "project", Name: "Full project", Description: strings.Repeat("unrelated project ", 200000)}},
 	}}
 	largeID := strings.Repeat("key", 400000)
 	data := values["physical"]
@@ -55,8 +55,9 @@ func TestScaleHotTeamMaintenanceInstalledProjection(t *testing.T) {
 		if err != nil || gotFound != found {
 			t.Fatal("installed/default registry selection changed", key, err)
 		}
-		if !reflect.DeepEqual(scaleTeamMaintenanceProjection(read.Data), scaleTeamMaintenanceProjection(want)) || read.Data.Projects != nil {
-			t.Fatal("native order/key/scalars changed or projects leaked")
+		if !reflect.DeepEqual(scaleTeamMaintenanceProjection(read.Data), scaleTeamMaintenanceProjection(want)) ||
+			!reflect.DeepEqual(read.Data.Projects, []domain.Project{{ID: "project"}}) {
+			t.Fatal("native order/key/scalars changed or project fields leaked")
 		}
 		if view.metadataResidency.work.used == 0 {
 			t.Fatal("partial view has no owned allowance")

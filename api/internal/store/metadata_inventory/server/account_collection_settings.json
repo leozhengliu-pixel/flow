@@ -9,7 +9,7 @@
       "accessors": ["AccountSettings", "BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Used by GET /api/account/settings.",
-      "callers": ["server/settings_features.go:getUserSettings"]
+      "callers": ["server/settings_features.go:getUserSettings", "server/main.go:createTeam"]
     },
     "accountCollections": {
       "owner": "P21",

@@ -1,5 +1,5 @@
 import { ApiError } from '@/lib/api-client'
-import { withCreatedDocumentLinks } from '@/lib/confirmed-write'
+import { retainCreatedDocumentBody, withCreatedDocumentLinks } from '@/lib/confirmed-write'
 import { deriveResourceCounts } from '@/lib/resource-counts'
 import { archiveProjectUpdateReminders, syncIssueProjectSummaries } from '@/lib/workspace-metadata-refresh'
 import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument, Initiative, InitiativeUpdate, Project, ProjectUpdate, RealtimeEvent, Team } from '@/types/flow'
@@ -225,7 +225,7 @@ export function upsertDocument(current: BootstrapData, incoming: FlowDocument, d
   const held = documents[index]
   if (older(document, held)) return base
   const next = documents.slice()
-  next[index] = { ...document, favorite: held.favorite }
+  next[index] = retainCreatedDocumentBody({ ...document, favorite: held.favorite }, held)
   return { ...base, documents: next }
 }
 

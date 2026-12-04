@@ -10,10 +10,10 @@
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
-      "temperatureReason": "Reachable from audited HOT server/advanced_features.go:maintainAdvancedSchedules",
+      "temperatureReason": "Reachable from the minute delivery sweep through expired-trash post-commit work.",
       "callers": [
         "server/server.purgeTrashEntry",
-        "server/server.maintainAdvancedSchedules",
+        "server/server.runPostCommitJob",
         "server/server.deleteCustomer",
         "server/server.purgeExpiredTrash"
       ]

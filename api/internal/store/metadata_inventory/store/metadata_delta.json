@@ -10,9 +10,9 @@
         "Bootstrap"
       ],
       "temperature": "hot",
-      "temperatureReason": "Reachable from audited HOT server/advanced_features.go:maintainAdvancedSchedules",
+      "temperatureReason": "Reachable from audited HOT server/advanced_features.go:maintainAdvancedSchedulesAt",
       "callers": [
-        "server/server.maintainAdvancedSchedules",
+        "server/server.maintainAdvancedSchedulesAt",
         "server/server.purgeDeletedAgentSessions",
         "server/server.agentRunOwnedBy",
         "server/server.sweepAgentLiveReplies",

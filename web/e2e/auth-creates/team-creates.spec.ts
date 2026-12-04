@@ -332,9 +332,17 @@ test.describe('creates as a team member with authentication on', () => {
   ] as const) {
     test(`a confirmed create opens and stays created with ${name}`, async ({ page }) => {
       await page.context().addCookies(fixture.memberState.cookies)
-      await page.goto(`/${fixture.workspace}/team/${fixture.publicTeam.key}/documents`)
-      await expect(page.getByRole('button', { name: 'New document', exact: true }).first()).toBeEnabled({ timeout: LOAD })
-      await page.route(url => url.pathname === '/api/issue-records/bootstrap' || url.pathname === '/api/bootstrap', route => degrade(route))
+      const creates = ['/api/documents', `/api/teams/${fixture.publicTeam.id}/resources`]
+      let refreshAfterCreate = false
+      page.on('request', request => {
+        if (request.isNavigationRequest()) refreshAfterCreate = false
+      })
+      page.on('response', response => {
+        if (response.status() === 201 && response.request().method() === 'POST' && creates.includes(new URL(response.url()).pathname)) {
+          refreshAfterCreate = true
+        }
+      })
+      await page.route(workspaceRead, route => refreshAfterCreate ? degrade(route) : route.continue())
       await createFromDocumentsTab(page, fixture.publicTeam)
       await pinNewDocument(page, fixture.publicTeam)
       await addLink(page, fixture.publicTeam, `https://example.com/${name.replace(/\W+/g, '-')}`)
@@ -416,7 +424,7 @@ test.describe('confirmed writes with degraded workspace reads', () => {
       await call(owner, 'POST', '/api/documents', { title: `Metadata fixture document ${index + 1}`, projectIds: [project.id], teamIds: [publicTeam.id] }, workspace)
     }
     await call(owner, 'PATCH', `/api/teams/${publicTeam.id}/cycle-settings`, { enabled: true, autoCreate: true, durationWeeks: 2, upcomingCount: 1 }, workspace)
-    cycle = (await read<BootstrapData>('/api/bootstrap')).cycles.find(item => item.teamId === publicTeam.id && item.status === 'current')!
+    cycle = (await read<BootstrapData>('/api/bootstrap')).cycles.find(item => item.teamId === publicTeam.id && item.status === 'upcoming')!
     expect(cycle?.id).toBeTruthy()
     pipeline = await call(owner, 'POST', '/api/release-pipelines', { name: 'Deployments', type: 'scheduled', teamIds: [publicTeam.id], stages: ['Planned'], stageStatuses: { Planned: 'planned' } }, workspace)
     release = await call(owner, 'POST', '/api/releases', { name: 'Release notes fixture', pipelineId: pipeline.id, stage: 'Planned', status: 'planned' }, workspace)
@@ -500,6 +508,8 @@ test.describe('confirmed writes with degraded workspace reads', () => {
           await page.getByRole('button', { name: 'Issue options', exact: true }).click()
           const doc = await createDocumentOnce(page.getByRole('option', { name: /^Add document/ }), [], false)
           expect(doc.issueId).toBe(targetIssue.id)
+          const shots = process.env.FLOW_CI_SHOTS
+          if (shots) await page.screenshot({ path: join(shots, `issue-document-${mode}.png`), animations: 'disabled' })
         })
         await test.step('team and project links', async () => {
           const link = `https://example.com/${mode}/runbook`

@@ -37,7 +37,6 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.normalizeRecurringIssueTimingBounded "issue.updated"`:                     "ContextWithIssueRecurrenceTimingMutation selects the recurrence timing writer.",
 	`server/server.updateIssueSuggestionStateBounded eventType`:                              "ContextWithIssueSuggestionWrite selects the suggestion writer for accept and dismiss.",
 	`server/server.generateTriageIntelligenceForIssuesBounded "issue.suggestions_generated"`: "ContextWithIssueSuggestionWrite selects the suggestion writer.",
-	`server/server.maintainTeamSettings "settings.project_archive"`:                          "The delivery scheduler supplies WithColdWork for the archive callback.",
 	`server/server.purgeTeam "team.deleted"`:                                                 "purgeTeam explicitly selects the COLD legacy writer.",
 	`server/server.pruneIssueSuggestionTargets "issue.suggestions_pruned"`:                   "ContextWithIssueSuggestionWrite selects the suggestion writer.",
 	`server/server.setThreadSubscription "comment.thread_subscription"`:                      "The bounded record and legacy discussion writers cover thread subscriptions.",

@@ -38,18 +38,22 @@ function describeZone(zone: string, at: Date): TimezoneOption | undefined {
 }
 
 /** Every time zone the runtime knows, ordered by UTC offset then name, with labels like "GMT-8:00 – Pacific Time - Los Angeles". */
-export function timezoneOptions(): TimezoneOption[] {
-  if (cached) return cached;
-  const at = new Date();
-  const supported = (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? FALLBACK_ZONES;
-  const zones = [...new Set([...supported.filter((zone) => zone !== "UTC"), UTC_ZONE])];
-  const options = zones.map((zone) => describeZone(zone, at)).filter((option): option is TimezoneOption => Boolean(option));
+export function timezoneOptions(include?: string): TimezoneOption[] {
   const minutes = (option: TimezoneOption) => {
     const match = /^GMT([+-])(\d+):(\d{2})/.exec(option.label);
     return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) : 0;
   };
-  cached = options.sort((left, right) => minutes(left) - minutes(right) || left.label.localeCompare(right.label));
-  return cached;
+  const compare = (left: TimezoneOption, right: TimezoneOption) => minutes(left) - minutes(right) || left.label.localeCompare(right.label);
+  if (!cached) {
+    const at = new Date();
+    const supported = (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? FALLBACK_ZONES;
+    const zones = [...new Set([...supported.filter((zone) => zone !== "UTC"), UTC_ZONE, browserTimezone()])];
+    cached = zones.map((zone) => describeZone(zone, at)).filter((option): option is TimezoneOption => Boolean(option)).sort(compare);
+  }
+  // A saved zone can be valid even if the runtime only lists its canonical ID.
+  if (!include || cached.some((option) => option.value === include)) return cached;
+  const extra = describeZone(include, new Date());
+  return extra ? [...cached, extra].sort(compare) : cached;
 }
 
 export function timezoneLabel(zone: string) {
@@ -59,17 +63,13 @@ export function timezoneLabel(zone: string) {
 export function browserTimezone() {
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return zone === "UTC" ? UTC_ZONE : zone;
+    return !zone || zone === "UTC" ? UTC_ZONE : zone;
   } catch {
     return UTC_ZONE;
   }
 }
 
-/** The default for a new team: the most used zone among the workspace's teams (UTC without teams), replaced by the browser zone when no team exists yet or one already uses it. */
-export function defaultTeamTimezone(used: string[], browser = browserTimezone()) {
-  const counts = new Map<string, number>();
-  for (const zone of used) if (zone) counts.set(zone, (counts.get(zone) ?? 0) + 1);
-  const mostUsed = [...counts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0] ?? UTC_ZONE;
-  const zone = counts.size === 0 || counts.has(browser) ? browser : mostUsed;
-  return timezoneOptions().some((option) => option.value === zone) ? zone : UTC_ZONE;
+export function defaultTeamTimezone(preferred?: string) {
+  if (preferred === "UTC") return UTC_ZONE;
+  return preferred && describeZone(preferred, new Date()) ? preferred : browserTimezone();
 }
