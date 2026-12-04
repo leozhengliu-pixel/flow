@@ -543,7 +543,7 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 				data.CycleSettings["tm-parent"] = domain.CycleSettings{Enabled: true, AutoCreate: true, DurationWeeks: 3, UpcomingCount: 4}
 			})
 		}},
-		{name: "default-cycles-started", user: owner, body: map[string]any{"name": "Cycles on", "key": "CYO"}, setup: func(t *testing.T) {
+		{name: "default-cycles-upcoming", user: owner, body: map[string]any{"name": "Cycles on", "key": "CYO"}, setup: func(t *testing.T) {
 			enabled, weeks := true, 1
 			domain.SetCreationDefaults(domain.CreationDefaults{Team: domain.TeamCreationDefaults{Cycles: domain.CycleCreationDefaults{Enabled: &enabled, DurationWeeks: &weeks}}})
 			t.Cleanup(func() { domain.SetCreationDefaults(domain.CreationDefaults{}) })
@@ -551,12 +551,23 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 			team := scaleTeamCreateTeam(t, outcome)
 			cycles := 0
 			for _, row := range outcome.State.Metadata {
-				if row[0] == "cycles" && strings.Contains(fmt.Sprint(row[3]), team.ID) {
-					cycles++
+				if row[0] != "cycles" {
+					continue
 				}
+				var cycle domain.Cycle
+				if err := json.Unmarshal([]byte(fmt.Sprint(row[3])), &cycle); err != nil {
+					t.Fatalf("decode stored cycle: %v", err)
+				}
+				if cycle.TeamID != team.ID {
+					continue
+				}
+				if cycle.Status != "upcoming" {
+					t.Errorf("cycle %d status = %q, want upcoming", cycle.Number, cycle.Status)
+				}
+				cycles++
 			}
-			if cycles != 3 {
-				t.Fatalf("started %d cycles, want 3", cycles)
+			if cycles != 2 {
+				t.Fatalf("created %d cycles, want 2", cycles)
 			}
 		}},
 		{name: "duplicate-key", user: owner, body: map[string]any{"name": "Taken", "key": "tmp"}, code: http.StatusBadRequest},
@@ -647,7 +658,7 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 		{name: "development-sub-team", user: owner, development: true, body: map[string]any{"name": "Development sub", "key": "DVS", "parentTeamId": "tm-parent"}},
 		{name: "overlong-key", user: owner, body: map[string]any{"name": "Bad", "key": strings.Repeat("K", 300)}, code: http.StatusBadRequest},
 		{name: "missing-name", user: owner, body: map[string]any{"key": "NON"}, code: http.StatusBadRequest},
-		{name: "cancelled", user: owner, cancelled: true, body: map[string]any{"name": "Cancelled", "key": "CNL"}},
+		{name: "cancelled", user: owner, cancelled: true, body: map[string]any{"name": "Cancelled", "key": "CNL"}, code: http.StatusRequestTimeout},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -659,7 +670,7 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 			legacy := outcomes[0]
 			t.Logf("legacy status %d", legacy.Code)
 			code := test.code
-			if code == 0 && !test.cancelled {
+			if code == 0 {
 				code = http.StatusCreated
 			}
 			if code > 0 {

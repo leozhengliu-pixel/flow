@@ -2221,7 +2221,9 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		actor := requestActor(s, r)
 		preferences, _, err := s.requestAccountSettings(r.Context(), workspaceKey, actor.ID)
 		if err != nil {
-			respondMutation(w, err, http.StatusCreated, nil)
+			if !writeRequestCanceled(w, err) {
+				respondMutation(w, err, http.StatusCreated, nil)
+			}
 			return
 		}
 		creatorTimezone = preferences.Timezone
