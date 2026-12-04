@@ -164,7 +164,8 @@ describe('ProjectActivity', () => {
   it('uses the framed editor with the reference app placeholders in both modes and no property diff', async () => {
     const { container } = render(<I18nProvider><ProjectActivity {...activityProps()} /></I18nProvider>)
     const composer = container.querySelector<HTMLElement>('.project-activity__composer')!
-    expect(composer.querySelector('.project-activity__editor [data-placeholder="Leave a comment…"]')).toBeInTheDocument()
+    // Like the reference, comment mode shows no placeholder; update mode reads "Write a project update…".
+    expect(composer.querySelector('.project-activity__editor [data-placeholder="Leave a comment…"]')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
     await waitFor(() => expect(composer.querySelector('.project-activity__editor [data-placeholder="Write a project update…"]')).toBeInTheDocument())
     expect(composer.querySelector('textarea')).toBeNull()

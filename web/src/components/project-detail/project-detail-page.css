@@ -867,7 +867,7 @@ html .project-details-sidebar .project-label-control .project-label-add[aria-exp
 .project-activity__composer[data-mode=comment] > footer { margin-top: 0; }
 /* The reference app's composer editor spans the frame (no shared description-editor bleed) with a 15px text inset. */
 .project-activity__composer .project-activity__editor { width: 100%; flex: 1 1 auto; margin-left: 0; }
-.project-activity__composer .project-activity__editor .description-editor { box-sizing: border-box; width: 100%; max-width: 100%; min-height: max(30px, 100%); margin: 0; padding: 4px 16px; border-radius: 0; color: var(--theme-text-primary); font-size: 15px; line-height: 24px; font-weight: 450; }
+.project-activity__composer .project-activity__editor .description-editor { box-sizing: border-box; width: 100%; max-width: 100%; min-height: max(30px, 100%); margin: 0; padding: 4px 16px; border-radius: 0; color: var(--composer-text); font-size: 15px; line-height: 24px; font-weight: 450; }
 .project-activity__composer .project-activity__editor .description-editor:focus { background: transparent; }
 .project-activity__composer .project-activity__editor .tiptap p.is-editor-empty:first-child::before { color: var(--composer-placeholder); }
 .project-activity__composer .project-activity__editor .description-editor p { letter-spacing: -0.1px; }

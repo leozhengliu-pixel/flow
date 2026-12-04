@@ -47,7 +47,7 @@
   .li-overview-title > .li-overview-icon { box-sizing: border-box; width: 36px; height: 36px; margin: 0 0 12px; padding: 0 8px; transform: none; border-radius: 6px !important; background: color-mix(in srgb, var(--view-color) 17.5%, transparent) !important; }
   .li-overview-icon > svg { width: 24px; height: 24px; }
   .li-detail .li-title-input { height: 32px; padding: 0; transform: none; font: 600 24px/32px var(--font); letter-spacing: -.16px; }
-  .li-detail .li-summary-input { height: 23px; margin-top: 4px; padding: 0; transform: none; font: 450 15px/23px var(--font); letter-spacing: -.1px; }
+  .li-detail .li-summary-input { height: 23px; margin-top: 4px; padding: 0; transform: none; font: 450 15px/23px var(--font); letter-spacing: -.1px; color: var(--theme-text-primary); }
   .li-overview > section { min-height: 28px; gap: 16px; margin-top: 12px; padding: 0; }
   .li-overview > section:first-of-type { margin-top: 0; }
   .li-overview .li-resources__content { min-height: 28px; margin: 0; }

@@ -6,25 +6,33 @@ import type { BootstrapData, Document, Issue, Project } from '../src/types/flow'
 // native caret share a vertical centre (0.5px) and the placeholder starts exactly where the caret sits. The reference does the
 // same: its placeholder is a zero-height float (first line) or an absolutely placed span (hint) inside the paragraph's own line box.
 
-type Fixture = { issue: Issue; project: Project; document: Document; initiative: { slugId: string }; workspaceKey: string }
+type Fixture = { issue: Issue; project: Project; document: Document; initiative: { slugId: string }; loop: { id: string }; teamKey: string; workspaceKey: string }
 // Placeholder colours measured in the reference: page editors use the tertiary text pair, composers (comments, create-issue dialog, project update) their own pair.
 const pagePair = { light: 'lch(64.64 1.25 282)', dark: 'lch(36.975 1.2 272)' }
 const composerPair = { light: 'lch(66 1 282)', dark: 'lch(39.452 1.425 272)' }
+// Composer body text: measured light 20/1/282 and, on phone emulation (dark), 90.826/1.425/272; the other dark composers share that token (inferred).
+const composerText = { light: 'lch(20 1 282)', dark: 'lch(90.826 1.425 272)' }
 
-type Surface = { name: string; selector: string; hint: boolean; colors?: { light: string; dark: string }; open: (page: Page, fixture: Fixture) => Promise<void> }
+type Surface = { name: string; selector: string; hint: boolean; colors?: { light: string; dark: string }; text?: { light: string; dark?: string }; open: (page: Page, fixture: Fixture) => Promise<void> }
 
 const viewports = [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844 }]
 const themes = ['light', 'dark'] as const
 
 const surfaces: Surface[] = [
   { name: 'issue description', selector: '.issue-view .ProseMirror[aria-label="Issue description"]', hint: true, colors: pagePair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/issue/${f.issue.identifier}`) } },
-  { name: 'issue comment composer', selector: '.issue-view .comment-prosemirror', hint: false, colors: composerPair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/issue/${f.issue.identifier}`) } },
+  { name: 'issue comment composer', selector: '.issue-view .comment-prosemirror', hint: false, colors: composerPair, text: composerText, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/issue/${f.issue.identifier}`) } },
   { name: 'project description', selector: '.ProseMirror[aria-label="Project description"]', hint: true, colors: pagePair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/project/${f.project.slugId}/overview`) } },
   { name: 'document body', selector: '.document-editor .ProseMirror, .document-editor.ProseMirror', hint: true, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/document/${f.document.slugId}`) } },
-  { name: 'create issue description', selector: '[role="dialog"] .ProseMirror[aria-label="Issue description"]', hint: true, colors: composerPair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/my-issues/assigned`); await page.getByRole('button', { name: /^(Create new issue|New issue)$/ }).first().click() } },
+  { name: 'create issue description', selector: '[role="dialog"] .ProseMirror[aria-label="Issue description"]', hint: true, colors: composerPair, text: { light: composerText.light }, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/my-issues/assigned`); await page.getByRole('button', { name: /^(Create new issue|New issue)$/ }).first().click() } },
   { name: 'create issue title', selector: '[role="dialog"] .ProseMirror[aria-label="Issue title"], [role="dialog"] .title-editor .ProseMirror', hint: false, colors: composerPair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/my-issues/assigned`); await page.getByRole('button', { name: /^(Create new issue|New issue)$/ }).first().click() } },
-  { name: 'project update composer', selector: '.project-activity .ProseMirror', hint: false, colors: composerPair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/project/${f.project.slugId}/activity`) } },
+  { name: 'project update composer', selector: '.project-activity .ProseMirror', hint: false, colors: composerPair, text: composerText, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/project/${f.project.slugId}/activity`); await page.getByRole('tab', { name: 'Update', exact: true }).click() } },
   { name: 'initiative description', selector: '.ProseMirror[aria-label="Initiative description"]', hint: true, colors: pagePair, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/initiative/${f.initiative.slugId}/overview`) } },
+  { name: 'issue reply composer', selector: '.issue-activity-timeline .comment-thread .comment-prosemirror', hint: false, colors: composerPair, text: composerText, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/issue/${f.issue.identifier}`); const idle = page.locator('[data-reply-idle]').first(); await idle.waitFor(); await idle.click() } },
+  { name: 'loop instructions', selector: '.loops-instructions-prosemirror', hint: false, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/loops/new?draftId=${f.loop.id}`) } },
+  { name: 'issue template description', selector: '.tpl-issue-description .ProseMirror', hint: false, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/settings/teams/${f.teamKey}/templates/issue/new`) } },
+  { name: 'project template description', selector: '.pt-editor .ProseMirror', hint: false, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/settings/teams/${f.teamKey}/templates/project/new`) } },
+  { name: 'recurring issue description', selector: '.ProseMirror[aria-label="Issue description"]', hint: false, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/settings/teams/${f.teamKey}/recurring-issues/new`) } },
+  { name: 'agent skill instructions', selector: '.ProseMirror', hint: false, open: async (page, f) => { await page.goto(`/${f.workspaceKey}/settings/skill/new`) } },
 ]
 
 async function measureLine(page: Page, editor: string, paragraphOf: 'first' | 'last') {
@@ -46,7 +54,7 @@ async function measureLine(page: Page, editor: string, paragraphOf: 'first' | 'l
       text.selectNodeContents((hint.querySelector(':scope > span') ?? hint).firstChild!)
       const textBox = text.getBoundingClientRect()
       const kbd = hint.querySelector('kbd')!.getBoundingClientRect()
-      return { caretY: caret.top + caret.height / 2, caretX: caret.left, placeholderY: textBox.top + textBox.height / 2, kbdY: kbd.top + kbd.height / 2, placeholderX: textBox.left, sameFont: true, color: null }
+      return { caretY: caret.top + caret.height / 2, caretX: caret.left, placeholderY: textBox.top + textBox.height / 2, kbdY: kbd.top + kbd.height / 2, placeholderX: textBox.left, sameFont: true, color: null, textColor: null }
     }
     // The ::before text has no DOM rect, so replay it as a real node carrying the pseudo-element's computed style, and hide the pseudo meanwhile.
     const probe = document.createElement('span')
@@ -67,6 +75,7 @@ async function measureLine(page: Page, editor: string, paragraphOf: 'first' | 'l
       placeholderX: probeBox.left,
       sameFont: before.fontSize === style.fontSize && before.lineHeight === style.lineHeight,
       color: before.color,
+      textColor: style.color,
       detail: { p: [box.x, box.y, box.width, box.height], pad: style.padding, fs: style.fontSize, lh: style.lineHeight, br: [caret.x, caret.y, caret.width, caret.height], probe: [probeBox.x, probeBox.y, probeBox.width, probeBox.height] },
     }
     probe.remove()
@@ -92,8 +101,10 @@ for (const theme of themes) for (const viewport of viewports) test.describe(`${t
       const issue = await (await request.post('/api/issues', { headers, data: { title: 'Caret line', teamId: data.teams[0].id } })).json() as Issue
       const project = await (await request.post('/api/projects', { headers, data: { name: 'Caret line project', teamIds: [data.teams[0].id] } })).json() as Project
       const document = await (await request.post('/api/documents', { headers, data: { title: 'Caret line document', content: '' } })).json() as Document
+      const loop = await (await request.post('/api/loops', { headers, data: { name: 'Caret line loop', level: 'workspace', status: 'draft', triggerType: 'schedule', triggerConfig: { interval: 1, unit: 'day', time: '23:00' } } })).json() as { id: string }
+      expect((await request.post(`/api/issues/${issue.id}/comments`, { headers, data: { body: 'First comment' } })).ok()).toBe(true)
       const initiative = await (await request.post('/api/initiatives', { headers, data: { name: 'Caret line initiative', status: 'active' } })).json() as { slugId: string }
-      await surface.open(page, { issue, project, document, initiative, workspaceKey })
+      await surface.open(page, { issue, project, document, initiative, loop, teamKey: data.teams[0].key, workspaceKey })
       const editor = page.locator(surface.selector).first()
       await editor.waitFor()
       await page.evaluate(() => document.fonts.ready)
@@ -102,6 +113,8 @@ for (const theme of themes) for (const viewport of viewports) test.describe(`${t
       const first = await measureLine(page, surface.selector, 'first')
       expectSameLine(first)
       if (surface.colors) expect(first.color).toBe(surface.colors[theme])
+      const wantText = surface.text?.[theme]
+      if (wantText) expect(first.textColor).toBe(wantText)
 
       // After a line of text, Enter shows the "Type / for commands…" hint on the new empty line.
       if (!surface.hint) return
@@ -111,4 +124,37 @@ for (const theme of themes) for (const viewport of viewports) test.describe(`${t
       expectSameLine(await measureLine(page, surface.selector, 'last'))
     })
   }
+})
+
+// Reference geometry for the phone issue description (390×844): editor x -2 / w 394 with 14px side padding, so the paragraph sits at x 12, w 366.
+test.describe('phone issue description geometry', () => {
+  test.use({ colorScheme: 'light', viewport: { width: 390, height: 844 } })
+  test('matches the reference box', async ({ page, request, workspaceKey }) => {
+    const headers = { 'X-Workspace-Key': workspaceKey }
+    const data = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+    const issue = await (await request.post('/api/issues', { headers, data: { title: 'Phone geometry', teamId: data.teams[0].id } })).json() as Issue
+    await page.goto(`/${workspaceKey}/issue/${issue.identifier}`)
+    const editor = page.locator('.issue-view .ProseMirror[aria-label="Issue description"]')
+    await editor.waitFor()
+    const box = await editor.boundingBox()
+    const paragraph = await editor.locator('p').first().boundingBox()
+    expect([box!.x, box!.width, paragraph!.x, paragraph!.width, paragraph!.height]).toEqual([-2, 394, 12, 366, 24])
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+})
+
+// The initiative summary is a plain input in Flow: 15px/23px, ink text and the tertiary placeholder, like the reference's summary line.
+test.describe('initiative summary line', () => {
+  test.use({ colorScheme: 'light', viewport: { width: 1440, height: 900 } })
+  test('matches the reference type and colours', async ({ page, request, workspaceKey }) => {
+    const headers = { 'X-Workspace-Key': workspaceKey }
+    const initiative = await (await request.post('/api/initiatives', { headers, data: { name: 'Summary line', status: 'active' } })).json() as { slugId: string }
+    await page.goto(`/${workspaceKey}/initiative/${initiative.slugId}/overview`)
+    const summary = page.locator('[aria-label="Initiative summary"]').first()
+    await summary.waitFor()
+    await expect(summary).toHaveCSS('font-size', '15px')
+    await expect(summary).toHaveCSS('line-height', '23px')
+    await expect(summary).toHaveCSS('height', '23px')
+    await expect(summary).toHaveCSS('color', 'lch(19.588 1.25 282)')
+  })
 })
