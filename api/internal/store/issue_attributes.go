@@ -41,7 +41,8 @@ var issueAttributePrefixes = []string{"relation:", "suggestedLabel:", "suggested
 
 // issueAttributeVersion is stored in issue_attribute_migrations.complete; bump it
 // when issueAttributes gains fields so existing issues are re-indexed once.
-const issueAttributeVersion = 6
+// Version 7 repairs triage recovery rows omitted by bounded issue writes.
+const issueAttributeVersion = 7
 
 func isIssueAttributeField(field string) bool {
 	if issueAttributeFields[field] {

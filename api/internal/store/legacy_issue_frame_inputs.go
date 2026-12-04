@@ -75,6 +75,9 @@ func legacyIssueFrameIndexInputs(ctx context.Context, owner *ResourceRead, frame
 			"SuggestedLabelIDs": nil, "SuggestedAssigneeIDs": nil,
 			"SuggestedProjectIDs": nil, "SuggestedTeamIDs": nil,
 			"SuggestedDuplicateIDs": nil, "SuggestedRelatedIDs": nil,
+			"Team": {"ID"}, "State": {"Type"}, "Creator": {"ID"},
+			"UpdatedAt": nil, "ArchivedAt": nil,
+			"SuggestionsGeneratedAt": nil, "SuggestionsSource": nil,
 		},
 	}, 0)
 	if err != nil {

@@ -124,6 +124,12 @@ func TestLegacyIssueWorkDifferential(t *testing.T) {
 						target.Issues[i].Description = strings.Repeat("y", 1<<20)
 					}
 				}
+				if forcedFlush {
+					generated := target.Issues[1].CreatedAt
+					target.Issues[1].SuggestionsGeneratedAt, target.Issues[1].SuggestionsSource = &generated, "heuristic"
+					target.Issues[2].SuggestionsGeneratedAt, target.Issues[2].SuggestionsSource = &generated, "ai"
+					target.Issues[3].ArchivedAt = &generated
+				}
 				if strings.HasPrefix(variant, "admission-flush-duplicate") {
 					duplicate := target.Issues[0]
 					duplicate.Title = "Last occurrence after admission flush"
