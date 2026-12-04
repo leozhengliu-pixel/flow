@@ -272,13 +272,14 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 }
 
 const (
-	residentWriteAttempts   = 3
-	documentSaveAttempts    = 20
-	documentSaveQueueLimit  = time.Second
-	documentSaveRetryWindow = 650 * time.Millisecond
-	documentSaveCommitLimit = 750 * time.Millisecond
-	largeDocumentSaveLimit  = 10 * time.Second
-	packedDocumentSaveLimit = 30 * time.Second
+	residentWriteAttempts      = 3
+	documentSaveAttempts       = 20
+	documentSaveQueueLimit     = time.Second
+	documentSaveRetryWindow    = 650 * time.Millisecond
+	documentSaveCommitLimit    = 750 * time.Millisecond
+	largeDocumentSaveLimit     = 10 * time.Second
+	maxInlineDocumentSaveLimit = time.Minute
+	packedDocumentSaveLimit    = 30 * time.Second
 )
 
 const residentBehind = "generation behind the stored stamp"
@@ -848,11 +849,24 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 		limit := documentSaveCommitLimit
 		if e.packDocument {
 			limit = packedDocumentSaveLimit
-		} else if oversizedDocumentUpdate(e.eventType, e.payload) || slices.ContainsFunc(e.changes, func(change residentRecordChange) bool {
-			// A short title or body edit can still rewrite a large inline row.
-			return change.field == "documents" && len(change.raw) >= domain.MaxRealtimeLivePayloadBytes/2
-		}) {
-			limit = largeDocumentSaveLimit
+		} else {
+			large := oversizedDocumentUpdate(e.eventType, e.payload)
+			writeBytes := int64(len(e.payload)) + int64(len(e.previous))
+			for _, change := range e.changes {
+				if change.field != "documents" || change.displayOnly {
+					continue
+				}
+				before, after := len(change.previous), len(change.raw)
+				large = large || max(before, after) >= domain.MaxRealtimeLivePayloadBytes/2
+				writeBytes += int64(before) + int64(after)
+			}
+			if large {
+				// SQLite tokenizes both the old and the new text when replacing
+				// an inline search entry. Under instrumentation this can take
+				// about a second per MiB, even for a short title edit. Include
+				// both row images and the event bytes in the bounded deadline.
+				limit = min(maxInlineDocumentSaveLimit, largeDocumentSaveLimit+time.Duration(writeBytes>>20)*time.Second)
+			}
 		}
 		commitCtx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()

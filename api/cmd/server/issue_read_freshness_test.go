@@ -150,21 +150,25 @@ func TestIssueReadFreshnessDifferential(t *testing.T) {
 				t.Fatal("member did not see their private-team issue")
 			}
 			if flag == "on" {
-				testIssueReadDuringChange(t, peer, second.URL, workspace, restricted.ID, member, http.StatusOK, func() error {
-					return seed.MutateWorkspace(ctx, workspace, "test.freshness_metadata", "", nil, func(data *domain.Bootstrap) error {
-						data.Workspace.Name = "Freshness workspace edited"
-						return nil
+				t.Run("workspace rename", func(t *testing.T) {
+					testIssueReadDuringChange(t, peer, second.URL, workspace, restricted.ID, member, http.StatusOK, 1, func() error {
+						return seed.MutateWorkspace(ctx, workspace, "test.freshness_metadata", "", nil, func(data *domain.Bootstrap) error {
+							data.Workspace.Name = "Freshness workspace edited"
+							return nil
+						})
 					})
 				})
-				testIssueReadDuringChange(t, peer, second.URL, workspace, restricted.ID, member, http.StatusNotFound, func() error {
-					return writer.store.SetTeamMembership(t.Context(), workspaceID, private, user.ID, "member", false)
+				t.Run("private team membership revoked", func(t *testing.T) {
+					testIssueReadDuringChange(t, peer, second.URL, workspace, restricted.ID, member, http.StatusNotFound, 2, func() error {
+						return writer.store.SetTeamMembership(t.Context(), workspaceID, private, user.ID, "member", false)
+					})
 				})
 			}
 		})
 	}
 }
 
-func testIssueReadDuringChange(t *testing.T, peer *server, peerURL, workspace, issueID string, member *http.Client, status int, change func() error) {
+func testIssueReadDuringChange(t *testing.T, peer *server, peerURL, workspace, issueID string, member *http.Client, status, wantAttempts int, change func() error) {
 	t.Helper()
 	mux := http.NewServeMux()
 	attempts := 0
@@ -190,7 +194,7 @@ func testIssueReadDuringChange(t *testing.T, peer *server, peerURL, workspace, i
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != status || attempts != 2 {
-		t.Fatalf("read during change returned %d after %d attempts, want %d after 2", response.Code, attempts, status)
+	if response.Code != status || attempts != wantAttempts {
+		t.Fatalf("read during change returned %d after %d attempts, want %d after %d", response.Code, attempts, status, wantAttempts)
 	}
 }

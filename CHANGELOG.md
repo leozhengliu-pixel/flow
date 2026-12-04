@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.
 - Run SLA deadlines, project update reminders, and triage suggestion recovery in the background for every workspace. Automatically archive completed projects with bounded metadata enabled.
 - Start a team's first cycle on its next configured start day. Default new teams to the creator's timezone, move Backlog issues to the first unstarted status when added to a cycle, and clear the selected cycle when Backlog is chosen in the issue composer.
 - Keep a newly created document open when its realtime update lands before the workspace refresh finishes.
