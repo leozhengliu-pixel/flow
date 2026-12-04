@@ -108,7 +108,7 @@
   background: var(--surface-card);
   box-shadow: var(--shadow);
 }
-:root[data-theme="light"] .comment-prosemirror p.is-editor-empty:first-child:before { color: var(--text-placeholder); }
+:root[data-theme="light"] .comment-prosemirror p.is-editor-empty:first-child:before { color: var(--composer-placeholder); }
 :root[data-theme="light"] .composer-tools > button { color: var(--theme-text-primary); }
 :root[data-theme="light"] .composer-tools > button:hover { background: var(--theme-surface-hover); }
 :root[data-theme="light"] .composer-submit .composer-send,

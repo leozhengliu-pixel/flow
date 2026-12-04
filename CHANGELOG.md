@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Match the reference's placeholder colours in composers (comment and reply composers, the create-issue dialog title and description, the project update composer: light `lch(66 1 282)`, dark `lch(39.452 1.425 272)`), its 15px/24px initiative description, the dialog title's letter spacing and the project update composer's letter spacing. The editor placeholder spec now covers the create-issue title, project update composer and initiative description, and asserts placeholder colours.
+
 - Offer "No team access" for an application's app user on the consent screen and in Settings › Applications. An application without team access reads no team and its webhook delivers no team's events (an application webhook whose installation lost every team used to receive events from all teams, private ones included).
 - Draw the "Type / for commands…" hint on the caret's own line in issue, project, document and create-issue descriptions (it sat about 12px above the caret), with the same slash-key box size as the reference. A Playwright spec checks every editor's placeholder against the caret at desktop and phone widths in light and dark.
 - Return a compatibility sync manifest when query or resource windows cannot be served, including on deployments without a shared cursor key. Rebuild from a fresh cursor after conflicts and use authorized compatibility reads if conflicts persist.

@@ -869,7 +869,8 @@ html .project-details-sidebar .project-label-control .project-label-add[aria-exp
 .project-activity__composer .project-activity__editor { width: 100%; flex: 1 1 auto; margin-left: 0; }
 .project-activity__composer .project-activity__editor .description-editor { box-sizing: border-box; width: 100%; max-width: 100%; min-height: max(30px, 100%); margin: 0; padding: 4px 16px; border-radius: 0; color: var(--theme-text-primary); font-size: 15px; line-height: 24px; font-weight: 450; }
 .project-activity__composer .project-activity__editor .description-editor:focus { background: transparent; }
-.project-activity__composer .project-activity__editor .tiptap p.is-editor-empty:first-child::before { color: var(--text-placeholder); }
+.project-activity__composer .project-activity__editor .tiptap p.is-editor-empty:first-child::before { color: var(--composer-placeholder); }
+.project-activity__composer .project-activity__editor .description-editor p { letter-spacing: -0.1px; }
 .project-activity__composer > header { box-sizing: content-box; height: 25px; flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px; }
 .project-activity__composer > header > div { box-sizing: border-box; height: 25px; display: inline-flex; align-items: center; padding: 0; border: .5px solid var(--theme-border); border-radius: 9999px; background: var(--theme-control); }
 .project-activity__composer > header > div button { height: 24px; padding: 0 8px; border: 0; border-radius: 9999px; background: transparent; color: var(--theme-text-secondary); font-size: 12px; line-height: 18px; font-weight: 500; }

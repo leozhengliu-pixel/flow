@@ -6,4 +6,4 @@
 .li-inline-update-editor .mention-text-field { --mention-field-min-height: 76px; margin-top: 6px; padding: 7px; }
 .li-description .mention-text-field { --mention-field-min-height: 110px; width: calc(100% + 28px); margin: 0 0 0 -14px; padding: 7px 14px; border-radius: 6px; }
 .li-description .mention-text-field:focus-within { background: var(--theme-soft-overlay); }
-.li-description .mention-text-field .issue-description-root .description-editor { font-size: 14px; line-height: 1.6; }
+.li-description .mention-text-field .issue-description-root .description-editor { font-size: 15px; line-height: 24px; }

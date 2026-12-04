@@ -1208,3 +1208,7 @@ body{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* Share and metadata popovers: the reference's popover text pair (light 20 / 40) and its darker document title. */
 :root{--popover-text:var(--theme-text-primary);--popover-text-muted:var(--theme-text-secondary);--document-title-color:var(--theme-text-primary)}
 :root[data-theme="light"]{--popover-text:lch(20 1 282);--popover-text-muted:lch(40 1 282);--document-title-color:lch(9.794 0 282)}
+/* Composer placeholders (comment and reply composers, the create-issue dialog, the project update composer): the reference's pair, light 66 / dark 39.452, while page editors keep the tertiary text token. */
+:root{--composer-placeholder:lch(39.452 1.425 272);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
+:root[data-theme="light"]{--composer-placeholder:lch(66 1 282);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
+[role="dialog"][aria-label="Create issue"] .ProseMirror p.is-editor-empty:first-child::before{color:var(--composer-placeholder)}

@@ -105,7 +105,7 @@
   .document { padding-inline: 18px; }
   .titleField { padding-top: 1.5px; }
   .titleField :global(.title-editor) { min-height: 27px; padding: 3px 0 0; letter-spacing: -0.1px; }
-  .titleField :global(.title-editor p) { line-height: 24px; letter-spacing: -0.1px; }
+  .titleField :global(.title-editor p) { line-height: 24px; letter-spacing: -0.12px; }
   .descriptionField { margin-top: 6px; }
   .descriptionField :global(.description-editor) { min-height: 76px; line-height: 22.5px; }
   .descriptionField :global(.description-editor p) { letter-spacing: -0.1px; }
