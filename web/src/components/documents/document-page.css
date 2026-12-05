@@ -688,6 +688,8 @@ button.document-icon.is-empty:hover,
   .app:has(.document-page) { background: var(--bg-panel); }
   .document-page { overflow: auto; }
   .document-header {
+    /* Like the reference, the 43.5px row sits at the top, so its 32px buttons start at y 5.75. */
+    align-items: flex-start;
     gap: 12px;
     background: var(--bg-panel);
     padding: 0 !important;

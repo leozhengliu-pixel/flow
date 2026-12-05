@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Match the phone project activity composer tab row to the measured layout: a borderless 28px track in a 40px header, with the Update tab at x 100.22 and the editor at x 16.5, in light and dark. Pin the phone document header buttons at 32px, which is their size under touch input.
 - Keep label directories available after deleting a label or group, and resolve current team keys when a request retains valid authorization across a rename.
 - Verify the pending document canvas with stale team data and seed a current cycle explicitly for the phone drawer check.
 - Exercise stale issue deletion authorization in CI with a team privacy change between the policy snapshot and live check.
