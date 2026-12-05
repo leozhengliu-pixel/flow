@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // DocumentReadRequest describes the repository's document selection contracts.
@@ -237,27 +238,73 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	if err = owner.reserve(ctx, 2<<20); err != nil {
 		return nil, err
 	}
-	tx, borrowed := (*sqlTx)(nil), false
-	var callerData domain.Bootstrap
-	if existing, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && existing.database == s.db && existing.workspace == workspace {
-		tx, borrowed = existing.reader, true
-		callerData = existing.metadata
+	existing, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	borrowed = borrowed && existing.database == s.db && existing.workspace == workspace
+	var tx *sqlTx
+	var callerData, policy domain.Bootstrap
+	if borrowed {
+		tx, callerData = existing.reader, existing.metadata
 		if tx == nil {
 			return nil, ErrMetadataRecordQuery
 		}
 	} else {
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		defer func() {
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+		}()
+	}
+	var stamp copyStamp
+	var epoch string
+	var source *metadataLogicalSource
+	var current bool
+	const publicationAttempts = 5
+	for attempt := 1; ; attempt++ {
+		if !borrowed {
+			tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+			if err != nil {
+				return nil, err
+			}
+		}
+		stamp, epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
 		if err != nil {
 			return nil, err
 		}
-		defer tx.Rollback()
+		if request.PointPolicy && !borrowed {
+			s.mu.RLock()
+			policy = s.workspaces[workspace]
+			source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+			s.mu.RUnlock()
+		} else {
+			source, err = s.retainMetadataLogicalSource(ctx, workspace)
+		}
+		if err != nil {
+			return nil, err
+		}
+		current = source.Stamp() == stamp && !source.behind.Load()
+		stale := !current && errors.Is(checkDirectorySource(source, stamp), ErrResourceAccessChanged)
+		if !request.PointPolicy || borrowed || epoch == "" || !stale || attempt > publicationAttempts {
+			owner.source = source
+			break
+		}
+		// A point preflight can arrive between commit and publication. Leave
+		// the connection available while waiting for the new source or reading
+		// journal deltas for a peer commit.
+		source.Release()
+		if err = tx.Rollback(); err != nil {
+			return nil, err
+		}
+		tx = nil
+		if attempt == publicationAttempts {
+			refresh := telemetry.Begin(ctx, telemetry.DocumentPolicySnapshotRefresh)
+			s.tryRefreshKnownMetadataSource(ctx, workspace)
+			refresh.End()
+		} else if err = concurrentWriteBackoff(ctx, attempt); err != nil {
+			return nil, err
+		}
 	}
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	snapshot = owner.metadataOutputContext(snapshot)
-	stamp, epoch, err := s.accessStampAndEpoch(snapshot, workspace)
-	if err != nil {
-		return nil, err
-	}
 	read.stamp, read.epoch, read.workspace = stamp, epoch, workspace
 	if request.PointPolicy && key != nil && request.RecheckCredential != nil {
 		checked, err := request.RecheckCredential(snapshot)
@@ -268,21 +315,6 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			return nil, ErrAuthForbidden
 		}
 	}
-	var policy domain.Bootstrap
-	if request.PointPolicy && !borrowed {
-		s.mu.RLock()
-		policy = s.workspaces[workspace]
-		ctx = metadataLogicalUnpinnedContext(ctx)
-	}
-	source, err := s.retainMetadataLogicalSource(ctx, workspace)
-	if request.PointPolicy && !borrowed {
-		s.mu.RUnlock()
-	}
-	if err != nil {
-		return nil, err
-	}
-	owner.source = source
-	current := source.Stamp() == stamp && !source.behind.Load()
 	owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	if request.PointPolicy && !borrowed && policy.Workspace.ID == stamp.workspaceID && source.Stamp().workspaceID == stamp.workspaceID && !source.behind.Load() && (current || source.Stamp().revision < 0) {
 		read.installed, read.origin = current, DocumentReadInstalled
@@ -317,11 +349,20 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			if source.Stamp().workspaceID != stamp.workspaceID {
 				return nil, ErrAuthForbidden
 			}
-			fields := append([]string{"workspace", "viewer", "documents", "projects", "favorites"}, documentReadPolicyFields...)
+			fields := append([]string{"workspace", "viewer", "documents"}, documentReadPolicyFields...)
+			if !request.SkipProjects {
+				fields = append(fields, "projects")
+			}
+			if !request.PointPolicy {
+				fields = append(fields, "favorites")
+			}
 			if request.Trash {
 				fields = append(fields, "trash")
 			}
-			if err := owner.recoverSnapshotSource(snapshot, tx, workspace, stamp, fields); err != nil {
+			recovery := telemetry.Begin(snapshot, telemetry.DocumentPolicySnapshotRecover)
+			err := owner.recoverSnapshotSource(snapshot, tx, workspace, stamp, fields)
+			recovery.End()
+			if err != nil {
 				return nil, err
 			}
 			recovered = DocumentReadCanonical

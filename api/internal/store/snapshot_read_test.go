@@ -431,7 +431,7 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	}
 	wrong := stamp
 	wrong.revision++
-	read, err := view.snapshotAt(t.Context(), workspace, "", true, tx, wrong)
+	read, err := view.snapshotAt(t.Context(), workspace, "", true, tx, wrong, "")
 	_ = tx.Rollback()
 	if read != nil || !errors.Is(err, ErrResourceAccessChanged) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("uncertified generation escaped or leaked", err)

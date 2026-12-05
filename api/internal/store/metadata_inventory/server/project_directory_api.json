@@ -8,7 +8,7 @@
       "reason": "Bounded raw, indexed and selected/app project-list paths use owned project-directory pages; the selected/app path reuses the proven resource-directory projection, exact handoff/gate and credential filtering instead of publicMetadata. Both source and page survive final JSON/customer-envelope encoding. Normal directory requests reuse narrow membership and team access in both modes and read customer summaries for the selected page. Customer filters evaluate summaries before pagination. TestProjectListDifferential compares output across the role/key/app matrix, indexed modes, filters, aliases, handoffs, development, cancellation and refusal. TestIntegrationHotspotSQL checks page scope and SQL work as unrelated collections grow.",
       "accessors": [
         "Bootstrap",
-        "publicMetadata"
+        "publicMetadataFrom"
       ],
       "temperature": "hot",
       "temperatureReason": "GET /api/projects normal project directory/list view.",

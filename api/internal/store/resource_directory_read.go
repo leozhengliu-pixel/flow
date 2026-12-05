@@ -22,8 +22,7 @@ type ResourceDirectoryToken struct {
 	Child   int
 }
 
-// Some legacy callers use current installed metadata while retaining the
-// caller's SQL snapshot for live directory and authority queries.
+// Relation reads keep their own source while borrowing SQL for authority.
 type resourceDirectoryInstalledSourceKey struct{}
 
 type resourceDirectoryMode uint8
@@ -157,10 +156,10 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	var finish func()
 	var caller *domain.Bootstrap
 	labelPage := mode == resourceDirectoryLabelPage
+	relationSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
 	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == r.workspace {
 		tx, borrowed = held.reader, true
-		installedSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
-		if userID != "" && !installedSource {
+		if userID != "" && !relationSource {
 			caller = &held.metadata
 		}
 		if tx == nil {
@@ -236,15 +235,26 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		r.owner.source = captured
 	} else if r.epoch != "" && userID != "" {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
+		fields := resourceDirectorySnapshotFields
+		switch {
+		case kind == "documents":
+			fields = resourceDocumentDirectorySnapshotFields
+		case kind == "projects" && relationSource:
+			fields = resourceProjectRelationSnapshotFields
+		}
 		if snapshotLabelList {
 			err = r.bindLabelDirectorySource(snapshot, tx)
 		} else if kind == "labels" {
 			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, labelDirectorySnapshotFields)
-		} else {
-			fields := resourceDirectorySnapshotFields
-			if kind == "documents" {
-				fields = resourceDocumentDirectorySnapshotFields
+		} else if !borrowed && (kind == "projects" || kind == "projectMilestones") {
+			if r.owner.source.Stamp().workspaceID != r.stamp.workspaceID {
+				err = ErrAuthForbidden
+			} else {
+				// A project page needs a certified source, including when the
+				// owner could not certify an installed copy after a write.
+				err = r.owner.recoverDirectorySource(snapshot, tx, r.workspace, r.stamp, fields, relationSource)
 			}
+		} else {
 			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, fields)
 		}
 		if errors.Is(err, ErrResourceAccessChanged) {
@@ -315,6 +325,7 @@ var resourceDirectoryNativeFields = append([]string{"workspace", "viewer", "favo
 var resourceDirectorySnapshotFields = slices.Concat(resourceDirectoryNativeFields,
 	[]string{"states", "projects", "initiatives", "labels", "labelGroups", "projectStatuses", "users"})
 var resourceDocumentDirectorySnapshotFields = append(slices.Clone(resourceDirectorySnapshotFields), "documents")
+var resourceProjectRelationSnapshotFields = append(slices.Clone(resourceDirectorySnapshotFields), "projectRelations")
 
 func (r *ResourceDirectoryRead) nativePolicy(ctx context.Context) error {
 	document := &DocumentRead{owner: r.owner}

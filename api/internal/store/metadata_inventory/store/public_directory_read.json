@@ -2,14 +2,14 @@
   "source": "store/public_directory_read.go",
   "unmigrated": 0,
   "consumers": {
-    "recoverSnapshotSource": {
+    "recoverDirectorySource": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reuses an installed generation only when certified at the read's SQL stamp. Otherwise it recovers and normalizes the fields named by the caller inside that transaction. The resulting frames own no SQL reader. Directory and bootstrap callers still validate live policy and credentials before delivery.",
+      "reason": "Reuses an installed generation only when certified at the read's SQL stamp. Otherwise it recovers the fields named by the caller inside that transaction. Callers can keep stored record values or request normalization for their projection. The resulting frames own no SQL reader.",
       "accessors": ["readRawMetadataLogicalSourcePart"],
       "temperature": "hot",
       "temperatureReason": "Fallback for authenticated directories and paged bootstrap when an installed generation and their SQL snapshot diverge.",
-      "callers": ["bindDirectorySnapshotSource", "bindLabelDirectorySource", "bindSnapshotSource"]
+      "callers": ["store/ResourceRead.recoverSnapshotSource", "store/SQLiteStore.beginResourceDirectoryRead", "store/SQLiteStore.projectDirectoryPageAt", "beginPolicySnapshot"]
     },
     "seekUserKeys": {
       "owner": "P21",

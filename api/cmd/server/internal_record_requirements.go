@@ -185,12 +185,25 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 		if name == "list_milestones" {
 			ref = stringArg(args, "project")
 		}
-		if !s.store.InternalProjectIDUnambiguous(access, ref) {
-			return nil, false, nil
+		var project domain.Project
+		if s.store.InternalProjectIDUnambiguous(access, ref) {
+			project, err = s.store.AuthorizedProjectRecord(ctx, access, ref)
+			if errors.Is(err, store.ErrAuthForbidden) {
+				return nil, true, err
+			}
 		}
-		project, err := s.store.AuthorizedProjectRecord(ctx, access, ref)
-		if err != nil || project.ID != strings.TrimSpace(ref) {
-			return nil, false, nil
+		if err != nil || project.ID == "" || project.ID != strings.TrimSpace(ref) {
+			data, err := s.mcpWorkspaceDataFrom(ctx, actor, s.store.ProjectDirectoryMetadata)
+			if err != nil {
+				return nil, true, err
+			}
+			project, err = mcpFindProject(data, ref)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		if err := s.store.ValidateAccess(ctx, access); err != nil {
+			return nil, true, err
 		}
 		if name == "list_milestones" {
 			return project.Milestones, true, nil
@@ -201,23 +214,17 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 	if err != nil && stringArg(args, "cursor") != "" {
 		start = -1
 	}
-	var match func(domain.Project) bool
+	var prepareMatch func(domain.Bootstrap) func(domain.Project) bool
 	if slices.ContainsFunc([]string{"query", "state", "team", "member", "initiative"}, func(key string) bool { return stringArg(args, key) != "" }) {
-		// Directory filters need only these small identity collections.
-		data, err := s.store.InternalProjectFilterMetadata(ctx, access)
-		if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataPageBudget) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, true, err
-		}
-		match = func(project domain.Project) bool {
-			return len(filterProjects(data, []domain.Project{project}, args)) != 0
+		prepareMatch = func(data domain.Bootstrap) func(domain.Project) bool {
+			return func(project domain.Project) bool {
+				return len(filterProjects(data, []domain.Project{project}, args)) != 0
+			}
 		}
 	}
-	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), match)
-	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataPageBudget) {
-		return nil, false, nil
+	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), prepareMatch)
+	if err != nil {
+		return nil, true, err
 	}
 	return map[string]any{"items": items, "nextCursor": next}, true, err
 }

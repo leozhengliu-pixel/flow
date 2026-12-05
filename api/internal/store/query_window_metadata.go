@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 
@@ -15,10 +16,8 @@ type ScaleSnapshot struct {
 	Versions map[string]map[string]string
 }
 
-// ReadScaleSnapshot pairs the installed summary inputs and committed record
-// versions at one SQL revision. An uncertified copy takes the existing reload
-// recovery, a bounded number of times (accessChangedReread); it cannot acquire
-// newer versions for older row values.
+// ReadScaleSnapshot pairs summary inputs with record versions at one SQL
+// revision. Delivery must validate the caller's access after using the data.
 func (s *SQLiteStore) ReadScaleSnapshot(ctx context.Context, workspace, principal string, unfiltered bool) (ScaleSnapshot, error) {
 	if s.BoundedMetadataEnabled() {
 		if !metadataOutputOwnerPresent(ctx) {
@@ -39,13 +38,13 @@ func (s *SQLiteStore) ReadScaleSnapshot(ctx context.Context, workspace, principa
 		if err != nil {
 			return ScaleSnapshot{}, err
 		}
-		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
 		if err != nil {
 			_ = tx.Rollback()
 			return ScaleSnapshot{}, err
 		}
 		accessChangedReadHook(ctx, attempt)
-		data, err := s.scaleMetadataAt(ctx, workspace, principal, unfiltered, tx, stamp)
+		data, err := s.scaleMetadataAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch)
 		if errors.Is(err, ErrResourceAccessChanged) {
 			_ = tx.Rollback()
 			if err := s.accessChangedReread(ctx, workspace, attempt); err != nil {
@@ -98,14 +97,49 @@ func (s *SQLiteStore) ScaleMetadata(ctx context.Context, workspace, principal st
 	return snapshot.Data, err
 }
 
-func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp) (domain.Bootstrap, error) {
+func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string) (domain.Bootstrap, error) {
 	s.mu.RLock()
 	source, ok := s.workspaces[workspace]
 	known, exact := s.copyRevisionLocked(workspace)
-	if !ok || !exact || known.workspaceID != stamp.workspaceID || known.revision != stamp.revision {
-		s.mu.RUnlock()
-		return domain.Bootstrap{}, ErrResourceAccessChanged
+	current := ok && exact && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision
+	var data domain.Bootstrap
+	if current {
+		data = scaleSnapshotInputs(source)
 	}
+	s.mu.RUnlock()
+	if !current {
+		if epoch == "" {
+			return domain.Bootstrap{}, ErrResourceAccessChanged
+		}
+		recovered, err := s.legacyProjectMetadataAt(ctx, tx, workspace)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		normalizeStoredMetadata(&recovered)
+		data = scaleSnapshotInputs(recovered)
+	}
+	normalizeStoredMetadata(&data)
+	if unfiltered {
+		data.ViewerRole = "admin"
+		return data, nil
+	}
+	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{s.db, workspace, tx, data})
+	return s.PagedWorkspaceMetadata(ctx, workspace, principal)
+}
+
+func (s *SQLiteStore) legacyProjectMetadataAt(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, error) {
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	if len(raw) > s.maxStateBytes {
+		return domain.Bootstrap{}, fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)
+	}
+	ctx = context.WithValue(ctx, metadataRecordScopeKey{}, nil)
+	return s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
+}
+
+func scaleSnapshotInputs(source domain.Bootstrap) domain.Bootstrap {
 	projects := make([]domain.Project, 0, len(source.Projects))
 	for _, project := range source.Projects {
 		projects = append(projects, ProjectListProjection(project))
@@ -149,12 +183,5 @@ func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal 
 	data := metadataFieldSnapshot(source, []string{"teams", "teamSettings", "cycleSettings", "workspaceSettings", "userSettings", "settings", "labels", "labelGroups", "projectStatuses", "projectTemplates", "projectRelations", "initiativeRelations", "projects", "initiatives", "projectUpdates", "initiativeUpdates", "savedViews", "favorites", "favoriteFolders", "subscriptions", "agentSkills", "customers", "customerStatuses", "customerTiers", "customerRequests", "cycles", "documents", "releases", "releasePipelines", "reviews"})
 	directory := cloneBootstrap(domain.Bootstrap{Users: source.Users, Members: source.Members, TeamMembers: source.TeamMembers, Invitations: source.Invitations})
 	data.Users, data.Members, data.TeamMembers, data.Invitations = directory.Users, directory.Members, directory.TeamMembers, directory.Invitations
-	s.mu.RUnlock()
-	normalizeStoredMetadata(&data)
-	if unfiltered {
-		data.ViewerRole = "admin"
-		return data, nil
-	}
-	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{s.db, workspace, tx, data})
-	return s.PagedWorkspaceMetadata(ctx, workspace, principal)
+	return data
 }

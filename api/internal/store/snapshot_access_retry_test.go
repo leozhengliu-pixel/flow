@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,11 +14,8 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Both project and initiative queries summary readers (the literal one and the bounded owned
-// reader) take up to accessChangedReadAttempts snapshots while the installed
-// metadata moves past their SQL revision, answer the post-change snapshot
-// exactly as a quiet read does, and answer the bare ErrResourceAccessChanged
-// only when every attempt is retired.
+// Project summaries and their versions come from the same snapshot even if
+// a content edit publishes a newer installed generation during selection.
 func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
@@ -67,51 +66,104 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name, func(t *testing.T) {
-			for _, changes := range []int{1, 3, accessChangedReadAttempts - 1, accessChangedReadAttempts} {
-				calls, last := 0, ""
-				ctx := WithAccessChangedReadHookForTesting(t.Context(), func(attempt int) {
-					calls++
-					if attempt <= changes {
-						last = fmt.Sprintf("%s-%d-%d", reader.name, changes, attempt)
-						reader.change(last)
-					}
-				})
-				started := time.Now()
-				got, err := reader.read(ctx)
-				if changes >= accessChangedReadAttempts {
-					if err != ErrResourceAccessChanged || calls != accessChangedReadAttempts {
-						t.Fatalf("%d changes: err=%v attempts=%d", changes, err, calls)
-					}
-					continue
-				}
-				if err != nil || calls != changes+1 {
-					t.Fatalf("%d changes: err=%v attempts=%d", changes, err, calls)
-				}
-				index := slices.IndexFunc(got.Data.Projects, func(item domain.Project) bool { return item.ID == project })
-				if index < 0 || got.Data.Projects[index].Name != last {
-					t.Fatalf("%d changes: snapshot lacks the post-change name %q", changes, last)
-				}
-				quiet, err := reader.read(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got.Revision != quiet.Revision || !reflect.DeepEqual(snapshotReadComparable(t, got, started), snapshotReadComparable(t, quiet, started)) {
-					t.Fatalf("%d changes: retried snapshot differs from a quiet read (revision %s/%s)", changes, got.Revision, quiet.Revision)
-				}
+			started := time.Now()
+			want, err := reader.read(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp, epoch, err := f.accessStampAndEpoch(t.Context(), workspace)
+			if err != nil || epoch == "" {
+				t.Fatal("missing journal policy epoch", err)
+			}
+			calls := 0
+			ctx := WithAccessChangedReadHookForTesting(t.Context(), func(attempt int) {
+				calls++
+				reader.change(fmt.Sprintf("%s-%d", reader.name, attempt))
+			})
+			got, err := reader.read(ctx)
+			if err != nil || calls != 1 {
+				t.Fatalf("content write interrupted snapshot: err=%v attempts=%d", err, calls)
+			}
+			if !reflect.DeepEqual(snapshotReadComparable(t, got, started), snapshotReadComparable(t, want, started)) {
+				t.Fatalf("recovered snapshot differs from the original (revision %s/%s, project version %s/%s)",
+					got.Revision, want.Revision, got.Versions["projects"][project], want.Versions["projects"][project])
+			}
+			current, currentEpoch, err := f.accessStampAndEpoch(t.Context(), workspace)
+			if err != nil || current == stamp || currentEpoch != epoch {
+				t.Fatal("fixture did not advance only the metadata revision", current, err)
 			}
 		})
 	}
-	// A cancelled wait between attempts answers the same bare error.
-	ctx, cancel := context.WithCancel(t.Context())
-	calls := 0
-	_, err = f.ReadScaleSnapshot(WithAccessChangedReadHookForTesting(ctx, func(attempt int) {
-		calls++
-		rename(fmt.Sprintf("cancelled-%d", attempt))
-		if attempt == 2 {
-			cancel()
-		}
-	}), workspace, f.data.Viewer.ID, false)
-	if err != ErrResourceAccessChanged || calls != 2 {
-		t.Fatalf("cancelled retry: err=%v attempts=%d", err, calls)
+}
+
+func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	prefix := idgen.New("mcp-project-snapshot-")
+	snapshotReadSeed(t, f, prefix, "Original description")
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	for _, reader := range []struct {
+		name string
+		repo *SQLiteStore
+	}{{"literal", f.SQLiteStore}, {"bounded", view}} {
+		t.Run(reader.name, func(t *testing.T) {
+			access, err := reader.repo.ResolveAccess(ctx, workspace, viewer, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name, description := reader.name+" project", reader.name+" description"
+			teamName, teamID := reader.name+" renamed team", f.data.Teams[0].ID
+			if err := f.MutateWorkspace(ctx, workspace, "test.project_page_edit", prefix+"project", nil, func(data *domain.Bootstrap) error {
+				data.Teams[0].Name = teamName
+				data.Projects[0].Name, data.Projects[0].Description = name, description
+				data.Projects[0].Resources = []domain.ProjectResource{{ID: prefix + "document", Type: "document"}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := scaleResourceOutputContext(t)
+			items, next, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, nil)
+			if err != nil || len(items) != 1 || items[0].Name != name || items[0].Description != description || next != "1" {
+				t.Fatalf("retained access did not read the current SQL page: rows=%d next=%q err=%v", len(items), next, err)
+			}
+			filter := func(data domain.Bootstrap) func(domain.Project) bool {
+				found := slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID && team.Name == teamName })
+				return func(project domain.Project) bool {
+					return found && slices.Contains(project.TeamIDs, teamID) && project.Name == name
+				}
+			}
+			items, next, err = reader.repo.InternalProjectPage(ctx, access, 0, 1, filter)
+			if err != nil || len(items) != 1 || items[0].Name != name || next != "" {
+				t.Fatalf("project filter used a different generation: rows=%d next=%q err=%v", len(items), next, err)
+			}
+			revoked := false
+			t.Cleanup(func() {
+				if revoked {
+					if _, err := f.db.ExecContext(context.Background(), `UPDATE workspace_memberships SET status='active' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, viewer); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if !revoked && strings.Contains(query, "field='documents'") && strings.Contains(query, "inheritedTeamIds") {
+					revoked = true
+					write, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					if _, err := f.db.ExecContext(write, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, viewer); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if items, _, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, filter); !revoked || !errors.Is(err, ErrAuthForbidden) || len(items) != 0 {
+				t.Fatalf("policy changed during reference loading: revoked=%v rows=%d err=%v", revoked, len(items), err)
+			}
+		})
 	}
 }

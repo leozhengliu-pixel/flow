@@ -744,14 +744,14 @@ func TestMCPWorkspaceDataHotBoundaries(t *testing.T) {
 		hot:     compatWrapperBoundaryCounts("previewIssueSuggestions", "listIssueSuggestions", "updateIssueSuggestionState", "requestTriageAIPlan"),
 		cold:    compatWrapperBoundaryCounts("agentEntitySnapshot", "appendMCPDocumentEmbed", "flowDeletePreview", "deleteMCPComment", "mcpWorkspaceDataForTool"),
 	})
-	// The shared body takes its source as an argument: only the literal
-	// wrapper hands it the hydrating paged metadata, and the owned triage
-	// projection hands it installed projections.
+	// Project and milestone lookup supply a certified compatibility read.
+	// The owned triage projection still supplies only installed projections.
 	sources := map[string]int{}
 	for _, index := range graph.into["server.mcpWorkspaceDataFrom"] {
 		sources[graph.refs[index].from+"/"+graph.refs[index].kind]++
 	}
-	if want := map[string]int{"server.mcpWorkspaceData/call": 1, "server.mcpWorkspaceDataProjected/call": 1}; !reflect.DeepEqual(sources, want) {
+	want := map[string]int{"server.mcpWorkspaceData/call": 1, "server.mcpWorkspaceDataProjected/call": 1, "server.internalProjectTool/call": 1}
+	if !reflect.DeepEqual(sources, want) {
 		t.Errorf("mcpWorkspaceDataFrom references=%v want=%v", sources, want)
 	}
 	for _, use := range graph.selectors["PagedWorkspaceMetadata"] {

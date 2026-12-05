@@ -162,6 +162,7 @@ func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
 		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
 	}
 	view := coldIncrementalReloadedView(t, f, workspace)
+	incremental := coldIncrementalReloadedView(t, f, workspace)
 	before, epoch, err := view.accessStampAndEpoch(ctx, workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -190,30 +191,67 @@ func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
 	if err != nil || before == after || epoch == "" || epoch != currentEpoch {
 		t.Fatalf("expected a metadata revision without a policy change: before=%+v after=%+v epochs=%q/%q err=%v", before, after, epoch, currentEpoch, err)
 	}
-	read, err := view.BeginIssueBootstrapRead(WithResidentBootstrap(ctx), workspace, userID, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer read.Close()
-	var output bytes.Buffer
-	if read.Resident() {
-		if err := read.Prepare(ctx); err != nil {
+	check := func(t *testing.T, ctx context.Context, repo *SQLiteStore, resident bool) {
+		t.Helper()
+		read, err := repo.BeginIssueBootstrapRead(WithResidentBootstrap(ctx), workspace, userID, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		output.Write(bootstrapProjectionReadEncode(t, read.Data))
-	} else if err := read.WriteJSON(ctx, &output); err != nil {
-		t.Fatal(err)
-	}
-	var result domain.Bootstrap
-	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range result.Projects {
-		if item.ID == id && item.Name == project.Name && item.Description == project.Description {
-			return
+		defer read.Close()
+		if read.Resident() != resident {
+			t.Fatalf("resident bootstrap = %v, want %v", read.Resident(), resident)
 		}
+		var output bytes.Buffer
+		if resident {
+			if err := read.Prepare(ctx); err != nil {
+				t.Fatal(err)
+			}
+			output.Write(bootstrapProjectionReadEncode(t, read.Data))
+		} else if err := read.WriteJSON(ctx, &output); err != nil {
+			t.Fatal(err)
+		}
+		var result domain.Bootstrap
+		if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range result.Projects {
+			if item.ID == id && item.Name == project.Name && item.Description == project.Description {
+				return
+			}
+		}
+		t.Fatal("bootstrap did not return the current project header and body")
 	}
-	t.Fatal("bootstrap did not return the current project header and body")
+	t.Run("peer revision without an incremental base", func(t *testing.T) {
+		SetColdIncrementalPublicationForTesting(false)
+		defer SetColdIncrementalPublicationForTesting(true)
+		check(t, t.Context(), view, false)
+	})
+	t.Run("publication races the policy snapshot", func(t *testing.T) {
+		fresh := coldIncrementalReloadedView(t, f, workspace)
+		stamps := 0
+		observed := WithSQLStatementObserver(t.Context(), func(statement string) {
+			if !strings.HasPrefix(statement, "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=") {
+				return
+			}
+			stamps++
+			if stamps == 2 {
+				// Finish the local publication after the first snapshot could
+				// not match its SQL revision to the installed source.
+				source, err := fresh.retainMetadataLogicalSource(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				view.installMetadataLogicalSource(workspace, source)
+			}
+		})
+		check(t, observed, view, true)
+	})
+	t.Run("peer revision uses incremental recovery", func(t *testing.T) {
+		check(t, t.Context(), incremental, true)
+		if !incremental.residentPeerSourceCurrent(workspace, after) {
+			t.Fatal("incremental recovery did not publish the current source")
+		}
+	})
 }
 
 func TestBootstrapExplicitHandoffAndDefaults(t *testing.T) {

@@ -348,7 +348,6 @@
         "server/server.deleteInitiativeUpdate",
         "server/server.createInitiativeUpdateComment",
         "server/server.toggleInitiativeUpdateReaction",
-        "server/server.createProjectResource",
         "server/server.updateProjectResource",
         "server/server.deleteProjectResource",
         "server/server.createProjectMilestone",

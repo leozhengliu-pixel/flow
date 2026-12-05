@@ -99,6 +99,34 @@ func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
 		}
 	})
 
+	t.Run("attachment preflight refreshes the point source", func(t *testing.T) {
+		point, err := view.BeginPointAuthorization(ctx, workspace, viewer, nil)
+		if point != nil {
+			point.Close()
+		}
+		if !errors.Is(err, ErrPointAuthorizationSource) {
+			t.Fatalf("expected a stale point source, got %v", err)
+		}
+		read, err := view.BeginDocumentRead(ctx, workspace, viewer, nil, DocumentReadRequest{
+			Ref: ref, AuthorizationOnly: true, PointPolicy: true, ProjectionFallback: true, SkipProjects: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		if !read.InstalledSource() || read.stamp != after {
+			t.Fatalf("attachment preflight used %s at %v, want the refreshed source at %v", read.Origin(), read.stamp, after)
+		}
+		docs := read.Data.Documents
+		if len(docs) != 1 || docs[0].ID != id || docs[0].Content != "" || docs[0].Version != 2 {
+			t.Fatal("attachment preflight did not select the current document header")
+		}
+		read.Close()
+		if used := view.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("attachment preflight retained %d work bytes", used)
+		}
+	})
+
 	t.Run("delivery after another commit", func(t *testing.T) {
 		current := coldIncrementalReloadedView(t, f, workspace)
 		summary, err := current.BeginDocumentDetailRead(ctx, workspace, viewer, nil, DocumentReadRequest{Ref: ref, ReadOnly: true, Summary: true, WireBody: true})

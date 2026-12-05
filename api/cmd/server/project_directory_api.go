@@ -32,9 +32,9 @@ func (s *server) projectListIssueBootstrap(ctx context.Context, data *domain.Boo
 }
 
 func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
-	metadata, access, err := s.requestIssueQueryAccess(r)
-	if err != nil {
-		issueRequestAccessError(w, r, err)
+	metadata, found := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	if !found {
+		issueRequestAccessError(w, r, store.ErrAuthForbidden)
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -58,6 +58,24 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			customerFilters = true
+		}
+	}
+	var (
+		err          error
+		access       store.IssueRecordAccess
+		recordAccess store.AccessContext
+	)
+	if !s.authDisabled {
+		recordAccess, err = s.projectDirectoryAccess(r, metadata.Workspace.URLKey)
+		if err == nil && recordAccess.WorkspaceID != metadata.Workspace.ID {
+			err = store.ErrAuthForbidden
+		}
+		if err == nil {
+			access, metadata.ViewerRole, err = s.store.ProjectDirectoryScope(recordAccess)
+		}
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
 		}
 	}
 	query := store.ProjectRecordQuery{
@@ -117,7 +135,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			}
 			projected = &boundedProjects.Data
 		} else {
-			data, ok := s.publicMetadata(w, r)
+			data, ok := s.publicMetadataFrom(w, r, s.store.ProjectDirectoryMetadata)
 			if !ok {
 				return
 			}
@@ -154,32 +172,14 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	var page store.ProjectRecordPage
 	var boundedPage *store.ProjectDirectoryQueryRead
-	indexed := false
-	if projected == nil && boundedProjects == nil && !s.authDisabled {
-		status, statusErr := s.store.MetadataCatalogStatus(r.Context(), query.Workspace, "projects")
-		indexed = statusErr == nil && status.Ready
-	}
 	if boundedProjects != nil {
 		query.Admin = true
 		boundedPage, err = boundedProjects.QueryProjectDirectory(r.Context(), query)
 	} else if projected != nil {
 		query.Admin = true
 		page = store.QueryProjectedProjectDirectory(projected.Projects, query)
-	} else if indexed {
-		var credential *domain.APIKey
-		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-			credential = &key
-		}
-		recordAccess, accessErr := s.store.ResolveAccess(r.Context(), query.Workspace, authUser(r).ID, credential)
-		if accessErr != nil {
-			issueRecordsError(w, accessErr)
-			return
-		}
-		if s.store.BoundedMetadataEnabled() {
-			boundedPage, err = s.store.BeginProjectDirectoryQueryWithAccess(r.Context(), recordAccess, query)
-		} else {
-			page, err = s.store.QueryProjectDirectoryWithAccess(r.Context(), recordAccess, query)
-		}
+	} else if !s.authDisabled {
+		boundedPage, err = s.store.BeginProjectDirectoryQueryWithAccess(r.Context(), recordAccess, query)
 	} else if s.store.BoundedMetadataEnabled() {
 		boundedPage, err = s.store.BeginProjectDirectoryQuery(r.Context(), query)
 	} else {
@@ -193,6 +193,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
+	var response any = page
 	if includeCustomers {
 		summaries := query.CustomerSummaries
 		if !customerFilters {
@@ -206,10 +207,47 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeJSON(w, http.StatusOK, s.projectPageWithCustomers(r, query.Workspace, page, summaries))
+		response = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
+	}
+	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
+		issueRequestAccessError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *server) projectDirectoryAccess(r *http.Request, workspace string) (store.AccessContext, error) {
+	var key *domain.APIKey
+	if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		key = &credential
+	}
+	principal := authUser(r).ID
+	if cached, ok := r.Context().Value(projectDirectoryAccessKey{}).(projectDirectoryRequestAccess); ok &&
+		cached.workspace == workspace && cached.access.PrincipalID == principal && cached.access.MatchesCredential(key) {
+		return cached.access, nil
+	}
+	access, err := s.store.ResolveAccess(r.Context(), workspace, principal, key)
+	if err == nil {
+		*r = *r.WithContext(context.WithValue(r.Context(), projectDirectoryAccessKey{}, projectDirectoryRequestAccess{workspace, access}))
+	}
+	return access, err
+}
+
+type projectDirectoryAccessKey struct{}
+
+type projectDirectoryRequestAccess struct {
+	workspace string
+	access    store.AccessContext
+}
+
+func (s *server) validateProjectDirectoryAccess(r *http.Request, access store.AccessContext) error {
+	if s.authDisabled {
+		return nil
+	}
+	if err := s.validateReadCredential(r); err != nil {
+		return err
+	}
+	return s.store.ValidateAccess(r.Context(), access)
 }
 
 // projectCustomerPage adds the reference app's per-project customer data (the Customers /

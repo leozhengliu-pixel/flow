@@ -101,11 +101,6 @@ type residentImageBuild struct {
 	waiters int
 }
 
-func (b *residentImageBuilds) lock(workspace string) func() {
-	unlock, _ := b.lockContext(context.Background(), workspace)
-	return unlock
-}
-
 // lockContext takes workspace's build lock, or gives up with ctx's error
 // when ctx ends first.
 func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string) (func(), error) {

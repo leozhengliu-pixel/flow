@@ -102,12 +102,20 @@
         "GET /api/issue-labels"
       ]
     },
+    "legacyProjectConnectionMetadata": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Only flag-off project and milestone connections use this SQL snapshot projection. They retain the request authority and recheck it after paging.",
+      "accessors": ["publicMetadataFrom", "ProjectDirectoryMetadata"],
+      "temperature": "hot",
+      "callers": ["server/server.listProjectsConnection", "server/server.listProjectMilestonesConnection"]
+    },
     "listProjectMilestonesConnection": {
       "owner": "P16",
       "status": "reviewed",
-      "reason": "Bounded mode streams visible parent and milestone headers in native occurrence order, including parents without milestones when building the last-wins project-name map. Parent projectId ID-or-slug and archive filters remain literal; milestone ProjectID may differ from its containing parent and duplicate IDs retain separate ordinal tokens. Full winner descriptions load without DescriptionRevisions. Shared 4670-case table proves derived last-duplicate parent names, filters and cursor behavior; persistent SQLite twice and primitive/encoder race passed.",
+      "reason": "Bounded mode streams visible parent and milestone headers in native occurrence order and loads only winner descriptions. Legacy mode projects from the project SQL snapshot and checks live access after pagination. Parent projectId ID-or-slug and archive filters, duplicate occurrences and last-wins names remain literal.",
       "accessors": [
-        "publicMetadata"
+        "legacyProjectConnectionMetadata"
       ],
       "temperature": "hot",
       "temperatureReason": "GET /api/project-milestones supplies project-view milestone metadata.",
@@ -118,9 +126,9 @@
     "listProjectsConnection": {
       "owner": "P16",
       "status": "reviewed",
-      "reason": "Bounded mode streams exact installed/caller/handoff filter headers, retains only an admitted page of keys/occurrence tokens, and loads complete winner descriptions/resources/milestones with the literal lightweight history exclusions. Compact global visibility/reference/count policy preserves viewer/key redaction, stored embedded actors and duplicate occurrence semantics; nested milestone histories are never materialized. Shared 4670-case HTTP table covers source modes, full principal/credential matrix, duplicate names, filters/cursors/error/development/handoff cases. Primitive and spool/passthrough normal/cancel/panic ownership passed persistent SQLite twice and race.",
+      "reason": "Bounded mode streams filter headers with an admitted page of occurrence tokens and keeps the response private through live validation, including spool overflow. Legacy mode projects missing or stale metadata from SQL and checks credential and policy after filtering and pagination. Both modes preserve handoff and lightweight history exclusions.",
       "accessors": [
-        "publicMetadata"
+        "legacyProjectConnectionMetadata"
       ],
       "temperature": "hot",
       "temperatureReason": "Connection branch of the same GET /api/projects view endpoint.",
@@ -207,6 +215,15 @@
       "temperatureReason": "Bounded representation's public project, milestone, initiative, document and issue-label connections.",
       "callers": ["server/server.listBoundedResourceConnection"]
     },
+    "publicMetadataFrom": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Shares the request-owned projection handoff, projection gate and credential/preference projection with publicMetadata. Authorized legacy projects supply their SQL snapshot reader; the unfiltered full accessor is development-only.",
+      "accessors": ["WorkspaceMetadata"],
+      "temperature": "hot",
+      "temperatureReason": "Shared public metadata projection entry.",
+      "callers": ["server/server.publicMetadata", "server/server.legacyProjectConnectionMetadata", "server/server.listProjectRecords"]
+    },
     "publicMetadata": {
       "owner": "P21",
       "status": "reviewed",
@@ -236,8 +253,6 @@
         "server/public_api_resources.go:listWorkflowStatesConnection:248",
         "server/public_api_resources.go:listIssueLabelsConnection:274",
         "server/public_api_resources.go:listCyclesConnection:315",
-        "server/public_api_resources.go:listProjectsConnection:364",
-        "server/public_api_resources.go:listProjectMilestonesConnection:421",
         "server/public_api_resources.go:listInitiativesConnection:458",
         "server/public_api_resources.go:listDocumentsConnection:492",
         "server/public_api_resources.go:listCustomersConnection:548",

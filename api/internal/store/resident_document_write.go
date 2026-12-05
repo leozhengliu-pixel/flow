@@ -199,6 +199,9 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 			if residentSourceBehind(reason) {
 				return true, errors.Join(ErrDatabaseWriteBusy, ErrDocumentSaveSourceBehind)
 			}
+			if reason == residentSaveBeforeCommitDeadline {
+				return true, errDocumentSaveDeadline
+			}
 			return true, ErrDatabaseWriteBusy
 		}
 		traceDocumentFallback(ctx, reason, "scoped")
@@ -215,7 +218,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		return finish("explicit issue scope")
 	}
 	if optimistic {
-		// Editor saves already share the workspace authorization lock at
+		// Editor saves already take the workspace authorization lock at
 		// commit. Take turns locally before preparation so the next save
 		// starts with the generation the previous one has installed.
 		wait, cancel := context.WithTimeout(ctx, documentSaveQueueLimit)
@@ -230,30 +233,52 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		}
 		defer release()
 	}
-	retryUntil := time.Now().Add(documentSaveRetryWindow)
+	var retryUntil time.Time
+	deadlineRetries, sourceRefreshes := 0, 0
+	retryWindow := documentSaveRetryWindow
 	attemptLimit := residentWriteAttempts
 	if optimistic {
 		attemptLimit = documentSaveAttempts
+		if s.dialect == "mysql" {
+			retryWindow = mysqlDocumentSaveRetryWindow
+		}
 	}
 	for attempt := 1; ; attempt++ {
 		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic)
 		if handled {
 			return handled, err
 		}
-		if attempt >= attemptLimit || !residentRaceReason(reason) || optimistic && time.Now().After(retryUntil) {
+		if attempt >= attemptLimit {
 			return finish(reason)
 		}
-		// Another write installed or committed a generation while this edit
-		// was prepared: the edit is prepared again on the new one (the
-		// scoped writer would rerun the callback as well). A generation
-		// behind the stored stamp (another server wrote) is reloaded first
-		// where the scoped writer reloads it too (servers coordinated by a
-		// workspace lock); a single server's scoped writer instead merges
-		// its installed generation into the stored rows, so the edit is
-		// left to it.
+		if reason == residentSaveBeforeCommitDeadline {
+			if deadlineRetries >= mysqlDocumentSaveDeadlineRetries {
+				return finish(reason)
+			}
+			deadlineRetries++
+		} else if !residentRaceReason(reason) {
+			return finish(reason)
+		}
+		// Rerun the callback against a fresh generation after an abandoned
+		// transaction or a concurrent change. Coordinated writers can reload
+		// a peer revision here; the uncoordinated scoped writer merges it.
 		if optimistic {
+			if attempt >= minimumDocumentSaveAttempts-1 && sourceRefreshes < documentSaveSourceRefreshes && residentSourceBehind(reason) {
+				sourceRefreshes++
+				if s.tryRefreshKnownMetadataSource(ctx, workspace) {
+					retryUntil = time.Time{}
+				}
+				traceMark(ctx, "snapshot_refresh")
+			}
+			// Allow a few complete attempts even when preparation or rollback
+			// uses the time normally reserved for waiting on publication.
+			if retryUntil.IsZero() {
+				retryUntil = time.Now().Add(retryWindow)
+			} else if attempt >= minimumDocumentSaveAttempts && time.Now().After(retryUntil) {
+				return finish(reason)
+			}
 			traceDocumentFallback(ctx, reason, "retry")
-			if err := concurrentWriteBackoff(ctx, min(attempt, 3)); err != nil {
+			if err := concurrentWriteBackoff(ctx, attempt); err != nil {
 				return true, err
 			}
 		} else if reason == residentBehind {
@@ -272,17 +297,27 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 }
 
 const (
-	residentWriteAttempts      = 3
-	documentSaveAttempts       = 20
-	documentSaveQueueLimit     = time.Second
-	documentSaveRetryWindow    = 650 * time.Millisecond
-	documentSaveCommitLimit    = 750 * time.Millisecond
-	largeDocumentSaveLimit     = 10 * time.Second
-	maxInlineDocumentSaveLimit = time.Minute
-	packedDocumentSaveLimit    = 30 * time.Second
+	residentWriteAttempts            = 3
+	documentSaveAttempts             = 20
+	minimumDocumentSaveAttempts      = 4
+	documentSaveSourceRefreshes      = 2
+	documentSaveQueueLimit           = time.Second
+	documentSaveRetryWindow          = 650 * time.Millisecond
+	documentSaveCommitLimit          = 750 * time.Millisecond
+	mysqlDocumentSaveCommitLimit     = 1500 * time.Millisecond
+	mysqlDocumentSaveDeadlineRetries = 2
+	// A rollback and a new generation can take longer than the local race
+	// window on MySQL. Each transaction still has its own short deadline.
+	mysqlDocumentSaveRetryWindow = 4 * time.Second
+	largeDocumentSaveLimit       = 10 * time.Second
+	maxInlineDocumentSaveLimit   = time.Minute
+	packedDocumentSaveLimit      = 30 * time.Second
 )
 
-const residentBehind = "generation behind the stored stamp"
+const (
+	residentBehind                   = "generation behind the stored stamp"
+	residentSaveBeforeCommitDeadline = "document transaction deadline"
+)
 
 func residentSourceBehind(reason string) bool {
 	switch reason {
@@ -357,7 +392,7 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 		case errors.Is(err, ErrDocumentSavePendingCheckpoint):
 			traceDocumentFallback(ctx, "pending checkpoint", "refused")
 		case errors.Is(err, errDocumentSaveDeadline):
-			traceDocumentFallback(ctx, "document transaction deadline", "refused")
+			traceDocumentFallback(ctx, residentSaveBeforeCommitDeadline, "refused")
 		case errors.Is(err, ErrDatabaseWriteBusy):
 			traceDocumentFallback(ctx, "database lock wait", "refused")
 		}
@@ -847,6 +882,11 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 	s := e.store
 	if e.optimistic {
 		limit := documentSaveCommitLimit
+		if s.dialect == "mysql" {
+			// Include the journal and index statements that round-trip to MySQL
+			// before commit. They share the transaction's deadline with the write.
+			limit = mysqlDocumentSaveCommitLimit
+		}
 		if e.packDocument {
 			limit = packedDocumentSaveLimit
 		} else {
@@ -870,8 +910,15 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 		}
 		commitCtx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		err := e.commitRows(commitCtx, outcome)
-		if !outcome.written && errors.Is(commitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		retryDeadline := s.dialect == "mysql" && limit == mysqlDocumentSaveCommitLimit
+		err := e.commitRows(commitCtx, outcome, retryDeadline)
+		if !outcome.written && errors.Is(commitCtx.Err(), context.DeadlineExceeded) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == residentFallback(residentSaveBeforeCommitDeadline) {
+				return err
+			}
 			return errDocumentSaveDeadline
 		}
 		if !outcome.written && sqliteBusy(err) {
@@ -897,7 +944,7 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 		if !same {
 			return residentFallback("generation replaced before the lock")
 		}
-		return e.commitRows(ctx, outcome)
+		return e.commitRows(ctx, outcome, false)
 	}
 	if s.coordinator != nil {
 		return residentDeadlockFallback(s.coordinator.WithWorkspaceLock(ctx, e.workspace, func() error { return apply(ctx) }), outcome)
@@ -905,24 +952,25 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 	return residentDeadlockFallback(apply(ctx), outcome)
 }
 
-func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *residentWriteOutcome) error {
+func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *residentWriteOutcome, retryDeadline bool) (err error) {
 	s := e.store
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		_ = tx.Rollback()
+		// A timeout before sending COMMIT cannot leave a committed edit.
+		if retryDeadline && err != nil && !tx.commitStarted && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = residentFallback(residentSaveBeforeCommitDeadline)
+		}
+	}()
 	if e.optimistic {
 		if err := e.lockEditorSave(ctx, tx); err != nil {
 			return err
 		}
 	}
-	if s.metadataResidency.requireCoverage {
-		if err := checkRecordJournalCoverage(ctx, tx, e.workspace); err != nil {
-			return err
-		}
-	}
-	baseStamp, err := readMetadataStamp(ctx, tx, e.workspace)
+	baseStamp, err := e.commitStamp(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -936,6 +984,11 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	}
 	if err := e.checkLookups(ctx, tx); err != nil {
 		return err
+	}
+	if e.optimistic {
+		if err := e.lockEditorSaveEpoch(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := e.writeRows(ctx, tx); err != nil {
 		return err
@@ -976,6 +1029,24 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	return nil
 }
 
+func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copyStamp, error) {
+	if !e.store.metadataResidency.requireCoverage {
+		return readMetadataStamp(ctx, tx, e.workspace)
+	}
+	// Read coverage and the base revision from the same snapshot, in one
+	// round trip while the write lock is held.
+	coverage, coverageArgs := recordJournalCoverageSQL(tx, e.workspace)
+	var stamp copyStamp
+	var gaps int
+	args := append([]any{e.workspace, cacheKindMetadata}, coverageArgs...)
+	err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=?`,
+		append(args, e.workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps)
+	if err == nil && gaps != 0 {
+		err = ErrRecordJournalCoverage
+	}
+	return stamp, err
+}
+
 // lockEditorSave keeps a checkpoint or permission change from passing the
 // editor's preimage check and then committing ahead of this save.
 func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) error {
@@ -984,20 +1055,44 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 		lock = " FOR UPDATE"
 	}
 	var present int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`+lock,
-		e.workspace, e.base.selectedID).Scan(&present)
+	err := tx.measureWriteLock(ctx, func() error {
+		return tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`+lock,
+			e.workspace, e.base.selectedID).Scan(&present)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return residentFallback("record row missing")
 	}
 	if err != nil {
 		return err
 	}
-	workspaceID := e.stored.Stamp().workspaceID
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err != nil {
-		return err
+	if token := e.profile.request.EditorSessionToken; token != "" {
+		// Session revocation locks the credential before changing the epoch.
+		if err := lockDocumentEditorSession(ctx, tx, token, e.actor.ID); err != nil {
+			return err
+		}
 	}
+	return e.checkEditorCheckpoint(ctx, tx)
+}
+
+func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlTx) error {
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR UPDATE"
+	}
+	workspaceID := e.stored.Stamp().workspaceID
 	var locked int64
-	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked); err != nil {
+	err := tx.measureWriteLock(ctx, func() error {
+		err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Normally the journal setup has already seeded this row.
+			_, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID)
+			if err == nil {
+				err = tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
+			}
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
@@ -1007,13 +1102,7 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 	if epoch != e.authzEpoch {
 		return residentFallback("authorization changed")
 	}
-	if token := e.profile.request.EditorSessionToken; token != "" {
-		// Check the specific credential, including expiration without a write.
-		if err := lockDocumentEditorSession(ctx, tx, token, e.actor.ID); err != nil {
-			return err
-		}
-	}
-	return e.checkEditorCheckpoint(ctx, tx)
+	return nil
 }
 
 // The candidate changes no policy fields. A newer installation can already

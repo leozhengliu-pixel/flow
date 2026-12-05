@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -261,6 +262,23 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (string, bool, error) {
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
+	for attempt := 1; ; attempt++ {
+		workspace, visible, err := s.checkRecentResource(r, kind, id)
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 || r.Context().Err() != nil {
+			return workspace, visible, err
+		}
+		if key := workspaceKey(r); key != "" {
+			if err := s.store.RefreshInstalledMetadataSource(r.Context(), key); err != nil {
+				return "", false, err
+			}
+		}
+		if err := s.validateReadCredential(r); err != nil {
+			return "", false, err
+		}
+	}
+}
+
+func (s *server) checkRecentResource(r *http.Request, kind, id string) (string, bool, error) {
 	point, err := s.beginPointAuthorization(r)
 	if err != nil {
 		return "", false, err

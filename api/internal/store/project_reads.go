@@ -2,8 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,22 +35,8 @@ func (s *SQLiteStore) InternalProjectIDUnambiguous(access AccessContext, ref str
 	return false
 }
 
-// InternalProjectFilterMetadata supplies identities for friendly filters,
-// without cloning initiative descriptions or project bodies.
-func (s *SQLiteStore) InternalProjectFilterMetadata(ctx context.Context, access AccessContext) (domain.Bootstrap, error) {
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	p := access.policy
-	s.mu.RLock()
-	source, ok := s.workspaces[p.workspace]
-	stamp, certified := s.copyRevisionLocked(p.workspace)
-	if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
-		s.mu.RUnlock()
-		return domain.Bootstrap{}, ErrResourceAccessChanged
-	}
-	data := cloneBootstrap(domain.Bootstrap{Viewer: source.Viewer, Users: source.Users})
-	data.Viewer = p.metadata.Viewer
+func internalProjectFilterMetadata(p *resourceAccessPolicy, source domain.Bootstrap) domain.Bootstrap {
+	data := domain.Bootstrap{Viewer: p.metadata.Viewer, Users: source.Users}
 	for _, team := range source.Teams {
 		if p.teamAllowed(team.ID) {
 			data.Teams = append(data.Teams, domain.Team{ID: team.ID, Name: team.Name, Key: team.Key})
@@ -62,185 +47,253 @@ func (s *SQLiteStore) InternalProjectFilterMetadata(ctx context.Context, access 
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: item.ID, Name: item.Name, SlugID: item.SlugID})
 		}
 	}
-	s.mu.RUnlock()
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	return data, nil
+	return data
 }
 
-// InternalProjectPage retains the MCP collection order and offset cursor.
-// Only the selected details are copied. match sees the same redacted filter
-// fields as the HTTP detail; hidden references cannot select a record.
-// Uncertified copies use canonical identity pages. Legacy unsplit roots and
-// concurrent changes require the complete compatibility adapter.
-func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessContext, start, limit int, match func(domain.Project) bool) ([]domain.Project, string, error) {
+// projectReadStamp certifies the data source independently of retained policy.
+func (s *SQLiteStore) projectReadStamp(ctx context.Context, tx *sqlTx, access AccessContext) (copyStamp, error) {
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, access.policy.workspace)
+	if err == nil && (stamp.workspaceID != access.WorkspaceID || epoch != "" && epoch != access.AuthzEpoch || epoch == "" && stamp != access.policy.stamp) {
+		err = ErrAuthForbidden
+	}
+	return stamp, err
+}
+
+// InternalProjectPage reads filter identities and page values from one
+// generation, preserving MCP collection order and the offset cursor.
+func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessContext, start, limit int, prepareMatch func(domain.Bootstrap) func(domain.Project) bool) ([]domain.Project, string, error) {
 	if err := access.checkBinding(s); err != nil {
 		return nil, "", err
 	}
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return nil, "", err
-	}
 	p := access.policy
-	s.mu.RLock()
-	source, ok := s.workspaces[p.workspace]
-	stamp, certified := s.copyRevisionLocked(p.workspace)
-	if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
-		s.mu.RUnlock()
-		return s.internalCanonicalProjectPage(ctx, access, start, limit, match)
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, "", err
 	}
-	items := []domain.Project{}
-	if source.Projects == nil {
-		items = nil
+	defer tx.Rollback()
+	stamp, err := s.projectReadStamp(ctx, tx, access)
+	if err != nil {
+		return nil, "", err
 	}
-	next, seen := "", 0
-	limit = min(max(limit, 1), 250)
-	if start >= 0 {
-		for index, project := range source.Projects {
-			if index%64 == 0 && ctx.Err() != nil {
-				s.mu.RUnlock()
-				return nil, "", ctx.Err()
-			}
-			if !p.projectVisible(project) || !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
-				continue
-			}
-			if match != nil {
-				filter := domain.Project{ID: project.ID, Name: project.Name, Summary: project.Summary, Description: project.Description, Status: project.Status, TeamIDs: project.TeamIDs, MemberIDs: project.MemberIDs, Initiatives: project.Initiatives}
-				filter.TeamIDs = slices.DeleteFunc(slices.Clone(filter.TeamIDs), func(id string) bool { return !p.teams.Content[id] || p.selected() && !p.teamAllowed(id) })
-				if p.selected() || p.key != nil && p.key.Actor == "app" {
-					filter.Initiatives = slices.DeleteFunc(slices.Clone(filter.Initiatives), func(id string) bool {
-						return !slices.ContainsFunc(source.Initiatives, func(item domain.Initiative) bool { return item.ID == id && p.initiativeReadable(source, item) })
-					})
-				}
-				if !match(filter) {
-					continue
-				}
-			}
-			seen++
-			if seen <= start {
-				continue
-			}
-			if len(items) == limit {
-				next = strconv.Itoa(start + limit)
-				break
-			}
-			projected, _, err := resourceReadMetadata(p, source, "projects", project.ID)
-			if err != nil {
-				s.mu.RUnlock()
-				return nil, "", err
-			}
-			items = append(items, projected.Projects[0])
+	read := &ResourceRead{store: s}
+	owned := false
+	defer func() {
+		if !owned {
+			read.Close()
 		}
+	}()
+	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: p.workspace, reader: tx})
+	var items []domain.Project
+	var next string
+	limit = min(max(limit, 1), 250)
+	if s.BoundedMetadataEnabled() {
+		fields := append(slices.Clone(resourceReadCanonicalFields), "workspace", "viewer", "teams")
+		if err := read.recoverSnapshotSource(snapshot, tx, p.workspace, stamp, fields); err != nil {
+			return nil, "", err
+		}
+		items, next, err = read.internalProjectPage(snapshot, p, start, limit, prepareMatch)
+	} else {
+		err = s.withLegacyProjectSource(snapshot, tx, p.workspace, stamp, func(source domain.Bootstrap) error {
+			items, next, err = legacyInternalProjectPage(snapshot, p, source, start, limit, prepareMatch)
+			return err
+		})
 	}
-	s.mu.RUnlock()
+	if err == nil {
+		data := domain.Bootstrap{Projects: items}
+		err = read.filterRestrictedDocumentLinks(snapshot, p, &data, nil)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, "", err
+	}
 	if err := s.ValidateAccess(ctx, access); err != nil {
 		return nil, "", err
+	}
+	if s.BoundedMetadataEnabled() {
+		owned = registerMetadataOutputClose(ctx, read.Close)
+		if !owned {
+			return nil, "", recordMetadataOutputError(ctx, ErrBoundedMetadataCoverage)
+		}
 	}
 	return items, next, nil
 }
 
-func (s *SQLiteStore) internalCanonicalProjectPage(ctx context.Context, access AccessContext, start, limit int, match func(domain.Project) bool) ([]domain.Project, string, error) {
-	items := []domain.Project{}
-	p := access.policy
-	var shape sql.NullString
-	var present int
-	err := s.db.QueryRowContext(ctx, `SELECT `+s.jsonText("data", metadataCollectionsKey+".projects")+`,CASE WHEN `+s.jsonText("data", "projects")+` IS NULL THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?`, p.workspace).Scan(&shape, &present)
-	if err != nil {
-		return nil, "", err
+func (s *SQLiteStore) withLegacyProjectSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, selectPage func(domain.Bootstrap) error) error {
+	s.mu.RLock()
+	source, ok := s.workspaces[workspace]
+	known, certified := s.copyRevisionLocked(workspace)
+	if ok && certified && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision {
+		defer s.mu.RUnlock()
+		return selectPage(source)
 	}
-	if shape.String != "array" {
-		if present == 0 {
-			return nil, "", nil
-		}
-		// Legacy unsplit roots need the complete compatibility adapter.
-		return nil, "", ErrResourceAccessChanged
+	s.mu.RUnlock()
+	source, err := s.legacyProjectMetadataAt(ctx, tx, workspace)
+	if err != nil {
+		return err
+	}
+	// A directory returns the actors stored on each project record.
+	projects := source.Projects
+	source.Projects = nil
+	normalizeStoredMetadata(&source)
+	source.Projects = projects
+	return selectPage(source)
+}
+
+func legacyInternalProjectPage(ctx context.Context, p *resourceAccessPolicy, source domain.Bootstrap, start, limit int, prepareMatch func(domain.Bootstrap) func(domain.Project) bool) ([]domain.Project, string, error) {
+	var items []domain.Project
+	if source.Projects != nil {
+		items = []domain.Project{}
 	}
 	if start < 0 {
 		return items, "", nil
 	}
-	limit, seen := min(max(limit, 1), 250), 0
-	var ordinal int64
-	last, next := "", ""
-	for {
-		where, args := `workspace_key=? AND field='projects'`, []any{p.workspace}
-		if last != "" {
-			where += ` AND (collection_order>? OR (collection_order=? AND record_key>?))`
-			args = append(args, ordinal, ordinal, last)
+	var match func(domain.Project) bool
+	if prepareMatch != nil {
+		match = prepareMatch(internalProjectFilterMetadata(p, source))
+	}
+	next, seen := "", 0
+	for index, project := range source.Projects {
+		if index%64 == 0 && ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT record_key,collection_order,`+s.jsonText("data", "teamIds")+` FROM workspace_metadata_records WHERE `+where+` ORDER BY collection_order,record_key LIMIT 64`, args...)
-		if err != nil {
-			return nil, "", err
+		if !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
+			continue
 		}
-		type identity struct {
-			project domain.Project
-			order   int64
-		}
-		page := []identity{}
-		for rows.Next() {
-			var item identity
-			var teams sql.NullString
-			if err := rows.Scan(&item.project.ID, &item.order, &teams); err != nil {
-				rows.Close()
-				return nil, "", err
+		if match != nil {
+			filter := domain.Project{ID: project.ID, Name: project.Name, Summary: project.Summary, Description: project.Description, Status: project.Status, TeamIDs: project.TeamIDs, MemberIDs: project.MemberIDs, Initiatives: project.Initiatives}
+			filter.TeamIDs = slices.DeleteFunc(slices.Clone(filter.TeamIDs), func(id string) bool { return !p.teamAllowed(id) })
+			if p.selected() || p.key != nil && p.key.Actor == "app" {
+				filter.Initiatives = slices.DeleteFunc(slices.Clone(filter.Initiatives), func(id string) bool {
+					return !slices.ContainsFunc(source.Initiatives, func(item domain.Initiative) bool { return item.ID == id && p.initiativeReadable(source, item) })
+				})
 			}
-			if teams.Valid {
-				if err := json.Unmarshal([]byte(teams.String), &item.project.TeamIDs); err != nil {
-					rows.Close()
-					return nil, "", err
-				}
-			}
-			page = append(page, item)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, "", err
-		}
-		for _, candidate := range page {
-			project := candidate.project
-			last, ordinal = project.ID, candidate.order
-			if !p.projectVisible(project) || !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
+			if !match(filter) {
 				continue
 			}
-			var detail domain.Project
+		}
+		seen++
+		if seen <= start {
+			continue
+		}
+		if len(items) == limit {
+			next = strconv.Itoa(start + limit)
+			break
+		}
+		projected, _, err := resourceReadMetadata(p, source, "projects", project.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(projected.Projects) != 0 {
+			items = append(items, projected.Projects[0])
+		}
+	}
+	return items, next, ctx.Err()
+}
+
+func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAccessPolicy, start, limit int, prepareMatch func(domain.Bootstrap) func(domain.Project) bool) ([]domain.Project, string, error) {
+	index, _, _ := metadataLogicalField("projects")
+	missing, err := r.source.fields[index].isNil(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if missing {
+		return nil, "", nil
+	}
+	items := []domain.Project{}
+	if start < 0 {
+		return items, "", nil
+	}
+	var match func(domain.Project) bool
+	var filterData domain.Bootstrap
+	fields := []string{"ID", "TeamIDs"}
+	if prepareMatch != nil {
+		filterData, err = r.internalProjectFilterIdentities(ctx, p)
+		if err != nil {
+			return nil, "", err
+		}
+		match = prepareMatch(filterData)
+		fields = append(fields, "Name", "Summary", "Description", "Status", "MemberIDs", "Initiatives")
+	}
+	next, seen := "", 0
+	err = r.visitNative(ctx, "projects", func(_ int, node metadataLogicalNode) error {
+		return r.withHeader(ctx, node, fields, func(value reflect.Value) error {
+			project := value.Interface().(domain.Project)
+			if !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
+				return nil
+			}
 			if match != nil {
-				detail, err = s.AuthorizedProjectRecord(ctx, access, project.ID)
-				if err != nil {
-					return nil, "", err
+				project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) })
+				if p.selected() || p.key != nil && p.key.Actor == "app" {
+					project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {
+						return !slices.ContainsFunc(filterData.Initiatives, func(item domain.Initiative) bool { return item.ID == id })
+					})
 				}
-				if !match(detail) {
-					continue
+				if !match(project) {
+					return nil
 				}
 			}
 			seen++
 			if seen <= start {
-				continue
+				return nil
 			}
 			if len(items) == limit {
 				next = strconv.Itoa(start + limit)
-				break
+				return ErrMetadataIterationDone
 			}
-			if match == nil {
-				detail, err = s.AuthorizedProjectRecord(ctx, access, project.ID)
-				if err != nil {
-					return nil, "", err
+			body, err := r.projectDetailNode(ctx, node)
+			if err != nil {
+				return err
+			}
+			source := domain.Bootstrap{Projects: []domain.Project{body.Interface().(domain.Project)}}
+			if err := r.nativeReferences(ctx, p, &source); err != nil {
+				return err
+			}
+			projected, _, err := resourceReadMetadata(p, source, "projects", project.ID)
+			if len(projected.Projects) != 0 {
+				items = append(items, projected.Projects[0])
+			}
+			return err
+		})
+	})
+	return items, next, err
+}
+
+func (r *ResourceRead) internalProjectFilterIdentities(ctx context.Context, p *resourceAccessPolicy) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{Viewer: p.metadata.Viewer}
+	for _, field := range []struct {
+		kind  string
+		names []string
+	}{
+		{"teams", []string{"ID", "Name", "Key"}},
+		{"users", []string{"ID", "Name", "DisplayName", "Email"}},
+		{"initiatives", []string{"ID", "Name", "SlugID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"}},
+	} {
+		err := r.visitNative(ctx, field.kind, func(_ int, node metadataLogicalNode) error {
+			value, err := r.projectNode(ctx, node, field.names...)
+			if err != nil {
+				return err
+			}
+			switch item := value.Interface().(type) {
+			case domain.Team:
+				if p.teamAllowed(item.ID) {
+					data.Teams = append(data.Teams, item)
 				}
+			case domain.User:
+				data.Users = append(data.Users, item)
+			case domain.Initiative:
+				visible, _, readable, err := r.nativeInitiativeFlags(ctx, p, item)
+				if visible && (!p.selected() && (p.key == nil || p.key.Actor != "app") || readable) {
+					data.Initiatives = append(data.Initiatives, item)
+				}
+				return err
 			}
-			items = append(items, detail)
+			return nil
+		})
+		if err != nil {
+			return domain.Bootstrap{}, err
 		}
-		if next != "" || len(page) < 64 {
-			break
-		}
 	}
-	stamp, err := readMetadataStamp(ctx, s.db, p.workspace)
-	if err != nil {
-		return nil, "", err
-	}
-	if stamp != p.stamp {
-		return nil, "", ErrResourceAccessChanged
-	}
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return nil, "", err
-	}
-	return items, next, nil
+	return data, nil
 }

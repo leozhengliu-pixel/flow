@@ -50,6 +50,7 @@ bounded-activation	./cmd/server	TestScaleHotPulseGroupHandlerDifferential
 bounded-activation	./cmd/server	TestScaleHotPulseSeenDifferential
 bounded-activation	./cmd/server	TestScaleIssueBootstrapAccessChangedDuringRead
 bounded-activation	./cmd/server	TestScaleIssueBootstrapLargeProjectHistory
+bounded-activation	./cmd/server	TestScaleIssueBootstrapRetryWithCurrentSource
 bounded-activation	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
 bounded-activation	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 bounded-activation	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
@@ -208,6 +209,7 @@ dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
+dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential
 dialect	./cmd/server	TestDocumentUpdateHistoryDifferential
@@ -309,6 +311,7 @@ dialect	./cmd/server	TestLegacyCollectionHotBoundaries
 dialect	./cmd/server	TestLegacyCommentActionReadAllocations
 dialect	./cmd/server	TestLegacyIssueBoundary
 dialect	./cmd/server	TestLegacyIssueReadAndLabelAuthorization
+dialect	./cmd/server	TestLegacyMilestoneConnectionRechecksAccessAfterProjection
 dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestLogoInputDifferential
@@ -330,6 +333,7 @@ dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationDifferential
+dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestManifestExportDifferential
@@ -363,6 +367,7 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
+dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
@@ -377,6 +382,7 @@ dialect	./cmd/server	TestPublicCommentsHTTPDifferential
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
+dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
 dialect	./cmd/server	TestRecordKindAuthorizationDifferential
 dialect	./cmd/server	TestRecordKindAuthorizationDifferentialPart2
 dialect	./cmd/server	TestRecordKindAuthorizationDifferentialPart3
@@ -592,6 +598,7 @@ dialect	./cmd/server	TestScaleIssueBatchLarge
 dialect	./cmd/server	TestScaleIssueBatchThousandAtomic
 dialect	./cmd/server	TestScaleIssueBootstrapAccessChangedDuringRead
 dialect	./cmd/server	TestScaleIssueBootstrapLargeProjectHistory
+dialect	./cmd/server	TestScaleIssueBootstrapRetryWithCurrentSource
 dialect	./cmd/server	TestScaleIssueCollaborationJoinDifferential
 dialect	./cmd/server	TestScaleIssueEditorDescriptionStateReadsCRDT
 dialect	./cmd/server	TestScaleIssueLabelConnectionDifferential
@@ -976,6 +983,7 @@ dialect	./internal/store	TestBootstrapIssueWalkLargeDenseAndRelease
 dialect	./internal/store	TestBootstrapIssueWalkSQLOrderAndReferences
 dialect	./internal/store	TestBootstrapPermissionProjectedHeaderJSON
 dialect	./internal/store	TestBootstrapProjectedHeaderJSONWarmReloadGrowth
+dialect	./internal/store	TestBootstrapReadRecoversCurrentMetadataSnapshot
 dialect	./internal/store	TestBootstrapSessionBodyCodecs
 dialect	./internal/store	TestBootstrapSessionDatabaseBodies
 dialect	./internal/store	TestBootstrapSessionLifetime
@@ -1115,6 +1123,10 @@ dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentPointWriteGolden
 dialect	./internal/store	TestDocumentProfileNativeMerge
+dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
+dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
+dialect	./internal/store	TestDocumentSaveRetriesSlowRevisionRaces
+dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
 dialect	./internal/store	TestEventPolicySourceDifferential
@@ -1224,6 +1236,7 @@ dialect	./internal/store	TestIntegrationStagePages
 dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
+dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterDifferential
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
@@ -1505,6 +1518,8 @@ dialect	./internal/store	TestPersonalScrubCodec
 dialect	./internal/store	TestPersonalScrubDifferential
 dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPolicyHeaders
+dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallback
+dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPresenceDocumentCurrentGeneration
 dialect	./internal/store	TestPresenceDocumentFailuresAndRelease
 dialect	./internal/store	TestPresenceDocumentNative
@@ -1522,6 +1537,7 @@ dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
 dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryLegacyBoundary
 dialect	./internal/store	TestProjectDirectoryLiteral
+dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed
 dialect	./internal/store	TestProjectDisplayLegacyDifferential
@@ -2002,6 +2018,7 @@ dialect	./internal/store	TestScaleResourceReadUnrelatedCountBound
 dialect	./internal/store	TestScaleResourceRelationBorrowedSQLPoolOne
 dialect	./internal/store	TestScaleResourceRelationCaptureQuotaAndConcurrent
 dialect	./internal/store	TestScaleResourceRelationNativeAndShape
+dialect	./internal/store	TestScaleResourceRelationSQLSnapshotRecovery
 dialect	./internal/store	TestScaleResourceRelationWarmReloadBodyBound
 dialect	./internal/store	TestScaleResumeDeleteAndHalfBackfill
 dialect	./internal/store	TestScaleRetentionWorkerStops

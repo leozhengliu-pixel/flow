@@ -53,6 +53,11 @@ func (s *server) boundedHotCollectionAuthorization(r *http.Request, workspace, u
 		query.Del("workspace")
 		request.URL.RawQuery = query.Encode()
 	}
+	if r.URL.Path == "/api/projects" {
+		_, err := s.projectDirectoryAccess(request, workspace)
+		noteAuthorizationError(r, err)
+		return err == nil, true
+	}
 	data, _, err := s.requestIssueQueryAccess(request)
 	noteAuthorizationError(r, err)
 	return err == nil && (r.URL.Path != "/api/initiatives" || data.ViewerRole != "guest"), true

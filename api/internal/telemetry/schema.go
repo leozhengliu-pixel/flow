@@ -112,6 +112,13 @@ const (
 	DocumentTrashCleanup
 	SQLWriteLockAcquire
 	SQLWriteLockHold
+	BootstrapRefresh
+	BootstrapDecorate
+	BootstrapSnapshotRetry
+	BootstrapSnapshotRecover
+	BootstrapSnapshotRefresh
+	DocumentPolicySnapshotRefresh
+	DocumentPolicySnapshotRecover
 	stageCount
 )
 
@@ -135,7 +142,9 @@ var stageNames = [stageCount]string{
 	"presence.policy.membership", "presence.policy.access_stamp", "presence.policy.issue_teams", "presence.policy.issue_visibility",
 	"presence.identity.api_key", "workspace.image.decode",
 	"document.attachment.transfer", "document.write.policy", "document.write.selection", "document.trash.cleanup",
-	"db.write_lock.acquire", "db.write_lock.hold",
+	"db.write_lock.acquire", "db.write_lock.hold", "bootstrap.refresh", "bootstrap.decorate",
+	"bootstrap.snapshot.retry", "bootstrap.snapshot.recover", "bootstrap.snapshot.refresh",
+	"document.policy.snapshot.refresh", "document.policy.snapshot.recover",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

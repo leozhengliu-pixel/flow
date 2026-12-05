@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"reflect"
 	"slices"
 	"strconv"
@@ -89,8 +91,10 @@ func (s *SQLiteStore) BeginProjectDirectoryQuery(ctx context.Context, query Proj
 	return s.legacyProjectDirectoryQueryOwned(ctx, query)
 }
 
-func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, access AccessContext, query ProjectRecordQuery) (*ProjectDirectoryQueryRead, error) {
-	if err := s.ValidateAccess(ctx, access); err != nil {
+// BeginProjectDirectoryQueryWithAccess checks policy in the page's snapshot.
+// Callers must validate access again after consuming the page and any related data.
+func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, access AccessContext, query ProjectRecordQuery) (_ *ProjectDirectoryQueryRead, err error) {
+	if err := access.checkBinding(s); err != nil {
 		return nil, err
 	}
 	if query.Workspace != access.policy.workspace {
@@ -99,17 +103,76 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if access.policy.selected() || access.policy.key != nil && access.policy.key.Actor == "app" {
 		return nil, ErrMetadataCatalogGap
 	}
-	read, err := s.BeginProjectDirectoryQuery(ctx, query)
-	if err == nil {
-		err = s.ValidateAccess(ctx, access)
-	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
-		if read != nil {
-			read.Close()
-		}
 		return nil, err
 	}
-	return read, nil
+	defer tx.Rollback()
+	stamp, err := s.projectReadStamp(ctx, tx, access)
+	if err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	read, err := newProjectDirectoryQueryRead(ctx, s, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	if err := s.projectDirectoryPageAt(ctx, tx, stamp, query, read); err != nil {
+		return nil, err
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, err
+	}
+	return read, ctx.Err()
+}
+
+func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, stamp copyStamp, query ProjectRecordQuery, read *ProjectDirectoryQueryRead) error {
+	if s.BoundedMetadataEnabled() {
+		if source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), query.Workspace); err == nil {
+			if source.Stamp() == stamp && !source.behind.Load() {
+				read.owner.source = source
+			} else {
+				source.Release()
+			}
+		}
+	} else {
+		s.mu.RLock()
+		installed := s.workspaces[query.Workspace]
+		known, exact := s.copyRevisionLocked(query.Workspace)
+		if exact && (copyStamp{known.workspaceID, known.revision}) == stamp {
+			read.Page = filterProjectDirectory(installed.Projects, query)
+			s.mu.RUnlock()
+			return ctx.Err()
+		}
+		s.mu.RUnlock()
+	}
+	if read.owner.source == nil {
+		var shape sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT `+s.jsonText("data", "_flowCollections.projects")+` FROM workspace_states WHERE workspace_key=?`, query.Workspace).Scan(&shape); err != nil {
+			return err
+		}
+		if shape.String == "array" {
+			return read.queryRecords(ctx, tx, query, "workspace_metadata_records", "data")
+		}
+		// Older workspaces can keep the project collection in the root.
+		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, false); err != nil {
+			return err
+		}
+	}
+	pager := newProjectDirectoryPager(read, query)
+	err := read.owner.visitNative(ctx, "projects", func(_ int, node metadataLogicalNode) error {
+		return pager.native(ctx, s, node, nil, nil)
+	})
+	if err != nil && !errors.Is(err, ErrMetadataIterationDone) {
+		return err
+	}
+	pager.finish()
+	return ctx.Err()
 }
 
 func (r *ProjectDirectoryQueryRead) reserveEncoding(ctx context.Context, value any) error {
@@ -453,6 +516,7 @@ type projectDirectorySQLHeader struct {
 	key  string
 	blob bool
 	size int64
+	data []byte
 }
 
 func (s *SQLiteStore) canonicalProjectDirectoryQueryOwned(ctx context.Context, query ProjectRecordQuery, catalog bool) (_ *ProjectDirectoryQueryRead, err error) {
@@ -492,20 +556,32 @@ func (s *SQLiteStore) canonicalProjectDirectoryQueryOwned(ctx context.Context, q
 	if catalog {
 		table, payload = "metadata_catalog", "summary"
 	}
+	if err := read.queryRecords(ctx, tx, query, table, payload); err != nil {
+		return nil, err
+	}
+	return read, ctx.Err()
+}
+
+func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sqlTx, query ProjectRecordQuery, table, payload string) error {
+	s := read.owner.store
 	pager := newProjectDirectoryPager(read, query)
 	cursor := &ResourceRead{store: s}
 	defer cursor.Close()
 	length := cursor.byteLength("record_key")
 	var maxKey int64
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX("+length+"),0) FROM "+table+" WHERE workspace_key=? AND field='projects'", query.Workspace).Scan(&maxKey); err != nil {
-		return nil, err
+		return err
 	}
 	if maxKey < 0 || maxKey > (int64(metadataWorkBytes())-4096)/16 {
-		return nil, ErrMetadataWorkBudget
+		return ErrMetadataWorkBudget
 	}
-	width := min(50, max(1, int((256<<10)/(uint64(maxKey)*16+512))))
-	if err := cursor.reserve(ctx, uint64(width)*(uint64(maxKey)*16+512)+128<<10); err != nil {
-		return nil, err
+	// Ship small records alongside their locators. Larger rows keep the
+	// chunked parser so the transport never holds an unbounded result page.
+	const inlineBytes = 8 << 10
+	rowCost := uint64(maxKey)*16 + 512 + 2*inlineBytes
+	width := min(128, max(1, int((3<<20)/rowCost)))
+	if err := cursor.reserve(ctx, uint64(width)*rowCost+128<<10); err != nil {
+		return err
 	}
 	keyType := "'text'"
 	if s.dialect == "sqlite" {
@@ -513,36 +589,37 @@ func (s *SQLiteStore) canonicalProjectDirectoryQueryOwned(ctx context.Context, q
 	}
 	for offset := 0; ; {
 		rows, err := tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN record_key ELSE NULL END,"+keyType+","+cursor.byteLength(payload)+
-			" FROM "+table+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, query.Workspace)
+			",CASE WHEN "+cursor.byteLength(payload)+"<=? THEN "+payload+" ELSE NULL END"+
+			" FROM "+table+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		headers := make([]projectDirectorySQLHeader, 0, width)
 		for rows.Next() {
 			var key sql.NullString
 			var storage string
 			var header projectDirectorySQLHeader
-			if err := rows.Scan(&key, &storage, &header.size); err != nil {
+			if err := rows.Scan(&key, &storage, &header.size, &header.data); err != nil {
 				rows.Close()
-				return nil, err
+				return err
 			}
 			if !key.Valid || int64(len(key.String)) > maxKey || header.size < 0 {
 				rows.Close()
-				return nil, ErrConcurrentWrite
+				return ErrConcurrentWrite
 			}
 			header.key, header.blob = key.String, storage == "blob"
 			headers = append(headers, header)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
+			return err
 		}
 		for _, header := range headers {
 			if err := pager.canonical(ctx, s, tx, query.Workspace, table, payload, header); err != nil {
 				if errors.Is(err, ErrMetadataIterationDone) {
 					pager.finish()
-					return read, nil
+					return nil
 				}
-				return nil, err
+				return err
 			}
 		}
 		if len(headers) < width {
@@ -551,7 +628,7 @@ func (s *SQLiteStore) canonicalProjectDirectoryQueryOwned(ctx context.Context, q
 		offset += len(headers)
 	}
 	pager.finish()
-	return read, ctx.Err()
+	return ctx.Err()
 }
 
 func projectDirectoryJSONFields(projectFields []string, output bool) map[reflect.Type][]string {
@@ -574,6 +651,9 @@ func projectDirectoryJSONFields(projectFields []string, output bool) map[reflect
 func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, tx *sqlTx, workspace, table, payload string, header projectDirectorySQLHeader) (err error) {
 	cursor := &ResourceRead{store: s}
 	defer cursor.Close()
+	if header.data != nil && int64(len(header.data)) == header.size {
+		return p.projectJSON(ctx, cursor, bytes.NewReader(header.data), header.size)
+	}
 	if err := cursor.reserve(ctx, metadataRecordChunkBytes*4+128<<10); err != nil {
 		return err
 	}
@@ -616,8 +696,12 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 		}
 		offset += size
 	}
-	part := metadataCollectionRange{size: header.size}
-	parser := taskIssueJSON{ctx: ctx, input: spool, owner: cursor, fields: projectDirectoryJSONFields(p.fields, false)}
+	return p.projectJSON(ctx, cursor, spool, header.size)
+}
+
+func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *ResourceRead, input io.ReaderAt, size int64) error {
+	part := metadataCollectionRange{size: size}
+	parser := taskIssueJSON{ctx: ctx, input: input, owner: cursor, fields: projectDirectoryJSONFields(p.fields, false)}
 	if err := parser.validate(part, reflect.TypeFor[domain.Project](), 0); err != nil {
 		return err
 	}
@@ -632,7 +716,7 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 	if !selected {
 		return nil
 	}
-	output := &ResourceRead{store: s}
+	output := &ResourceRead{store: cursor.store}
 	parser.owner = output
 	parser.fields = projectDirectoryJSONFields(append(slices.Clone(projectDirectoryListFields), "Milestones"), true)
 	var project domain.Project

@@ -5,7 +5,7 @@
     "scaleMetadataAt": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "ReadScaleSnapshot dispatches bounded stores to the owned project and initiative queries summary reader before this literal resident implementation. The new reader preserves the source certificate, bounded-attempt SQL revision/reload contract (accessChangedReread, shared with the literal reader), native summary projections, viewer policy and version rows, and registers output ownership through the containing response. snapshot read proves exact principal projections, warm/reload, stamps/pins, legal large records, cancellation/release, persistent SQLite twice and race; query window routes proves exact server manifests/windows and real credential intersections. Complete summaries have an explicit 128 MiB request admission ceiling under the replica work pool; this is not the 2 MiB page-allocation target. Flag-off remains literal.",
+      "reason": "ReadScaleSnapshot dispatches bounded stores to the owned summary reader. Legacy reads use the certified copy or recover a stale generation from the same SQL snapshot as the viewer projection and version rows. Without policy epoch coverage the previous bounded revision retry applies.",
       "accessors": [
         "resident-state"
       ],
@@ -14,6 +14,15 @@
       "callers": [
         "store/SQLiteStore.ReadScaleSnapshot"
       ]
+    },
+    "legacyProjectMetadataAt": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Decodes legacy metadata from the supplied SQL snapshot only when no certified installed copy matches. The legacy state size limit applies before decode.",
+      "accessors": ["decodeWorkspaceMetadata"],
+      "temperature": "cold",
+      "temperatureReason": "Legacy snapshot recovery on replica drift.",
+      "callers": ["store/SQLiteStore.scaleMetadataAt", "store/SQLiteStore.withLegacyProjectSource"]
     }
   }
 }

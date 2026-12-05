@@ -2,14 +2,14 @@
   "source": "store/project_directory_query.go",
   "unmigrated": 0,
   "consumers": {
-    "BeginProjectDirectoryQueryWithAccess": {
+    "projectDirectoryPageAt": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Preserves the old directory adapter's pre/post live access validation, workspace binding and selected/app refusal around the owned raw query. project directory query supplies the complete source/query proof and project list the indexed route role/key matrix; failures close the page owner before returning.",
-      "accessors": ["BeginProjectDirectoryQuery"],
+      "reason": "Uses only an exact legacy copy or an immutable generation certified at the page's SQL stamp. Otherwise reads the project records or the inline project collection in that transaction. The page owns its selected outputs and admission through delivery.",
+      "accessors": ["resident-state", "retainMetadataLogicalSource", "recoverDirectorySource"],
       "temperature": "hot",
-      "temperatureReason": "Indexed project-list route entry.",
-      "callers": ["server/server.listProjectRecords"]
+      "temperatureReason": "Authenticated project directory page.",
+      "callers": ["store/SQLiteStore.BeginProjectDirectoryQueryWithAccess"]
     },
     "projectDirectoryInstalledSource": {
       "owner": "P21",

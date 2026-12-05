@@ -2,6 +2,15 @@
   "source": "server/internal_record_requirements.go",
   "unmigrated": 1,
   "consumers": {
+    "internalProjectTool": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Keeps canonical lookup and paging on the record path. Friendly lookup uses the registered compatibility projection, then checks the original policy before returning the selected project or milestones.",
+      "accessors": ["mcpWorkspaceDataFrom", "ProjectDirectoryMetadata"],
+      "temperature": "hot",
+      "temperatureReason": "Project tools dispatch here before the generic workspace projection.",
+      "callers": ["server/server.runFlowTool"]
+    },
     "mutateInternalConversation": {
       "owner": "P18",
       "status": "unmigrated",

@@ -263,11 +263,17 @@ func (r *ResourceRead) bindDirectorySnapshotSource(ctx context.Context, tx *sqlT
 // The revision selects a coherent projection. The policy epoch and credential
 // checks still protect delivery after this snapshot is released.
 func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string) error {
+	return r.recoverDirectorySource(ctx, tx, workspace, stamp, fields, true)
+}
+
+func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, normalize bool) error {
 	s := r.store
 	// A local writer may already have installed the snapshot's generation.
 	if current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace); err == nil {
 		if current.Stamp() == stamp && !current.behind.Load() {
-			r.source.Release()
+			if r.source != nil {
+				r.source.Release()
+			}
 			r.source = current
 			return nil
 		}
@@ -282,20 +288,27 @@ func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, wor
 	for _, field := range fields {
 		part[field] = true
 	}
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, s.metadataResidency.requireCoverage, part, nil, nil)
+	requireCoverage := s.metadataResidency != nil && s.metadataResidency.requireCoverage
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, nil, nil)
 	if err != nil {
 		return err
 	}
-	defer raw.Release()
 	if err := validateMetadataLogicalRootIdentity(parser, raw); err != nil {
+		raw.Release()
 		return err
 	}
-	canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
-	if err != nil {
-		return err
+	if normalize {
+		canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
+		raw.Release()
+		if err != nil {
+			return err
+		}
+		raw = canonical
 	}
-	r.source.Release()
-	r.source = canonical
+	if r.source != nil {
+		r.source.Release()
+	}
+	r.source = raw
 	return nil
 }
 

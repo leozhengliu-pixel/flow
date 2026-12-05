@@ -71,14 +71,20 @@ func TestDocumentPointAuthorizationRechecksAPIKey(t *testing.T) {
 			r, closeReads := beginRequestResourceReads(r.WithContext(ctx))
 			defer closeReads()
 			data, err, handled := service.documentAuthorizationMetadata(r, workspace, viewer.ID, false)
-			if !handled || checks < 2 {
-				t.Fatalf("point authorization did not complete its checks: handled=%t, checks=%d, error=%v", handled, checks, err)
+			wantChecks := 3
+			if change == "usage" {
+				// A usage-only write can leave the policy epoch unchanged. The
+				// live check then certifies the original authorization.
+				wantChecks = 2
+			}
+			if !handled || checks < wantChecks {
+				t.Fatalf("point authorization checked policy %d times, want at least %d: handled=%t, error=%v", checks, wantChecks, handled, err)
 			}
 			if change == "usage" {
-				if checks != 2 || err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {
+				if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {
 					t.Fatalf("usage-only update changed point authorization: checks=%d, error=%v", checks, err)
 				}
-			} else if checks < 3 || !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrResourceAccessChanged) || len(data.Documents) != 0 {
+			} else if !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrResourceAccessChanged) || len(data.Documents) != 0 {
 				t.Fatalf("point authorization did not retry and deny changed key: checks=%d, error=%v", checks, err)
 			}
 		})

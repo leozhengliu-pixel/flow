@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -301,6 +302,8 @@ func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string) (ma
 	return records, nil
 }
 
+const portfolioDocumentWriteAttempts = 8
+
 func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, eventType string, payload any, profile scopedImageWriteProfile, mutate func(*domain.Bootstrap) (string, error)) error {
 	if s == nil || !s.BoundedMetadataEnabled() || profile == nil || mutate == nil || !metadataOutputOwnerPresent(ctx) ||
 		(profile.kind() != scopedImageDocumentUpdate && profile.kind() != scopedImageCycleSchedule && profile.kind() != scopedImageAdvancedSchedule &&
@@ -352,7 +355,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	if point, ok := profile.(scopedImagePointFields); ok {
 		pointRequest = newLegacyMetadataPointRequest(point.pointFields())
 	}
-	apply := func(ctx context.Context) error {
+	apply := func(ctx context.Context) (err error) {
 		if !pointDocument {
 			if err := s.writeMu.LockContext(ctx); err != nil {
 				return err
@@ -382,7 +385,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		attempt := &scopedImageAttempt{owner: &ResourceRead{store: s}}
 		transferred := false
 		defer func() {
-			if !transferred {
+			if !transferred || pointDocument && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err)) {
 				attempt.Close()
 			}
 		}()
@@ -451,12 +454,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return ErrResourceAccessChanged
 		}
 		var point *smallRecordAttempt
+		var authzEpoch sql.NullInt64
 		if pointDocument {
 			if stored.Stamp() != baseStamp || stored.behind.Load() {
 				return errMutationCopyStale
 			}
 			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, stored)
-			if err := point.checkAuthorization(ctx); err != nil {
+			if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
 				return err
 			}
 			if portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
@@ -709,6 +713,17 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
+		if pointDocument {
+			// Document inserts and trash change the epoch in their SQL triggers.
+			// Take the exclusive lock just before persistence, after the inputs
+			// and callback are ready, to avoid shared-lock upgrade deadlocks.
+			if err := point.lockAuthorizationEpoch(ctx, authzEpoch); err != nil {
+				return err
+			}
+			if err := point.current(ctx); err != nil {
+				return err
+			}
+		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
 			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
@@ -826,6 +841,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		eventScratch.Close()
 
 		if err := tx.Commit(); err != nil {
+			if pointDocument && errors.Is(err, ErrConcurrentWrite) {
+				return errors.Join(errMutationCopyStale, err)
+			}
 			return err
 		}
 		written = true
@@ -864,10 +882,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if !resident {
 			refresh := s.refreshConflictedLogicalMetadata(attemptCtx, workspace)
+			attempts := fullMutationAttempts
 			if pointDocument {
 				refresh = s.refreshSmallRecordSource(attemptCtx, workspace)
+				attempts = portfolioDocumentWriteAttempts
 			}
-			err = mutationAttempts(attemptCtx, fullMutationAttempts, func(ctx context.Context) error {
+			err = mutationAttempts(attemptCtx, attempts, func(ctx context.Context) error {
 				if !pointDocument && s.coordinator != nil {
 					return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 				}

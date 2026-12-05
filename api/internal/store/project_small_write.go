@@ -4,30 +4,58 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 
 	"flow/api/internal/domain"
 )
 
+func (s *SQLiteStore) AddProjectResource(ctx context.Context, workspace, id string, payload domain.ProjectResourceMutationInput, mutate func(*domain.Bootstrap) error) error {
+	return s.writeProjectResources(ctx, workspace, id, "", "project.resource_created", payload, mutate, func() error {
+		return s.MutateWorkspace(ctx, workspace, "project.resource_created", id, payload, mutate)
+	})
+}
+
 func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, resourceID string, mutate func(*domain.Bootstrap) error) error {
-	const event = "project.resource_deleted"
 	payload := map[string]string{"id": resourceID}
-	legacy := func() error {
+	return s.writeProjectResources(ctx, workspace, id, resourceID, "project.resource_deleted", payload, mutate, func() error {
 		return s.MutateWorkspace(ctx, workspace, "project.resource_deleted", id, payload, mutate)
-	}
+	})
+}
+
+func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, resourceID, event string, payload any, mutate func(*domain.Bootstrap) error, legacy func() error) error {
 	if !s.SmallRecordWritesEnabled() {
 		return legacy()
 	}
 	err := s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
-		present, err := a.projectResourcePresent(ctx, id, resourceID)
-		if err != nil {
-			return err
+		if resourceID != "" {
+			present, err := a.projectResourcePresent(ctx, id, resourceID)
+			if err != nil {
+				return err
+			}
+			if !present {
+				return mutate(&domain.Bootstrap{})
+			}
 		}
-		if !present {
+		var data domain.Bootstrap
+		if actor, found := actorFromContext(ctx); found {
+			if err := a.loadActorRole(ctx, &data, actor); err != nil {
+				return PreWriteDatabaseError(err)
+			}
+		}
+		err := a.tx.measureWriteLock(ctx, func() error { return a.lockRecord(ctx, "projects", id) })
+		if errors.Is(err, sql.ErrNoRows) {
+			inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, "projects")
+			if err != nil {
+				return err
+			}
+			if inline {
+				return ErrMetadataFieldInline
+			}
 			return mutate(&domain.Bootstrap{})
 		}
-		if err := a.tx.measureWriteLock(ctx, func() error { return a.lockArrayRecord(ctx, "projects", id) }); err != nil {
+		if err != nil {
 			return err
 		}
 		if err := a.current(ctx); err != nil {
@@ -41,7 +69,7 @@ func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, 
 		if err != nil {
 			return err
 		}
-		data := domain.Bootstrap{Projects: []domain.Project{value.Interface().(domain.Project)}}
+		data.Projects = []domain.Project{value.Interface().(domain.Project)}
 		if err := mutate(&data); err != nil {
 			return err
 		}
@@ -49,9 +77,10 @@ func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, 
 		if err := a.patchRecordJSON(ctx, "projects", id, []string{"resources", "updatedAt"}, []any{updated.Resources, updated.UpdatedAt}); err != nil {
 			return err
 		}
-		candidate, err := a.replaceFields(ctx, "projects", ordinal, map[string]reflect.Value{
+		changes := map[string]reflect.Value{
 			"Resources": reflect.ValueOf(updated.Resources), "UpdatedAt": reflect.ValueOf(updated.UpdatedAt),
-		})
+		}
+		candidate, err := a.replaceFields(ctx, "projects", ordinal, changes)
 		if err != nil {
 			return err
 		}
@@ -62,7 +91,21 @@ func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, 
 				return err
 			}
 		}
-		return a.commitEvent(ctx, candidate, event, id, payload)
+		// Realtime uses the project header; legacy progress arrays have their
+		// own history endpoint. Leave them in SQL and the installed source.
+		before := make(map[string]reflect.Value, len(legacyProgressHistoryFields))
+		for _, name := range legacyProgressHistoryFields {
+			field, _ := node.typ.FieldByName(name)
+			before[name] = reflect.Zero(field.Type)
+		}
+		after := maps.Clone(before)
+		maps.Copy(after, changes)
+		return a.commitResolvedEvent(ctx, candidate, event, id, payload, func(prior bool) (metadataAggregateNode, error) {
+			if prior {
+				return legacyDiscussionNativeDelta{base: node, changed: before}, nil
+			}
+			return legacyDiscussionNativeDelta{base: node, changed: after}, nil
+		})
 	})
 	if errors.Is(err, ErrMetadataFieldInline) {
 		return legacy()

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -39,6 +42,240 @@ func TestProjectDirectoryAPIAndBootstrapProjection(t *testing.T) {
 	}
 	if !data.IssueCollectionPaged || len(data.Issues) != 0 || len(data.Projects) != 0 {
 		t.Fatalf("project bootstrap leaked details: issues=%d projects=%#v", len(data.Issues), data.Projects)
+	}
+}
+
+func TestProjectDirectoryRecoversPeerWrites(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	_, member := resourceAccessScaleJoin(t, f, "Project reader", idgen.New("project-reader-")+"@example.test", "member", public)
+	const projectID, private = "directory-peer-project", "directory-peer-private"
+	const milestoneID = "directory-peer-milestone"
+	if err := repo.MutateWorkspace(t.Context(), workspace, "test.project_directory_peer_seed", projectID, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PRV", Private: true})
+		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
+		data.Projects = []domain.Project{{ID: projectID, Name: "Installed project name", TeamIDs: []string{public},
+			Milestones: []domain.ProjectMilestone{{ID: milestoneID, ProjectID: projectID, Name: "Installed milestone name"}}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	for _, update := range []struct {
+		name, team string
+		visible    bool
+	}{
+		{"Updated project name", public, true},
+		{"Private project name", private, false},
+	} {
+		milestoneName := update.name + " milestone"
+		if err := peer.MutateWorkspace(t.Context(), workspace, "test.project_directory_peer_edit", projectID, nil, func(data *domain.Bootstrap) error {
+			data.Projects[0].Name, data.Projects[0].TeamIDs = update.name, []string{update.team}
+			data.Projects[0].Milestones[0].Name = milestoneName
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []*store.SQLiteStore{repo, bounded} {
+			service := &server{store: source}
+			actor := mcpActor{WorkspaceKey: workspace, User: member}
+			result, err := service.runFlowTool(t.Context(), actor, "get_project", map[string]any{"query": update.name})
+			project, found := result.(domain.Project)
+			if update.visible && (err != nil || !found || project.ID != projectID || project.Name != update.name) || !update.visible && (err == nil || found) {
+				t.Errorf("MCP project lookup: bounded=%v visible=%v found=%v err=%v", source.BoundedMetadataEnabled(), update.visible, found, err)
+			}
+			for _, key := range []*domain.APIKey{nil, {ID: "selected", TeamRestriction: "selected", TeamIDs: []string{public}}, {ID: "application", Actor: "app"}} {
+				for _, read := range []struct {
+					handler               http.HandlerFunc
+					path, id, name, stale string
+				}{
+					{service.listProjectRecords, "/api/projects", projectID, update.name, "Installed project name"},
+					{service.listProjectsConnection, "/api/projects", projectID, update.name, "Installed project name"},
+					{service.listProjectMilestonesConnection, "/api/project-milestones?projectId=" + projectID, milestoneID, milestoneName, "Installed milestone name"},
+				} {
+					r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, read.path, nil)
+					r.Header.Set("X-Workspace-Key", workspace)
+					ctx := context.WithValue(r.Context(), authUserContextKey{}, member)
+					if key != nil {
+						ctx = context.WithValue(ctx, apiKeyContextKey{}, *key)
+					}
+					w := httptest.NewRecorder()
+					read.handler(w, r.WithContext(ctx))
+					if w.Code != http.StatusOK || strings.Contains(w.Body.String(), read.id) != update.visible ||
+						strings.Contains(w.Body.String(), read.name) != update.visible || strings.Contains(w.Body.String(), read.stale) {
+						t.Errorf("peer project update: path=%s bounded=%v key=%v visible=%v status=%d body=%s", read.path, source.BoundedMetadataEnabled(), key != nil, update.visible, w.Code, w.Body)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestMCPProjectLookupRechecksAccessAfterProjection(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			workspace := f.data.Workspace
+			member := f.data.Viewer
+			const name = "MCP project by name"
+			if err := repo.MutateWorkspace(t.Context(), workspace.URLKey, "test.mcp_project_lookup", "lookup-project", nil, func(data *domain.Bootstrap) error {
+				data.Projects = []domain.Project{{ID: "lookup-project", Name: name, TeamIDs: []string{f.public}}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+			for _, source := range []*store.SQLiteStore{repo, f.probe} {
+				service := &server{store: source}
+				actor := mcpActor{WorkspaceKey: workspace.URLKey, User: member}
+				lookup := func(ctx context.Context) (any, error) {
+					return service.runFlowTool(ctx, actor, "get_project", map[string]any{"query": name})
+				}
+				if result, err := lookup(t.Context()); err != nil || result.(domain.Project).ID != "lookup-project" {
+					t.Fatalf("friendly-name fixture: bounded=%v err=%v", source.BoundedMetadataEnabled(), err)
+				}
+				revoked := false
+				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+					if !revoked && strings.Contains(query, "ORDER BY lower(u.display_name),u.id") {
+						revoked = true
+						if err := repo.SuspendMember(t.Context(), workspace.ID, member.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+				result, err := lookup(ctx)
+				if revoked {
+					if err := repo.ResumeMember(t.Context(), workspace.ID, member.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !revoked || !errors.Is(err, store.ErrAuthForbidden) || result != nil {
+					t.Fatalf("friendly-name lookup survived revocation: bounded=%v revoked=%v err=%v", source.BoundedMetadataEnabled(), revoked, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyMilestoneConnectionRechecksAccessAfterProjection(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			workspace, member := f.data.Workspace, f.data.Viewer
+			const projectID, milestoneID = "milestone-policy-project", "milestone-policy-detail"
+			if err := repo.MutateWorkspace(t.Context(), workspace.URLKey, "test.milestone_connection", projectID, nil, func(data *domain.Bootstrap) error {
+				data.Projects = []domain.Project{{ID: projectID, Name: "Milestone project", TeamIDs: []string{f.public},
+					Milestones: []domain.ProjectMilestone{{ID: milestoneID, ProjectID: projectID, Name: "Milestone detail"}}}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read := func(ctx context.Context) *httptest.ResponseRecorder {
+				r := httptest.NewRequestWithContext(context.WithValue(ctx, authUserContextKey{}, member), http.MethodGet, "/api/project-milestones?projectId="+projectID, nil)
+				r.Header.Set("X-Workspace-Key", workspace.URLKey)
+				w := httptest.NewRecorder()
+				(&server{store: repo}).listProjectMilestonesConnection(w, r)
+				return w
+			}
+			if w := read(t.Context()); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), milestoneID) {
+				t.Fatalf("milestone fixture status=%d", w.Code)
+			}
+			revoked := false
+			w := read(store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if !revoked && strings.Contains(query, "ORDER BY lower(u.display_name),u.id") {
+					revoked = true
+					if err := repo.SuspendMember(t.Context(), workspace.ID, member.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}))
+			if !revoked || w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), milestoneID) {
+				t.Fatalf("milestone delivered across policy change: revoked=%v status=%d", revoked, w.Code)
+			}
+		})
+	}
+}
+
+func TestProjectDirectoryRechecksAccessAfterCustomerRead(t *testing.T) {
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_BOUNDED_METADATA", mode)
+			t.Setenv("FLOW_RECORD_HYDRATION", "on")
+			t.Setenv("FLOW_RECORD_JOURNAL", "on")
+			repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer repo.Close()
+			workspace := repo.Bootstrap().Workspace
+			viewer, _, err := repo.Register(t.Context(), "Directory member", "project-directory@example.test", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.EnsureWorkspaceMembership(t.Context(), workspace.ID, viewer.ID); err != nil {
+				t.Fatal(err)
+			}
+			const projectID, customerID = "directory-policy-project", "directory-policy-customer"
+			ctx := workspaceFixtureContext(t.Context())
+			if err := repo.MutateWorkspace(ctx, workspace.URLKey, "test.project_directory_policy", projectID, nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Directory policy project", TeamIDs: []string{data.Teams[0].ID}})
+				data.Customers = append(data.Customers, domain.Customer{ID: customerID, Name: "Directory policy customer"})
+				data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "directory-policy-request", ProjectID: projectID, CustomerID: customerID})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read := func(ctx context.Context) *httptest.ResponseRecorder {
+				r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects?q=Directory+policy+project", nil)
+				r.Header.Set("X-Workspace-Key", workspace.URLKey)
+				r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, viewer))
+				w := httptest.NewRecorder()
+				(&server{store: repo}).listProjectRecords(w, r)
+				return w
+			}
+			w := read(t.Context())
+			var page projectCustomerPage
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Customers) != 1 || page.Customers[0].ID != customerID {
+				t.Fatalf("customer detail fixture failed: status %d, customers %d", w.Code, len(page.Customers))
+			}
+			revoked := false
+			w = read(store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if !revoked && strings.Contains(query, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='customers' AND record_key IN") {
+					revoked = true
+					if err := repo.SuspendMember(t.Context(), workspace.ID, viewer.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}))
+			if !revoked || w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), projectID) || strings.Contains(w.Body.String(), customerID) {
+				t.Fatalf("late revocation was not enforced: revoked=%v status=%d", revoked, w.Code)
+			}
+		})
 	}
 }
 
