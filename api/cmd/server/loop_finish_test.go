@@ -31,8 +31,21 @@ func TestScaleLoopFinishDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		initial := domain.LoopRun{ID: runID, LoopID: loopID, Status: "running", StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-		if err := repo.CreateLoopRun(t.Context(), workspace, initial, store.LoopRunLease{Owner: workerLoopLeaseOwner("m1-worker"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		if err := repo.CreateLoopRun(t.Context(), workspace, initial, store.LoopRunLease{}); err != nil {
 			t.Fatal(err)
+		}
+		reset := func() {
+			t.Helper()
+			lease := store.LoopRunLease{Owner: workerLoopLeaseOwner("m1-worker"), ExpiresAt: time.Now().Add(time.Hour)}
+			if err := repo.ClaimLoopRunLease(t.Context(), workspace, runID, lease); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.UpdateLoopRun(t.Context(), workspace, runID, nil, func(run *domain.LoopRun) error {
+				*run = initial
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		probe, err := repo.BoundedMetadataViewForTesting(t.Context())
 		if err != nil {
@@ -42,12 +55,7 @@ func TestScaleLoopFinishDifferential(t *testing.T) {
 			var results []domain.LoopRun
 			var eventResults [][]store.LoopRunEvent
 			for _, source := range []*store.SQLiteStore{repo, probe} {
-				if _, err := repo.UpdateLoopRun(t.Context(), workspace, runID, nil, func(run *domain.LoopRun) error {
-					*run = initial
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
+				reset()
 				s := &server{store: source}
 				run := store.AgentRun{ID: "m1-worker", WorkspaceKey: workspace, SessionID: runID, Kind: store.AgentRunKindLoop}
 				previous, err := repo.LoopRunEvents(t.Context(), workspace, runID, 0)
@@ -67,7 +75,7 @@ func TestScaleLoopFinishDifferential(t *testing.T) {
 				if err != nil || result.Status == "running" {
 					t.Fatalf("worker finalization failed: %#v err=%v", result, err)
 				}
-				result.FinishedAt = nil
+				result.FinishedAt, result.HeartbeatAt = nil, nil
 				results = append(results, result)
 				events, err := repo.LoopRunEvents(t.Context(), workspace, runID, seq)
 				if err != nil || len(events) < 2 || events[len(events)-1].Kind != "finished" {
@@ -102,9 +110,7 @@ func TestScaleLoopFinishDifferential(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.UpdateLoopRun(t.Context(), workspace, runID, nil, func(run *domain.LoopRun) error { *run = initial; return nil }); err != nil {
-			t.Fatal(err)
-		}
+		reset()
 		(&server{store: probe}).finishWorkerLoopRun(t.Context(), store.AgentRun{ID: "m1-worker", WorkspaceKey: workspace, SessionID: runID}, workerLoopRunInfo{LoopID: loopID, LoopRunID: runID}, store.AgentRunFailed, "provider failed")
 		if result, err := repo.LoopRun(t.Context(), workspace, runID); err != nil || result.Status == "running" {
 			t.Fatal("finalization unnecessarily loaded the oversized loop body")

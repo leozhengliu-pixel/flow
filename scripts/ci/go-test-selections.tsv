@@ -1397,6 +1397,7 @@ dialect	./internal/store	TestLegacyReferencesWarmReload
 dialect	./internal/store	TestLegacyResidentPublication
 dialect	./internal/store	TestLegacyResidentPublicationFailures
 dialect	./internal/store	TestLegacyResourceCounts
+dialect	./internal/store	TestLegacyResourceWindowSnapshotAuthorization
 dialect	./internal/store	TestLegacyWebhookAuthoritativeChatFallback
 dialect	./internal/store	TestLegacyWebhookIdentityPinsAndFailures
 dialect	./internal/store	TestLegacyWebhookPredicateDifferential

@@ -187,19 +187,32 @@ func (s *SQLiteStore) ListLoopRuns(ctx context.Context, workspace, loopID string
 // appends events to its log. mutate returning ErrNoMutation leaves the run
 // (and the log) unchanged.
 func (s *SQLiteStore) UpdateLoopRun(ctx context.Context, workspace, id string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
+	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil)
+}
+
+// FinishLoopRun saves the terminal state and clears the matching lease in the
+// same transaction. ErrNoMutation from mutate leaves the lease unchanged.
+func (s *SQLiteStore) FinishLoopRun(ctx context.Context, workspace, id, owner string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
+	return s.updateLoopRun(ctx, workspace, id, events, mutate, &owner)
+}
+
+func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, events []LoopRunEvent, mutate func(*domain.LoopRun) error, finishOwner *string) (domain.LoopRun, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.LoopRun{}, err
 	}
 	defer tx.Rollback()
 	var raw []byte
-	var status, heartbeat string
-	err = tx.QueryRowContext(ctx, `SELECT data,status,heartbeat_at FROM loop_run_records WHERE workspace_key=? AND id=?`+s.lockClause(), workspace, id).Scan(&raw, &status, &heartbeat)
+	var status, heartbeat, owner string
+	err = tx.QueryRowContext(ctx, `SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records WHERE workspace_key=? AND id=?`+s.lockClause(), workspace, id).Scan(&raw, &status, &heartbeat, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.LoopRun{}, ErrLoopRunNotFound
 	}
 	if err != nil {
 		return domain.LoopRun{}, err
+	}
+	if finishOwner != nil && owner != *finishOwner {
+		return domain.LoopRun{}, ErrLoopRunLeaseLost
 	}
 	run, err := decodeLoopRun(raw, status, heartbeat)
 	if err != nil {
@@ -220,7 +233,11 @@ func (s *SQLiteStore) UpdateLoopRun(ctx context.Context, workspace, id string, e
 	if run.FinishedAt != nil {
 		finished = formatLoopRunTime(*run.FinishedAt)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE loop_run_records SET status=?,finished_at=?,data=? WHERE workspace_key=? AND id=?`, run.Status, finished, encoded, workspace, id); err != nil {
+	set := `status=?,finished_at=?,data=?`
+	if finishOwner != nil {
+		set += `,lease_owner='',lease_expires_at='',cancel_requested=0`
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE loop_run_records SET `+set+` WHERE workspace_key=? AND id=?`, run.Status, finished, encoded, workspace, id); err != nil {
 		return run, err
 	}
 	if len(events) > 0 {

@@ -36,7 +36,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 		}
 		return read.Data, read.Revision, nil
 	}
-	stamp, err := readMetadataStamp(ctx, s.db, workspace)
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
 	if err != nil {
 		return domain.Bootstrap{}, "", err
 	}
@@ -45,11 +45,11 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 	known, exact := s.copyRevisionLocked(workspace)
 	if !exists || !exact || known.workspaceID != stamp.workspaceID || known.revision != stamp.revision {
 		s.mu.RUnlock()
-		data, err := s.resourceWindowCanonicalMetadata(ctx, workspace, kind)
+		data, stamp, epoch, err := s.resourceWindowCanonicalMetadata(ctx, workspace, kind)
 		if err != nil {
 			return domain.Bootstrap{}, "", err
 		}
-		return s.resourceWindowProject(ctx, workspace, userID, key, data, stamp)
+		return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, stamp, epoch)
 	}
 	fields := slices.Clone(resourceWindowCoreFields)
 	value := reflect.ValueOf(&source).Elem()
@@ -94,11 +94,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 	scope := MetadataRecordScope{Fields: fields}
 	data := metadataRecordSnapshot(source, scope, fields)
 	s.mu.RUnlock()
-	return s.resourceWindowProject(ctx, workspace, userID, key, data, stamp)
-}
-
-func (s *SQLiteStore) resourceWindowProject(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, stamp copyStamp) (domain.Bootstrap, string, error) {
-	return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, stamp, "")
+	return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, stamp, epoch)
 }
 
 func (s *SQLiteStore) resourceWindowProjectAt(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, stamp copyStamp, epoch string) (domain.Bootstrap, string, error) {
@@ -116,31 +112,34 @@ func (s *SQLiteStore) resourceWindowProjectAt(ctx context.Context, workspace, us
 	if err != nil {
 		return domain.Bootstrap{}, "", err
 	}
-	if current.workspaceID != stamp.workspaceID || currentEpoch != epoch && epoch != "" || epoch == "" && current != stamp {
+	if current.workspaceID != stamp.workspaceID || currentEpoch != epoch || (epoch == "" && current != stamp) {
 		return domain.Bootstrap{}, "", errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return data, strconv.FormatInt(stamp.revision, 10), nil
 }
 
-func (s *SQLiteStore) resourceWindowCanonicalMetadata(ctx context.Context, workspace, kind string) (domain.Bootstrap, error) {
-	if !slices.Contains([]string{"core", "documents", "projects", "initiatives", "cycles", "trash", "users", "members", "teamMembers", "departedMembers", "invitations"}, kind) {
-		return domain.Bootstrap{}, ErrMetadataRecordQuery
-	}
-	data, err := s.resourceWindowCoreRecords(ctx, workspace)
+func (s *SQLiteStore) resourceWindowCanonicalMetadata(ctx context.Context, workspace, kind string) (domain.Bootstrap, copyStamp, string, error) {
+	collections, err := resourceWindowCollections(kind)
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, copyStamp{}, "", err
 	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, copyStamp{}, "", err
 	}
 	defer tx.Rollback()
-	collections := []string{}
-	if slices.Contains([]string{"core", "documents", "projects", "initiatives", "cycles", "trash"}, kind) {
-		collections = append(collections, "documents", "projects", "initiatives", "cycles")
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
+	if err != nil {
+		return domain.Bootstrap{}, copyStamp{}, "", err
 	}
-	if kind == "trash" {
-		collections = append(collections, kind)
+	data, err := s.readResourceWindowMetadata(ctx, tx, workspace, collections)
+	return data, stamp, epoch, err
+}
+
+func (s *SQLiteStore) readResourceWindowMetadata(ctx context.Context, tx *sqlTx, workspace string, collections []string) (domain.Bootstrap, error) {
+	data, err := s.resourceWindowCoreRecords(ctx, tx, workspace)
+	if err != nil {
+		return domain.Bootstrap{}, err
 	}
 	for _, collection := range collections {
 		for offset := 0; ; offset += 128 {
@@ -211,7 +210,7 @@ func (s *SQLiteStore) resourceWindowCanonicalMetadata(ctx context.Context, works
 // Old roots can contain unrelated inline collections. Extract only the core
 // fields in SQL, then read their split records in bounded batches. This avoids
 // decoding an unsplit legacy workspace just to obtain its directory policy.
-func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, workspace string) (domain.Bootstrap, error) {
+func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, error) {
 	root := map[string]json.RawMessage{}
 	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
 	remaining := 2 << 20
@@ -219,7 +218,7 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, workspace s
 		expression := s.jsonText("data", field)
 		var size sql.NullInt64
 		var value sql.NullString
-		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(`+expression+`),CASE WHEN LENGTH(`+expression+`)<=? THEN `+expression+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &value); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+expression+`),CASE WHEN LENGTH(`+expression+`)<=? THEN `+expression+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &value); err != nil {
 			return domain.Bootstrap{}, err
 		}
 		if size.Valid && size.Int64 > MetadataRecordPageMaxBytes {
@@ -253,7 +252,7 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, workspace s
 		array := []json.RawMessage{}
 		object := map[string]json.RawMessage{}
 		for offset := 0; ; offset += 128 {
-			rows, err := s.db.QueryContext(ctx, `SELECT record_key,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, MetadataRecordPageMaxBytes, workspace, field, offset)
+			rows, err := tx.QueryContext(ctx, `SELECT record_key,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, MetadataRecordPageMaxBytes, workspace, field, offset)
 			if err != nil {
 				return domain.Bootstrap{}, err
 			}

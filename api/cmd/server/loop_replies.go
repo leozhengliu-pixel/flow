@@ -107,8 +107,12 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "one or more selected skills were not found")
 		return
 	}
-	guardKey := "reply|" + runID
-	if !loopGuards.claim(guardKey, false, time.Now()) {
+	existing, err := s.store.LoopRun(r.Context(), workspace, runID)
+	if err != nil || existing.LoopID != id {
+		writeError(w, http.StatusNotFound, "loop run not found")
+		return
+	}
+	if existing.Status == "running" || slices.ContainsFunc(existing.Replies, func(item domain.LoopRunReply) bool { return item.Status == "running" }) {
 		writeError(w, http.StatusConflict, errLoopReplyBusy.Error())
 		return
 	}
@@ -126,13 +130,11 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := reserve(); err != nil {
-		loopGuards.release(guardKey)
 		writeError(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
 	abort := func(status int, message string) {
 		unreserve()
-		loopGuards.release(guardKey)
 		writeError(w, status, message)
 	}
 	now := time.Now().UTC()
@@ -140,16 +142,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 	if len(skillIDs) > 0 {
 		reply.SkillIDs = skillIDs
 	}
-	existing, err := s.store.LoopRun(r.Context(), workspace, runID)
-	if err != nil || existing.LoopID != id {
-		abort(http.StatusNotFound, "loop run not found")
-		return
-	}
-	if existing.Status == "running" || slices.ContainsFunc(existing.Replies, func(item domain.LoopRunReply) bool { return item.Status == "running" }) {
-		abort(http.StatusConflict, errLoopReplyBusy.Error())
-		return
-	}
-	// The answer runs under the run's lease, like the run itself.
+	// Claiming the run's lease serializes replies across API processes.
 	owner := s.loopInstanceID()
 	agentRunID := ""
 	if s.loopRunsOnWorker() {
@@ -188,7 +181,6 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		} else {
 			unreserve()
 		}
-		loopGuards.release(guardKey)
 		switch {
 		case errors.Is(err, store.ErrLoopRunNotFound):
 			writeError(w, http.StatusNotFound, "loop run not found")
@@ -213,8 +205,6 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 	contextPrompt := loopReplyContextPrompt(run, reply.ID, intent)
 	completedWrites := loopCompletedWrites(run)
 	if agentRunID != "" {
-		unreserve()
-		defer loopGuards.release(guardKey)
 		principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: loop.OwnerID, Connectors: slices.Clone(loop.ConnectorIDs)})
 		info := workerLoopRunInfo{LoopRunID: run.ID, LoopID: loop.ID, Trigger: trigger, MaxTurns: limits.MaxTurns, TimeoutMS: limits.Timeout.Milliseconds(), Started: now.UnixMilli(), ReplyID: reply.ID, Skills: skills, History: workerRunPromptMessages(history), MaxContextBytes: limits.MaxContextBytes}
 		payload, _ := json.Marshal(map[string]any{"loop": info})
@@ -228,7 +218,6 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.goBackground(func(context.Context) {
-		defer loopGuards.release(guardKey)
 		answer := reply
 		recorder := &loopRunRecorder{s: s, workspace: workspace, run: run, reply: &answer, skills: skills, answering: intent != loopReplyContinue, noTools: intent == loopReplyStatus, contextPrompt: contextPrompt, completedWrites: completedWrites}
 		recorder.logEvent("reply_intent", map[string]string{"replyId": reply.ID, "intent": intent})
@@ -239,7 +228,6 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		})
 	}) {
 		work.abandon()
-		loopGuards.release(guardKey)
 	}
 	writeJSON(w, http.StatusAccepted, presentLoopRun(run, userID))
 }
@@ -410,7 +398,7 @@ func (s *server) finishLoopRunReply(ctx context.Context, workspace string, rec *
 	closeRunningToolCalls(reply.ToolCalls)
 	events := append(rec.events, rec.timingEvent(), loopRunEvent("reply_finished", map[string]string{"replyId": reply.ID, "status": reply.Status, "reason": reply.FailureReason}))
 	rec.events = nil
-	run, err := s.store.UpdateLoopRun(context.Background(), workspace, rec.run.ID, events, func(run *domain.LoopRun) error {
+	run, err := s.store.FinishLoopRun(context.Background(), workspace, rec.run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(run *domain.LoopRun) error {
 		stored := loopRunReplyByID(run, reply.ID)
 		if stored == nil || stored.Status != "running" {
 			return store.ErrNoMutation
@@ -419,18 +407,13 @@ func (s *server) finishLoopRunReply(ctx context.Context, workspace string, rec *
 		return nil
 	})
 	if err != nil {
-		log.Printf("Loop reply finish workspace=%s loop=%s run=%s: %v", workspace, rec.run.LoopID, rec.run.ID, err)
-		if errors.Is(context.Cause(ctx), errServerShutdown) {
-			// The reconciler finds running replies through their lease.
-			return
+		if !errors.Is(err, store.ErrLoopRunLeaseLost) {
+			log.Printf("Loop reply finish workspace=%s loop=%s run=%s: %v", workspace, rec.run.LoopID, rec.run.ID, err)
 		}
+		// The reconciler finds running replies through their lease.
+		return
 	}
-	if err := s.store.ReleaseLoopRunLease(context.Background(), workspace, rec.run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID())); err != nil {
-		log.Printf("Loop reply lease release workspace=%s run=%s: %v", workspace, rec.run.ID, err)
-	}
-	if err == nil {
-		s.publishLoopRunEvent(workspace, "loop_run.finished", run)
-	}
+	s.publishLoopRunEvent(workspace, "loop_run.finished", run)
 }
 
 func loopRunReplyByID(run *domain.LoopRun, replyID string) *domain.LoopRunReply {

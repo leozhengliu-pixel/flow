@@ -56,7 +56,6 @@ func checkAgentReplyOutcome(t *testing.T, name string, reply domain.AgentMessage
 // failure, empty response, cut-off answer or stop is not a "completed" response.
 func TestAgentReplyOutcomeInProcess(t *testing.T) {
 	var mode atomic.Value
-	var calls atomic.Int32
 	release := make(chan struct{})
 	completed := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
 	text := func(delta string) string {
@@ -64,9 +63,9 @@ func TestAgentReplyOutcomeInProcess(t *testing.T) {
 	}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		calls.Add(1)
 		switch mode.Load().(string) {
 		case "fail":
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
 			return
@@ -103,11 +102,31 @@ func TestAgentReplyOutcomeInProcess(t *testing.T) {
 	}
 	defer repository.Close()
 	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true, agent: appconfig.AgentConfig{Enabled: true, Protocol: "openai-responses", BaseURL: provider.URL, Model: "flow-test", MaxOutputTokens: 256, ToolsEnabled: true}, agentClient: provider.Client()}
-	api := httptest.NewServer(newHandler(s))
+	handler := newHandler(s)
+	streamDone := make(chan struct{}, 1)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/agent/sessions/stream" {
+			streamDone <- struct{}{}
+		}
+	}))
 	defer api.Close()
 	defer s.stopDeliveryScheduler(context.Background())
+	defer close(release)
 
-	finished := func(message domain.AgentMessage) bool { return message.Role == "assistant" && message.Status == "" }
+	readReply := func(id string) domain.AgentMessage {
+		t.Helper()
+		// The transcript's SQL commit can be read before the activity snapshot is installed.
+		waitForShutdownPhase(t, streamDone, "the reply handler to finish")
+		session := apiCall[domain.AgentSession](t, api.URL, http.MethodGet, "/api/agent/sessions/"+id, http.StatusOK)
+		if count := len(session.Messages); count > 0 {
+			if reply := session.Messages[count-1]; reply.Role == "assistant" && reply.Status == "" {
+				return reply
+			}
+		}
+		t.Fatalf("chat %s has no finished reply: %+v", id, session.Messages)
+		return domain.AgentMessage{}
+	}
 	for _, test := range []struct {
 		mode, status, reason, activityType string
 	}{
@@ -119,10 +138,8 @@ func TestAgentReplyOutcomeInProcess(t *testing.T) {
 		{"work", agentOutcomeCompleted, agentReasonNoReplyText, "response"},
 	} {
 		mode.Store(test.mode)
-		calls.Store(0)
 		id, _ := startAgentStreamUntil(t, api.URL, "reply "+test.mode, func(event agentStreamEvent) bool { return event.Type == "session.started" })
-		session := waitForAgentReply(t, api.URL, id, finished)
-		reply := session.Messages[len(session.Messages)-1]
+		reply := readReply(id)
 		activity := agentReplyActivityFor(t, api.URL, id, reply.ID)
 		checkAgentReplyOutcome(t, test.mode, reply, activity, test.status, test.reason, test.activityType)
 		switch test.mode {
@@ -131,7 +148,7 @@ func TestAgentReplyOutcomeInProcess(t *testing.T) {
 				t.Errorf("ok: activity body %q, reply %q", activity.Body, reply.Content)
 			}
 		case "fail":
-			if text, _ := agentReplyErrorText(reply); activity.Body != text || text == "" {
+			if text, _ := agentReplyErrorText(reply); activity.Body != text || !strings.Contains(text, "model not found") {
 				t.Errorf("%s: activity body %q, error row %q", test.mode, activity.Body, text)
 			}
 		case "truncated":
@@ -154,14 +171,12 @@ func TestAgentReplyOutcomeInProcess(t *testing.T) {
 	mode.Store("block")
 	id, _ := startAgentStreamUntil(t, api.URL, "reply stop", func(event agentStreamEvent) bool { return event.Type == "text.delta" })
 	apiCall[any](t, api.URL, http.MethodPost, "/api/agent/sessions/"+id+"/stop", http.StatusNoContent)
-	session := waitForAgentReply(t, api.URL, id, finished)
-	reply := session.Messages[len(session.Messages)-1]
+	reply := readReply(id)
 	activity := agentReplyActivityFor(t, api.URL, id, reply.ID)
 	checkAgentReplyOutcome(t, "stop", reply, activity, agentOutcomeCanceled, agentReasonUserStop, "canceled")
 	if text, _ := agentReplyErrorText(reply); text != "Generation stopped" || !strings.Contains(partsText(reply.Parts), "Hello") {
 		t.Errorf("stop: reply %q error row %q", reply.Content, text)
 	}
-	close(release)
 }
 
 // A reply canceled by something other than its owner (a chat platform's lease that ran out) is interrupted.

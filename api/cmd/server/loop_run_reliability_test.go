@@ -51,7 +51,7 @@ func waitForRun(t *testing.T, handler http.Handler, loopID, runID string) domain
 		}
 		// The terminal row is saved before the runner's deferred guard release.
 		loopGuards.mu.Lock()
-		busy = busy || loopGuards.inFlight[loopID+"|"+run.EntityID] || loopGuards.inFlight["reply|"+runID]
+		busy = busy || loopGuards.inFlight[loopID+"|"+run.EntityID]
 		loopGuards.mu.Unlock()
 		if !busy {
 			return run

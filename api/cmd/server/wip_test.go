@@ -168,9 +168,10 @@ func TestLoopReplyAndTimeoutDifferential(t *testing.T) {
 		}
 		when := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		initial := domain.LoopRun{ID: runID, LoopID: loopID, Status: "completed", StartedAt: when, Output: "Original output", Replies: []domain.LoopRunReply{{ID: replyID, UserID: f.data.Viewer.ID, Body: "What is the status?", Status: "running", Output: " Reply output ", CreatedAt: when}}}
-		if err := repo.CreateLoopRun(t.Context(), workspace, initial, store.LoopRunLease{Owner: workerLoopLeaseOwner(workerID), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		if err := repo.CreateLoopRun(t.Context(), workspace, initial, store.LoopRunLease{}); err != nil {
 			t.Fatal(err)
 		}
+		lease := store.LoopRunLease{Owner: workerLoopLeaseOwner(workerID), ExpiresAt: time.Now().Add(time.Hour)}
 		for _, spec := range []struct {
 			name, status, wantStatus, wantReason string
 			state                                workerLoopState
@@ -192,6 +193,9 @@ func TestLoopReplyAndTimeoutDifferential(t *testing.T) {
 				}
 				var results []result
 				for _, source := range []*store.SQLiteStore{repo, probe} {
+					if err := repo.ClaimLoopRunLease(t.Context(), workspace, runID, lease); err != nil {
+						t.Fatal(err)
+					}
 					reset := initial
 					reset.Replies = append([]domain.LoopRunReply(nil), initial.Replies...)
 					if !spec.reply {
@@ -238,7 +242,7 @@ func TestLoopReplyAndTimeoutDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 					status, reason := got.run.Status, got.run.FailureReason
-					got.run.FinishedAt = nil
+					got.run.FinishedAt, got.run.HeartbeatAt = nil, nil
 					if spec.reply {
 						reply := &got.run.Replies[0]
 						status, reason = reply.Status, reply.FailureReason

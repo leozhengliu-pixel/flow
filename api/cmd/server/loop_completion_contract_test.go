@@ -137,10 +137,14 @@ func TestLoopRunCompletionContract(t *testing.T) {
 
 func TestLoopReplyCompletionContract(t *testing.T) {
 	provider := &fakeLoopProvider{}
-	_, handler := newReliableLoopServer(t, provider)
+	srv, handler := newReliableLoopServer(t, provider)
+	setLoopLimits(srv, func(limits *loopRunLimits) { limits.MaxConcurrent, limits.MaxConcurrentPerWorkspace = 1, 1 })
 	provider.script(`tool:finish_run {"status":"done","summary":"Summarized 4 open bugs."}`)
 	loop, started := startTestRun(t, handler, "Digest", "Summarize open bugs.", nil)
-	waitForRun(t, handler, loop.ID, started.ID)
+	// Reply as soon as the public run status is terminal, even with one slot.
+	if run := waitForLoopRun(t, handler, loop.ID); run.Status != "completed" {
+		t.Fatalf("initial run finished as %s", run.Status)
+	}
 	path := "/api/loops/" + loop.ID + "/runs/" + started.ID + "/replies"
 	reply := func(count int, body string, replies ...string) domain.LoopRunReply {
 		t.Helper()
