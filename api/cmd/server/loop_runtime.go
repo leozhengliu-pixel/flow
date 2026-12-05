@@ -710,7 +710,7 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 	}
 	events := append(rec.events, rec.timingEvent(), loopRunEvent("finished", map[string]string{"status": run.Status, "reason": run.FailureReason, "error": run.Error}))
 	rec.events = nil
-	stored, err := s.store.UpdateLoopRun(context.Background(), workspace, run.ID, events, func(current *domain.LoopRun) error {
+	stored, err := s.store.FinishLoopRun(context.Background(), workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(current *domain.LoopRun) error {
 		if current.Status != "running" {
 			// Reconciled (interrupted) or cancelled elsewhere first.
 			return store.ErrNoMutation
@@ -720,20 +720,15 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 		return nil
 	})
 	if err != nil {
-		log.Printf("Loop run finish workspace=%s run=%s: %v", workspace, run.ID, err)
-		if errors.Is(context.Cause(ctx), errServerShutdown) {
-			// Leave the lease for the reconciler if the terminal write failed.
-			return
+		if !errors.Is(err, store.ErrLoopRunLeaseLost) {
+			log.Printf("Loop run finish workspace=%s run=%s: %v", workspace, run.ID, err)
 		}
+		// A failed terminal write leaves the lease for reconciliation.
+		return
 	}
-	if err := s.store.ReleaseLoopRunLease(context.Background(), workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID())); err != nil {
-		log.Printf("Loop run lease release workspace=%s run=%s: %v", workspace, run.ID, err)
-	}
+	run = stored
 	if run.Status != "completed" {
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)
-	}
-	if err == nil {
-		run = stored
 	}
 	s.publishLoopRunEvent(workspace, "loop_run.finished", run)
 	if err := s.store.TrimLoopRuns(context.Background(), workspace, run.LoopID, loopRunHistory); err != nil {

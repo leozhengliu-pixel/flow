@@ -43,7 +43,10 @@ func openLoopRunTestStores(t *testing.T) map[string]*SQLiteStore {
 
 func TestLoopRunRecordsRoundTrip(t *testing.T) {
 	for name, repository := range openLoopRunTestStores(t) {
-		t.Run(name, func(t *testing.T) { testLoopRunRecordsRoundTrip(t, repository) })
+		t.Run(name, func(t *testing.T) {
+			testLoopRunRecordsRoundTrip(t, repository)
+			t.Run("finish lease", func(t *testing.T) { testLoopRunFinishLease(t, repository) })
+		})
 	}
 }
 
@@ -179,6 +182,57 @@ func testLoopRunRecordsRoundTrip(t *testing.T, repository *SQLiteStore) {
 	}
 	if other, err := repository.LoopRun(ctx, workspace, "run_other"); err != nil || other.Status != "failed" {
 		t.Fatalf("other loop's run = %#v, %v", other, err)
+	}
+}
+
+func testLoopRunFinishLease(t *testing.T, repository *SQLiteStore) {
+	t.Helper()
+	ctx := t.Context()
+	const workspace = "test-workspace"
+	now := time.Now().UTC()
+	lease := LoopRunLease{Owner: "host-a:1:x", ExpiresAt: now.Add(time.Minute)}
+	run := domain.LoopRun{ID: "finishing_reply", LoopID: "loop_1", Status: "completed", StartedAt: now,
+		Replies: []domain.LoopRunReply{{ID: "reply", Status: "running", CreatedAt: now}}}
+	if err := repository.CreateLoopRun(ctx, workspace, run, lease); err != nil {
+		t.Fatal(err)
+	}
+	finish := func(owner string) error {
+		_, err := repository.FinishLoopRun(ctx, workspace, run.ID, owner, []LoopRunEvent{{Kind: "reply_finished"}}, func(current *domain.LoopRun) error {
+			current.Replies[0].Status = "completed"
+			return nil
+		})
+		return err
+	}
+	next := LoopRunLease{Owner: "host-b:2:y", ExpiresAt: now.Add(time.Minute)}
+	if err := finish(next.Owner); !errors.Is(err, ErrLoopRunLeaseLost) {
+		t.Fatalf("finish with a foreign lease: %v", err)
+	}
+	var claimed bool
+	hooks := repository.db.commitHooks.Swap(&commitHooks{afterCommit: func(*sqlTx) {
+		// A second request can claim the lease at the terminal commit.
+		if err := repository.ClaimLoopRunLease(ctx, workspace, run.ID, next); err != nil {
+			t.Errorf("claim after terminal commit: %v", err)
+			return
+		}
+		claimed = true
+	}})
+	err := finish(lease.Owner)
+	repository.db.commitHooks.Store(hooks)
+	if err != nil || !claimed {
+		t.Fatalf("finish reply: claimed=%v, err=%v", claimed, err)
+	}
+	if err := finish(lease.Owner); !errors.Is(err, ErrLoopRunLeaseLost) {
+		t.Fatalf("finish after the next claim: %v", err)
+	}
+	if _, err := repository.HeartbeatLoopRun(ctx, workspace, run.ID, next.Owner, now, next.ExpiresAt); err != nil {
+		t.Fatalf("next lease was disturbed: %v", err)
+	}
+	stored, err := repository.LoopRun(ctx, workspace, run.ID)
+	if err != nil || len(stored.Replies) != 1 || stored.Replies[0].Status != "completed" {
+		t.Fatalf("finished reply: %+v, %v", stored, err)
+	}
+	if events, err := repository.LoopRunEvents(ctx, workspace, run.ID, 0); err != nil || len(events) != 1 || events[0].Kind != "reply_finished" {
+		t.Fatalf("finish events: %+v, %v", events, err)
 	}
 }
 

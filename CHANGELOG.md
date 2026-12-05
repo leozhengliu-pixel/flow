@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Accept follow-up replies as soon as a loop run or its previous reply finishes.
 - Keep member and resource windows available when unrelated writes advance the metadata revision. Bind recovered windows to their SQL snapshot and check the policy epoch before returning them.
 - Keep public saved views available during concurrent edits and recheck the share token and privacy before returning the definition.
 - Check that document point authorization skips retries for API key usage updates and that the legacy document migration persists creator owner grants.

@@ -241,7 +241,7 @@ func (registry *loopRunRegistry) reserve(workspace string, limits loopRunLimits)
 	return nil
 }
 
-// unreserve returns a slot that was reserved but never ran.
+// unreserve returns a slot when execution ends or is abandoned.
 func (registry *loopRunRegistry) unreserve(workspace string) {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -258,17 +258,14 @@ func (registry *loopRunRegistry) register(runID, workspace string, cancel contex
 	return entry
 }
 
-// finish removes a registered run and frees its slot. Only that entry is
-// removed: a reply registered under the same run id after this run stored its
-// result stays registered.
+// finish removes only the given entry. A reply can register under the same
+// run ID as soon as the result commits.
 func (registry *loopRunRegistry) finish(runID string, entry *activeLoopRun) {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	if registry.active[runID] == entry {
 		delete(registry.active, runID)
 	}
-	registry.perWorkspace[entry.workspace]--
-	registry.total--
 	close(entry.done)
 }
 
@@ -326,6 +323,7 @@ type loopWork struct {
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
 	stop      context.CancelFunc
+	slotFreed sync.Once
 	abandoned sync.Once
 }
 
@@ -340,12 +338,17 @@ func (s *server) registerLoopWork(workspace, runID string, limits loopRunLimits)
 	return &loopWork{registry: registry, runID: runID, entry: registry.register(runID, workspace, cancel), ctx: ctx, cancel: cancel, stop: stop}
 }
 
+func (lw *loopWork) releaseSlot() {
+	lw.slotFreed.Do(func() { lw.registry.unreserve(lw.entry.workspace) })
+}
+
 // abandon releases the work's context, removes it from the registry and frees
 // its slot.
 func (lw *loopWork) abandon() {
 	lw.abandoned.Do(func() {
 		lw.stop()
 		lw.cancel(nil)
+		lw.releaseSlot()
 		lw.registry.finish(lw.runID, lw.entry)
 	})
 }
@@ -390,6 +393,9 @@ func (s *server) runLoopWork(lw *loopWork, workspace string, limits loopRunLimit
 	err := work(ctx)
 	stopHeartbeat()
 	<-heartbeatDone
+	// Return capacity before the terminal result becomes visible. Keep the
+	// registry entry until the result is saved so cancellation can wait for it.
+	lw.releaseSlot()
 	finish(ctx, err)
 }
 
