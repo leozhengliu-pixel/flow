@@ -18,9 +18,6 @@ import (
 )
 
 func TestDocumentPointAuthorizationRechecksAPIKey(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := newCheckpointHTTPFixture(t)
 	doc := f.create(t, "Point authorization retry")
 	service := &server{store: f.db.repo}
@@ -74,15 +71,15 @@ func TestDocumentPointAuthorizationRechecksAPIKey(t *testing.T) {
 			r, closeReads := beginRequestResourceReads(r.WithContext(ctx))
 			defer closeReads()
 			data, err, handled := service.documentAuthorizationMetadata(r, workspace, viewer.ID, false)
-			if !handled || checks < 3 {
-				t.Fatalf("point authorization did not retry: handled=%t, checks=%d, error=%v", handled, checks, err)
+			if !handled || checks < 2 {
+				t.Fatalf("point authorization did not complete its checks: handled=%t, checks=%d, error=%v", handled, checks, err)
 			}
 			if change == "usage" {
-				if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {
-					t.Fatalf("unchanged scope failed point authorization: %v", err)
+				if checks != 2 || err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {
+					t.Fatalf("usage-only update changed point authorization: checks=%d, error=%v", checks, err)
 				}
-			} else if !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrResourceAccessChanged) || len(data.Documents) != 0 {
-				t.Fatalf("changed key did not deny point authorization: %v", err)
+			} else if checks < 3 || !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrResourceAccessChanged) || len(data.Documents) != 0 {
+				t.Fatalf("point authorization did not retry and deny changed key: checks=%d, error=%v", checks, err)
 			}
 		})
 	}

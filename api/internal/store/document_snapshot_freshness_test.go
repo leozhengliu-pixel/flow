@@ -11,14 +11,12 @@ import (
 )
 
 func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
+	fixtureCtx := WithColdWork(ctx, "document snapshot fixture")
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
 	id := idgen.New("document-snapshot-")
-	if err := f.MutateWorkspace(ctx, workspace, "test.document_seed", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(fixtureCtx, workspace, "test.document_seed", id, nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{
 			ID: id, SlugID: id + "-old", Title: "Old title", Content: "Old body",
 			Version: 1, ContentVersion: 1, Creator: data.Viewer,
@@ -29,9 +27,6 @@ func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if report, err := f.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
-		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
-	}
 	view := coldIncrementalReloadedView(t, f, workspace)
 	before, epoch, err := f.accessStampAndEpoch(ctx, workspace)
 	if err != nil || epoch == "" || view.metadataResidency.logical[workspace].Stamp() != before {
@@ -39,7 +34,7 @@ func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
 	}
 	writeDoc := func(change func(*domain.Document)) copyStamp {
 		t.Helper()
-		if err := f.MutateWorkspace(ctx, workspace, "test.document_edit", id, nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(fixtureCtx, workspace, "test.document_edit", id, nil, func(data *domain.Bootstrap) error {
 			change(&data.Documents[0])
 			return nil
 		}); err != nil {

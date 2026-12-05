@@ -1053,7 +1053,7 @@
     "TestIssueQueryFailureLogsSafeDriverCode": 0,
     "TestIssueQuerySupportsNestedFiltersAndCursors": 4.47,
     "TestIssueReactionRoutesGolden": 1.54,
-    "TestIssueReadFreshnessDifferential": 9.37,
+    "TestIssueReadFreshnessDuringPeerLag": 0.44,
     "TestIssueRecordAuthorizationDifferential": 176.55,
     "TestIssueRecordGroupEstimatePointsHTTP": 4.35,
     "TestIssueRecordLabelGroupsHTTP": 4.69,

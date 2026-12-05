@@ -18,7 +18,7 @@ import (
 func snapshotReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	t.Helper()
 	at := time.Date(2026, 11, 15, 10, 20, 30, 123, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw112_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "snapshot fixture"), f.data.Workspace.URLKey, "scale_p21.sw112_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0].ID
 		data.Projects = []domain.Project{
 			{ID: prefix + "project", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"}, Name: "Summary",
