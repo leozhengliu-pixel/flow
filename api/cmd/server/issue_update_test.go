@@ -62,6 +62,7 @@ type scaleIssueUpdateCase struct {
 	user            domain.User
 	key             *domain.APIKey
 	issue           string
+	patchIdentifier string
 	body            map[string]any
 	stop            bool
 	code            int
@@ -446,6 +447,7 @@ func (f scaleIssueUpdateFixture) runFieldGoldens(t *testing.T, cases []scaleIssu
 			if test.issue == "" {
 				test.issue = f.triage.ID
 			}
+			requestID := firstNonEmpty(test.patchIdentifier, test.issue)
 			f.scaleTriageWriterFixture.prepare = f.prepare(test)
 			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
 			for _, source := range []string{"warm", "reloaded"} {
@@ -464,9 +466,9 @@ func (f scaleIssueUpdateFixture) runFieldGoldens(t *testing.T, cases []scaleIssu
 							}
 						}
 						prior := f.state(t)
-						w := f.patch(service, test.user, test.key, test.issue, test.body, test.stop)
+						w := f.patch(service, test.user, test.key, requestID, test.body, test.stop)
 						if (test.code != http.StatusOK || test.name == "noop") && (!reflect.DeepEqual(prior, f.state(t)) || !reflect.DeepEqual(priorJobs, jobs(t))) {
-							t.Fatal("refused or unchanged issue PATCH wrote SQL rows")
+							t.Fatalf("refused or unchanged issue PATCH wrote SQL rows (HTTP %d, want %d)", w.Code, test.code)
 						}
 						return w
 					})
@@ -642,6 +644,9 @@ func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 		raw, _ := json.Marshal(mentioningDocument("Editor ", ids...))
 		return string(raw)
 	}
+	// The policy fixture uses a lowercase team key. Seed a canonical
+	// identifier so this lookup is independent of the database collation.
+	identifier := fmt.Sprintf("IUG-%d", f.triage.Number)
 	f.runFieldGoldens(t, []scaleIssueUpdateCase{
 		{name: "plain-fields", edit: subscribe, user: owner, code: http.StatusOK,
 			body: map[string]any{"title": "Retitled", "priority": 2, "estimate": 5, "dueDate": "2026-12-01", "sortOrder": 7.5, "icon": "Bug"}},
@@ -692,7 +697,8 @@ func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 		{name: "expected-document-version-conflict", user: owner, code: http.StatusConflict, body: map[string]any{"description": "Stale", "expectedDocumentVersion": 7}},
 		{name: "cancelled", user: owner, stop: true, code: http.StatusRequestTimeout, body: map[string]any{"title": "Cancelled"}},
 		{name: "missing-issue", user: owner, issue: "iu-missing-issue", code: http.StatusNotFound, body: map[string]any{"title": "Missing"}},
-		{name: "by-identifier", user: owner, issue: f.triage.Identifier, code: http.StatusNotFound, body: map[string]any{"title": "By identifier"}},
+		{name: "by-identifier", edit: func(issue *domain.Issue) { issue.Identifier = identifier }, user: owner, patchIdentifier: identifier, code: http.StatusOK,
+			body: map[string]any{"title": "By identifier"}},
 	})
 }
 

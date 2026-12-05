@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Exercise issue PATCH by a canonical identifier on SQLite, MySQL, and PostgreSQL.
 - Keep paged issue bootstrap available during concurrent workspace writes by reading current metadata under the same snapshot as its access policy.
 - Keep the phone sub-issue composer's body inside the form as it grows.
 - Keep member names and email addresses in the directory when a background document save follows a profile edit with authentication disabled.
