@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Remove `FLOW_RECORD_HYDRATION` from process environments, `server.env`, and Helm `config.env`. Scoped reads and writes always load their selected metadata records.
 - Remove `FLOW_METADATA_CATALOG` from process environments, `server.env`, and Helm `config.env`. Bounded startup always completes journal repair and the catalog before serving. Run `server metadata-prepare` on a restored backup to check readiness before upgrading.
 - A server that cannot prepare or admit bounded metadata exits with an error. Run `server metadata-prepare` to repair journal or catalog coverage before retrying. On MySQL, use `server.database.recordJournalCapture` with `auto` or `application` when the database account lacks trigger authority. Use `server record-journal-capture status` and `server audit-verify` to inspect the database directly.
+- Keep Projects and Initiatives available in workspaces with many milestones by removing redundant snapshot copies from their read budget.
 - Read directory pages from their SQL policy snapshot when a concurrent metadata write leaves the installed source behind.
 - Keep SQL connections available while paged bootstrap readers wait for a shared metadata image.
 - Exercise issue PATCH by a canonical identifier on SQLite, MySQL, and PostgreSQL.
@@ -28,6 +29,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Exercise stale issue deletion authorization in CI with a team privacy change between the policy snapshot and live check.
 - Keep triage recovery indexes current on bounded issue writes and rebuild missing entries on startup.
 - Seed initial journal coverage on MySQL and PostgreSQL in primary-key batches. Interrupted starts resume from the last committed batch.
+- Preserve long inline team settings keys in MySQL authorization triggers and upgrade existing triggers on startup.
 - Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.
 - Time document attachment transfer, document write selection and trash cleanup, and SQL lock acquisition and hold for project and label writes.
 - Record why a bounded label list returns a busy response.
@@ -35,6 +37,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start a team's first cycle on its next configured start day. Default new teams to the creator's timezone, move Backlog issues to the first unstarted status when added to a cycle, and clear the selected cycle when Backlog is chosen in the issue composer.
 - Return HTTP 408 when a team creation request is canceled during the creator's timezone lookup.
 - Keep a newly created document open when its realtime update lands before the workspace refresh finishes.
+- Refresh open documents after edits, sharing changes, and account settings updates while keeping the editor and popovers mounted. Confirm workspace access before sending writes from a cached Documents page.
+- Recheck API keys when document authorization races with a metadata write so usage updates no longer interrupt document sharing and MCP saves.
+- Rebuild project progress history when older issues enter or leave a project so trashing and restoring it preserves its history.
 - Check that Projects and Initiatives use compatibility reads when the sync manifest advertises no query windows.
 - Load sidebar triage counts in one grouped request so they do not delay issue, document, project, or chat writes in large workspaces.
 - Start attachment uploads before rendering the pending file card so editor work does not hold up the request.

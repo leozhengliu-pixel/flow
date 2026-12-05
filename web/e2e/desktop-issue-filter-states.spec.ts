@@ -283,7 +283,7 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       await field('Dates')
       await expectLabelsFit(page.locator('[data-level="1"]'))
       const due = page.locator('[data-level="1"] [role=option]').filter({ hasText: /Due date|截止日期/ }).first()
-      if (viewport.width < 768) await due.click()
+      if (viewport.width < 768) await due.tap()
       else await due.hover()
       await expect(page.locator('[data-level="2"]')).toBeVisible()
       await expectContained(page)

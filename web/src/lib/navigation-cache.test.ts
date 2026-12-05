@@ -64,6 +64,15 @@ describe('navigation cache', () => {
     expect(snapshot.activities).toEqual({})
   })
 
+  it('keeps document directory navigation without persisting its live sync scope', () => {
+    const data = makeBootstrap({
+      sync: { schema: 2, surface: 'document-directory', authzEpoch: 'epoch', head: '1', capabilities: ['resource-windows'], collections: {}, revision: 1 },
+    })
+    writeNavigationCache(viewer.id, 'workspace', data)
+    expect(readNavigationCache(viewer.id, 'workspace')).toMatchObject({ teams: data.teams, resourceDetailsOmitted: true, documents: [] })
+    expect(readNavigationCache(viewer.id, 'workspace')?.sync).toBeUndefined()
+  })
+
   it('hydrates cached navigation without replacing a full independently loaded issue', () => {
     const cached = toNavigationSnapshot(makeBootstrap({
       issues: [makeIssue({ description: 'Cached summary', isSummary: true })],

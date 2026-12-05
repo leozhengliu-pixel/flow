@@ -277,6 +277,9 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if applied, err := reopened.migrationApplied(t.Context(), recordJournalSeedCursorVersion); err != nil || applied {
 		t.Fatalf("external journal seed cursor migration on SQLite: applied=%t, err=%v", applied, err)
 	}
+	if applied, err := reopened.migrationApplied(t.Context(), mysqlJournalInlinePolicyVersion); err != nil || applied {
+		t.Fatalf("MySQL inline policy migration on SQLite: applied=%t, err=%v", applied, err)
+	}
 	for _, legacy := range []struct {
 		name, migration string
 		hasPublicTeams  bool

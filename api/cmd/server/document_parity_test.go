@@ -4,16 +4,89 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
 )
+
+func TestDocumentPointAuthorizationRechecksAPIKey(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "on")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := newCheckpointHTTPFixture(t)
+	doc := f.create(t, "Point authorization retry")
+	service := &server{store: f.db.repo}
+	for _, change := range []string{"usage", "scope", "revocation"} {
+		t.Run(change, func(t *testing.T) {
+			created := authRequest[struct {
+				Secret string `json:"secret"`
+			}](t, f.owner, http.MethodPost, f.address+"/api/api-keys", map[string]any{
+				"name": "Point read " + change, "scopes": []string{"read", "write"},
+			}, f.db.key, http.StatusCreated)
+			path := "/api/documents/" + doc.ID + "/access"
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, path, strings.NewReader(`{"level":"workspace"}`))
+			r.Header.Set("X-Workspace-Key", f.db.key)
+			r.Header.Set("Authorization", "Bearer "+created.Secret)
+			viewer, key, workspace, err := service.apiKeyForRequest(r)
+			if err != nil || workspace != f.db.key || key == nil {
+				t.Fatalf("authenticate fixture key for document: %s, %v", workspace, err)
+			}
+			// As in an internal tool call, the route receives the authenticated
+			// key in context without the original Authorization header.
+			r.Header.Del("Authorization")
+			ctx := context.WithValue(r.Context(), apiKeyContextKey{}, *key)
+			checks := 0
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				if !strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
+					return
+				}
+				checks++
+				if checks != 2 {
+					return
+				}
+				err := service.store.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "api_key.updated", key.ID, nil, func(data *domain.Bootstrap) error {
+					i := slices.IndexFunc(data.APIKeys, func(candidate domain.APIKey) bool { return candidate.ID == key.ID })
+					if i < 0 {
+						return store.ErrAuthForbidden
+					}
+					switch change {
+					case "usage":
+						data.APIKeys[i].LastUsedAt = new(time.Now().UTC())
+					case "scope":
+						data.APIKeys[i].Scopes = []string{"read"}
+					case "revocation":
+						data.APIKeys[i].RevokedAt = new(time.Now().UTC())
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			r, closeReads := beginRequestResourceReads(r.WithContext(ctx))
+			defer closeReads()
+			data, err, handled := service.documentAuthorizationMetadata(r, workspace, viewer.ID, false)
+			if !handled || checks < 3 {
+				t.Fatalf("point authorization did not retry: handled=%t, checks=%d, error=%v", handled, checks, err)
+			}
+			if change == "usage" {
+				if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {
+					t.Fatalf("unchanged scope failed point authorization: %v", err)
+				}
+			} else if !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrResourceAccessChanged) || len(data.Documents) != 0 {
+				t.Fatalf("changed key did not deny point authorization: %v", err)
+			}
+		})
+	}
+}
 
 func TestScaleDocumentPageLastEditor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")

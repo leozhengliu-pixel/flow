@@ -19,6 +19,7 @@ const sqliteRecordJournalPolicyEpochVersion = 35
 // Version 43 could mark either the policy or the webhook migration.
 const recordJournalScopedPolicyVersion = 45
 const recordJournalSeedCursorVersion = 46
+const mysqlJournalInlinePolicyVersion = 47
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
@@ -62,6 +63,13 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	scopedPolicy, err := s.migrationApplied(ctx, recordJournalScopedPolicyVersion)
 	if err != nil {
 		return err
+	}
+	inlinePolicy := true
+	if s.dialect == "mysql" {
+		inlinePolicy, err = s.migrationApplied(ctx, mysqlJournalInlinePolicyVersion)
+		if err != nil {
+			return err
+		}
 	}
 	identityApplied, err := s.migrationApplied(ctx, recordJournalIdentitySchemaVersion)
 	if err != nil {
@@ -133,7 +141,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if persisted.found {
 		triggers = persisted.triggers
 	}
-	if !applied || s.dialect == "mysql" && !scopedPolicy && triggers && !application {
+	if !applied || s.dialect == "mysql" && (!scopedPolicy || !inlinePolicy) && triggers && !application {
 		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {
 			return err
 		}
@@ -271,6 +279,12 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if !scopedPolicy && !(application && triggers) {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
 			recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", formatStoredTime(time.Now())); err != nil {
+			return err
+		}
+	}
+	if !inlinePolicy && !(application && triggers) {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
+			mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", formatStoredTime(time.Now())); err != nil {
 			return err
 		}
 	}

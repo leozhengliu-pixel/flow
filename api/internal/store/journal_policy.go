@@ -165,7 +165,7 @@ func journalInlinePolicySQL(dialect, data string, policy journalPolicyField) str
 	object := policy.field == "teamSettings"
 	row := "p.value"
 	if dialect == "mysql" && object {
-		row = "JSON_EXTRACT(" + collection + ",CONCAT('$.',JSON_QUOTE(p.entry_key)))"
+		row = "JSON_EXTRACT(" + collection + ",CONCAT('$.',p.entry_key))"
 	}
 	item := make([]string, len(policy.paths))
 	for i, path := range policy.paths {
@@ -179,8 +179,9 @@ func journalInlinePolicySQL(dialect, data string, policy journalPolicyField) str
 	switch dialect {
 	case "mysql":
 		if object {
-			return "CASE WHEN JSON_TYPE(" + collection + ")='OBJECT' THEN (SELECT JSON_OBJECTAGG(p.entry_key," + value + ")" +
-				" FROM JSON_TABLE(JSON_KEYS(" + collection + "),'$[*]' COLUMNS(entry_key VARCHAR(2304) PATH '$')) AS p) ELSE " + collection + " END"
+			// Inline keys are JSON member names, not bounded SQL record keys.
+			return "CASE WHEN JSON_TYPE(" + collection + ")='OBJECT' THEN (SELECT JSON_OBJECTAGG(JSON_UNQUOTE(p.entry_key)," + value + ")" +
+				" FROM JSON_TABLE(JSON_KEYS(" + collection + "),'$[*]' COLUMNS(entry_key JSON PATH '$')) AS p) ELSE " + collection + " END"
 		}
 		return "CASE WHEN JSON_TYPE(" + collection + ")='ARRAY' THEN (SELECT JSON_OBJECTAGG(p.entry_no," + value + ")" +
 			" FROM JSON_TABLE(" + collection + ",'$[*]' COLUMNS(entry_no FOR ORDINALITY,value JSON PATH '$')) AS p) ELSE " + collection + " END"

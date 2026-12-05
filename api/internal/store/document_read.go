@@ -48,8 +48,8 @@ type DocumentReadRequest struct {
 	// Data.Projects does not pay a scan of every project of the workspace.
 	// Proposed ProjectIDs are not affected: they are still selected.
 	SkipProjects bool
-	// RecheckCredential reauthenticates the request if a detail retry crosses
-	// an authorization epoch. The presented credential must still be usable.
+	// RecheckCredential reauthenticates a detail retry across an epoch change
+	// or a point-policy retry with a new SQL snapshot.
 	RecheckCredential func(context.Context) (*domain.APIKey, error)
 }
 
@@ -256,6 +256,15 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	read.stamp, read.epoch, read.workspace = stamp, epoch, workspace
+	if request.PointPolicy && key != nil && request.RecheckCredential != nil {
+		checked, err := request.RecheckCredential(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if checked == nil || !reflect.DeepEqual(resourceAccessCredential(key), resourceAccessCredential(checked)) {
+			return nil, ErrAuthForbidden
+		}
+	}
 	var policy domain.Bootstrap
 	if request.PointPolicy && !borrowed {
 		s.mu.RLock()

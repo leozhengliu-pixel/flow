@@ -3,7 +3,7 @@ import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { SyncClient } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
-import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, resourceDocumentForAction, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), fetchSyncChanges: vi.fn(), fetchSyncRecords: vi.fn(), fetchSyncBatch: vi.fn(), fetchBootstrap: vi.fn(), getDocument: vi.fn(), request: vi.fn() }))
@@ -74,6 +74,43 @@ describe('resource windows', () => {
     expect(resourceSyncSurface({ kind: 'team-documents', workspaceSlug: 'workspace', teamKey: 'ENG' })).toBe('document-directory')
     expect(resourceSyncSurface({ kind: 'team-archive', workspaceSlug: 'workspace', teamKey: 'ENG', tab: 'recently-deleted-documents' })).toBe('trash-directory')
     expect(resourceSyncSurface({ kind: 'workspace-members', workspaceSlug: 'workspace' })).toBe('people-directory')
+  })
+
+  it('uses the versioned detail batch on servers that only support the original sync protocol', async () => {
+    const manifest = { ...fixture(makeBootstrap()).manifest, capabilities: ['sync-v2'] }
+    api.request.mockResolvedValue(manifest)
+    api.fetchSyncManifest.mockResolvedValue(manifest)
+    api.fetchSyncChanges.mockResolvedValue({ next: '1', head: '1', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false })
+    api.getDocument.mockResolvedValue(document)
+    api.fetchSyncBatch.mockResolvedValue({ items: [row(document.id, 'detail')], authzEpoch: 'epoch' })
+
+    const legacy = vi.fn()
+    const data = await fetchResourceSurfaceBootstrap('workspace', 'document-detail', legacy)
+    await expect(loadResourceDocument(data, document.slugId, new AbortController().signal)).resolves.toMatchObject({ document })
+    expect(api.fetchSyncBatch).toHaveBeenCalledOnce()
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it('coalesces a save and its realtime refresh without sharing another document\'s replacement', async () => {
+    const { client, manifest } = fixture()
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/sync/manifest')) return manifest
+      if (path.startsWith('/api/sync/changes')) return { next: '1', head: '1', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }
+      if (path.endsWith('/comments')) return []
+      const id = /^\/api\/documents\/([^?]+)\?/.exec(path)?.[1]
+      if (id) return { ...document, id, recordRevision: '1', authzEpoch: 'epoch' }
+      return { items: [], hasMore: false, revision: '1', authzEpoch: 'epoch' }
+    })
+    const data = client.adapt()
+    const signal = client.requestSignal()
+    const saved = refreshResourceDocument(data, 'first', signal)
+    expect(refreshResourceDocument(data, 'first', signal)).toBe(saved)
+    const other = refreshResourceDocument(data, 'second', signal)
+    expect(resourceRefreshPending(client)).toBe(true)
+    const [first, second] = await Promise.all([saved, other])
+    expect(first.documents.map(item => item.id)).toEqual(['first'])
+    expect(second.documents.map(item => item.id)).toEqual(['second'])
+    expect(resourceRefreshPending(client)).toBe(false)
   })
 
   it('publishes the complete authorized people directory at the manifest cursor', async () => {

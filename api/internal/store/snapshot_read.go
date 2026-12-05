@@ -128,23 +128,20 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	if err != nil {
 		return nil, err
 	}
-	// The ordinary native readers admit projected before decoding. Reserve
-	// three additional copies for clone/defaults, viewer projection and final
-	// encoding, before any complete selected collection is transferred.
-	if projected > (snapshotMaxWork-r.work)/4 {
+	// The native readers admit the decoded graph. Reserve one more allowance
+	// for normalization and projection, including the viewer's snapshot copy.
+	// Sync response encoding is admitted by the server's JSON writer.
+	if projected > (snapshotMaxWork-r.work)/2 {
 		return nil, ErrMetadataWorkBudget
 	}
-	if err = r.owner.reserve(ctx, projected*3); err != nil {
+	if err = r.owner.reserve(ctx, projected); err != nil {
 		return nil, err
 	}
-	r.work += projected * 4
+	r.work += projected * 2
 	if err = r.load(ctx); err != nil {
 		return nil, err
 	}
-	r.Snapshot.Data.NextIssueNumber = nextIssueNumber
-	// Only the already admitted projected graph is cloned. The installed
-	// source's unrelated collections and excluded histories are never decoded.
-	r.Snapshot.Data = cloneBootstrap(r.Snapshot.Data)
+	// load owns all decoded containers, so defaults can be applied in place.
 	r.Snapshot.Data.NextIssueNumber = nextIssueNumber
 	normalizeStoredMetadata(&r.Snapshot.Data)
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx, metadata: r.Snapshot.Data})

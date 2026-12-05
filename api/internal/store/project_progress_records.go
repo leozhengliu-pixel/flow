@@ -24,9 +24,9 @@ import (
 //     today's point by the before/after contribution of the changed issues.
 //   - When only today's point is missing (first write of the day), today's
 //     point is recomputed from the project's current issues.
-//   - Otherwise (no history yet, a new weekly point, a new start date) the
-//     project's history is rebuilt from its issues and their transition
-//     activities.
+//   - Otherwise (no history yet, a new weekly point, a new start date or a
+//     change to the issues counted in past points) the project's history is
+//     rebuilt from its issues and their transition activities.
 //
 // Every step reads only the affected project's records.
 
@@ -265,13 +265,14 @@ func rebuildProjectProgress(ctx context.Context, reader progressReader, workspac
 }
 
 type progressContribution struct {
+	id       string
 	day      time.Time
 	state    string
 	estimate float64
 }
 
 func issueProgressContribution(issue domain.Issue, teamSettings map[string]domain.TeamSettings) progressContribution {
-	return progressContribution{day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unestimatedPoints(teamSettings, issue.Team.ID))}
+	return progressContribution{id: issue.ID, day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unestimatedPoints(teamSettings, issue.Team.ID))}
 }
 
 func issueProgressCandidates(before, after []domain.Issue) map[string]*issueProgressChange {
@@ -306,19 +307,28 @@ func (change *issueProgressChange) contributionsEqual(settings map[string]domain
 		for _, issue := range issues {
 			result = append(result, issueProgressContribution(issue, settings))
 		}
-		sort.Slice(result, func(i, j int) bool {
-			a, b := result[i], result[j]
-			if !a.day.Equal(b.day) {
-				return a.day.Before(b.day)
-			}
-			if a.state != b.state {
-				return a.state < b.state
-			}
-			return a.estimate < b.estimate
-		})
+		sort.Slice(result, func(i, j int) bool { return result[i].id < result[j].id })
 		return result
 	}
 	return slices.Equal(contributions(change.before), contributions(change.after))
+}
+
+func progressMembershipChangedBefore(before, after []domain.Issue, today time.Time) bool {
+	previous := make(map[string]time.Time, len(before))
+	for _, issue := range before {
+		if day := utcDay(issue.CreatedAt); day.Before(today) {
+			previous[issue.ID] = day
+		}
+	}
+	for _, issue := range after {
+		if day := utcDay(issue.CreatedAt); day.Before(today) {
+			if !day.Equal(previous[issue.ID]) {
+				return true
+			}
+			delete(previous, issue.ID)
+		}
+	}
+	return len(previous) != 0
 }
 
 // issueProgressChanges groups the issues of a write by the projects whose
@@ -396,6 +406,10 @@ func updateProjectProgress(ctx context.Context, reader progressReader, workspace
 		if err := work.admitGrid(ctx, start, now, progressCompactionEnabled(reader) || project.ProgressHistoryCompact); err != nil {
 			return false, err
 		}
+	}
+	today := utcDay(now)
+	if len(project.ProgressHistory) > 0 && project.ProgressHistory[0].Date.Before(today) && progressMembershipChangedBefore(before, after, today) {
+		return rebuildProjectProgress(ctx, reader, workspace, data, project, states, now)
 	}
 	if project.ProgressHistoryCompact || progressCompactionEnabled(reader) {
 		return updateCompactProjectProgress(ctx, reader, workspace, data, project, before, after, states, start, now)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -95,6 +96,63 @@ func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
 			}
 		})
 	}
+	t.Run("inline-policy-keys", func(t *testing.T) {
+		schema := newCaptureSchema(t, false)
+		ctx := t.Context()
+		previous := openCaptureStore(t, schema.privileged, RecordJournalCaptureTriggers)
+		defer previous.Close()
+		ws := createCaptureWorkspace(t, previous)
+		const trigger = "flow_rj_workspace_states_update"
+		if _, err := previous.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, mysqlJournalInlinePolicyVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := previous.db.ExecContext(ctx, `DROP TRIGGER `+trigger); err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range recordJournalTriggerSpecs("mysql") {
+			if spec.name == trigger {
+				spec.body = strings.NewReplacer(
+					"CONCAT('$.',p.entry_key)", "CONCAT('$.',JSON_QUOTE(p.entry_key))",
+					"JSON_OBJECTAGG(JSON_UNQUOTE(p.entry_key),", "JSON_OBJECTAGG(p.entry_key,",
+					"COLUMNS(entry_key JSON PATH", "COLUMNS(entry_key VARCHAR(2304) PATH",
+				).Replace(spec.body)
+				if err := previous.installRecordJournalTrigger(ctx, spec); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+		}
+		previous.Close()
+		upgraded := openCaptureStore(t, schema.privileged, RecordJournalCaptureTriggers)
+		defer upgraded.Close()
+		if applied, err := upgraded.migrationApplied(ctx, mysqlJournalInlinePolicyVersion); err != nil || !applied {
+			t.Fatalf("inline policy migration = %t, %v", applied, err)
+		}
+		key := `quoted."\` + strings.Repeat("x", 16<<10)
+		for _, step := range []struct {
+			access, timezone string
+			advance          bool
+		}{
+			{"public", "UTC", true},
+			{"public", "Europe/Paris", false},
+			{"restricted", "Europe/Paris", true},
+		} {
+			before, err := upgraded.AuthzEpoch(ctx, ws.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(map[string]domain.TeamSettings{key: {Access: step.access, Timezone: step.timezone}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := upgraded.db.ExecContext(ctx, `UPDATE workspace_states SET data=JSON_SET(CONVERT(data USING utf8mb4),'$.teamSettings',CAST(? AS JSON)) WHERE workspace_key=?`, string(raw), ws.key); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := upgraded.AuthzEpoch(ctx, ws.id); err != nil || (before != after) != step.advance {
+				t.Fatalf("epoch %q -> %q, want advance=%t, err=%v", before, after, step.advance, err)
+			}
+		}
+	})
 }
 
 func checkWorkspaceAuthorizationEpochScope(t *testing.T, repo *SQLiteStore, workspace, workspaceID string, owner domain.User, password string) {

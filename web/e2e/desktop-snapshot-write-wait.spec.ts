@@ -20,7 +20,7 @@ async function waitForCachedWorkspace(page: Page, workspaceKey: string, viewerId
   await expect.poll(async () => page.evaluate(key => Boolean(localStorage.getItem(key)), cacheKey), { timeout: 15_000 }).toBe(true)
 }
 
-const isBootstrap = (url: URL) => url.pathname === '/api/bootstrap' || url.pathname === '/api/issue-records/bootstrap'
+const isBootstrap = (url: URL) => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window'
 
 /**
  * Waits until the app has cached the workspace, then makes the next bootstrap fail and the one after it hang.

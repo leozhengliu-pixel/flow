@@ -1,22 +1,33 @@
 import { expect, type Page } from '@playwright/test'
-import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
+import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
 import { test } from './workspace-fixture'
-import type { BootstrapData, DocumentPermission, FlowDocument } from '../src/types/flow'
+import type { DocumentPermission, FlowDocument } from '../src/types/flow'
+import type { SyncWireRecord } from '../src/lib/sync-wire'
 
 type Access = { documentId: string; level: 'workspace' | 'team' | 'restricted'; role?: string; viewerRole: string; canManage: boolean; teamIds: string[]; path: string; permissions: Array<Partial<DocumentPermission>> }
 
 const maya = { id: 'maya-1', name: 'Maya Chen', displayName: 'Maya Chen', email: 'maya@example.test', active: true }
 const gail = { id: 'gail-1', name: 'Gail Guest', displayName: 'Gail Guest', email: 'gail@example.test', active: true }
 
-/** Stands in for the share endpoints until the backend serves them: a small in-memory document access. */
-async function serveAccess(page: Page, doc: FlowDocument, state: Access, mode: { fail?: boolean; delay?: Promise<void>; writes: unknown[] }) {
-  await page.route(/\/api\/(issue-records\/)?bootstrap(\?.*)?$/, async route => {
-    const response = await route.fetch()
-    const data = await response.json() as BootstrapData
-    data.users = [...data.users, maya as never, gail as never]
-    data.members = [...(data.members ?? []), { user: maya, role: 'member', status: 'active', joinedAt: '' } as never, { user: gail, role: 'guest', status: 'active', joinedAt: '' } as never]
-    await route.fulfill({ response, json: data })
-  })
+/** A small in-memory sharing policy for control and error-state checks. */
+async function serveAccess(page: Page, doc: FlowDocument, state: Access, mode: { fail?: boolean; delay?: Promise<void>; writes: unknown[] }, member = maya) {
+  const directoryRecords = [member, gail].map(user => ({ key: { kind: 'users', id: user.id }, version: '1', data: user }))
+  const memberRecords = directoryRecords.map(({ key, version, data: user }) => ({
+    key: { ...key, kind: 'members' }, version,
+    data: { user, role: user === gail ? 'guest' : 'member', status: 'active', joinedAt: '' },
+  }))
+  for (const [path, param, value, records] of [
+    ['/api/sync/records', 'kind', 'users', directoryRecords],
+    ['/api/resource-windows/members', 'collection', 'members', memberRecords],
+  ] as const) {
+    await page.route(url => url.pathname === path && url.searchParams.get(param) === value, async route => {
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const data = await response.json() as { hasMore: boolean; items: SyncWireRecord[] }
+      if (!data.hasMore) data.items.push(...records)
+      await route.fulfill({ response, json: data })
+    })
+  }
   await page.route(`**/api/documents/${doc.id}/access`, async route => {
     if (mode.delay) await mode.delay
     if (mode.fail) return route.fulfill({ status: 503, json: { error: 'unavailable' } })
@@ -109,7 +120,9 @@ for (const profile of acceptanceProfiles) test.describe(`document share ${profil
   test('changes general access, invites a person with a role, changes and removes them', async ({ page, request, workspaceKey, context }) => {
     const { doc, state } = await seed(request, workspaceKey)
     const mode = { writes: [] as unknown[] }
-    await serveAccess(page, doc, state, mode)
+    const name = zh ? '李华' : 'Maya Chen Alexandra Montgomery'
+    const member = { ...maya, name, displayName: name }
+    await serveAccess(page, doc, state, mode, member)
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     await setAcceptanceAppearance(page, profile, workspaceKey)
     await page.goto(`/${workspaceKey}/document/${doc.slugId}`)
@@ -128,25 +141,28 @@ for (const profile of acceptanceProfiles) test.describe(`document share ${profil
     await input.fill('ga')
     const results = dialog.getByRole('listbox', { name: label('People', '成员') })
     await expect(results.getByRole('option', { name: /Gail Guest/ })).toHaveAttribute('aria-disabled', 'true')
+    if (profile.name === 'desktop-en-US-light') await acceptanceCrop(dialog, 'document-share-guest-disabled')
     await input.fill('zzqq')
     await expect(dialog.getByText(label('No matching people', '没有匹配的成员'))).toBeVisible()
-    await input.fill('may')
-    await results.getByRole('option', { name: /Maya Chen/ }).click()
-    await expect(dialog.getByRole('button', { name: label('Remove Maya Chen', '移除 Maya Chen') })).toBeVisible()
+    await input.fill(zh ? '李' : 'may')
+    await results.getByRole('option', { name: new RegExp(name) }).click()
+    await expect(dialog.getByRole('button', { name: label(`Remove ${name}`, `移除 ${name}`) })).toBeVisible()
+    if (profile.name === 'desktop-en-US-light' || profile.name === 'phone-375-zh-CN-dark') await acceptanceCrop(dialog, `document-share-selected-${profile.name}`)
     await dialog.getByRole('combobox', { name: label('Role for added people', '新增成员的角色') }).click()
     await page.getByRole('option', { name: label('Comment', '评论') }).click()
     await dialog.getByRole('button', { name: label('Share', '分享'), exact: true }).click()
     await expect.poll(() => mode.writes).toContainEqual({ grants: [{ subjectType: 'user', subjectId: maya.id, role: 'commenter' }] })
     const people = dialog.getByRole('list', { name: label('People with access', '有权访问的成员') })
-    await expect(people).toContainText('Maya Chen')
+    await expect(people).toContainText(name)
 
-    await dialog.getByRole('combobox', { name: label('Role of Maya Chen', 'Maya Chen的角色') }).click()
+    const role = dialog.getByRole('combobox', { name: label(`Role of ${name}`, `${name}的角色`) })
+    await role.click()
     await page.getByRole('option', { name: label('View', '查看') }).click()
     await expect.poll(() => mode.writes).toContainEqual({ grants: [{ subjectType: 'user', subjectId: maya.id, role: 'viewer' }] })
-    await dialog.getByRole('combobox', { name: label('Role of Maya Chen', 'Maya Chen的角色') }).click()
+    await role.click()
     await page.getByRole('option', { name: label('Remove', '移除') }).click()
     await expect.poll(() => mode.writes).toContainEqual({ remove: 'grant-maya-1' })
-    await expect(people).not.toContainText('Maya Chen')
+    await expect(people).not.toContainText(name)
 
     // Copy link puts the document's absolute link on the clipboard.
     await dialog.getByRole('button', { name: label('Copy link', '复制链接') }).click()
