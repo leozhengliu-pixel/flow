@@ -97,6 +97,16 @@ export class ProjectQueryWindow {
     return result
   }
 
+  async readThrough(query: ProjectWindowQuery, index: number, signal: AbortSignal): Promise<ProjectWindowPage> {
+    let start = index
+    while (start > 0 && !this.cursors.has(start)) start--
+    for (let next = start; ; next++) {
+      signal.throwIfAborted()
+      const page = await this.read(query, next)
+      if (next === index || !page.hasMore) return page
+    }
+  }
+
   refresh() {
     this.cancel()
     for (const page of this.pages.values()) this.lifecycle?.evict(page)

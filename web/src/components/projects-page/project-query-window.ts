@@ -88,26 +88,39 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const [state, setState] = useState<{ owner?: ProjectQueryWindow; key?: string; page?: ProjectWindowPage; loading: boolean; error?: string }>({ loading: enabled })
   const mounted = useRef(false)
   const request = useRef<AbortController | undefined>(undefined)
-  const position = useRef(0)
+  const requestedPage = useRef(0)
   const initialized = useRef<{ window: ProjectQueryWindow; key: string } | undefined>(undefined)
-  const load = useCallback(async function readPage(index: number, retried = false): Promise<void> {
+  const load = useCallback(async (index: number): Promise<void> => {
     if (client && !retainQueryWindowCore(client, client.manifest.core)) { client.requestReset(true); return }
     request.current?.abort()
     window.cancel()
     const operation = request.current = new AbortController()
+    const signal = client?.requestSignal(operation.signal) ?? operation.signal
+    requestedPage.current = index
     setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
     try {
       if (client) {
-        const manifest = await fetchSyncManifest(workspace, client.requestSignal(operation.signal))
+        const manifest = await fetchSyncManifest(workspace, signal)
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
       }
-      if (operation.signal.aborted || !mounted.current) return
-      const page = await window.read(stableQuery, index)
-      if (!operation.signal.aborted && mounted.current && !client?.disposed) { position.current = index; setState({ owner: window, key, page, loading: false }) }
+      if (signal.aborted || !mounted.current) return
+      const read = () => window.readThrough(stableQuery, index, signal)
+      let page: ProjectWindowPage
+      try {
+        page = await read()
+      } catch (error) {
+        if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
+        // Cursors belong to one revision. Rebuild the trail and finish the same navigation.
+        window.invalidate()
+        page = await read()
+      }
+      if (!signal.aborted && mounted.current) {
+        requestedPage.current = page.index
+        setState({ owner: window, key, page, loading: false })
+      }
     } catch (error) {
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
       if (error instanceof SyncResetRequired) { client?.requestReset(true); return }
-      if (error instanceof ApiError && error.status === 409 && !retried) { window.invalidate(); position.current = 0; await readPage(0, true); return }
       if (error instanceof ApiError && [400, 404, 405, 409, 501].includes(error.status)) { client?.requestReset(true); return }
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
@@ -120,9 +133,9 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   useEffect(() => {
     if (!enabled) return
     if (initialized.current?.window === window && initialized.current.key === key) window.refresh()
-    else { window.invalidate(); position.current = 0 }
+    else { window.invalidate(); requestedPage.current = 0 }
     initialized.current = { window, key }
-    void load(position.current)
+    void load(requestedPage.current)
   }, [enabled, key, load, window, context?.data?.sync?.head])
   const favoriteIds = JSON.stringify(context?.data?.favorites?.filter(item => item.resourceType === 'project').map(item => item.resourceId) ?? [])
   useEffect(() => {
