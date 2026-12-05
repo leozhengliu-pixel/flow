@@ -39,7 +39,7 @@ func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{
-			"name": "Project connection", "teamIds": []string{f.data.Teams[0].ID},
+			"name": "Project connection", "teamIds": []string{f.data.Teams[0].ID}, "description": strings.Repeat("Project connection body. ", 2048),
 		}, workspace, http.StatusCreated)
 		for _, scenario := range []struct {
 			name      string
@@ -50,6 +50,8 @@ func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 			{"before-selection", 1, "10485760", false},
 			{"during-encoding", 2, "0", false},
 			{"revoked", 2, "10485760", true},
+			{"revoked-without-spool", 3, "0", true},
+			{"revoked-with-full-spool", 3, "1024", true},
 		} {
 			t.Run(scenario.name, func(t *testing.T) {
 				t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", scenario.spool)
@@ -67,6 +69,7 @@ func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 					ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
 					ctx = context.WithValue(ctx, apiKeyContextKey{}, created.Key)
 					r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects?first=100", nil)
+					r.URL.RawQuery = url.Values{"first": {"1"}, "filter": {`{"name":{"eq":"Project connection"}}`}}.Encode()
 					r.Header.Set("X-Workspace-Key", workspace)
 					r.Header.Set("Authorization", "Bearer "+created.Secret)
 					w := httptest.NewRecorder()

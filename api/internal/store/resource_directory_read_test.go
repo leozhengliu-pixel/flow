@@ -102,16 +102,23 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 				f.forgetCopyRevisionLocked(workspace)
 				f.mu.Unlock()
 			case "duplicates":
+				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_directory_duplicates", "", nil, func(data *domain.Bootstrap) error {
+					p, i, l, d := data.Projects[0], data.Initiatives[0], data.Labels[0], data.Documents[0]
+					p.Name, p.Description, p.Milestones = "Last project name", "last project body", nil
+					i.Name, i.Description = "Last initiative name", "last initiative body"
+					l.Name, l.Description = "Last label name", "last label body"
+					d.Title, d.Content = "Last document title", "last document body"
+					data.Projects, data.Initiatives = append(data.Projects, p), append(data.Initiatives, i)
+					data.Labels, data.Documents = append(data.Labels, l), append(data.Documents, d)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
 				f.mu.Lock()
-				data := f.workspaces[workspace]
-				p, i, l, d := data.Projects[0], data.Initiatives[0], data.Labels[0], data.Documents[0]
-				p.Name, p.Description, p.Milestones = "Last project name", "last project body", nil
-				i.Name, i.Description = "Last initiative name", "last initiative body"
-				l.Name, l.Description = "Last label name", "last label body"
-				d.Title, d.Content = "Last document title", "last document body"
-				data.Projects, data.Initiatives = append(slices.Clone(data.Projects), p), append(slices.Clone(data.Initiatives), i)
-				data.Labels, data.Documents = append(slices.Clone(data.Labels), l), append(slices.Clone(data.Documents), d)
-				f.workspaces[workspace] = data
+				f.forgetCopyRevisionLocked(workspace)
 				f.mu.Unlock()
 			}
 			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -156,6 +163,9 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 					})
 					if err != nil || scaleDirectoryJSON(t, want) != scaleDirectoryJSON(t, got) {
 						t.Fatalf("%s principal=%q state=%s differs: %v\nwant=%s\ngot=%s", kind, principal, state, err, scaleDirectoryJSON(t, want), scaleDirectoryJSON(t, got))
+					}
+					if state == "duplicates" && kind == "projects" && (len(got) != 3 || got[2].(domain.Project).Name != "Last project name") {
+						t.Fatal("directory lost the stored duplicate project occurrence")
 					}
 					if view.MetadataWorkUsedForTesting() != base {
 						t.Fatal("per-record owner did not release")

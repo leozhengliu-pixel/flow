@@ -58,9 +58,8 @@ func (r *SnapshotRead) reserve(ctx context.Context, cost uint64) error {
 	return nil
 }
 
-// BeginSnapshotRead preserves ReadScaleSnapshot's bounded-attempt installed
-// copy/stamp check and reload recovery. It does not borrow caller SQL snapshots
-// or installed pins: neither influenced the literal project and initiative queries accessor.
+// BeginSnapshotRead pairs summary inputs with versions from one SQL snapshot.
+// A stale installed generation takes snapshot recovery when policy is tracked.
 func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principal string, unfiltered bool) (*SnapshotRead, error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
@@ -71,11 +70,11 @@ func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principa
 		if err != nil {
 			return nil, err
 		}
-		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
 		var read *SnapshotRead
 		if err == nil {
 			accessChangedReadHook(ctx, attempt)
-			read, err = s.snapshotAt(ctx, workspace, principal, unfiltered, tx, stamp)
+			read, err = s.snapshotAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch)
 		}
 		_ = tx.Rollback()
 		if errors.Is(err, ErrResourceAccessChanged) {
@@ -88,7 +87,7 @@ func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principa
 	}
 }
 
-func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp) (_ *SnapshotRead, err error) {
+func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string) (_ *SnapshotRead, err error) {
 	r := &SnapshotRead{owner: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
@@ -109,21 +108,28 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	nextIssueNumber := data.NextIssueNumber
 	s.metadataResidency.mu.Lock()
 	source := s.metadataResidency.logical[workspace]
-	if source == nil {
-		err = ErrBoundedMetadataCoverage
-	} else if source.Stamp() != stamp {
-		// The immutable full source carries the old copy's certificate.
-		// The resident policy projection deliberately has no copy revision.
-		err = ErrResourceAccessChanged
-	} else {
+	if source != nil && source.Stamp() == stamp && !source.behind.Load() {
 		err = source.Retain()
+		if err == nil {
+			r.owner.source = source
+		}
 	}
 	s.metadataResidency.mu.Unlock()
 	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
-	r.owner.source = source
+	if r.owner.source == nil {
+		if epoch == "" {
+			if source == nil {
+				return nil, ErrBoundedMetadataCoverage
+			}
+			return nil, ErrResourceAccessChanged
+		}
+		if err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, snapshotFields); err != nil {
+			return nil, err
+		}
+	}
 	projected, err := r.projectedWork(ctx)
 	if err != nil {
 		return nil, err

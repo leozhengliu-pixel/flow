@@ -311,6 +311,7 @@ dialect	./cmd/server	TestLegacyCollectionHotBoundaries
 dialect	./cmd/server	TestLegacyCommentActionReadAllocations
 dialect	./cmd/server	TestLegacyIssueBoundary
 dialect	./cmd/server	TestLegacyIssueReadAndLabelAuthorization
+dialect	./cmd/server	TestLegacyMilestoneConnectionRechecksAccessAfterProjection
 dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestLogoInputDifferential
@@ -332,6 +333,7 @@ dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationDifferential
+dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestManifestExportDifferential
@@ -365,6 +367,7 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
+dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
@@ -1234,6 +1237,7 @@ dialect	./internal/store	TestIntegrationStagePages
 dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
+dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterDifferential
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
@@ -1535,6 +1539,7 @@ dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
 dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryLegacyBoundary
 dialect	./internal/store	TestProjectDirectoryLiteral
+dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed
 dialect	./internal/store	TestProjectDisplayLegacyDifferential
@@ -2016,6 +2021,7 @@ dialect	./internal/store	TestScaleResourceReadUnrelatedCountBound
 dialect	./internal/store	TestScaleResourceRelationBorrowedSQLPoolOne
 dialect	./internal/store	TestScaleResourceRelationCaptureQuotaAndConcurrent
 dialect	./internal/store	TestScaleResourceRelationNativeAndShape
+dialect	./internal/store	TestScaleResourceRelationSQLSnapshotRecovery
 dialect	./internal/store	TestScaleResourceRelationWarmReloadBodyBound
 dialect	./internal/store	TestScaleResumeDeleteAndHalfBackfill
 dialect	./internal/store	TestScaleRetentionWorkerStops

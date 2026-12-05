@@ -1,0 +1,24 @@
+{
+  "source": "store/directory_reads.go",
+  "unmigrated": 0,
+  "consumers": {
+    "ProjectDirectoryMetadata": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reuses an explicitly held same-workspace snapshot or opens one to certify and project the compatibility page. Bounded lookup acquires the existing cold accessor lane. Releases the owned SQL reader before the caller checks live access.",
+      "accessors": ["withLegacyProjectSource", "PagedWorkspaceMetadata"],
+      "temperature": "cold",
+      "temperatureReason": "Compatibility project projection.",
+      "callers": ["server/server.legacyProjectConnectionMetadata", "server/server.listProjectRecords", "server/server.internalProjectTool"]
+    },
+    "QueryProjectDirectoryWithAccess": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Delegates to the owned bounded directory page or selects legacy rows from one authorized SQL snapshot. Rejects cross-workspace and selected/app credentials and validates live access after selection.",
+      "accessors": ["BeginProjectDirectoryQueryWithAccess"],
+      "temperature": "hot",
+      "temperatureReason": "Authenticated project list.",
+      "callers": ["server/server.listProjectRecords", "store/SQLiteStore.BeginProjectDirectoryQueryWithAccess"]
+    }
+  }
+}

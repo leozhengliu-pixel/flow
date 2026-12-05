@@ -185,7 +185,11 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	held := map[string]int{}
+	type workProfile struct {
+		kind, principal string
+		recovered       bool
+	}
+	held := map[workProfile]int{}
 	for _, scale := range []int{1, 10} {
 		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_reader_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
@@ -234,10 +238,17 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 						kind == "initiatives" && !reflect.DeepEqual(read.InitiativeRelations, expected.InitiativeRelations) {
 						t.Fatal("warm/reloaded relation changed", reload, principal, kind)
 					}
-					key := kind + "/" + principal
+					view.metadataResidency.mu.Lock()
+					installed := view.metadataResidency.logical[workspace]
+					view.metadataResidency.mu.Unlock()
+					key := workProfile{kind, principal, read.directory.owner.source != installed}
 					cost := view.MetadataWorkUsedForTesting()
 					if previous, found := held[key]; found && previous != cost {
-						t.Fatal("body10x or reload increased admitted relation work", key, cost, previous)
+						t.Fatal("body10x increased admitted relation work", key, cost, previous)
+					}
+					// An owned SQL source has a fixed additional reservation.
+					if installed, found := held[workProfile{kind, principal, false}]; key.recovered && found && cost > installed+1024 {
+						t.Fatal("relation exceeded fixed recovery work", key, cost, installed)
 					}
 					held[key] = cost
 					t.Logf("scale=%d reload=%v authenticated=%v kind=%s held_work=%d", scale, reload, principal != "", kind, cost)
@@ -248,6 +259,53 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestScaleResourceRelationSQLSnapshotRecovery(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	team := f.data.Teams[0].ID
+	project := domain.Project{ID: "relation-target", Name: "Target", TeamIDs: []string{team}}
+	relation := domain.ProjectRelation{ID: "relation-edge", ProjectID: project.ID, RelatedProjectID: "relation-other", Type: "related"}
+	if err := f.MutateWorkspace(ctx, workspace, "test.relation_snapshot_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+		data.Projects = []domain.Project{project, {ID: relation.RelatedProjectID, TeamIDs: []string{team}}}
+		data.ProjectRelations = []domain.ProjectRelation{relation}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	project.Name = "Renamed target"
+	journalScalePut(t, tx, workspace, "projects", project.ID, project)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view.metadataResidency.mu.Lock()
+	view.metadataResidency.logical[workspace].behind.Store(true)
+	view.metadataResidency.mu.Unlock()
+	read, err := view.BeginResourceRelationRead(ctx, workspace, f.data.Viewer.ID, nil, "projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if err := read.Select(ctx, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.ProjectRelations) != 1 || read.ProjectRelations[0].ID != relation.ID {
+		t.Fatalf("snapshot recovery lost the project relation: %v", read.ProjectRelations)
 	}
 }
 

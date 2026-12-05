@@ -267,9 +267,13 @@ func TestHotCollectionAuthorization(t *testing.T) {
 												release()
 												t.Fatalf("collection authorization differs: literal=%+v bounded=%+v", want, got)
 											}
-											if allowed && item.binding == "" && (request.Context().Value(issueRequestAccessKey{}) != nil) != (target != "/api/issue-labels") {
+											if allowed && item.binding == "" && (request.Context().Value(issueRequestAccessKey{}) != nil) != (target != "/api/issue-labels" && target != "/api/projects") {
 												release()
 												t.Fatal("unexpected issue access handoff for bounded collection authorization")
+											}
+											if (request.Context().Value(projectDirectoryAccessKey{}) != nil) != (allowed && item.binding == "" && target == "/api/projects") {
+												release()
+												t.Fatal("unexpected project directory access handoff")
 											}
 											if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
 												release()

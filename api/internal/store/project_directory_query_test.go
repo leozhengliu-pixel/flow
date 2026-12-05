@@ -12,7 +12,66 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
+
+func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	prefix := idgen.New("project-directory-snapshot-")
+	project := domain.Project{ID: prefix + "project", Name: "Installed name", TeamIDs: []string{f.data.Teams[0].ID}}
+	if err := f.MutateWorkspace(ctx, workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+		data.Projects = []domain.Project{project}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	accesses := make(map[*SQLiteStore]AccessContext)
+	for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
+		access, err := repo.ResolveAccess(ctx, workspace, viewer, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accesses[repo] = access
+	}
+	// A peer's canonical update advances the SQL revision without installing
+	// a new copy in either reader.
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	project.Name = "Committed name"
+	journalScalePut(t, tx, workspace, "projects", project.ID, project)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []struct {
+		name string
+		repo *SQLiteStore
+	}{{"literal", f.SQLiteStore}, {"bounded", view}} {
+		t.Run(reader.name, func(t *testing.T) {
+			access := accesses[reader.repo]
+			query := ProjectRecordQuery{Workspace: workspace, Admin: true, Search: "committed name", IncludeTotal: true}
+			read, err := reader.repo.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			if read.Page.Total != 1 || len(read.Page.Items) != 1 || read.Page.Items[0].ID != project.ID {
+				t.Fatalf("directory did not filter the SQL snapshot: total=%d rows=%d", read.Page.Total, len(read.Page.Items))
+			}
+		})
+	}
+}
 
 func projectDirectoryQueryProjects(repetitions int) []domain.Project {
 	body := strings.Repeat("Ignored project and milestone body. ", repetitions)

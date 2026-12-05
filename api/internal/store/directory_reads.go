@@ -8,28 +8,75 @@ import (
 	"flow/api/internal/domain"
 )
 
+// ProjectDirectoryScope derives the directory and customer filters from the
+// same authority that protects delivery of their results.
+func (s *SQLiteStore) ProjectDirectoryScope(access AccessContext) (IssueRecordAccess, string, error) {
+	if err := access.checkBinding(s); err != nil {
+		return IssueRecordAccess{}, "", err
+	}
+	p := access.policy
+	role := p.metadata.ViewerRole
+	return issueAccessFromPolicy(p.metadata, p.principal, role), role, nil
+}
+
+// ProjectDirectoryMetadata projects the same SQL generation for team
+// visibility, project filters, and page content. Bounded callers use it only
+// for compatibility lookup in the cold lane.
+func (s *SQLiteStore) ProjectDirectoryMetadata(ctx context.Context, workspace, principal string) (domain.Bootstrap, error) {
+	if s.BoundedMetadataEnabled() {
+		if !coldCapable(ctx) {
+			return domain.Bootstrap{}, ErrBoundedMetadataCoverage
+		}
+		lane := s.metadataResidency.accessorLane()
+		if err := s.metadataResidency.waitLegacyViewLane(ctx, lane, "ProjectDirectoryMetadata"); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		defer func() { <-lane }()
+		return s.coldReceiver().ProjectDirectoryMetadata(ctx, workspace, principal)
+	}
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == workspace {
+		return s.PagedWorkspaceMetadata(ctx, workspace, principal)
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	defer tx.Rollback()
+	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	var data domain.Bootstrap
+	if err := s.withLegacyProjectSource(ctx, tx, workspace, stamp, func(source domain.Bootstrap) error {
+		data = CloneHydratedReadSnapshot(ctx, source)
+		return nil
+	}); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx, metadata: data})
+	return s.PagedWorkspaceMetadata(snapshot, workspace, principal)
+}
+
 // QueryProjectDirectoryWithAccess retains the legacy directory representation
 // while invalidating an in-flight indexed read when its policy changes.
 func (s *SQLiteStore) QueryProjectDirectoryWithAccess(ctx context.Context, access AccessContext, query ProjectRecordQuery) (ProjectRecordPage, error) {
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return ProjectRecordPage{}, err
-	}
-	if query.Workspace != access.policy.workspace {
-		return ProjectRecordPage{}, ErrAuthForbidden
-	}
-	if access.policy.selected() || access.policy.key != nil && access.policy.key.Actor == "app" {
-		// Credential directories must filter and count the server's verified
-		// projection; raw catalog rows cannot stand in for that projection.
-		return ProjectRecordPage{}, ErrMetadataCatalogGap
-	}
-	page, err := s.QueryProjectDirectory(ctx, query)
-	if err == nil {
-		err = s.ValidateAccess(ctx, access)
-	}
+	read, err := s.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
 	if err != nil {
 		return ProjectRecordPage{}, err
 	}
-	return page, nil
+	if err := s.ValidateAccess(ctx, access); err != nil {
+		read.Close()
+		return ProjectRecordPage{}, err
+	}
+	if s.BoundedMetadataEnabled() {
+		if !registerMetadataOutputClose(ctx, read.Close) {
+			read.Close()
+			return ProjectRecordPage{}, recordMetadataOutputError(ctx, ErrBoundedMetadataCoverage)
+		}
+	} else {
+		defer read.Close()
+	}
+	return read.Page, nil
 }
 
 func (s *SQLiteStore) queryProjectDirectoryAdapter(ctx context.Context, query ProjectRecordQuery) (ProjectRecordPage, error) {

@@ -127,12 +127,12 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 				if summary == nil || !summary.UnknownCustomer || len(summary.Customers) != 1 || summary.Customers[0].ID != "hotspot-customer" || !summary.Customers[0].Important {
 					t.Fatalf("direct and linked customer requests were not merged: %+v", summary)
 				}
-				checkIntegrationHotspotSQL(t, config.Driver, writeSQL, historySQL, projectSQL)
+				checkIntegrationHotspotSQL(t, config.Driver, mode, writeSQL, historySQL, projectSQL)
 				counts := [3]int{len(writeSQL), len(historySQL), len(projectSQL)}
 				t.Logf("unrelated rows per collection=%d workflow.run=%d workflow.runs=%d project.list=%d", growth, counts[0], counts[1], counts[2])
 				if growth == 0 {
 					baseline = counts
-				} else if counts != baseline {
+				} else if counts[0] > baseline[0] || counts[1] > baseline[1] || counts[2] > baseline[2] {
 					t.Fatalf("SQL statements grew with unrelated records: got %v, want %v", counts, baseline)
 				}
 			}
@@ -145,7 +145,7 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 	}
 }
 
-func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, projects []string) {
+func checkIntegrationHotspotSQL(t *testing.T, driver, mode string, write, history, projects []string) {
 	t.Helper()
 	appendNotification := false
 	eventAt := 0
@@ -189,7 +189,14 @@ func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, pro
 		}
 		writeCount = eventAt
 	}
-	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > 16 {
+	// The project page now reads policy and checks live credentials and
+	// policy again after customer rows. Bounded recovery reads team policy
+	// in bounded batches and checks the identity provider settings.
+	projectBudget := 18
+	if mode == "bounded" {
+		projectBudget = 23
+	}
+	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > projectBudget {
 		t.Fatalf("unexpected SQL budget: summaries=%d workflow.run=%d workflow.runs=%d project.list=%d", summaries, len(write), len(history), len(projects))
 	}
 }

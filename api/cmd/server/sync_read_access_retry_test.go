@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -18,11 +17,8 @@ import (
 	"flow/api/internal/store"
 )
 
-// A sync records window read whose summary snapshot finds the
-// workspace metadata changed under it (a write committed between the read's
-// SQL revision and its copy check) reads again, a bounded number of times,
-// and answers the post-change data; only metadata that keeps changing past
-// the bound still answers the 503 it always did.
+// A sync window recovers its summary from SQL if the installed generation
+// moves ahead. A policy change during that read still blocks delivery.
 func TestSyncReadRetriesChangedAccessMetadata(t *testing.T) {
 	scaleOptions(t)
 	for driver, repo := range scaleServerTestStores(t) {
@@ -90,68 +86,50 @@ func TestSyncReadRetriesChangedAccessMetadata(t *testing.T) {
 			}
 			settleKeyUse(t, repo, workspace, selected)
 
-			bound := 0
 			for _, principal := range []struct {
 				name   string
 				client *http.Client
 				token  string
 			}{{"admin", f.admin, ""}, {"key-selected", nil, selected}} {
 				t.Run(principal.name, func(t *testing.T) {
-					// Metadata changing on every attempt still answers the
-					// unchanged 503 once the bound is reached.
+					at := change(principal.name + "-before")
+					quiet := read(t.Context(), principal.client, principal.token)
 					calls := 0
-					always := store.WithAccessChangedReadHookForTesting(t.Context(), func(attempt int) {
+					ctx := store.WithAccessChangedReadHookForTesting(t.Context(), func(attempt int) {
 						calls++
-						change(fmt.Sprintf("%s-always-%d", principal.name, attempt))
+						change(fmt.Sprintf("%s-after-%d", principal.name, attempt))
 					})
-					w := read(always, principal.client, principal.token)
-					var body map[string]any
-					if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &body) != nil ||
-						!reflect.DeepEqual(body, map[string]any{"code": "UNAVAILABLE", "type": "UNAVAILABLE", "requestId": "scale-p21-sw575", "error": "Sync records are not ready; use the legacy read endpoint"}) {
-						t.Fatalf("changing metadata past the bound: %d %.300s", w.Code, w.Body.String())
+					w := read(ctx, principal.client, principal.token)
+					if w.Code != http.StatusOK || calls != 1 {
+						t.Fatalf("content write interrupted the window: status=%d attempts=%d", w.Code, calls)
 					}
-					// The old read took three snapshots back to back.
-					if calls <= 3 || bound != 0 && calls != bound {
-						t.Fatalf("snapshot attempts = %d (bound %d)", calls, bound)
+					var page struct {
+						Items         []domain.Project     `json:"items"`
+						LatestUpdates map[string]time.Time `json:"latestUpdates"`
 					}
-					bound = calls
-
-					// Changes on all but the last attempt (and on more attempts
-					// than the old read took) answer the post-change data, byte
-					// for byte the response of a read that raced nothing.
-					for _, changes := range []int{1, 3, bound - 1} {
-						calls = 0
-						var last time.Time
-						ctx := store.WithAccessChangedReadHookForTesting(t.Context(), func(attempt int) {
-							calls++
-							if attempt <= changes {
-								last = change(fmt.Sprintf("%s-%d-%d", principal.name, changes, attempt))
-							}
-						})
-						started := time.Now()
-						w := read(ctx, principal.client, principal.token)
-						if w.Code != http.StatusOK {
-							t.Fatalf("%d changes: %d %.300s", changes, w.Code, w.Body.String())
-						}
-						if calls != changes+1 {
-							t.Fatalf("%d changes took %d snapshot attempts", changes, calls)
-						}
-						var page struct {
-							Items         []domain.Project     `json:"items"`
-							LatestUpdates map[string]time.Time `json:"latestUpdates"`
-						}
-						if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-							t.Fatal(err)
-						}
-						if !slices.ContainsFunc(page.Items, func(project domain.Project) bool { return project.ID == open }) || !page.LatestUpdates[open].Equal(last) {
-							t.Fatalf("%d changes: read did not answer the post-change data (want %s): %.300s", changes, last, w.Body.String())
-						}
-						if quiet := read(t.Context(), principal.client, principal.token); quiet.Code != http.StatusOK || !bytes.Equal(quiet.Body.Bytes(), w.Body.Bytes()) {
-							t.Fatalf("%d changes: retried response differs from a quiet read\n%s\n%s", changes, w.Body.String(), quiet.Body.String())
-						}
-						t.Logf("%d changes answered in %s", changes, time.Since(started))
+					if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.ContainsFunc(page.Items, func(project domain.Project) bool { return project.ID == open }) || !page.LatestUpdates[open].Equal(at) {
+						t.Fatalf("window did not keep the selected update %s", at)
+					}
+					if quiet.Code != http.StatusOK || !bytes.Equal(quiet.Body.Bytes(), w.Body.Bytes()) {
+						t.Fatal("recovered window differs from its original snapshot")
 					}
 				})
+			}
+			member, user := resourceAccessScaleJoin(t, f, "Window member", prefix+"@example.test", "member", public)
+			calls := 0
+			ctx := store.WithAccessChangedReadHookForTesting(t.Context(), func(int) {
+				calls++
+				if calls == 1 {
+					if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if w := read(ctx, member, ""); w.Code != http.StatusForbidden || calls != 1 || bytes.Contains(w.Body.Bytes(), []byte(open)) {
+				t.Fatalf("changed window policy was accepted: status=%d attempts=%d", w.Code, calls)
 			}
 		})
 	}

@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -28,6 +30,10 @@ import (
 
 // publicMetadata loads the caller's projected workspace metadata.
 func (s *server) publicMetadata(w http.ResponseWriter, r *http.Request) (domain.Bootstrap, bool) {
+	return s.publicMetadataFrom(w, r, s.store.PagedWorkspaceMetadata)
+}
+
+func (s *server) publicMetadataFrom(w http.ResponseWriter, r *http.Request, read func(context.Context, string, string) (domain.Bootstrap, error)) (domain.Bootstrap, bool) {
 	key := workspaceKey(r)
 	if key == "" && !s.authDisabled {
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "Select a workspace with the X-Workspace-Key header (API keys and OAuth tokens select it automatically)")
@@ -54,7 +60,7 @@ func (s *server) publicMetadata(w http.ResponseWriter, r *http.Request) (domain.
 			}
 			return data, false
 		}
-		data, err = s.store.PagedWorkspaceMetadata(r.Context(), key, authUser(r).ID)
+		data, err = read(r.Context(), key, authUser(r).ID)
 	}
 	if err != nil {
 		if writeStoreReadUnavailable(w, err) {
@@ -103,6 +109,10 @@ func userRelation(user *domain.User) any {
 
 // writeConnection applies filter + pagination and writes the connection.
 func writeConnection[T any](w http.ResponseWriter, r *http.Request, items []T, fields map[string]func(T) any, key func(T, string) pageKey, orderings ...string) {
+	writeCheckedConnection(w, r, items, fields, key, nil, orderings...)
+}
+
+func writeCheckedConnection[T any](w http.ResponseWriter, r *http.Request, items []T, fields map[string]func(T) any, key func(T, string) pageKey, check func() error, orderings ...string) {
 	args, err := parsePageArgs(r, orderings...)
 	if err != nil {
 		writePageArgsError(w, err)
@@ -113,7 +123,14 @@ func writeConnection[T any](w http.ResponseWriter, r *http.Request, items []T, f
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, paginateConnection(filtered, func(item T) pageKey { return key(item, args.OrderBy) }, args))
+	page := paginateConnection(filtered, func(item T) pageKey { return key(item, args.OrderBy) }, args)
+	if check != nil {
+		if err := check(); err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func includeArchived(r *http.Request) bool {
@@ -631,6 +648,20 @@ func lightweightProject(project domain.Project) domain.Project {
 	return project
 }
 
+func (s *server) legacyProjectConnectionMetadata(w http.ResponseWriter, r *http.Request) (domain.Bootstrap, store.AccessContext, bool) {
+	var access store.AccessContext
+	if !s.authDisabled && workspaceKey(r) != "" {
+		var err error
+		access, err = s.projectDirectoryAccess(r, workspaceKey(r))
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return domain.Bootstrap{}, access, false
+		}
+	}
+	data, ok := s.publicMetadataFrom(w, r, s.store.ProjectDirectoryMetadata)
+	return data, access, ok
+}
+
 // GET /api/projects?first=… (connection form of the project directory)
 
 func (s *server) listProjectsConnection(w http.ResponseWriter, r *http.Request) {
@@ -638,7 +669,7 @@ func (s *server) listProjectsConnection(w http.ResponseWriter, r *http.Request) 
 		s.listBoundedResourceConnection(w, r, "projects")
 		return
 	}
-	data, ok := s.publicMetadata(w, r)
+	data, access, ok := s.legacyProjectConnectionMetadata(w, r)
 	if !ok {
 		return
 	}
@@ -652,7 +683,7 @@ func (s *server) listProjectsConnection(w http.ResponseWriter, r *http.Request) 
 		}
 		items = append(items, lightweightProject(project))
 	}
-	writeConnection(w, r, items, map[string]func(domain.Project) any{
+	writeCheckedConnection(w, r, items, map[string]func(domain.Project) any{
 		"id":       func(p domain.Project) any { return p.ID },
 		"name":     func(p domain.Project) any { return p.Name },
 		"slugId":   func(p domain.Project) any { return p.SlugID },
@@ -681,6 +712,8 @@ func (s *server) listProjectsConnection(w http.ResponseWriter, r *http.Request) 
 		"archivedAt": func(p domain.Project) any { return filterTime(p.ArchivedAt) },
 	}, func(p domain.Project, orderBy string) pageKey {
 		return orderedKey(orderBy, p.ID, p.CreatedAt, p.UpdatedAt)
+	}, func() error {
+		return s.validateProjectDirectoryAccess(r, access)
 	})
 }
 
@@ -699,7 +732,7 @@ func (s *server) listProjectMilestonesConnection(w http.ResponseWriter, r *http.
 		s.listBoundedResourceConnection(w, r, "projectMilestones")
 		return
 	}
-	data, ok := s.publicMetadata(w, r)
+	data, access, ok := s.legacyProjectConnectionMetadata(w, r)
 	if !ok {
 		return
 	}
@@ -719,7 +752,7 @@ func (s *server) listProjectMilestonesConnection(w http.ResponseWriter, r *http.
 			items = append(items, milestone)
 		}
 	}
-	writeConnection(w, r, items, map[string]func(domain.ProjectMilestone) any{
+	writeCheckedConnection(w, r, items, map[string]func(domain.ProjectMilestone) any{
 		"id":   func(m domain.ProjectMilestone) any { return m.ID },
 		"name": func(m domain.ProjectMilestone) any { return m.Name },
 		"project": func(m domain.ProjectMilestone) any {
@@ -730,6 +763,8 @@ func (s *server) listProjectMilestonesConnection(w http.ResponseWriter, r *http.
 		"updatedAt":  func(m domain.ProjectMilestone) any { return m.UpdatedAt },
 	}, func(m domain.ProjectMilestone, orderBy string) pageKey {
 		return orderedKey(orderBy, m.ID, m.CreatedAt, m.UpdatedAt)
+	}, func() error {
+		return s.validateProjectDirectoryAccess(r, access)
 	})
 }
 
@@ -1246,6 +1281,30 @@ func resourceConnectionItem(kind string, value *store.ResourceDirectoryValue, or
 	}
 }
 
+type resourceConnectionSpool struct {
+	file     *store.RecordSpool
+	reserve  func(uint64) error
+	overflow [][]byte
+}
+
+func (s *resourceConnectionSpool) Write(p []byte) (int, error) {
+	written := 0
+	if s.file != nil && len(s.overflow) == 0 {
+		var err error
+		written, err = s.file.Write(p)
+		if err == nil {
+			return written, nil
+		}
+	}
+	// Keep the tail under the page's work budget if the spool fills or the
+	// filesystem fails. No bytes can reach the client before validation.
+	if err := s.reserve(uint64(len(p)-written) + 64); err != nil {
+		return written, err
+	}
+	s.overflow = append(s.overflow, bytes.Clone(p[written:]))
+	return len(p), nil
+}
+
 func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request, read *store.ResourceDirectoryRead, kind string, winners []resourceConnectionSelection, info pageInfo) error {
 	defer telemetry.Begin(r.Context(), telemetry.DirectoryEncode).End()
 	// A label page checks live authority once before its first item and once
@@ -1260,11 +1319,8 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 	defer release()
 	file, _ := newLegacySpool()
 	defer removeLegacySpool(file)
-	// Even without a file, defer sending the status until the buffer starts
-	// writing so an invalidated snapshot can still be discarded.
-	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file}
-	spool.Header().Set("Content-Type", "application/json; charset=utf-8")
-	encodingContext := hydratedSigningContext(r.Context(), spool)
+	spool := &resourceConnectionSpool{file: file, reserve: func(size uint64) error { return read.Reserve(r.Context(), size) }}
+	encodingContext := hydratedSigningContext(r.Context(), w)
 	buffer := bufio.NewWriterSize(spool, 32<<10)
 	err = func() error {
 		if pageAuthority && len(winners) > 0 {
@@ -1300,12 +1356,6 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 				return err
 			}
 		}
-		if err := s.validateReadCredential(r); err != nil {
-			return err
-		}
-		if err := read.Validate(r.Context()); err != nil {
-			return err
-		}
 		if _, err := buffer.WriteString(`],"pageInfo":`); err != nil {
 			return err
 		}
@@ -1317,20 +1367,32 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 		}
 		return buffer.Flush()
 	}()
-	read.Close()
+	if err != nil {
+		return err
+	}
+	if err := s.validateReadCredential(r); err != nil {
+		return err
+	}
+	if err := read.Validate(r.Context()); err != nil {
+		return err
+	}
+	if len(spool.overflow) == 0 {
+		read.Close()
+	}
 	for index := range winners {
 		winners[index].release()
 		winners[index] = resourceConnectionSelection{}
 	}
-	if err != nil || spool.err != nil || r.Context().Err() != nil {
-		if !spool.passthrough && r.Context().Err() == nil {
-			return errors.Join(err, spool.err)
-		}
-		panic(http.ErrAbortHandler)
-	}
 	releaseHydratedProducer(r.Context())
-	if !spool.passthrough && file != nil {
-		if err := sendLegacySpool(r.Context(), w, spool.status, file); err != nil {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if file != nil {
+		if err := copyLegacySpool(r.Context(), w, file); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	for _, part := range spool.overflow {
+		if _, err := io.Copy(w, legacyContextReader{r.Context(), bytes.NewReader(part)}); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
