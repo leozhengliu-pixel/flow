@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
 import { createHmac } from 'node:crypto'
+import type { BootstrapData } from '../src/types/flow'
 
 const userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 const base = process.env.FLOW_MOBILE_BASE_URL ?? 'http://127.0.0.1:4173'
@@ -438,7 +439,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
       for (const team of [bootstrap.teams[0], second, third]) {
         expect((await request.patch(`${api}/api/teams/${team.id}/settings`, { headers, data: { showInitiatives: false } })).ok()).toBe(true)
       }
-      expect((await request.patch(`${api}/api/teams/${second.id}/cycle-settings`, { headers, data: { enabled: true } })).ok()).toBe(true)
+      expect((await request.patch(`${api}/api/teams/${second.id}/cycle-settings`, {
+        headers, data: { enabled: true, autoCreate: true, upcomingCount: 2 },
+      })).ok()).toBe(true)
+      const planned = await request.get(`${api}/api/bootstrap`, { headers })
+      expect(planned.ok()).toBe(true)
+      const { cycles } = await planned.json() as Pick<BootstrapData, 'cycles'>
+      const first = cycles.find(cycle => cycle.teamId === second.id && cycle.number === 1)
+      expect(first?.status).toBe('upcoming')
+      expect((await request.post(`${api}/api/cycles/${first!.id}/start`, { headers })).ok()).toBe(true)
       await page.goto(`${base}/${workspaceKey}/my-issues/assigned`)
       await page.locator('[data-sidebar-trigger]').tap()
       const drawer = page.locator('[data-sidebar-surface]')
