@@ -147,6 +147,7 @@ func (s *SQLiteStore) repairJournalBeforeReload(ctx context.Context, workspace s
 // checkpoint is maintained by journaled writes and must never be reset by
 // a replica starting alongside an already serving bounded replica.
 func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) {
+	defer observeJournalStartupStage(ctx, "prepareStartupMetadata")()
 	var report BoundedMetadataPreparation
 	if !s.RecordJournalReady() {
 		return false, ErrRecordJournalUnavailable

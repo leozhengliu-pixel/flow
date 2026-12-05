@@ -26,6 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Translate the team settings load error into Simplified Chinese.
 - Apply the bootstrap private-team visibility rules to paged membership reads.
 - Add and remove project links without decoding progress histories, and preserve template milestones.
+- Classify project resource creation as a bounded metadata route.
 - Refresh stale issue bootstrap and document metadata from changed records, including attachment authorization. Shorten document-write authorization locks and retry document writes after revision races or MySQL editor saves after pre-commit timeouts.
 - Keep earlier file cards when pasting into the next paragraph of a collaborative document.
 - Reread legacy label lists from a current snapshot after concurrent metadata writes and recheck authorization before returning them.

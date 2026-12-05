@@ -38,10 +38,20 @@ var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
 	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
 }
 
+type journalStartupStageObserverKey struct{}
+
+func observeJournalStartupStage(ctx context.Context, name string) func() {
+	if observe, ok := ctx.Value(journalStartupStageObserverKey{}).(func(string) func()); ok {
+		return observe(name)
+	}
+	return func() {}
+}
+
 // Triggers capture keys, never canonical bodies. The transaction token is
 // connection-local on external databases. SQLite has one writer, so its
 // token row is set with the first write and cleared before commit.
 func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
+	defer observeJournalStartupStage(ctx, "ensureRecordJournal")()
 	mode := recordJournalMode(s.dialect)
 	capture := normalizeRecordJournalCapture(s.recordJournalCapture)
 	if s.dialect != "mysql" {
