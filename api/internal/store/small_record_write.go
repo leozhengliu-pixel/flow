@@ -91,14 +91,15 @@ func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace st
 }
 
 type smallRecordAttempt struct {
-	store     *SQLiteStore
-	tx        *sqlTx
-	owner     *ResourceRead
-	workspace string
-	base      copyStamp
-	source    *metadataLogicalSource
-	lock      string
-	shareLock string
+	store        *SQLiteStore
+	tx           *sqlTx
+	owner        *ResourceRead
+	workspace    string
+	base         copyStamp
+	source       *metadataLogicalSource
+	lock         string
+	shareLock    string
+	measureActor bool
 }
 
 func newSmallRecordAttempt(s *SQLiteStore, tx *sqlTx, owner *ResourceRead, workspace string, base copyStamp, source *metadataLogicalSource) *smallRecordAttempt {
@@ -236,7 +237,12 @@ func (a *smallRecordAttempt) loadActor(ctx context.Context, data *domain.Bootstr
 	if !found {
 		return nil
 	}
-	if err := a.loadActorRole(ctx, data, actor); err != nil {
+	loadRole := func() error { return a.loadActorRole(ctx, data, actor) }
+	if a.measureActor {
+		if err := a.tx.measureWriteLock(ctx, loadRole); err != nil {
+			return err
+		}
+	} else if err := loadRole(); err != nil {
 		return err
 	}
 	return a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) })

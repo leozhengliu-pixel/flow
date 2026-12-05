@@ -27,7 +27,7 @@ func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, 
 		if !present {
 			return mutate(&domain.Bootstrap{})
 		}
-		if err := a.lockArrayRecord(ctx, "projects", id); err != nil {
+		if err := a.tx.measureWriteLock(ctx, func() error { return a.lockArrayRecord(ctx, "projects", id) }); err != nil {
 			return err
 		}
 		if err := a.current(ctx); err != nil {
@@ -212,6 +212,7 @@ func (a *smallRecordAttempt) projectCreateInputs(ctx context.Context, input doma
 	if err := portfolioReadFields(ctx, a.owner, a.source, &data, fields...); err != nil {
 		return data, err
 	}
+	a.measureActor = true
 	if err := a.loadActor(ctx, &data); err != nil {
 		return data, err
 	}

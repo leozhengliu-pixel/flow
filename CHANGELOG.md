@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep triage recovery indexes current on bounded issue writes and rebuild missing entries on startup.
 - Seed initial journal coverage on MySQL and PostgreSQL in primary-key batches. Interrupted starts resume from the last committed batch.
 - Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.
+- Time document attachment transfer, document write selection and trash cleanup, and SQL lock acquisition and hold for project and label writes.
+- Record why a bounded label list returns a busy response.
 - Run SLA deadlines, project update reminders, and triage suggestion recovery in the background for every workspace. Automatically archive completed projects with bounded metadata enabled.
 - Start a team's first cycle on its next configured start day. Default new teams to the creator's timezone, move Backlog issues to the first unstarted status when added to a cycle, and clear the selected cycle when Backlog is chosen in the issue composer.
 - Return HTTP 408 when a team creation request is canceled during the creator's timezone lookup.

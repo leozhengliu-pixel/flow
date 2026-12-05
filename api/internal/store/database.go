@@ -186,6 +186,7 @@ type sqlTx struct {
 	journalCounts        map[string]bool
 	journalOrder         recordJournalOrder
 	metadataCommitStamps map[string]*metadataCommitStamp
+	writeLockAcquired    time.Time
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -322,6 +323,7 @@ func (tx *sqlTx) Commit() (err error) {
 		return ErrMetadataSQLStageOpen
 	}
 	err = tx.Tx.Commit()
+	tx.endMeasuredWriteLock()
 	if tx.releaseCheckpointConn != nil {
 		tx.releaseCheckpointConn()
 	}

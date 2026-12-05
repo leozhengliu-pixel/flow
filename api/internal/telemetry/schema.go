@@ -106,6 +106,12 @@ const (
 	PresenceIssueVisibility
 	PresenceAPIKey
 	WorkspaceImageDecode
+	DocumentAttachmentTransfer
+	DocumentWritePolicy
+	DocumentWriteSelection
+	DocumentTrashCleanup
+	SQLWriteLockAcquire
+	SQLWriteLockHold
 	stageCount
 )
 
@@ -128,6 +134,8 @@ var stageNames = [stageCount]string{
 	"presence.policy.session_duration", "presence.policy.session_security", "presence.policy.workspace_role",
 	"presence.policy.membership", "presence.policy.access_stamp", "presence.policy.issue_teams", "presence.policy.issue_visibility",
 	"presence.identity.api_key", "workspace.image.decode",
+	"document.attachment.transfer", "document.write.policy", "document.write.selection", "document.trash.cleanup",
+	"db.write_lock.acquire", "db.write_lock.hold",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

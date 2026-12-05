@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // UpdatePortfolioProject owns project edits that need content, dependent
@@ -413,6 +414,7 @@ func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRea
 	if p.create != nil {
 		return MutationScope{IssueIDs: p.create.IssueIDs}, nil
 	}
+	defer telemetry.Begin(ctx, telemetry.DocumentWriteSelection).End()
 	p.documentOrdinal, p.documentID = -1, p.ref
 	if p.point {
 		field, _, _ := metadataLogicalField("documents")
@@ -473,6 +475,8 @@ func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRea
 }
 
 func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
+	selection := telemetry.Begin(ctx, telemetry.DocumentWriteSelection)
+	defer func() { selection.End() }()
 	p.ordinals = map[string][]int{}
 	data := domain.Bootstrap{}
 	if p.create != nil {
@@ -523,7 +527,10 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 	if p.prepareRecipients != nil {
 		// Resolve recipients for the document selected by this attempt. A retry
 		// may load a new document generation with different subscribers.
-		if err := p.prepareRecipients(ctx, data.Workspace.ID, recipients); err != nil {
+		selection.End()
+		err := p.prepareRecipients(ctx, data.Workspace.ID, recipients)
+		selection = telemetry.Begin(ctx, telemetry.DocumentWriteSelection)
+		if err != nil {
 			return data, err
 		}
 	} else {
@@ -577,7 +584,10 @@ func (p *portfolioDocumentImage) pointInputs(ctx context.Context, a *smallRecord
 	if p.create == nil && p.documentOrdinal < 0 {
 		return nil
 	}
-	if err := a.loadActor(ctx, data); err != nil {
+	policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
+	err := a.loadActor(ctx, data)
+	policy.End()
+	if err != nil {
 		return err
 	}
 	if p.create != nil && slices.Contains(p.create.SubscriberIDs, data.Viewer.ID) {

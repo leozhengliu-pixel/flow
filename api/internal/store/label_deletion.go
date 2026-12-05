@@ -407,7 +407,16 @@ func readLabelCascadeRow(ctx context.Context, tx *sqlTx, workspace string, key m
 			length = "length(data)"
 		}
 		var size uint64
-		if err := tx.QueryRowContext(ctx, `SELECT `+length+where+lock, workspace, key.field, key.key).Scan(&size); err != nil {
+		load := func() error {
+			return tx.QueryRowContext(ctx, `SELECT `+length+where+lock, workspace, key.field, key.key).Scan(&size)
+		}
+		var err error
+		if lock != "" && (key.field == "labels" || key.field == "labelGroups") {
+			err = tx.measureWriteLock(ctx, load)
+		} else {
+			err = load()
+		}
+		if err != nil {
 			return row, err
 		}
 		if err := work.reserve(ctx, 8*size+2048); err != nil {

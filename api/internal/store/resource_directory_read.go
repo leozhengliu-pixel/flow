@@ -216,7 +216,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		r.owner.source.Release()
 		r.owner.source = captured
 	} else if r.epoch != "" && userID != "" {
-		if err = checkDirectorySource(source, r.stamp); err != nil {
+		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
+		err = checkDirectorySource(source, r.stamp)
+		if errors.Is(err, ErrResourceAccessChanged) {
+			projection.EndKind("installed_source_changed")
+		} else {
+			projection.End()
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

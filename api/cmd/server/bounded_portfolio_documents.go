@@ -50,7 +50,9 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 	var selection store.PortfolioDocumentCreate
 	if input.TemplateID != nil && *input.TemplateID != "" {
 		var err error
+		policy := telemetry.Begin(r.Context(), telemetry.DocumentWritePolicy)
 		viewer, err = s.requestTemplateAccess(r)
+		policy.End()
 		if err != nil {
 			respondMutation(w, err, http.StatusCreated, nil)
 			return
@@ -95,7 +97,7 @@ func (s *server) deletePortfolioDocument(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) documentTrashRecipients(ctx context.Context, workspaceID, actorID string, ids []string) (memberDirectory, error) {
-	defer telemetry.Begin(ctx, telemetry.Authorization).End()
+	defer telemetry.Begin(ctx, telemetry.DocumentTrashCleanup).End()
 	directory := memberDirectory{loaded: true, activeOnly: true, users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
 	// Deletion removes explicit subscriptions before building its notices.
 	// Only the document's stored subscribers are candidates for those notices.

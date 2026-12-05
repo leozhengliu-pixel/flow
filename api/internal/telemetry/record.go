@@ -21,6 +21,7 @@ type request struct {
 	inFlight       *flight
 	readBytes      atomic.Int64
 	workBytes      atomic.Int64
+	peakWorkBytes  atomic.Int64
 	mu             sync.Mutex
 	finished       bool
 	stages         [stageCount]stageSample
@@ -142,7 +143,7 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 	r.mu.Unlock()
 
 	record := traceRecord{labels: labels, start: r.start, end: end, stages: stages, failed: failed,
-		bootstrapImage: image.Sample(), firstByteQueue: firstByteQueue}
+		bootstrapImage: image.Sample(), firstByteQueue: firstByteQueue, peakWorkBytes: r.peakWorkBytes.Load()}
 	if slow || failed {
 		record.tail = true
 	}
@@ -291,6 +292,9 @@ func (a Admission) Charge(delta int64) {
 	}
 	if r := a.request; r != nil && r.inFlight != nil {
 		after := r.workBytes.Add(delta)
+		if peak := r.peakWorkBytes.Load(); after > peak {
+			r.peakWorkBytes.Store(after)
+		}
 		switch {
 		case after == 0:
 			delete(rec.active, r)

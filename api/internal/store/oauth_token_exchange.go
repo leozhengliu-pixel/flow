@@ -76,7 +76,10 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 			var raw []byte
 			var expiration string
 			var used sql.NullString
-			if err := tx.QueryRowContext(ctx, "SELECT data,expires_at,"+consumed+" FROM "+table+" WHERE "+identity+"=?"+lock, hash).Scan(&raw, &expiration, &used); err != nil {
+			err := tx.measureWriteLock(ctx, func() error {
+				return tx.QueryRowContext(ctx, "SELECT data,expires_at,"+consumed+" FROM "+table+" WHERE "+identity+"=?"+lock, hash).Scan(&raw, &expiration, &used)
+			})
+			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return ErrAuthForbidden
 				}

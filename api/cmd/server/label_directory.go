@@ -36,7 +36,7 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 		}
 		_, current, err := s.requestIssueQueryAccess(r)
 		if err != nil {
-			s.labelsBoundedError(w, err)
+			s.labelsBoundedError(w, r, err)
 			return
 		}
 		access = &current
@@ -70,7 +70,7 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 		}
 	}
 	if err != nil {
-		s.labelsBoundedError(w, err)
+		s.labelsBoundedError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -160,14 +160,18 @@ func labelResourceCounts(data domain.Bootstrap, issues map[string]int) map[strin
 
 // A literal list whose projection failed answers an empty list; a bounded
 // read that cannot run now answers busy, as the other bounded lists do.
-func (s *server) labelsBoundedError(w http.ResponseWriter, err error) {
+func (s *server) labelsBoundedError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
 		writeJSON(w, http.StatusOK, []domain.IssueLabel{})
 		return
 	}
 	if errors.Is(err, store.ErrResourceAccessChanged) {
+		logDirectoryRefusal(r, directoryRefusalCause(err))
 		writeAPIError(w, http.StatusServiceUnavailable, apiErrorInternal, "Workspace snapshot is busy; retry later")
 		return
+	}
+	if errors.Is(err, store.ErrMetadataWorkBudget) {
+		logDirectoryRefusal(r, directoryRefusalCause(err))
 	}
 	publicResourceDirectoryError(w, err)
 }

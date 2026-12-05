@@ -1121,9 +1121,13 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 		if index < 0 {
 			return errNotFound
 		}
-		if documentRole(s, *data, data.Documents[index]) != "owner" {
+		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
+		isOwner := documentRole(s, *data, data.Documents[index]) == "owner"
+		policy.End()
+		if !isOwner {
 			return store.ErrAuthForbidden
 		}
+		defer telemetry.Begin(ctx, telemetry.DocumentTrashCleanup).End()
 		removed := data.Documents[index]
 		*workspace, *removedID = data.Workspace.URLKey, removed.ID
 		if err := appendTrashWithLinks(data, "document", removed.ID, documentDisplayTitle(removed.Title), removed, captureDocumentLinks(data, removed.ID)); err != nil {
@@ -1143,8 +1147,10 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 
 func (s *server) finishDocumentDelete(w http.ResponseWriter, r *http.Request, err error, workspace, removedID string) {
 	if err == nil {
+		cleanup := telemetry.Begin(r.Context(), telemetry.DocumentTrashCleanup)
 		s.realtime.invalidateDocumentAccess(workspace, removedID)
 		s.queueNotificationEmails(workspace)
+		cleanup.End()
 	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }

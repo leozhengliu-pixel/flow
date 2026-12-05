@@ -45,7 +45,9 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, policyErr.Error())
 		return
 	}
+	transfer := telemetry.Begin(r.Context(), telemetry.DocumentAttachmentTransfer)
 	size, err := form.Store(r.Context(), storage, objectKey, upload, contentType, limit)
+	transfer.End()
 	if err != nil {
 		writeAttachmentUploadError(w, err, limit)
 		return
@@ -70,7 +72,10 @@ func (s *server) recordDocumentAttachment(ctx context.Context, workspace, docume
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
+		editable := canEditDocument(documentRole(s, *data, *document))
+		policy.End()
+		if !editable {
 			return store.ErrAuthForbidden
 		}
 		if attachment.Creator.ID == "" {

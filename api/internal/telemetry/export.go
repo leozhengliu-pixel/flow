@@ -576,6 +576,7 @@ type traceRecord struct {
 	failed, tail, job bool
 	bootstrapImage    BootstrapImageSample
 	firstByteQueue    time.Duration
+	peakWorkBytes     int64
 }
 
 func (t *traceRecord) firstByteDeadlineAttrs() []*common.KeyValue {
@@ -610,6 +611,9 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 		}
 		root.Attributes = append(root.Attributes, t.bootstrapImage.attrs()...)
 		root.Attributes = append(root.Attributes, t.firstByteDeadlineAttrs()...)
+		if t.peakWorkBytes > 0 {
+			root.Attributes = append(root.Attributes, intAttr("flow.work.peak_bytes", t.peakWorkBytes))
+		}
 		spans = append(spans, root)
 		for i, stage := range t.stages {
 			if stage.count == 0 {

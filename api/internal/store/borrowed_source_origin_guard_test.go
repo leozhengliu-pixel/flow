@@ -24,6 +24,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// detail drops a project's progress fields from an owned response value.
 	// The document save's request trace (StartMutationTrace) derives the
 	// request context with stage timings only: no source, snapshot or origin.
+	// Document trash timings record only durations. The SQL transaction's
+	// lock timing adds a timestamp without retaining additional inputs.
 	// document_read.go's project closure compares project and resource IDs in
 	// place on the read's own source or uses its project index. The index
 	// yields the same selected rows from the source the reader already owns.
@@ -96,7 +98,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "4a6d61a5291c12c71aa737f952c137a51d5dbd5ccbdf72fbce5af5fed755b166",
-		"../../cmd/server/advanced_features.go":  "a27ab39775f2b66348dad72a569b4d9006e959425c255a8c04f53fd42f0a8419",
+		"../../cmd/server/advanced_features.go":  "da7fa3e051bf75f17ea40256ad1f96338673f077cf009b72a14866eec8fa6305",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "5a7fab9f9be19bc05138cc0dd725436131e336c5c6a4e450322a5d52ab394fd9",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
@@ -114,7 +116,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "a104b6fbe41339b7e4c7d41a629920b1968032e9f5ce7417a9206524bb263b43",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "e3010bbef33d550542346f4347984c21b26df2ca249f29f8e819e285bd06fc57",
+		"database.go":                                         "284a3f7d4ab49b0ab1fb624c3547c9de97f6bacd4b60e18a9b9a209fc9b1c92f",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -165,7 +167,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go":     "892420280f9090b880e5e5f472404959fdfe92cbcbd68bd401df54074516dc1c",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
-		"resource_directory_read.go":     "396645c52fdb35d3a0977fe8977f49e18bc9cae2fcd02b227b57f1d82352bd4b",
+		"resource_directory_read.go":     "8a068010a8393634ca8f77e85f286db34e4c445b2bb06ce6f58408ffcfa7a38c",
 		"resource_policy_memo.go":        "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
 		"resource_read.go":               "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
 		"former_members.go":              "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
