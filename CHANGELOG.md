@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Read directory pages from their SQL policy snapshot when a concurrent metadata write leaves the installed source behind.
+- Keep SQL connections available while paged bootstrap readers wait for a shared metadata image.
 - Exercise issue PATCH by a canonical identifier on SQLite, MySQL, and PostgreSQL.
 - Keep paged issue bootstrap available during concurrent workspace writes by reading current metadata under the same snapshot as its access policy.
 - Keep the phone sub-issue composer's body inside the form as it grows.

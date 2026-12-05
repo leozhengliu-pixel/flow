@@ -76,11 +76,18 @@ func (r *PublicDirectoryRead) Close() {
 	r.owner.Close()
 }
 
-// ProjectedDirectory applies the installed team's visibility policy using
-// only the live viewer and explicit grants. Users need team policy only for
-// the guest roster; workflow states are selected after credential narrowing.
+var publicDirectorySnapshotFields = map[string][]string{
+	"users":  {"workspace", "teams"},
+	"teams":  {"workspace", "teams", "teamSettings", "teamParents"},
+	"states": {"workspace", "teams", "teamSettings", "states"},
+}
+
+// ProjectedDirectory applies team visibility using the viewer and grants from
+// its SQL snapshot. Users need team policy only for the guest roster; workflow
+// states are selected after credential narrowing.
 func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, kind string) (_ *PublicDirectoryRead, err error) {
-	if kind != "teams" && kind != "users" && kind != "states" {
+	fields, ok := publicDirectorySnapshotFields[kind]
+	if !ok {
 		return nil, ErrMetadataRecordQuery
 	}
 	owner, bound, err := r.commentActionOwner(ctx)
@@ -94,13 +101,16 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 		}
 	}()
 	snapshot := owner.metadataOutputContext(bound)
+	var tx *sqlTx
 	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == r.store.db && held.workspace == r.workspace {
 		if held.reader == nil {
 			return nil, ErrMetadataRecordQuery
 		}
 		read.borrowed = true
+		tx = held.reader
 	} else {
-		tx, finish, err := r.store.beginDirectorySnapshot(ctx)
+		var finish func()
+		tx, finish, err = r.store.beginDirectorySnapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -116,12 +126,17 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 		}
 		return nil, err
 	}
-	if err = checkDirectorySource(owner.source, read.stamp); err != nil {
-		return nil, err
+	if owner.source.Stamp().workspaceID != read.stamp.workspaceID {
+		return nil, ErrAuthForbidden
 	}
 	read.Data.Workspace = domain.Workspace{ID: read.stamp.workspaceID, URLKey: r.workspace}
 	if err = owner.directoryPrincipal(snapshot, &read.Data, userID); err != nil {
 		return nil, err
+	}
+	if kind != "users" || read.Data.ViewerRole == "guest" || read.epoch == "" {
+		if err = owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, read.stamp, read.epoch, fields); err != nil {
+			return nil, err
+		}
 	}
 	if kind != "users" {
 		read.FinishSQL()
@@ -234,6 +249,53 @@ func checkDirectorySource(source *metadataLogicalSource, stamp copyStamp) error 
 	if source.behind.Load() || installed.revision >= 0 && installed != stamp {
 		return ErrResourceAccessChanged
 	}
+	return nil
+}
+
+func (r *ResourceRead) bindDirectorySnapshotSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, epoch string, fields []string) error {
+	err := checkDirectorySource(r.source, stamp)
+	if epoch != "" && errors.Is(err, ErrResourceAccessChanged) {
+		return r.recoverSnapshotSource(ctx, tx, workspace, stamp, fields)
+	}
+	return err
+}
+
+// The revision selects a coherent projection. The policy epoch and credential
+// checks still protect delivery after this snapshot is released.
+func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string) error {
+	s := r.store
+	// A local writer may already have installed the snapshot's generation.
+	if current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace); err == nil {
+		if current.Stamp() == stamp && !current.behind.Load() {
+			r.source.Release()
+			r.source = current
+			return nil
+		}
+		current.Release()
+	}
+	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return err
+	}
+	defer release()
+	part := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		part[field] = true
+	}
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, s.metadataResidency.requireCoverage, part, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer raw.Release()
+	if err := validateMetadataLogicalRootIdentity(parser, raw); err != nil {
+		return err
+	}
+	canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
+	if err != nil {
+		return err
+	}
+	r.source.Release()
+	r.source = canonical
 	return nil
 }
 
