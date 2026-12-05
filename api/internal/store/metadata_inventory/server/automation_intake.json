@@ -201,9 +201,8 @@
     "runWorkflow": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Both writers take the same callback, aggregate ID and payload, with dispatch pinned by TestWorkflowSchedulerDispatchGuard. A resource-free manual run whose locked definition cannot create an issue writes workflow metadata and appends notifications without issue bookkeeping. TestIntegrationHotspotSQL checks that branch in both modes. Workflow close compares outcomes, SQL rows, root, events and publications for action and failure postimages, retry history, the 500-run tail, schedule rules, large rows and peer writes, on warm and SQL-reloaded sources. Workflow tick close covers cancellation. Definitions above the aggregate-plan budget still fail atomically in bounded mode.",
+      "reason": "TestWorkflowSchedulerDispatchGuard pins the selected writer, including the callback, aggregate ID and payload. TestIntegrationHotspotSQL checks the work limit for resource-free manual runs on warm and SQL-reloaded sources. Workflow outcomes cover actions, failure, retry history, the 500-run tail, scheduling, cancellation and journal publication. Definitions above the aggregate-plan budget fail atomically.",
       "accessors": [
-        "MutateLegacyWorkflowRun",
         "MutateWorkflowRun"
       ],
       "temperature": "hot",

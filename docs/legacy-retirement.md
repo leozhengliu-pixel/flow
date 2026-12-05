@@ -655,7 +655,6 @@ visibility_keys.go (276) | 47:BeginViewerVisibilityKeysRead/21 [residency]
 webhook_delivery_read.go (218) | 41:BeginWebhookDeliveryRead/69 [residency]
 webhook_disable_write.go (820) | 303:webhookDisableInputs/127 [full]; 483:MutateFailingWebhookDisable/315 [residency,hydration,full]
 webhook_failure_write.go (492) | 273:RecordWebhookDeliveryFailure/220 [residency,hydration]
-workflow_run_legacy.go (52) | 18:MutateLegacyWorkflowRun/9 [residency]; 31:legacyWorkflowRunMetadataOnly/22 [full]
 workflow_run_read.go (127) | 29:BeginWorkflowRunPage/90 [residency]
 workflow_run_write.go (483) | 76:MutateWorkflowRun/85 [residency]
 workflow_schedule_read.go (118) | 20:DueWorkflowScheduleItems/30 [residency]; 60:BeginWorkflowScheduleRead/10 [residency]
@@ -1517,8 +1516,8 @@ workspace_freshness_test.go:69 | TestWorkspaceReloadPanicBecomesRequestError | r
 workspace_freshness_test.go:97 | TestWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState | residency,hydration | fixture | 5/11/-/- | 3.92/-
 workspace_freshness_test.go:137 | TestWorkspaceFreshnessDeadlineProbeHandlesCompletedRefreshRace | residency,hydration | fixture | 8/12/-/- | 10.3/-
 workspace_freshness_test.go:178 | TestLegacyWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState | residency,hydration | fixture | 5/13/-/- | 8.02/-
-workspace_purge_test.go:14 | TestWorkspacePurgeIdentityDifferential | residency,hydration,journal | comparison,selector | 1/4/3/3 | 10.85/1.4
-workspace_rename_test.go:18 | TestWorkspaceRenameColdDifferential | residency,hydration | comparison,fixture | 4/11/5/5 | 8.57/-
+workspace_purge_test.go | TestWorkspacePurgeRejectsReusedKey | required startup | warm/reloaded refusal | -/-/-/- | -/-
+workspace_rename_test.go | TestWorkspaceRenamePreservesColdRecordsAfterReopen | required startup | warm/reloaded metadata | -/-/-/- | -/-
 write_admission_test.go:74 | TestWriteAdmissionReadsSaturatingWorkBudget | residency,hydration,journal,catalog,sync,peer | fixture | 6/14/10/10 | -/- | bounded-activation
 write_admission_test.go:127 | TestWriteAdmissionLockWaitIsBounded | residency,hydration,journal,catalog,sync,peer | fixture | 8/4/4/4 | -/- | bounded-activation
 write_admission_test.go:155 | TestWriteAdmissionInterleavesWithLongBackgroundWrite | residency,hydration,journal,catalog,sync,peer | fixture | 2/6/6/6 | -/- | bounded-activation

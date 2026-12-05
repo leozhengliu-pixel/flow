@@ -617,14 +617,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		return nil
 	}
 	payload := map[string]string{"trigger": trigger}
-	var err error
-	if s.store.BoundedMetadataEnabled() {
-		ctx, finish := beginMetadataOutputReads(ctx)
-		defer finish()
-		err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
-	} else {
-		err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
-	}
+	ctx, finish := beginMetadataOutputReads(ctx)
+	defer finish()
+	err := s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
 	return run, err
 }
 

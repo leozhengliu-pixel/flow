@@ -684,7 +684,6 @@
     "TestWorkflowHeadersGolden": 2.87,
     "TestWorkflowPermissionAndOutputMatrix": 62.79,
     "TestWorkspaceDataHotBoundaries": 1.33,
-    "TestWorkspacePurgeIdentityDifferential": 1.4,
     "TestWrapperGuardDetectsFlagOnReach": 0,
     "TestWriteChainHotBoundaries": 11.28
   },

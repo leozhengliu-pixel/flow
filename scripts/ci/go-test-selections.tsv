@@ -875,8 +875,8 @@ dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
-dialect	./cmd/server	TestWorkspacePurgeIdentityDifferential
-dialect	./cmd/server	TestWorkspaceRenameColdDifferential
+dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
+dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite

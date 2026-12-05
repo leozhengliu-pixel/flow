@@ -84,7 +84,7 @@ func TestWorkflowWriterKernelBoundary(t *testing.T) {
 	for _, forbidden := range []string{
 		"mutateMetadataOrdinalProfile", "mutateWorkspaceScopedWithAggregate", "MutateWorkspace", "MutateWorkspaceWithAggregate",
 		"MutateWorkspaceScoped", "MutateWorkspaceScopedWithAggregate", "Bootstrap", "BootstrapFor", "WorkspaceMetadata",
-		"WorkspaceMetadataFields", "PagedWorkspaceMetadata", "decodeWorkspaceMetadata", "loadWorkspaceState", "mutateFull", "MutateLegacyWorkflowRun",
+		"WorkspaceMetadataFields", "PagedWorkspaceMetadata", "decodeWorkspaceMetadata", "loadWorkspaceState", "mutateFull",
 	} {
 		if slices.Contains(workflowCalls, forbidden) {
 			t.Fatal("bounded workflow writer/reader reached a full-workspace or shared-kernel accessor", forbidden)

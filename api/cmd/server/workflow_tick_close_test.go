@@ -233,12 +233,7 @@ func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 		t.Fatal("scheduler must dispatch each tick to the installed workflow reader")
 	}
 	runText := print(runner.Body)
-	for _, required := range []string{
-		`err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
-		`err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
-	} {
-		if strings.Count(runText, required) != 1 {
-			t.Fatal("runWorkflow no longer shares one literal callback between its writers", required)
-		}
+	if strings.Count(runText, `s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`) != 1 || strings.Count(runText, "s.store.") != 1 {
+		t.Fatal("runWorkflow must dispatch the callback to the selected writer")
 	}
 }

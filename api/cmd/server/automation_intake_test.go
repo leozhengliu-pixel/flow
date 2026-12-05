@@ -43,12 +43,13 @@ func TestTriageRoundRobinRoutingPersists(t *testing.T) {
 }
 
 func TestWorkflowExecutionHistoryAndRetry(t *testing.T) {
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	path := filepath.Join(t.TempDir(), "flow.db")
+	repository, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	t.Cleanup(func() { _ = repository.Close() })
+	handler := newTestHandler(t, &server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	created := requestJSON[domain.WorkflowDefinition](t, handler, http.MethodPost, "/api/workflows", map[string]any{"name": "Daily reminder", "trigger": "schedule", "schedule": "0 9 * * *", "actions": []map[string]any{{"type": "notify", "config": map[string]string{}}}, "maxAttempts": 3}, http.StatusCreated)
 	if created.NextRunAt == nil {
 		t.Fatal("scheduled workflow has no next run")
@@ -57,25 +58,36 @@ func TestWorkflowExecutionHistoryAndRetry(t *testing.T) {
 	if run.Status != "succeeded" || run.CompletedAt == nil {
 		t.Fatalf("manual workflow run failed: %#v", run)
 	}
-	runs := requestJSON[[]domain.WorkflowRun](t, handler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
-	if len(runs) != 1 || runs[0].ID != run.ID {
-		t.Fatalf("workflow history missing: %#v", runs)
+	checkHistory := func(handler http.Handler) {
+		t.Helper()
+		runs := requestJSON[[]domain.WorkflowRun](t, handler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
+		if len(runs) != 1 || runs[0].ID != run.ID || runs[0].Status != "succeeded" || runs[0].Attempt != 1 {
+			t.Fatalf("workflow history missing: %#v", runs)
+		}
 	}
+	checkHistory(handler)
+	peer, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	checkHistory(newTestHandler(t, &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}))
 }
 
 // Replicas poll the same workspace: the scheduler's snapshot says a run is
 // due on each of them, but the due check inside the serialized write lets
 // only the first one run it.
 func TestScheduledWorkflowRunsOnceAcrossReplicas(t *testing.T) {
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	path := filepath.Join(t.TempDir(), "flow.db")
+	repository, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repository.Close()
+	t.Cleanup(func() { _ = repository.Close() })
 	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
-	handler := newHandler(s)
+	handler := newTestHandler(t, s)
 	created := requestJSON[domain.WorkflowDefinition](t, handler, http.MethodPost, "/api/workflows", map[string]any{"name": "Daily reminder", "trigger": "schedule", "schedule": "0 9 * * *", "actions": []map[string]any{{"type": "notify", "config": map[string]string{}}}, "maxAttempts": 3}, http.StatusCreated)
-	key := repository.Bootstrap().Workspace.URLKey
+	key := repository.WorkspaceKeys()[0]
 	past := time.Now().UTC().Add(-time.Minute)
 	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.workflow_due", created.ID, nil, func(data *domain.Bootstrap) error {
 		data.WorkflowDefinitions[0].NextRunAt = &past
@@ -83,18 +95,46 @@ func TestScheduledWorkflowRunsOnceAcrossReplicas(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true); err != nil {
+	peer, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	peerServer := &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}
+	peerHandler := newTestHandler(t, peerServer)
+	first, err := s.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true)
+	if err != nil {
 		t.Fatalf("first replica: %v", err)
 	}
-	if _, err := s.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true); !errors.Is(err, errWorkflowNotDue) {
+	workspaceID, err := peer.WorkspaceIDForKey(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := peer.RecordJournalHead(t.Context(), workspaceID)
+	if err != nil || head == "" {
+		t.Fatalf("scheduled run journal head = %q, %v", head, err)
+	}
+	if _, err := peerServer.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true); !errors.Is(err, errWorkflowNotDue) {
 		t.Fatalf("second replica: err = %v, want errWorkflowNotDue", err)
 	}
-	runs := requestJSON[[]domain.WorkflowRun](t, handler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
-	if len(runs) != 1 || runs[0].Trigger != "schedule" {
+	if after, err := peer.RecordJournalHead(t.Context(), workspaceID); err != nil || after != head {
+		t.Fatalf("refused run changed journal head from %q to %q: %v", head, after, err)
+	}
+	if err := peer.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	runs := requestJSON[[]domain.WorkflowRun](t, peerHandler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
+	if len(runs) != 1 || runs[0].ID != first.ID || runs[0].Trigger != "schedule" {
 		t.Fatalf("runs = %#v, want one scheduled run", runs)
 	}
-	// A manual run is never refused by the due check.
-	requestJSON[domain.WorkflowRun](t, handler, http.MethodPost, "/api/workflows/"+created.ID+"/run", nil, http.StatusAccepted)
+	manual := requestJSON[domain.WorkflowRun](t, peerHandler, http.MethodPost, "/api/workflows/"+created.ID+"/run", nil, http.StatusAccepted)
+	if err := repository.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	runs = requestJSON[[]domain.WorkflowRun](t, handler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
+	if len(runs) != 2 || runs[0].ID != manual.ID || runs[1].ID != first.ID || manual.Attempt != 2 {
+		t.Fatalf("runs = %#v, want manual then scheduled history", runs)
+	}
 }
 
 func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
