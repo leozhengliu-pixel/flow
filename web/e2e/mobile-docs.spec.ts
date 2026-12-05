@@ -1,9 +1,20 @@
 import { expect, type APIRequestContext } from '@playwright/test'
+import { acceptanceCrop, expectAcceptanceAppearance, setAcceptanceAppearance } from './acceptance-fixture'
 import { test } from './workspace-fixture'
+import { modelRecordKey, type SyncWireRecord } from '../src/lib/sync-wire'
 import type { FlowDocument } from '../src/types/flow'
 
 // Match the strict phone gate's native scale so half-pixel borders retain their width.
 const nativeScaleTest = test.extend({ launchOptions: { args: ['--force-device-scale-factor=2'] } })
+
+async function seedMetadataDocument(request: APIRequestContext, workspaceKey: string, title: string, displayName: string) {
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  const profile = await request.patch('/api/account/profile', { headers, data: { displayName, username: 'metadata-owner' } })
+  expect(profile.ok()).toBe(true)
+  const response = await request.post('/api/documents', { headers, data: { title, content: '[mobile] Body' } })
+  expect(response.status()).toBe(201)
+  return await response.json() as FlowDocument
+}
 
 test.describe('mobile document options', () => {
   test.use({ isMobile: true, hasTouch: true, colorScheme: 'dark' })
@@ -127,30 +138,33 @@ test.describe('mobile document view', () => {
 
   for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }]) {
     test(`edited-date metadata popover matches the phone sheet at ${viewport.width}px`, async ({ page, request, workspaceKey }) => {
-      const headers = { 'X-Workspace-Key': workspaceKey }
-      const response = await request.post('/api/documents', { headers, data: { title: '[mobile] Metadata parity', content: '[mobile] Body' } })
-      expect(response.status()).toBe(201)
-      const document = await response.json() as { slugId: string }
       const ownerName = 'Skyler Anderson'
+      const document = await seedMetadataDocument(request, workspaceKey, '[mobile] Metadata parity', ownerName)
       const editedAt = '2026-10-29T06:26:00Z'
-      const metadata = (doc: FlowDocument) => ({
-        ...doc, updatedAt: editedAt,
-        creator: { ...doc.creator, name: ownerName, displayName: ownerName },
-        revisions: doc.revisions.map(revision => ({ ...revision, createdAt: editedAt, author: { ...revision.author, name: ownerName, displayName: ownerName } })),
+      const withLastEdit = (doc: FlowDocument): FlowDocument => ({
+        ...doc,
+        updatedAt: editedAt,
+        updatedBy: { ...doc.creator, name: ownerName, displayName: ownerName },
+        revisions: [],
       })
-      await page.route('**/api/issue-records/bootstrap*', async route => {
+      // An unversioned point read resolves the slug. The batch then supplies the document detail.
+      await page.route(url => url.pathname === '/api/sync/batch' && url.searchParams.get('surface') === 'resource-window', async route => {
         const response = await route.fetch()
-        const data = await response.json()
-        for (const user of [data.viewer, ...data.users]) user.name = user.displayName = ownerName
-        data.documents = data.documents.map(metadata)
+        if (!response.ok()) return route.fulfill({ response })
+        const data = await response.json() as { items: SyncWireRecord[] }
+        for (const item of data.items) {
+          const { kind, id } = modelRecordKey(item.key)
+          if (kind === 'document' && id === document.id && item.data) item.data = withLastEdit(item.data as FlowDocument)
+        }
         await route.fulfill({ response, json: data })
       })
-      await page.route('**/api/documents/**', async route => {
+      await page.route(url => url.pathname === `/api/documents/${document.slugId}` || url.pathname === `/api/documents/${document.id}`, async route => {
         if (route.request().method() !== 'GET') return route.continue()
         const response = await route.fetch()
-        const data = await response.json()
-        await route.fulfill({ response, json: data.creator ? metadata(data) : data })
+        if (!response.ok()) return route.fulfill({ response })
+        await route.fulfill({ response, json: withLastEdit(await response.json() as FlowDocument) })
       })
+      await setAcceptanceAppearance(page, { locale: 'en-US', colorScheme: 'dark' }, workspaceKey)
       await page.setViewportSize(viewport)
       await page.goto(`/${workspaceKey}/document/${document.slugId}`)
 
@@ -159,6 +173,7 @@ test.describe('mobile document view', () => {
       await expect(popover).toBeVisible()
       await popover.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
       await expect(popover.getByRole('button', { name: /Open document history/ })).toBeVisible()
+      await expect(popover.locator('.document-meta-popover__person strong')).toHaveText([ownerName, ownerName])
       const box = (await popover.boundingBox())!
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.width).toBeGreaterThan(0)
@@ -174,44 +189,34 @@ test.describe('mobile document view', () => {
       expect(editorAvatar.x - editorLabel.x - editorLabel.width).toBeCloseTo(12, 1)
       const editor = (await popover.locator('.document-meta-popover__row').last().locator('strong').boundingBox())!
       const time = popover.locator('time')
+      await expect(time).toHaveAttribute('datetime', editedAt)
       await expect(time).toHaveText('Oct 28, 11:26 PM')
       expect((await time.boundingBox())!.x - editor.x - editor.width).toBeCloseTo(12, 1)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await acceptanceCrop(popover, `mobile-doc-edited-date-${viewport.width}`)
     })
 
-    for (const locale of ['en-US', 'zh-CN']) {
+    for (const locale of ['en-US', 'zh-CN'] as const) {
       test(`metadata contains long owner names in ${locale} at ${viewport.width}px`, async ({ page, request, workspaceKey }) => {
-        const ownerName = '[mobile] A very long document owner name that must stay inside the metadata panel'
-        const headers = { 'X-Workspace-Key': workspaceKey }
-        const response = await request.post('/api/documents', { headers, data: { title: '[mobile] Long metadata', content: '[mobile] Body' } })
-        expect(response.status()).toBe(201)
-        const document = await response.json() as { slugId: string }
-        await page.route('**/api/issue-records/bootstrap*', async route => {
-          const response = await route.fetch()
-          const data = await response.json()
-          data.viewer.name = ownerName
-          data.viewer.displayName = ownerName
-          data.userSettings[data.viewer.id] = { ...data.userSettings[data.viewer.id], language: locale }
-          data.users = data.users.map((user: { id: string; name: string }) => user.id === data.viewer.id ? { ...user, name: ownerName, displayName: ownerName } : user)
-          await route.fulfill({ response, json: data })
-        })
-        await page.route('**/api/documents/**', async route => {
-          if (route.request().method() !== 'GET') return route.continue()
-          const response = await route.fetch()
-          const data = await response.json()
-          if (data.creator) data.creator = { ...data.creator, name: ownerName, displayName: ownerName }
-          await route.fulfill({ response, json: data })
-        })
+        const zh = locale === 'zh-CN'
+        const ownerName = zh
+          ? '林舟（东亚产品研究与软件工程跨团队协作项目文档维护负责人）'
+          : '[mobile] A very long document owner name that must stay inside the metadata panel'
+        const document = await seedMetadataDocument(request, workspaceKey, '[mobile] Long metadata', ownerName)
         await page.setViewportSize(viewport)
-        await page.addInitScript(locale => localStorage.setItem('flow:locale', locale), locale)
+        await setAcceptanceAppearance(page, { locale, colorScheme: 'dark' }, workspaceKey)
         await page.goto(`/${workspaceKey}/document/${document.slugId}`)
+        await expectAcceptanceAppearance(page, { locale, colorScheme: 'dark' })
         await page.locator('.document-meta-trigger').click()
         const panel = page.locator('.document-meta-popover')
-        await expect(panel).toContainText('A very long document owner')
+        await expect(panel.locator('.document-meta-popover__label')).toHaveText(zh ? ['所有者', '最后编辑者'] : ['Owned by', 'Last edit by'])
+        const ownerControl = panel.locator('.document-meta-popover__person--button').first()
+        await expect(ownerControl.locator('strong')).toHaveText(ownerName)
+        await panel.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
         const box = (await panel.boundingBox())!
         expect(box.x).toBeGreaterThanOrEqual(0)
         expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
-        const owner = (await panel.locator('.document-meta-popover__person--button').first().boundingBox())!
+        const owner = (await ownerControl.boundingBox())!
         expect(owner.x + owner.width).toBeLessThanOrEqual(box.x + box.width)
         const gaps = await panel.locator('.document-meta-popover__row').evaluateAll(rows => rows.map(row => {
           const label = row.querySelector('.document-meta-popover__label')!.getBoundingClientRect()
@@ -220,9 +225,9 @@ test.describe('mobile document view', () => {
         }))
         expect(gaps).toHaveLength(2)
         for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(11)
-        await panel.getByRole('button', { name: /Open document history|打开文档历史/ }).click()
+        await acceptanceCrop(panel, `mobile-doc-long-owner-${locale}-${viewport.width}`)
+        await panel.getByRole('button', { name: zh ? /打开文档历史/ : /Open document history/ }).click()
         await expect(page.locator('.document-history-dialog')).toBeVisible()
-        await page.unrouteAll({ behavior: 'wait' })
       })
     }
   }
