@@ -30,7 +30,7 @@ func (s *SQLiteStore) MutateLegacyWorkflowRun(ctx context.Context, workspace, wo
 // concurrent action edit cannot invalidate the selected inputs.
 func (s *SQLiteStore) legacyWorkflowRunMetadataOnly(ctx context.Context, workspace string, stored domain.Bootstrap) (bool, error) {
 	manual, _ := ctx.Value(workflowRunManualKey{}).(bool)
-	if !manual || fullMutationsForced.Load() || stored.Issues != nil || stored.Comments != nil ||
+	if !manual || stored.Issues != nil || stored.Comments != nil ||
 		stored.Activities != nil || stored.Notifications != nil || stored.NotificationDeliveries != nil {
 		return false, nil
 	}

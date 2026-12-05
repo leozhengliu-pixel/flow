@@ -351,8 +351,6 @@ func TestLegacyCountWriteWarmReloadBodyBound(t *testing.T) {
 		// A prior reload adds defaults and normalizes references. Reset every
 		// field and persist it in full so body sizes start from the same state.
 		err := func() error {
-			restore := ForceFullMutationsForTesting(true)
-			defer restore()
 			return f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw78_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = cloneBootstrap(baseline)
 				data.Labels, data.Projects, data.Users, data.Documents, data.Settings = seed.Labels, seed.Projects, seed.Users, seed.Documents, seed.Settings

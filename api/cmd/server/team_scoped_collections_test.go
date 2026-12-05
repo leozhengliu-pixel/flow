@@ -27,7 +27,6 @@ func teamScopedSeed(t *testing.T, repo *store.SQLiteStore) teamScopedFixture {
 	f := setupPolicyDifferential(t, repo)
 	result := teamScopedFixture{policyDifferentialFixture: f, teams: map[string]string{"ws": "", "pub": f.public}}
 	at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "team_scoped.seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			switch {
@@ -85,7 +84,6 @@ func teamScopedSeed(t *testing.T, repo *store.SQLiteStore) teamScopedFixture {
 		)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

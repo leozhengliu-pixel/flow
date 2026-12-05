@@ -92,7 +92,6 @@ func TestTrashAuthorizationGolden(t *testing.T) {
 				if row.invalid {
 					payload = []byte(`{"teamIds":"not-an-array"}`)
 				}
-				full := store.ForceFullMutationsForTesting(true)
 				err = repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw319_seed", "", nil, func(data *domain.Bootstrap) error {
 					if data.WorkspaceSettings.FeatureFlags == nil {
 						data.WorkspaceSettings.FeatureFlags = map[string]bool{}
@@ -120,7 +119,6 @@ func TestTrashAuthorizationGolden(t *testing.T) {
 					}
 					return nil
 				})
-				full()
 				if err != nil {
 					t.Fatal(err)
 				}

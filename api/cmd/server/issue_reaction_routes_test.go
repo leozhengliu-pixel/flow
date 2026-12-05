@@ -32,7 +32,6 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 	prefix := idgen.New("sw117-")
 	retainedDescription := strings.Repeat("Retained issue description. ", 100)
 	stamp := time.Now().UTC().Add(-time.Hour)
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw117_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID != issue.ID {
@@ -49,7 +48,6 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 		data.Activities[issue.ID] = []domain.ActivityEvent{}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,12 +81,10 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 				}
 			}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw117_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

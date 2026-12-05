@@ -207,12 +207,10 @@ func (f scaleIssueUpdateFixture) writerDifferential(t *testing.T, name string, c
 // seed applies change through the literal full writer after each reset.
 func (f scaleIssueUpdateFixture) seedWriter(t *testing.T, change func(*domain.Bootstrap)) {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
 	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.writer_seed", "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

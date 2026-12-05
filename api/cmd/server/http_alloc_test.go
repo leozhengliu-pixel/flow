@@ -22,7 +22,6 @@ func TestScaleHTTPAllocations(t *testing.T) {
 	for _, kind := range []string{"issue", "comment", "team"} {
 		report[kind] = map[string]float64{}
 		for _, mode := range []string{"off", "on"} {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			write := func(index int) {
 				text := fmt.Sprintf("P04 allocation %s %03d", mode, index)
 				switch kind {

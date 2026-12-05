@@ -24,7 +24,7 @@ type mutationResultKey struct{}
 
 // ContextWithMutationResults identifies response values assigned by a callback.
 func ContextWithMutationResults(ctx context.Context, results ...any) context.Context {
-	if !testing.Testing() || !narrowMutationInputs() {
+	if !testing.Testing() {
 		return ctx
 	}
 	return context.WithValue(ctx, mutationResultKey{}, results)

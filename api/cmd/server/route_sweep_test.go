@@ -932,12 +932,10 @@ func (x *routeSweepSweep) reset(t *testing.T) {
 	if err := f.repository.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 		t.Fatal(err)
 	}
-	restore := store.ForceFullMutationsForTesting(true)
 	err := f.repository.MutateWorkspace(t.Context(), x.workspace, "scale_p21_sw530.reset", "", nil, func(next *domain.Bootstrap) error {
 		*next = data
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

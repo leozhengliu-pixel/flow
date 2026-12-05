@@ -15,7 +15,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 // A loop's uploads follow the loop's read rule. Workspace loops are
@@ -43,7 +42,6 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 		loopAttachment := func(name, loopID string, creator domain.User) domain.LoopAttachment {
 			return domain.LoopAttachment{ID: prefix + name, LoopID: loopID, Name: name + ".txt", ContentType: "text/plain", Size: 4, URL: url(name), CreatorID: creator.ID, CreatedAt: stamp}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw291_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if team.Private && private == "" {
@@ -76,7 +74,6 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 			data.LoopAttachments = append(data.LoopAttachments, loopAttachment("guest-pending", "", guest))
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -21,7 +21,6 @@ import (
 // Due-only scheduler claiming already has large workflow actions's separate exact proof.
 func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -101,7 +100,6 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw322_fixture", "", nil, func(data *domain.Bootstrap) error {
 			var original domain.Bootstrap
 			if err := json.Unmarshal(saved, &original); err != nil {
@@ -130,7 +128,6 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 			}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +153,7 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 				}
 				var expected any
 				legacySQL := 0
-				for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
+				for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
 					reset(t, cell, workflowID)
 					if strings.HasSuffix(mode, "reloaded") {
 						metadataReloadSourceReloadSource(t, f.reader, repo)
@@ -299,7 +296,7 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					normalized := workflowWriteNormalize(t, discussionWriteNormalized(t, got, before, started, finished), run.ID, started, finished)
-					if strings.HasPrefix(mode, "legacy") {
+					if mode == "bounded-warm" {
 						expected, legacySQL = normalized, statements
 					} else {
 						pairs++

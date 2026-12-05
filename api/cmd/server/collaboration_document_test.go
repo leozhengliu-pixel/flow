@@ -161,7 +161,6 @@ func TestCollaborationDocumentDifferential(t *testing.T) {
 		privateDocument, explicitDocument := prefix+"private", prefix+"explicit"
 		baseState, firstState := base64.StdEncoding.EncodeToString([]byte("SW178 canonical base")), base64.StdEncoding.EncodeToString([]byte("SW178 first duplicate"))
 		private := ""
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw178_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
@@ -198,7 +197,6 @@ func TestCollaborationDocumentDifferential(t *testing.T) {
 			)
 			return nil
 		})
-		restore()
 		if err != nil || private == "" {
 			t.Fatal("seed collaboration document fixture", err)
 		}

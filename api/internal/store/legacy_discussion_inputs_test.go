@@ -314,9 +314,7 @@ func TestLegacyDiscussionInputsLiteral(t *testing.T) {
 			case "native-missing-role":
 				data.ViewerRole = ""
 			case "narrow-flag-on":
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 			case "narrow-flag-off":
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 			}
 			disk, descriptors := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load()
 			source := legacyDiscussionInputsPrepare(t, view, data)
@@ -545,12 +543,10 @@ func TestLegacyDiscussionInputsWarmReloadBodyBound(t *testing.T) {
 	for _, size := range []int{1000, 10000} {
 		f.db.SetMaxOpenConns(4)
 		seed := legacyDiscussionInputsData(f.data.Workspace, size)
-		restore := ForceFullMutationsForTesting(true)
 		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw91_seed", "", nil, func(data *domain.Bootstrap) error {
 			*data = cloneBootstrap(collectionMetadata(seed))
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

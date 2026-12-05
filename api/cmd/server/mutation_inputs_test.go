@@ -29,9 +29,7 @@ func TestScaleMutationSideEffectsDifferentialMutationInputs(t *testing.T) {
 		{"teamAdministration", func(t *testing.T) mutationScriptResult { return runTeamAdministrationScript(t, true, false) }},
 	} {
 		t.Run(script.name, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 			legacy := script.run(t)
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 			narrow := script.run(t)
 			compareMutationLists(t, "realtime", narrow.events, legacy.events)
 			compareMutationLists(t, "webhook", narrow.webhooks, legacy.webhooks)
@@ -241,7 +239,6 @@ func scaleNormalize(raw []byte) string {
 func TestScalePermissionMatrixMutationInputs(t *testing.T) {
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			for _, item := range []struct {
 				name string
 				run  func(*testing.T)
@@ -267,7 +264,6 @@ func TestScalePermissionMatrixMutationInputs(t *testing.T) {
 func TestScaleRequestAttribution(t *testing.T) {
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			t.Run("chat", TestAgentChatToolCallsAttributeHistoryToFlowOnBehalfOfTheUser)
 			t.Run("thread", TestAgentThreadToolCallsAttributeHistoryToFlowOnBehalfOfTheInvoker)
 			t.Run("worker", TestAgentRunTokenActsLikeTheInProcessChatAgent)

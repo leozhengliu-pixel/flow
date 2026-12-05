@@ -371,7 +371,6 @@ func TestConflictRefreshDifferential(t *testing.T) {
 // logical generation, never a policy copy with records patched in.
 func TestIssueUpdateConflictRetry(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)

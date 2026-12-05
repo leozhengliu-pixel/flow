@@ -982,8 +982,6 @@ func TestScaleIssueUpdateInlineCollections(t *testing.T) {
 	owner, member := f.data.Viewer, f.principals[2].user
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	inline := func(t *testing.T) {
-		restore := store.ForceFullMutationsForTesting(true)
-		defer restore()
 		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_update_inline", "", nil, func(data *domain.Bootstrap) error {
 			// Duplicate IDs keep both fields inline.
 			data.Labels = append(data.Labels,

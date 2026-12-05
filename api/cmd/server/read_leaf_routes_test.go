@@ -119,7 +119,6 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 	selected, archivedTeam, orphanTeam := prefix+"selected", prefix+"archived-team", prefix+"orphan-team"
 	at := time.Date(2026, 11, 16, 7, 8, 9, 10, time.UTC)
 	edited := at.Add(time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
 	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_routes", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			data.Teams[index].Name = "Team " + data.Teams[index].ID
@@ -243,7 +242,6 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 			return nil
 		})
 	}
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -102,12 +102,13 @@ func (f *scaleTriageWriterFixture) reset(t *testing.T, source string) *server {
 		view.SetWebhookSink(nil)
 		view.SetRealtimeSink(nil)
 	}
-	restore := store.ForceFullMutationsForTesting(true)
+	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_writer_reset", "", nil, func(next *domain.Bootstrap) error {
 		*next = data
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

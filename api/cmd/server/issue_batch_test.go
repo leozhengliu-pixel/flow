@@ -308,8 +308,6 @@ func TestScaleIssueBatchInlineCollections(t *testing.T) {
 	owner := f.data.Viewer
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	inline := func(t *testing.T) {
-		restore := store.ForceFullMutationsForTesting(true)
-		defer restore()
 		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_batch_inline", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels = append(data.Labels,
 				domain.IssueLabel{ID: "ib-dup-label", Name: "crash", Scope: "tm-parent", CreatedAt: at},

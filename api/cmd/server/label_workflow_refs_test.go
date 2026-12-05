@@ -161,7 +161,6 @@ func TestLabelWorkflowReferencesMerge(t *testing.T) {
 	t.Run("full fallback", func(t *testing.T) {
 		checkLabelWorkflowMerge(t, func(seed func(*domain.Bootstrap)) labelWorkflowFixture {
 			f := newLabelWorkflowFixture(t, false, seed)
-			t.Cleanup(store.ForceFullMutationsForTesting(true))
 			return f
 		})
 	})

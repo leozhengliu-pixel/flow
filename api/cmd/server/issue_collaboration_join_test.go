@@ -113,7 +113,6 @@ func TestScaleIssueCollaborationJoinDifferential(t *testing.T) {
 		custom := authRequest[domain.Issue](t, client, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Collaborative description", "teamId": f.public}, workspace, http.StatusCreated)
 		generation := idgen.New("document_content_generation_")
 		state := base64.StdEncoding.EncodeToString([]byte("collaborative description base"))
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "issue_collab.seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ID == custom.ID {
@@ -122,7 +121,6 @@ func TestScaleIssueCollaborationJoinDifferential(t *testing.T) {
 			}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

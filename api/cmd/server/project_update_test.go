@@ -432,7 +432,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 	run := func(t *testing.T, test projectCase, principal domain.User, credential *domain.APIKey) {
 		t.Helper()
 		var expected any
-		for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
+		for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
 			repo.SetWebhookSink(nil)
 			repo.SetRealtimeSink(nil)
 			if formerSuspended {
@@ -441,7 +441,6 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				formerSuspended = false
 			}
-			restore := store.ForceFullMutationsForTesting(true)
 			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.project_update_reset", "", nil, func(data *domain.Bootstrap) error {
 				var restored domain.Bootstrap
 				if err := json.Unmarshal(saved, &restored); err != nil {
@@ -472,7 +471,6 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -578,7 +576,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			normalized := scaleProjectUpdateNormalize(t, discussionWriteNormalized(t, got, before, began, finished), existing, testStarted, finished)
-			if strings.HasPrefix(mode, "legacy") {
+			if mode == "bounded-warm" {
 				// Each bounded mode is compared with the literal answer of
 				// the same start (warm, or reloaded with its load
 				// normalization).

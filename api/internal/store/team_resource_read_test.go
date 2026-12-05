@@ -44,7 +44,6 @@ func TestOwnedNativeInlineResources(t *testing.T) {
 	workspace, userID, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("sw307-store-")
 	at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("native-sw307", 7*3600+123))
-	release := ForceFullMutationsForTesting(true)
 	err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw307_rows", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamResourceSections = []domain.TeamResourceSection{
 			{ID: prefix, TeamID: team, Name: "later", Position: 2, CreatedAt: at},
@@ -59,7 +58,6 @@ func TestOwnedNativeInlineResources(t *testing.T) {
 		}
 		return nil
 	})
-	release()
 	if err != nil {
 		t.Fatal(err)
 	}

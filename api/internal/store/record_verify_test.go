@@ -92,7 +92,6 @@ func TestScaleOracleNormalizesGeneratedSlugsOnly(t *testing.T) {
 func TestScaleRecordInputsPreserveOwnedAttribution(t *testing.T) {
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			data := domain.Bootstrap{Viewer: domain.User{ID: "viewer", Via: &domain.ActorBot{ID: "agent", Type: "agent", OnBehalfOfID: "viewer", OnBehalfOfName: "Original"}}}
 			selected := metadataRecordSnapshot(data, MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "target"}}}, []string{"projects"})
 			if selected.Viewer.Via == data.Viewer.Via || !reflect.DeepEqual(selected.Viewer.Via, data.Viewer.Via) {

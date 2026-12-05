@@ -88,7 +88,6 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 	authRequest[[]domain.IssuePermission](t, privateAdmin, http.MethodPut, f.host.URL+"/api/issues/"+private.ID+"/permissions",
 		map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": f.principals[3].user.ID, "role": "viewer"}}}, workspace, http.StatusOK)
 	at := time.Now().UTC().Add(-time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw108_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, issue := range []domain.Issue{public, private} {
 			root := issue.ID + "-root"
@@ -100,7 +99,6 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,12 +164,10 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 			reply := target + "-reply"
 			data.Comments[target][0].ParentID = &reply
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw108_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

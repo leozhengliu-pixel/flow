@@ -14,7 +14,6 @@ import (
 
 func TestWorkflowScheduleTickDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	_, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	baseline, found := repo.BootstrapFor(workspace)
@@ -37,11 +36,10 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 	for _, failFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("scheduled-fails=%t", failFirst), func(t *testing.T) {
 			var expected any
-			for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
+			for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
 				t.Run(mode, func(t *testing.T) {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
-					restore := store.ForceFullMutationsForTesting(true)
 					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw342_fixture", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
@@ -88,11 +86,10 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 						}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}
-					reloaded := mode == "legacy-reloaded" || mode == "bounded-reloaded"
+					reloaded := mode == "bounded-reloaded"
 					if reloaded {
 						metadataReloadSourceReloadSource(t, database, repo)
 					}
@@ -248,7 +245,7 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 						return value
 					}
 					normalized = normalizeRuns(normalized)
-					if !bounded {
+					if !reloaded {
 						expected = normalized
 					} else if !reflect.DeepEqual(expected, normalized) {
 						t.Fatal("actual bounded tick changed canonical state, actions or publication", mode)

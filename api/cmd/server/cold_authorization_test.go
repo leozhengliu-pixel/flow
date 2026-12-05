@@ -541,8 +541,6 @@ type authMatrixOutput struct {
 
 func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
-	defer restore()
 	f := setupPolicyDifferential(t, repo)
 	prefix := idgen.New("sw215-auth-")
 	result := authMatrixFixture{
@@ -700,8 +698,6 @@ func (f authMatrixFixture) restoreGrant(ctx context.Context, repo *store.SQLiteS
 	if err := repo.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
 		return err
 	}
-	release := store.ForceFullMutationsForTesting(true)
-	defer release()
 	return scaleRetryWrite(ctx, func() error {
 		return repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {

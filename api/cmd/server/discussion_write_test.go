@@ -526,8 +526,6 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 		}
 		// Seed normalized defaults as canonical rows before comparing writers.
 		err := func() error {
-			restore := store.ForceFullMutationsForTesting(true)
-			defer restore()
 			return repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw59_fixture", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Issues {
 					switch data.Issues[index].ID {

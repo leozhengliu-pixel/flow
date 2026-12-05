@@ -60,8 +60,6 @@ func (f scaleIssueUpdateFixture) triageMemberSnapshotsStatus(t *testing.T, user,
 // triageMemberSnapshotsImage edits the stored image only (no membership rows change).
 func (f scaleIssueUpdateFixture) triageMemberSnapshotsImage(t *testing.T, edit func(*domain.Bootstrap)) {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
-	defer restore()
 	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw401_image", "", nil, func(data *domain.Bootstrap) error {
 		edit(data)
 		return nil

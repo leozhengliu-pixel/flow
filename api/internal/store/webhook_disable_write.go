@@ -355,76 +355,6 @@ func webhookDisableInputs(w *webhookFailureWriteWork, source *metadataLogicalSou
 		}
 		return err
 	})
-	if err != nil || !fullMutationsForced.Load() {
-		return data, err
-	}
-	issueNode, found, err := webhookDisableFirst(w.ctx, source, "issues", "")
-	if err != nil || !found {
-		return data, err
-	}
-	issue := domain.Issue{}
-	for _, name := range []string{"Priority", "Team", "Assignee"} {
-		node, err := issueHotField(w.ctx, issueNode, name)
-		if err != nil {
-			return data, err
-		}
-		if name == "Priority" {
-			value, err := webhookDisableNative(w, node, 8)
-			if err != nil {
-				return data, err
-			}
-			issue.Priority = int(value.Int())
-			continue
-		}
-		if name == "Assignee" {
-			unwrapped, err := metadataAggregateUnwrap(w.ctx, metadataAggregateStoredNode{node}, true)
-			if err != nil {
-				return data, err
-			}
-			if unwrapped == nil {
-				continue
-			}
-			node = unwrapped.(metadataAggregateStoredNode).value
-		}
-		id, err := issueHotField(w.ctx, node, "ID")
-		if err != nil {
-			return data, err
-		}
-		value, err := webhookDisableNative(w, id, 8)
-		if err != nil {
-			return data, err
-		}
-		if name == "Team" {
-			issue.Team.ID = value.String()
-		} else {
-			issue.Assignee = &domain.User{ID: value.String()}
-		}
-	}
-	data.Issues = []domain.Issue{issue}
-	if settings, found, err := webhookDisableMap(w.ctx, source, "teamSettings", issue.Team.ID); err != nil {
-		return data, err
-	} else if found {
-		zone, err := issueHotField(w.ctx, settings, "Timezone")
-		if err != nil {
-			return data, err
-		}
-		value, err := webhookDisableNative(w, zone, 8)
-		if err != nil {
-			return data, err
-		}
-		data.TeamSettings = map[string]domain.TeamSettings{issue.Team.ID: {Timezone: value.String()}}
-	}
-	err = webhookFailureWriteField(source, "issueSlas").Children(w.ctx, func(_ reflect.Value, record metadataLogicalNode) error {
-		match, err := webhookFailureWriteMatches(w.ctx, record, "IssueID", "")
-		if err != nil || !match {
-			return err
-		}
-		breached, err := webhookFailureWriteMatches(w.ctx, record, "Status", "breached")
-		if err == nil && breached {
-			data.IssueSLAs = []domain.IssueSLA{{IssueID: "", Status: "breached"}}
-		}
-		return err
-	})
 	return data, err
 }
 
@@ -603,25 +533,12 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 			return err
 		}
 		defer scoped.Release()
-		eventSource := scoped
-		if fullMutationsForced.Load() {
-			parserCtx, releaseParser, err := s.tryAdmitAdditionalMetadataWork(ctx, metadataLogicalExternalWork)
-			if err != nil {
-				return err
-			}
-			eventSource, err = s.hydrateMetadataLogicalSource(parserCtx, tx, source, workspace)
-			releaseParser()
-			if err != nil {
-				return err
-			}
-			defer eventSource.Release()
-		}
-		refreshed, err := eventSource.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		refreshed, err := scoped.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 			base := metadataAggregateNode(metadataAggregateStoredNode{node})
-			if name == "members" && !fullMutationsForced.Load() {
+			if name == "members" {
 				return base, false, nil
 			}
-			result := metadataAggregateRefreshField(eventSource, name, base)
+			result := metadataAggregateRefreshField(scoped, name, base)
 			_, changed := result.(metadataAggregateRefreshCollection)
 			return result, changed, nil
 		})
@@ -629,15 +546,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 			return err
 		}
 		defer refreshed.Release()
-		callbackSource := refreshed
-		if fullMutationsForced.Load() {
-			callbackSource, err = refreshMetadataLogicalIssueReferences(ctx, refreshed)
-			if err != nil {
-				return err
-			}
-			defer callbackSource.Release()
-		}
-		input, err := webhookDisableInputs(owned, callbackSource, hook)
+		input, err := webhookDisableInputs(owned, refreshed, hook)
 		if err != nil {
 			return err
 		}
@@ -660,28 +569,11 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 				return err
 			}
 		}
-		// Persistence uses the admitted resource scope, never the full
-		// forced-oracle issue/content graph.
-		persistSource := scoped
-		refreshedScoped, err := scoped.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
-			base := metadataAggregateNode(metadataAggregateStoredNode{node})
-			if name == "members" {
-				return base, false, nil
-			}
-			result := metadataAggregateRefreshField(scoped, name, base)
-			_, changed := result.(metadataAggregateRefreshCollection)
-			return result, changed, nil
-		})
+		persist, err := webhookDisablePersistInputs(owned, refreshed, input)
 		if err != nil {
 			return err
 		}
-		defer refreshedScoped.Release()
-		persistSource = refreshedScoped
-		persist, err := webhookDisablePersistInputs(owned, persistSource, input)
-		if err != nil {
-			return err
-		}
-		candidate, err := callbackSource.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		candidate, err := refreshed.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 			if name == "webhooks" {
 				return metadataLogicalPatchedCollection{base: metadataAggregateStoredNode{node}, shape: node, key: hook.ID, value: metadataAggregateNativeNode{reflect.ValueOf(input.Webhooks[0])}}, true, nil
 			}
@@ -703,7 +595,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 			return err
 		}
 		payload := json.RawMessage(`{"reason":"deliveryFailures"}`)
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: eventSource}, metadataAggregateImage{Source: candidate}, webhookID, hooks && s.webhookConfigured(), payload, "webhook.auto_disabled")
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: scoped}, metadataAggregateImage{Source: candidate}, webhookID, hooks && s.webhookConfigured(), payload, "webhook.auto_disabled")
 		if err != nil {
 			return err
 		}
@@ -746,7 +638,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 			candidate.Release()
 			candidate = post
 		}
-		if err := s.persistMetadataLogicalRefresh(ctx, tx, workspace, eventSource, refreshed, scope, candidate); err != nil {
+		if err := s.persistMetadataLogicalRefresh(ctx, tx, workspace, scoped, refreshed, scope, candidate); err != nil {
 			return err
 		}
 		installed, err := metadataLogicalInstalledCandidate(ctx, candidate)

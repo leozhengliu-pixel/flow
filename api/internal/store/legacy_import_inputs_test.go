@@ -216,12 +216,10 @@ func TestLegacyImportInputsWarmReloadHeaderBound(t *testing.T) {
 				data.MigrationJobs[index].Mappings = []domain.MigrationEntityMapping{{ID: "mapping", Metadata: map[string]any{"unrelated": body}}}
 			}
 			f.db.SetMaxOpenConns(4)
-			restore := ForceFullMutationsForTesting(true)
 			err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw100_seed", "", nil, func(next *domain.Bootstrap) error {
 				next.ImportJobs, next.MigrationJobs = data.ImportJobs, data.MigrationJobs
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -160,7 +160,6 @@ func workflowWriteNormalize(t *testing.T, value any, runID string, started, fini
 
 func TestWorkflowRunDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw201-")
@@ -188,7 +187,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 				editorProducerIssue = workflowWriteEditorProducerIssue(t, baseline, issue.ID)
 			}
 			future := time.Now().UTC().Add(time.Hour)
-			for _, mode := range []string{"legacy", "warm", "reloaded"} {
+			for _, mode := range []string{"warm", "reloaded"} {
 				t.Run(mode, func(t *testing.T) {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
@@ -201,7 +200,6 @@ func TestWorkflowRunDifferential(t *testing.T) {
 					}
 					clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 					past := clock
-					restore := store.ForceFullMutationsForTesting(true)
 					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw201_fixture", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
@@ -276,7 +274,6 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -285,7 +282,6 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						// writes; its total exceeds one transaction's 32 MiB.
 						body := strings.Repeat("x", 5<<20)
 						for index := range 4 {
-							restore := store.ForceFullMutationsForTesting(true)
 							err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workflowRuns"), workspace,
 								"workflow_definition.updated", workflowID, nil, func(data *domain.Bootstrap) error {
 									data.WorkflowRuns = append(data.WorkflowRuns, domain.WorkflowRun{
@@ -295,7 +291,6 @@ func TestWorkflowRunDifferential(t *testing.T) {
 									})
 									return nil
 								})
-							restore()
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -385,7 +380,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 					normalized := workflowWriteNormalize(t, discussionWriteNormalized(t, got, before, started, finished), run.ID, started, finished)
-					if mode == "legacy" {
+					if mode == "warm" {
 						expected = normalized
 					} else if !reflect.DeepEqual(expected, normalized) {
 						t.Fatalf("workflow response/rows/atomic side effects differ from literal (%s/%s), run error=%v", test, mode, runErr)

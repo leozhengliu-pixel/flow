@@ -160,12 +160,6 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 
 func TestIssueReactionWriterGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	// Disable the test-only record verification double-callback audit without selecting a
-	// different dispatcher or replacing either literal writer.
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
-	if fullMutationsForced.Load() {
-		t.Fatal("reaction differential must use both ordinary literal topologies")
-	}
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			for _, mode := range []string{

@@ -48,9 +48,6 @@ func WithMetadataRecords(ctx context.Context, scope MetadataRecordScope) context
 }
 
 func metadataRecordScopeFromContext(ctx context.Context) (MetadataRecordScope, bool) {
-	if fullMutationsForced.Load() {
-		return MetadataRecordScope{}, false
-	}
 	scope, ok := ctx.Value(metadataRecordScopeKey{}).(MetadataRecordScope)
 	return scope, ok
 }

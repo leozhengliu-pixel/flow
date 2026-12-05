@@ -38,10 +38,8 @@ func TestIssueActivityPATCHBurstAndGrace(t *testing.T) {
 
 func setActivityMutationMode(t *testing.T, mode string) {
 	t.Helper()
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 	if mode == "records" {
 		// Enable journal and hydration with the narrow mutation inputs.
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	}
 }
 

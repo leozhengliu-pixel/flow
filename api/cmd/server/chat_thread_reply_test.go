@@ -14,7 +14,6 @@ import (
 
 func TestChatThreadReplyDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw176-")
@@ -77,7 +76,6 @@ func TestChatThreadReplyDifferential(t *testing.T) {
 					resetSource.SetWebhookSink(nil)
 					resetSource.SetRealtimeSink(nil)
 				}
-				restore := store.ForceFullMutationsForTesting(true)
 				err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw176_fixture", "", nil, func(data *domain.Bootstrap) error {
 					var restored domain.Bootstrap
 					if err := json.Unmarshal(saved, &restored); err != nil {
@@ -110,7 +108,6 @@ func TestChatThreadReplyDifferential(t *testing.T) {
 					}
 					return nil
 				})
-				restore()
 				if err != nil {
 					t.Fatal(err)
 				}

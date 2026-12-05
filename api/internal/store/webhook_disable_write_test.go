@@ -307,7 +307,6 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				restore := ForceFullMutationsForTesting(true)
 				err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Webhooks = []domain.Webhook{
 						{ID: target, Name: "First\x00native", Enabled: true, TeamRestriction: "all", CreatorID: f.data.Viewer.ID, CreatedAt: now},
@@ -315,7 +314,6 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 					}
 					return nil
 				})
-				restore()
 				if err != nil {
 					t.Fatal(err)
 				}

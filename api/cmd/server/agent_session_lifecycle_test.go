@@ -149,7 +149,23 @@ func agentSessionLifecycleSeed(t *testing.T, f scaleIssueUpdateFixture, owner do
 	case "local-active":
 		// The operation installs the same message in the local-reply map.
 	}
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
+	workspace := f.data.Workspace.URLKey
+	// The previous case may have used a root-inline collection with a
+	// malformed or repeated ID. Replace both representations in the seed.
+	rows := f.rows(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
+	var root map[string]json.RawMessage
+	if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0].(string)), &root) != nil {
+		t.Fatal("missing workspace root for session seed")
+	}
+	root["agentSessions"] = json.RawMessage(`[]`)
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions'`, workspace)
+	f.exec(t, `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace)
+	agentSessionLifecycleReloadSource(t, f, f.repository)
+	err = f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = sessions
 		data.AgentActivities = []domain.AgentActivity{{ID: "sw198-old-activity", SessionID: session.ID, Type: "response", Body: "keep old", CreatedAt: at, UpdatedAt: at}}
 		// The read marker's unscoped display refresh must remain observable;

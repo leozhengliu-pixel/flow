@@ -46,7 +46,6 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		return result
 	}
 	urls := []string{attachmentVisibilityURL("unreferenced"), "/uploads/agent_upload_" + agentUploadOwner(member.ID) + "_sw268.png"}
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw268_seed", "", nil, func(data *domain.Bootstrap) error {
 		private, public := "", f.public
 		var publicTeam, privateTeam domain.Team
@@ -144,7 +143,6 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +163,10 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		t.Fatal(err)
 	}
 	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
-	restore = store.ForceFullMutationsForTesting(true)
 	err = repo.MutateWorkspace(store.ContextWithActor(t.Context(), member), other.Workspace.URLKey, "scale_p21.sw268_other", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: prefix + "other-project", Name: "Other", SlugID: prefix + "other", CommentAttachments: attachments("other-workspace"), CreatedAt: stamp, UpdatedAt: stamp})
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

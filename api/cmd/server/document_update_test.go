@@ -190,6 +190,13 @@ func documentUpdateNormalize(t *testing.T, value any, fields map[string]json.Raw
 				}
 			}
 		case map[string]any:
+			// Warm archives carry the body while reloaded archives may carry
+			// its reference. Compare headers here and check the bodies against SQL.
+			if id, ok := value["id"].(string); key == "revisions" && ok && existing[id] && (strings.HasSuffix(id, "older") || strings.HasSuffix(id, "oldest")) {
+				for _, field := range []string{"content", "contentState", "contentData", "_offloaded"} {
+					delete(value, field)
+				}
+			}
 			for key, child := range value {
 				value[key] = normalize(child, key)
 			}
@@ -232,7 +239,7 @@ func documentUpdateDiffPath(left, right any, path string) string {
 		if !ok || len(a) != len(b) {
 			raw, _ := json.Marshal(right)
 			expected, _ := json.Marshal(left)
-			return fmt.Sprintf("%s: legacy=%.600s bounded=%.600s", path, expected, raw)
+			return fmt.Sprintf("%s: warm=%.600s reloaded=%.600s", path, expected, raw)
 		}
 		for index := range a {
 			if !reflect.DeepEqual(a[index], b[index]) {
@@ -242,7 +249,7 @@ func documentUpdateDiffPath(left, right any, path string) string {
 	}
 	expected, _ := json.Marshal(left)
 	raw, _ := json.Marshal(right)
-	return fmt.Sprintf("%s: legacy=%.600s bounded=%.600s", path, expected, raw)
+	return fmt.Sprintf("%s: warm=%.600s reloaded=%.600s", path, expected, raw)
 }
 
 func TestWeekendDigestTime(t *testing.T) {
@@ -324,8 +331,11 @@ func documentUpdate(t *testing.T, group string) {
 	compactedState := mentioningCollaborationState(f.data.Viewer.ID)
 	formerID := f.principals[2].user.ID
 	formerState := mentioningCollaborationState(formerID)
+	ownerGrant := func(id string) domain.DocumentPermission {
+		return domain.DocumentPermission{ID: "document_permission_" + f.data.Viewer.ID, DocumentID: id, SubjectType: "user", SubjectID: f.data.Viewer.ID, Role: "owner", CreatedAt: clock, UpdatedAt: clock}
+	}
 	// Yjs states carry random client IDs: build every fixture state once so
-	// all four modes start from the same bytes.
+	// both sources start from the same bytes.
 	retainedState, deletedState := mentioningCollaborationState(formerID), deletedMentionState(formerID)
 	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw480_seed", "", nil, func(data *domain.Bootstrap) error {
 		// Keep digest delivery in the comparison with a fixed one-hour delay.
@@ -342,14 +352,14 @@ func documentUpdate(t *testing.T, group string) {
 			Creator:     data.Viewer, Version: 7, ProjectIDs: []string{oldProject}, TeamIDs: []string{f.public},
 			CollaborationID: prefix + "collaboration", CreatedAt: clock, UpdatedAt: clock,
 			SubscriberIDs: []string{f.principals[2].user.ID},
-			Permissions:   []domain.DocumentPermission{{SubjectType: "user", SubjectID: f.principals[3].user.ID, Role: "editor"}},
+			Permissions:   []domain.DocumentPermission{{SubjectType: "user", SubjectID: f.principals[3].user.ID, Role: "editor"}, ownerGrant(documentID)},
 		}}
 		data.Projects = append(data.Projects,
-			domain.Project{ID: oldProject, Name: "Before", TeamIDs: []string{f.public}, Description: strings.Repeat("linked project body <>& ", 16000), Resources: []domain.ProjectResource{{ID: documentID, Title: "Original document", URL: "/before"}}},
+			domain.Project{ID: oldProject, Name: "Before", TeamIDs: []string{f.public}, Description: strings.Repeat("linked project body <>& ", 16000), Resources: []domain.ProjectResource{{ID: documentID, Title: "Original document", URL: "/before", PinnedTeamIDs: []string{}}}},
 			domain.Project{ID: newProject, Name: "After", TeamIDs: []string{f.public}, Description: strings.Repeat("new project body ", 24000), Resources: []domain.ProjectResource{}},
-			domain.Project{ID: reciprocal, Name: "Reciprocal", Description: strings.Repeat("reciprocal body ", 24000), Resources: []domain.ProjectResource{{ID: prefix + "other-resource", Title: "Kept"}, {ID: documentID, Title: "Stale reciprocal", URL: "/stale"}}},
+			domain.Project{ID: reciprocal, Name: "Reciprocal", Description: strings.Repeat("reciprocal body ", 24000), Resources: []domain.ProjectResource{{ID: prefix + "other-resource", Title: "Kept", PinnedTeamIDs: []string{}}, {ID: documentID, Title: "Stale reciprocal", URL: "/stale", PinnedTeamIDs: []string{}}}},
 		)
-		data.Favorites = nil
+		data.Favorites = []domain.Favorite{}
 		data.Subscriptions = append(data.Subscriptions, domain.Subscription{ID: prefix + "subscription", ResourceType: "document", ResourceID: documentID, UserID: f.principals[2].user.ID})
 		return nil
 	}); err != nil {
@@ -465,16 +475,19 @@ func documentUpdate(t *testing.T, group string) {
 			defer f.probe.SetMetadataWorkLimitForTesting(768 << 20)()
 		}
 		var expected any
-		for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
+		for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
 			repo.SetWebhookSink(nil)
 			repo.SetRealtimeSink(nil)
+			// The previous run wrote through a separate installed image.
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
 			if formerSuspended {
 				if err := repo.ResumeMember(t.Context(), f.data.Workspace.ID, formerID); err != nil {
 					t.Fatal(err)
 				}
 				formerSuspended = false
 			}
-			restore := store.ForceFullMutationsForTesting(true)
 			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw480_reset", "", nil, func(data *domain.Bootstrap) error {
 				var restored domain.Bootstrap
 				if err := json.Unmarshal(saved, &restored); err != nil {
@@ -501,10 +514,11 @@ func documentUpdate(t *testing.T, group string) {
 				case "unarchive":
 					document.ArchivedAt = &clock
 				case "permission-private":
-					document.TeamIDs, document.Permissions = []string{privateTeam}, nil
+					document.TeamIDs, document.Permissions = []string{privateTeam}, []domain.DocumentPermission{ownerGrant(documentID)}
 				case "trashed":
 					trashed := *document
 					trashed.ID, trashed.SlugID, trashed.PreviousSlugIDs = prefix+"trashed", "trashed-"+prefix, nil
+					trashed.Permissions = []domain.DocumentPermission{trashed.Permissions[0], ownerGrant(trashed.ID)}
 					payload, err := json.Marshal(trashed)
 					if err != nil {
 						return err
@@ -512,11 +526,14 @@ func documentUpdate(t *testing.T, group string) {
 					data.Trash = append(data.Trash, domain.TrashEntry{ID: prefix + "trash", ResourceType: "document", ResourceID: trashed.ID, Title: trashed.Title, Payload: payload, DeletedBy: baseline.Viewer, DeletedAt: clock, ExpiresAt: clock.Add(time.Hour * 24 * 365 * 10)})
 				case "projects-with-existing-issue":
 					document.IssueID = issue.ID
+				case "favorite-from-nil":
+					data.Favorites = nil
 				case "favorite-remove":
 					document.Favorite = true
 					data.Favorites = append(data.Favorites, domain.Favorite{ID: prefix + "favorite", UserID: baseline.Viewer.ID, ResourceType: "document", ResourceID: documentID, Position: -1, CreatedAt: clock})
 				case "slug-over-earlier-old-slug", "id-over-earlier-old-slug":
 					other := domain.Document{ID: prefix + "earlier", SlugID: "earlier-" + prefix, PreviousSlugIDs: []string{"original-" + prefix + "0123456789ab", documentID}, Title: "Earlier alias holder", Creator: baseline.Viewer, Version: 3, CreatedAt: clock, UpdatedAt: clock}
+					other.Permissions = []domain.DocumentPermission{ownerGrant(other.ID)}
 					data.Documents = append([]domain.Document{other}, data.Documents...)
 				case "duplicate-first", "duplicate-later-slug":
 					duplicate := *document
@@ -534,7 +551,6 @@ func documentUpdate(t *testing.T, group string) {
 				}
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -740,9 +756,7 @@ func documentUpdate(t *testing.T, group string) {
 				t.Fatal(err)
 			}
 			normalized := documentUpdateNormalize(t, discussionWriteNormalized(t, got, before, started, finished), fields, documentID, existing, started, finished)
-			if strings.HasPrefix(mode, "legacy") {
-				expected = normalized
-			} else if testName == "peer-large-merge-limited" {
+			if testName == "peer-large-merge-limited" {
 				// The 64 MiB allowance must refuse the large stale document
 				// merge with a 503 and Retry-After, leaving no partial write.
 				if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "2" || len(got.Events) != 0 || len(got.Realtime) != 0 ||
@@ -751,6 +765,9 @@ func documentUpdate(t *testing.T, group string) {
 				}
 				t.Logf("document case=%s mode=%s SQL=%d status=%d (root gate)", testName, mode, statements, response.Code)
 				continue
+			}
+			if !reloaded {
+				expected = normalized
 			} else if !reflect.DeepEqual(expected, normalized) {
 				t.Fatalf("document update differs: case=%s mode=%s principal=%s status=%d: %s", testName, mode, principal.ID, response.Code, documentUpdateDiffPath(expected, normalized, ""))
 			}

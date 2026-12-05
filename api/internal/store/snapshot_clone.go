@@ -173,37 +173,19 @@ func cloneStructInPlace(target reflect.Value, plan *structClonePlan) {
 	}
 }
 
-// Typed edits own the selected metadata fields. Untyped scheduler callbacks
-// still use the shared input setting; with it off they borrow Projects and
-// Trash under writeMu and may only read those collections.
+// Typed edits own the selected metadata fields. Untyped callbacks own the
+// complete metadata input.
 func issueUpdateMetadata(stored domain.Bootstrap, fields ...string) domain.Bootstrap {
-	if len(fields) > 0 || narrowMutationInputs() {
-		var owned domain.Bootstrap
-		if len(fields) > 0 {
-			owned = metadataFieldSnapshot(stored, fields)
-		} else {
-			owned = cloneBootstrap(collectionMetadata(stored))
-		}
-		owned.Issues = []domain.Issue{}
-		owned.Activities = map[string][]domain.ActivityEvent{}
-		owned.Comments = map[string][]domain.Comment{}
-		owned.Notifications = []domain.Notification{}
-		owned.NotificationDeliveries = []domain.NotificationDelivery{}
-		return owned
+	var owned domain.Bootstrap
+	if len(fields) > 0 {
+		owned = metadataFieldSnapshot(stored, fields)
+	} else {
+		owned = cloneBootstrap(collectionMetadata(stored))
 	}
-	projects, trash := stored.Projects, stored.Trash
-	stored.Projects, stored.Trash = nil, nil
-	stored.Issues = nil
-	stored.Activities = nil
-	stored.Comments = nil
-	stored.Notifications = nil
-	stored.NotificationDeliveries = nil
-	clone := cloneBootstrap(stored)
-	clone.Projects, clone.Trash = projects, trash
-	clone.Issues = []domain.Issue{}
-	clone.Activities = map[string][]domain.ActivityEvent{}
-	clone.Comments = map[string][]domain.Comment{}
-	clone.Notifications = []domain.Notification{}
-	clone.NotificationDeliveries = []domain.NotificationDelivery{}
-	return clone
+	owned.Issues = []domain.Issue{}
+	owned.Activities = map[string][]domain.ActivityEvent{}
+	owned.Comments = map[string][]domain.Comment{}
+	owned.Notifications = []domain.Notification{}
+	owned.NotificationDeliveries = []domain.NotificationDelivery{}
+	return owned
 }

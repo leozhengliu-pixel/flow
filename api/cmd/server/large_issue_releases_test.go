@@ -23,7 +23,6 @@ import (
 func largeIssueReleasesRun(t *testing.T, names ...string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f, seed := issueReleasesSetup(t)
 	owner := f.principals[0].user
 	issue := f.triage.ID

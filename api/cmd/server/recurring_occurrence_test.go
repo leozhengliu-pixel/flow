@@ -108,7 +108,6 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 	if err := f.repository.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
-	restore := store.ForceFullMutationsForTesting(true)
 	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw206_fixture", "", nil, func(data *domain.Bootstrap) error {
 		base := recurringOccurrenceClone(t, f.base)
 		*data = base
@@ -120,7 +119,6 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

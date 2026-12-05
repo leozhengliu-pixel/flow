@@ -42,8 +42,6 @@ func scaleBootstrapHistorySeed(t *testing.T, repo *store.SQLiteStore) issueBoots
 	t.Helper()
 	f := issueBootstrapRoutesSeed(t, repo)
 	stamp := time.Date(2026, time.November, 19, 9, 10, 11, 0, time.UTC)
-	restore := store.ForceFullMutationsForTesting(true)
-	defer restore()
 	err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.bootstrap_history_seed", "", nil, func(data *domain.Bootstrap) error {
 		private := ""
 		for _, team := range data.Teams {

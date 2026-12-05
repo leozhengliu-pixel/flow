@@ -55,7 +55,6 @@ func threadWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.
 
 func TestThreadWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			for _, mode := range []string{"update-first", "append", "noop", "clear", "clear-missing", "duplicate-id", "duplicate-id-append", "cancel-before", "cancel-callback"} {
@@ -205,7 +204,6 @@ func TestThreadWriterDifferential(t *testing.T) {
 
 func TestThreadWriterRejectsOtherEdits(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, mode := range []string{"invalid-state", "identity", "owner", "issue", "comment", "created", "reorder", "append-foreign", "append-invalid"} {
 			t.Run(fmt.Sprintf("scoped=%t/%s", scoped, mode), func(t *testing.T) {

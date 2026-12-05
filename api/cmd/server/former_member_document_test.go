@@ -53,7 +53,6 @@ func TestFormerMemberDocumentDifferential(t *testing.T) {
 			duplicate, collision := prefix+"duplicate-current", prefix+"collision"
 			pending, hidden, large := prefix+"pending", prefix+"hidden", prefix+"large"
 			private := ""
-			restore := store.ForceFullMutationsForTesting(true)
 			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw520_seed", "", nil, func(data *domain.Bootstrap) error {
 				for _, team := range data.Teams {
 					if strings.HasPrefix(team.ID, "m2-private-") {
@@ -93,7 +92,6 @@ func TestFormerMemberDocumentDifferential(t *testing.T) {
 				)
 				return nil
 			})
-			restore()
 			if err != nil || private == "" {
 				t.Fatal("seed former-member documents", err)
 			}

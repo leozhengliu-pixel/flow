@@ -221,7 +221,6 @@ func TestKeyTeamScopeIssues(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keyissue-")
-		restore := store.ForceFullMutationsForTesting(true)
 		seed := func() {
 			if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.issue_seed", "", nil, func(data *domain.Bootstrap) error {
 				var private domain.Team
@@ -243,7 +242,6 @@ func TestKeyTeamScopeIssues(t *testing.T) {
 			}
 		}
 		seed()
-		restore()
 		tokens := map[string]string{}
 		for _, p := range f.principals {
 			_, token, err := repo.Login(t.Context(), p.user.Email, "p03-fixture-password")
@@ -279,9 +277,7 @@ func TestKeyTeamScopeIssues(t *testing.T) {
 				outcomes := map[string]scaleDocRoutesOutcome{}
 				for _, credential := range credentials {
 					run := func(source *store.SQLiteStore) scaleDocRoutesOutcome {
-						restore := store.ForceFullMutationsForTesting(true)
 						seed()
-						restore()
 						return keyTeamScopeServe(f, source, tokens[owner.user.ID], owner.user, credential.key, op.method, op.path, op.body)
 					}
 					want, got := run(repo), run(f.probe)

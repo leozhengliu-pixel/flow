@@ -150,12 +150,10 @@ func (c scaleCommentActionSetup) seed(t *testing.T, change func(*domain.Bootstra
 // the literal full writer (never holding a store lock), then a bounded
 // source reloads that committed state from SQL.
 func (c scaleCommentActionSetup) race(t *testing.T, service *server, change func(*domain.Bootstrap)) {
-	restore := store.ForceFullMutationsForTesting(true)
 	err := c.f.repository.MutateWorkspace(context.Background(), c.f.data.Workspace.URLKey, "scale_p21.comment_action_race", "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Error(err)
 	}
@@ -170,7 +168,6 @@ func TestScaleCommentActionGenerationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
 			scaleCommentActionGeneration(t)
 		})
 	}
@@ -306,7 +303,6 @@ func TestScaleCommentActionClaimRaceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
 			c := scaleCommentActionFixture(t)
 			f, workspace := c.f, c.f.data.Workspace.URLKey
 			for _, shape := range []string{"claims", "stamped", "body-changed", "missing-comment", "not-allowed"} {
@@ -398,7 +394,6 @@ func TestScaleCommentActionResolutionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
 			scaleCommentActionResolution(t)
 		})
 	}

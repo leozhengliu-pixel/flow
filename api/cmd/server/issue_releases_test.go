@@ -243,7 +243,6 @@ func issueReleasesSetup(t *testing.T) (scaleTriageWriterFixture, issueReleasesSe
 // scenario group runs on its own fixture.
 func TestIssueReleasesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, group := range []string{"records", "ordinary-development", "misc"} {
 		t.Run(group, func(t *testing.T) { issueReleasesGroup(t, group, -1) })
 	}

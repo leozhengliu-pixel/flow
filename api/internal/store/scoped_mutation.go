@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -136,25 +135,12 @@ const maxScopedIssues = 20000
 
 type mutationScopeKey struct{}
 
-var fullMutationsForced atomic.Bool
-
-// ForceFullMutationsForTesting routes every mutation that would use a
-// metadata-only or scoped fast path through the full workspace path, so tests
-// can check that both produce the same result. It returns a restore func.
-func ForceFullMutationsForTesting(force bool) func() {
-	previous := fullMutationsForced.Swap(force)
-	return func() { fullMutationsForced.Store(previous) }
-}
-
 // WithMutationScope attaches a bounded record scope to a workspace mutation.
 func WithMutationScope(ctx context.Context, scope MutationScope) context.Context {
 	return context.WithValue(ctx, mutationScopeKey{}, scope)
 }
 
 func mutationScopeFromContext(ctx context.Context) (MutationScope, bool) {
-	if fullMutationsForced.Load() {
-		return MutationScope{}, false
-	}
 	scope, ok := ctx.Value(mutationScopeKey{}).(MutationScope)
 	return scope, ok
 }
@@ -215,7 +201,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if narrowPortfolio {
 			traceStart(ctx, "scoped portfolio records")
 			current = metadataRecordSnapshot(stored, portfolioRecords, metadataRecordFields(portfolioRecords))
-		} else if narrowMutationInputs() && discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
+		} else if discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
 			fields = discussionCallbackFields
 			current = metadataFieldSnapshot(stored, fields)
 		} else {

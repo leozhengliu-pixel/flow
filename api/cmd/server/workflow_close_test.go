@@ -38,7 +38,6 @@ type workflowCloseEnv struct {
 func workflowCloseSetup(t *testing.T) *workflowCloseEnv {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	_, database, issue := chatFixture(t)
 	env := &workflowCloseEnv{database: database, repo: database.repo, workspace: database.key, issue: issue}
 	baseline, found := env.repo.BootstrapFor(env.workspace)
@@ -194,7 +193,6 @@ func (env *workflowCloseEnv) reset(t *testing.T, test workflowCloseCase, seed fu
 	t.Helper()
 	env.repo.SetWebhookSink(nil)
 	env.repo.SetRealtimeSink(nil)
-	restore := store.ForceFullMutationsForTesting(true)
 	err := env.repo.MutateWorkspace(t.Context(), env.workspace, "scale_p21.sw500_fixture", "", nil, func(data *domain.Bootstrap) error {
 		var original domain.Bootstrap
 		if err := json.Unmarshal(env.saved, &original); err != nil {
@@ -238,7 +236,6 @@ func (env *workflowCloseEnv) reset(t *testing.T, test workflowCloseCase, seed fu
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

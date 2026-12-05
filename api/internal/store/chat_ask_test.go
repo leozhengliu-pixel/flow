@@ -103,7 +103,6 @@ func TestChatAskDifferential(t *testing.T) {
 				t.Run(mode, func(t *testing.T) {
 					f.SetWebhookSink(nil)
 					f.SetRealtimeSink(nil)
-					restore := ForceFullMutationsForTesting(true)
 					err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
 						*data = cloneBootstrap(baseline)
 						for index := range data.Users {
@@ -140,7 +139,6 @@ func TestChatAskDifferential(t *testing.T) {
 						}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}

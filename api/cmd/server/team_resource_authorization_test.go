@@ -48,7 +48,6 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 			}
 			empty := prefix + "empty"
 			at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("sw307-native", 7*3600+123))
-			restore := store.ForceFullMutationsForTesting(true)
 			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw307_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Teams {
 					if data.Teams[index].ID == f.public {
@@ -91,7 +90,6 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 				})
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}

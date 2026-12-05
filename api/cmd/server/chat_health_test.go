@@ -68,8 +68,6 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 					if err := func() error {
-						restore := store.ForceFullMutationsForTesting(true)
-						defer restore()
 						return repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw46_seed", "", nil, func(data *domain.Bootstrap) error {
 							data.Documents = nil
 							if test.nested {
@@ -125,8 +123,6 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 					started := time.Now().UTC()
 					beforeDecodes := source.WorkspaceMetadataDecodes()
 					err := func() error {
-						restore := store.ForceFullMutationsForTesting(source == repo)
-						defer restore()
 						service := &server{store: source}
 						if test.operation == "sync" {
 							return service.syncChatConnection(ctx, record, f.data.Viewer.ID, "configured", test.testStatus, test.lastError)

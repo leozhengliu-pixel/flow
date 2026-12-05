@@ -322,7 +322,6 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							target.SetWebhookSink(nil)
 							target.SetRealtimeSink(nil)
 						}
-						restore := store.ForceFullMutationsForTesting(true)
 						err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
 							// Replace the state: unmarshalling into it would merge maps
 							// and keep an earlier case's rows (its 5 MiB project updates
@@ -416,7 +415,6 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							}
 							return nil
 						})
-						restore()
 						if err != nil {
 							t.Fatal(err)
 						}

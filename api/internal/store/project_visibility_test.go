@@ -219,7 +219,6 @@ func TestProjectVisibilityWarmReloadBound(t *testing.T) {
 	held := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
 		body := strings.Repeat("Unrelated project and document bodies. ", size)
-		restore := ForceFullMutationsForTesting(true)
 		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw82_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
 				{ID: "unused", SlugID: "target", TeamIDs: []string{"wrong"}, Description: body},
@@ -229,7 +228,6 @@ func TestProjectVisibilityWarmReloadBound(t *testing.T) {
 			data.Documents = []domain.Document{{ID: "unrelated", Content: body}}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

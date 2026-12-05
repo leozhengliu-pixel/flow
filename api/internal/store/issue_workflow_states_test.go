@@ -144,7 +144,6 @@ func TestScaleIssueWorkflowStatesInstalledSnapshotChoice(t *testing.T) {
 
 func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	team := f.data.Teams[0]

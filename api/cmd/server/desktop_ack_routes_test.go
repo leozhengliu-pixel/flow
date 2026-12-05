@@ -25,7 +25,6 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 	at := time.Date(2026, 11, 1, 1, 2, 3, 0, time.UTC)
 	prefix := idgen.New("sw135-")
 	selected, unselected := prefix+"selected", prefix+"unselected"
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
 		for _, principal := range f.principals {
@@ -45,7 +44,6 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +65,10 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

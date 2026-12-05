@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 func TestBootstrapDerivedLiteralMarker(t *testing.T) {
@@ -17,7 +16,6 @@ func TestBootstrapDerivedLiteralMarker(t *testing.T) {
 	literal := "Keep \x00flow-p21-bootstrap-body:" + strings.Repeat("a", 32) + ":7 as ordinary text"
 	for _, repo := range scaleServerTestStores(t) {
 		f := issueBootstrapRoutesSeed(t, repo)
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw151_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Loops {
 				if data.Loops[index].ID == f.loop {
@@ -28,7 +26,6 @@ func TestBootstrapDerivedLiteralMarker(t *testing.T) {
 			}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

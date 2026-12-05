@@ -121,7 +121,6 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 		upcoming = 2
 	}
 	var freshAt time.Time
-	restore := store.ForceFullMutationsForTesting(true)
 	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw182_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer, data.ViewerRole = f.base.Viewer, f.base.ViewerRole
 		historyActor := data.Viewer
@@ -262,7 +261,6 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

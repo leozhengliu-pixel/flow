@@ -48,7 +48,6 @@ func discussionInputsPreference(value domain.NotificationPreferences) domain.Not
 
 func TestDiscussionInputsLiteralReferences(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off") // The bounded loader always selects its own inputs.
 	f := journalScaleDatabase(t)
 	workspace, actorID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -225,7 +224,6 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 }
 
 func TestDiscussionInputsDirectoryBound(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	held := 0
 	for _, bodySize := range []int{32, 320} {
 		body := strings.Repeat("unused ", bodySize)
@@ -272,7 +270,6 @@ func TestDiscussionInputsDirectoryBound(t *testing.T) {
 }
 
 func TestDiscussionInputsOwnership(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": {Users: []domain.User{{ID: "actor", Name: "First generation"}}}})
 	view.writeMu.Lock()
 	defer view.writeMu.Unlock()

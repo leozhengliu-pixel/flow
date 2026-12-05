@@ -24,7 +24,6 @@ func TestIssueRecordAuthorizationDifferential(t *testing.T) {
 		projectID, cycleID := prefix+"project", prefix+"cycle"
 		var privateIssue domain.Issue
 		var publicTeam domain.Team
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw187_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, issue := range data.Issues {
 				if issue.Team.Private {
@@ -63,7 +62,6 @@ func TestIssueRecordAuthorizationDifferential(t *testing.T) {
 			data.Releases = append(data.Releases, domain.Release{ID: prefix + "standalone-release"})
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

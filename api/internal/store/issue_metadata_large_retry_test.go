@@ -21,7 +21,6 @@ import (
 // test's callback capture, exact generated-value normalization and stack
 // attribution helpers; no conflict or refusal is manufactured by the callback.
 func TestIssueMetadataLargeConflictRetryDifferential(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "false")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {

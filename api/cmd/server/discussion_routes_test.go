@@ -31,7 +31,6 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 	prefix := idgen.New("sw106-")
 	rootID, replyID := prefix+"root", prefix+"reply"
 	stamp := time.Now().UTC().Add(-time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
 	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
@@ -68,7 +67,6 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 		}}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,12 +92,10 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 			data.Comments[issue.ID][0].Resolved = true
 			data.Comments[issue.ID][0].ThreadSummary = &domain.CommentThreadSummary{Content: "Existing summary"}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
 		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

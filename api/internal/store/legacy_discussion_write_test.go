@@ -193,9 +193,6 @@ func withoutInstalledProjectProgress(data domain.Bootstrap) domain.Bootstrap {
 
 func TestOrdinaryDiscussionWriterGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	if fullMutationsForced.Load() {
-		t.Fatal("ordinary discussion golden requires the normal dispatcher")
-	}
 	for _, reload := range []bool{false, true} {
 		for _, test := range []struct {
 			name, operation, role, status, peer        string

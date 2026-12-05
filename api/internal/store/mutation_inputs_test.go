@@ -28,7 +28,6 @@ func scaleHash(t *testing.T, data domain.Bootstrap) [32]byte {
 }
 
 func TestScaleMetadataCallbackFields(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	identity := domain.Bootstrap{
 		Workspace:       domain.Workspace{ID: "workspace", URLKey: "key"},
 		Viewer:          domain.User{ID: "viewer", AppScopes: []string{"write"}},
@@ -68,7 +67,6 @@ func TestScaleMetadataCallbackFields(t *testing.T) {
 }
 
 func TestScaleActorAttributionIsOwned(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	actor := domain.User{ID: "actor", AppScopes: []string{"write"}, Via: &domain.ActorBot{}}
 	owned := mutationInputActor(actor)
 	if !reflect.DeepEqual(owned, actor) || owned.Via == actor.Via {
@@ -82,13 +80,10 @@ func TestScaleActorAttributionIsOwned(t *testing.T) {
 
 func TestScaleTeamsRetainLegacyInputs(t *testing.T) {
 	data := bulkBootstrap(3)
-	for _, mode := range []string{"off", "on"} {
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-		for _, event := range []string{"team.updated", "team.created", "team.settings_updated"} {
-			input, fields := teamCallbackInput(data, event, nil)
-			if len(fields) != 0 || &input.Teams[0] != &data.Teams[0] || reflect.ValueOf(input.TeamSettings).Pointer() != reflect.ValueOf(data.TeamSettings).Pointer() {
-				t.Fatalf("%s %s did not retain legacy inputs", mode, event)
-			}
+	for _, event := range []string{"team.updated", "team.created", "team.settings_updated"} {
+		input, fields := teamCallbackInput(data, event, nil)
+		if len(fields) != 0 || &input.Teams[0] != &data.Teams[0] || reflect.ValueOf(input.TeamSettings).Pointer() != reflect.ValueOf(data.TeamSettings).Pointer() {
+			t.Fatalf("%s allocated a team callback input", event)
 		}
 	}
 }
@@ -96,7 +91,6 @@ func TestScaleTeamsRetainLegacyInputs(t *testing.T) {
 func TestScaleCallbacksOwnSnapshots(t *testing.T) {
 	// These callbacks compare against the installed legacy snapshot.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	repo := mutationInputsScaleStore(t)
 	fixture := repo.Bootstrap()
 	key, issue := fixture.Workspace.URLKey, fixture.Issues[0]
@@ -158,7 +152,7 @@ func TestScaleCallbacksOwnSnapshots(t *testing.T) {
 	}
 }
 
-func TestScaleMixedReplicaWrites(t *testing.T) {
+func TestScaleReplicaWritesSurviveRestart(t *testing.T) {
 	first, config := scaleOwnedStore(t)
 	second, err := OpenDatabase(config)
 	if err != nil {
@@ -168,50 +162,49 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 	pair := [2]*SQLiteStore{first, second}
 	fixture := first.Bootstrap()
 	key, issue := fixture.Workspace.URLKey, fixture.Issues[0]
-	for index, mode := range []string{"off", "on", "off", "on"} {
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
+	head, err := first.RecordJournalHead(t.Context(), fixture.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := first.AuthzEpoch(t.Context(), fixture.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, title := range []string{"a", "b", "c", "d"} {
 		before, err := pair[index%2].IssueRecord(t.Context(), key, issue.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		title := mode + string(rune('a'+index))
 		updated, err := pair[index%2].UpdateIssueRecord(context.Background(), key, issue.ID, &before.Version, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}, func(_ *domain.Bootstrap, target *domain.Issue) error {
 			target.Title = title
 			return nil
 		})
 		if err != nil || updated.Title != title || updated.Version != before.Version+1 {
-			t.Fatalf("%s update = %+v, err=%v", mode, updated, err)
+			t.Fatalf("%s update = %+v, err=%v", title, updated, err)
 		}
+	}
+	reopened, err := OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	stored, err := reopened.IssueRecord(t.Context(), key, issue.ID)
+	if err != nil || stored.Title != "d" || stored.Version != issue.Version+4 {
+		t.Fatalf("reopened issue = %+v, err=%v", stored, err)
+	}
+	page, err := reopened.ReadCommittedChanges(t.Context(), fixture.Workspace.ID, head, 10, 256<<10)
+	if err != nil || page.ResyncRequired || len(page.Transactions) != 4 || page.Next != page.Head || page.AuthzEpoch != epoch {
+		t.Fatalf("reopened journal = %+v, err=%v", page, err)
 	}
 }
 
-func TestScaleFlagDefaultsOnWithLegacyRollback(t *testing.T) {
+func TestScaleIssueUpdateMetadataOwnsNestedFields(t *testing.T) {
 	data := domain.Bootstrap{Projects: []domain.Project{{ID: "project"}}, Trash: []domain.TrashEntry{{ID: "trash"}}}
-	for _, mode := range []string{"off", "false", "0", "shadow", "invalid"} {
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-		if narrowMutationInputs() {
-			t.Fatalf("mode %q enabled narrow inputs", mode)
-		}
-		input := issueUpdateMetadata(data)
-		if &input.Projects[0] != &data.Projects[0] || &input.Trash[0] != &data.Trash[0] {
-			t.Fatalf("mode %q changed legacy issue inputs", mode)
-		}
-	}
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "")
-	if !narrowMutationInputs() {
-		t.Fatal("narrow inputs are not on by default")
-	}
 	input := issueUpdateMetadata(data)
-	assertNoSharedReferences(t, "enabled", reflect.ValueOf(data), reflect.ValueOf(input))
-	restore := ForceFullMutationsForTesting(true)
-	defer restore()
-	if narrowMutationInputs() {
-		t.Fatal("full mutation oracle did not disable narrow inputs")
-	}
+	assertNoSharedReferences(t, "issue input", reflect.ValueOf(data), reflect.ValueOf(input))
 }
 
 func TestScaleCommittedWritesKeepSnapshots(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	repo := mutationInputsScaleStore(t)
 	fixture := repo.Bootstrap()
 	key, issueID := fixture.Workspace.URLKey, fixture.Issues[0].ID

@@ -316,15 +316,14 @@ func TestScaleColdLoopContractRollbackAndNoopAudit(t *testing.T) {
 	if got := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace); !reflect.DeepEqual(got, saved) {
 		t.Fatal("no-change loop callback changed canonical rows")
 	}
-	t.Run("forced-full-dispatch", func(t *testing.T) {
-		forced := fullMutationsForced.Swap(true)
-		defer fullMutationsForced.Store(forced)
+	t.Run("unsupported-issue-scope", func(t *testing.T) {
+		ctx := WithMutationScope(ctx, MutationScope{AllIssues: true})
 		err := scaleColdLoopMutation(view, ctx, workspace, func(*domain.Bootstrap) (string, error) {
-			t.Error("guard admitted unintegrated forced-full loop dispatch")
+			t.Error("guard admitted an unintegrated issue scope")
 			return loopID, nil
 		})
 		if !errors.Is(err, ErrBoundedMetadataCoverage) {
-			t.Fatal("forced-full loop dispatch lost coverage guard", err)
+			t.Fatal("COLD loop dispatch lost the scope guard", err)
 		}
 	})
 }

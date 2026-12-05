@@ -107,9 +107,7 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 func TestIssueActivityRulesPersistAcrossStores(t *testing.T) {
 	for _, mode := range []string{"on", "off", "records"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			if mode == "records" {
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 			}
 			testIssueActivityRulesPersistAcrossStores(t)
 		})

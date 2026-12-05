@@ -23,7 +23,6 @@ func TestScaleAgentReplyNotificationsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
 			scaleAgentReplyDifferential(t)
 		})
 	}

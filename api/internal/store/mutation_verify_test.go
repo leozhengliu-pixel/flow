@@ -12,7 +12,6 @@ import (
 )
 
 func TestScaleVerificationDetectsOmittedReadsAndWrites(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	for _, write := range []bool{false, true} {
 		t.Run(fmt.Sprint(write), func(t *testing.T) {
 			repo := mutationInputsScaleStore(t)
@@ -44,7 +43,6 @@ func TestScaleVerificationDetectsOmittedReadsAndWrites(t *testing.T) {
 }
 
 func TestScaleVerificationDetectsResponseOnlyDifferences(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	repo := mutationInputsScaleStore(t)
 	stored, _ := repo.storedWorkspace(repo.lastWorkspaceKey)
 	stored.Settings = map[string]any{"required": "response metadata"}

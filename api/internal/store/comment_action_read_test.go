@@ -94,12 +94,10 @@ func TestCommentActionsWarmReload(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw152-")
 	fixture := commentActionReadData(prefix, strings.Repeat("excluded body ", 1000))
-	restore := ForceFullMutationsForTesting(true)
 	err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw152_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.CommentActions = fixture.CommentActions
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

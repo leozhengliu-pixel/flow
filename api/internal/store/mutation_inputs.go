@@ -1,24 +1,11 @@
 package store
 
 import (
-	"os"
 	"reflect"
 	"slices"
-	"strings"
 
 	"flow/api/internal/domain"
 )
-
-func narrowMutationInputs() bool {
-	if fullMutationsForced.Load() {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_NARROW_MUTATION_INPUTS"))) {
-	case "", "1", "true", "on":
-		return true
-	}
-	return false
-}
 
 // These are callback read/write sets, not persistence sets. Omitted fields
 // are restored only after the callback returns, before the existing hooks run.
@@ -60,27 +47,19 @@ func teamCallbackInput(current domain.Bootstrap, _ string, _ any) (domain.Bootst
 }
 
 func issueScopeCallbackInput(current domain.Bootstrap, discussionOnly bool) (domain.Bootstrap, []string) {
-	if narrowMutationInputs() && discussionOnly {
+	if discussionOnly {
 		return metadataFieldSnapshot(current, discussionCallbackFields), discussionCallbackFields
 	}
-	metadata := collectionMetadata(current)
-	if discussionOnly {
-		metadata.Trash = nil
-	}
-	return cloneBootstrap(metadata), nil
+	return cloneBootstrap(collectionMetadata(current)), nil
 }
 
 func mutationInputActor(actor domain.User) domain.User {
-	if narrowMutationInputs() {
-		owned := cloneSnapshotValue(reflect.ValueOf(actor)).Interface().(domain.User)
-		// Via is request attribution, deliberately omitted from persisted
-		// user snapshots. Callbacks still need it when creating BotActor.
-		if actor.Via != nil {
-			owned.Via = cloneSnapshotValue(reflect.ValueOf(actor.Via)).Interface().(*domain.ActorBot)
-		}
-		return owned
+	owned := cloneSnapshotValue(reflect.ValueOf(actor)).Interface().(domain.User)
+	// Via is omitted from persisted user snapshots. Callbacks need it for attribution.
+	if actor.Via != nil {
+		owned.Via = cloneSnapshotValue(reflect.ValueOf(actor.Via)).Interface().(*domain.ActorBot)
 	}
-	return actor
+	return owned
 }
 
 // Discussion reference refreshes and issue suggestions need the linked

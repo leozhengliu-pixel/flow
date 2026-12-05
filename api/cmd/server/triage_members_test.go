@@ -55,8 +55,6 @@ func TestTriageTeamMoveKeepsStaleMemberSnapshots(t *testing.T) {
 	seed := f.prepare(scaleTeamMoveOptions{auto: true, triageIssue: true, project: "tm-p-cross"})
 	f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
 		seed(t)
-		restore := store.ForceFullMutationsForTesting(true)
-		defer restore()
 		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw185_members", "", nil, func(data *domain.Bootstrap) error {
 			stale := data.Viewer
 			stale.Name = "Stored member snapshot"

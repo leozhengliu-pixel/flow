@@ -43,7 +43,6 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				t.Fatal("fixture lacks private and inherited team boundaries")
 			}
 			at := time.Date(2026, 11, 17, 1, 2, 3, 0, time.UTC)
-			full := store.ForceFullMutationsForTesting(true)
 			err := repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw330_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index, row := range []struct {
 					id      string
@@ -78,7 +77,6 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				}
 				return nil
 			})
-			full()
 			if err != nil {
 				t.Fatal(err)
 			}

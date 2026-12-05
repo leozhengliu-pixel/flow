@@ -1809,7 +1809,7 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 	if projectRecordSelectionEnabled(ctx) {
 		return s.mutateProjectRecordSelection(ctx, workspaceKey, eventType, payload, mutate)
 	}
-	if eventType == "loop.output_contract" && !fullMutationsForced.Load() {
+	if eventType == "loop.output_contract" {
 		return s.mutateLoopContract(ctx, workspaceKey, payload, mutate)
 	}
 	if eventType == "workspace_preferences.updated" && featureFlagsOnly(payload) {
@@ -1901,17 +1901,6 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			traceStart(ctx, "full")
 		}
 		stored := current
-		if fullMutationsForced.Load() {
-			projects, err := s.fullProjectRecords(ctx, workspaceKey)
-			if err != nil {
-				return err
-			}
-			stored.Projects = slices.Clone(stored.Projects)
-			for index, canonical := range matchInlineProjects(stored.Projects, projects) {
-				copyProjectProgressHistories(&stored.Projects[index], projects[canonical])
-			}
-			current = stored
-		}
 		fields, fieldScoped := metadataFieldsFromContext(ctx)
 		fieldScoped = fieldScoped && metadataOnly
 		if fieldScoped {
@@ -1992,7 +1981,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		var progressInputs projectProgressInputs
 		progressChecks := copyWrite.base.progressChecks
 		var progressProjects []string
-		if !metadataOnly && progressEvent(eventType) && !fullMutationsForced.Load() {
+		if !metadataOnly && progressEvent(eventType) {
 			progressInputs = captureProjectProgressInputs(next)
 		}
 		var labelTx *sqlTx
@@ -2029,21 +2018,15 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			previousValues = aggregatePreviousValues(current, next, aggregateID)
 		}
 		if !metadataOnly && progressEvent(eventType) {
-			if fullMutationsForced.Load() {
-				refreshProjectProgressHistories(&next, time.Now().UTC(), s.db.projectProgressCompaction)
-			} else {
-				// Progress is computed in the write transaction from the
-				// committed issue rows (persistWorkspaceTx); here only the
-				// projects it changes are found.
-				changed := progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
-				stale, checks, err := s.checkProjectProgress(ctx, workspaceKey, next, changed, copyWrite.base.progressChecks)
-				if err != nil {
-					return err
-				}
-				progressChecks = checks
-				progressProjects = mergeSortedProjectIDs(changed, stale)
-				base.progressProjects = progressProjects
+			// The write transaction computes progress from the committed issue rows.
+			changed := progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
+			stale, checks, err := s.checkProjectProgress(ctx, workspaceKey, next, changed, copyWrite.base.progressChecks)
+			if err != nil {
+				return err
 			}
+			progressChecks = checks
+			progressProjects = mergeSortedProjectIDs(changed, stale)
+			base.progressProjects = progressProjects
 		}
 		if !metadataOnly {
 			refreshResourceCounts(&next)
@@ -2321,9 +2304,6 @@ func (s *SQLiteStore) persistWorkspaceFrom(ctx context.Context, workspaceKey str
 // set, names the records data's collections were loaded from (see
 // recordBase): records committed elsewhere since are kept.
 func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey string, before *domain.Bootstrap, data *domain.Bootstrap, event *domain.DomainEvent, base *recordBase) error {
-	if fullMutationsForced.Load() {
-		before = nil
-	}
 	var raw []byte
 	if before == nil {
 		var err error

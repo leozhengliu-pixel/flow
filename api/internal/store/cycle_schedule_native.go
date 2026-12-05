@@ -189,21 +189,19 @@ func reserveCycleScheduleClone(ctx context.Context, owner *ResourceRead, data do
 	if err := add(reflect.ValueOf(data.ViewerTeamIDs)); err != nil {
 		return err
 	}
-	if narrowMutationInputs() {
-		if err := add(reflect.ValueOf(data.Viewer)); err != nil {
-			return err
-		}
-		if err := add(reflect.ValueOf(data.Viewer.Via)); err != nil {
-			return err
-		}
-		for _, user := range data.Users {
-			if user.Via != nil {
-				if err := add(reflect.ValueOf(user)); err != nil {
-					return err
-				}
-				if err := add(reflect.ValueOf(user.Via)); err != nil {
-					return err
-				}
+	if err := add(reflect.ValueOf(data.Viewer)); err != nil {
+		return err
+	}
+	if err := add(reflect.ValueOf(data.Viewer.Via)); err != nil {
+		return err
+	}
+	for _, user := range data.Users {
+		if user.Via != nil {
+			if err := add(reflect.ValueOf(user)); err != nil {
+				return err
+			}
+			if err := add(reflect.ValueOf(user.Via)); err != nil {
+				return err
 			}
 		}
 	}

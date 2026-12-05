@@ -327,12 +327,10 @@ func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	held := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
-		restore := ForceFullMutationsForTesting(true)
 		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw90_body_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{projectDirectoryQueryProjects(size)[0]}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
