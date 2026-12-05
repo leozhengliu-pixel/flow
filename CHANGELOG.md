@@ -33,6 +33,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep triage recovery indexes current on bounded issue writes and rebuild missing entries on startup.
 - Seed initial journal coverage on MySQL and PostgreSQL in primary-key batches. Interrupted starts resume from the last committed batch.
 - Preserve long inline team settings keys in MySQL authorization triggers and upgrade existing triggers on startup.
+- Keep MySQL journal coverage and metadata catalog checkpoints during trigger upgrades, so startup skips a full rebuild.
 - Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.
 - Time document attachment transfer, document write selection and trash cleanup, and SQL lock acquisition and hold for project and label writes.
 - Record why a bounded label list returns a busy response.

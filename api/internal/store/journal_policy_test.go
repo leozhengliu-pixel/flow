@@ -37,6 +37,15 @@ func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
 			previous := openCaptureStore(t, schema.privileged, RecordJournalCaptureTriggers)
 			defer previous.Close()
 			ws := createCaptureWorkspace(t, previous)
+			generation := func(repo *SQLiteStore) string {
+				t.Helper()
+				var value string
+				if err := repo.db.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1`).Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			before := generation(previous)
 			const trigger = "flow_rj_workspace_metadata_records_update"
 			if _, err := previous.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, recordJournalScopedPolicyVersion); err != nil {
 				t.Fatal(err)
@@ -79,6 +88,9 @@ func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
 			}
 			upgraded := openCaptureStore(t, config, mode)
 			defer func() { upgraded.Close() }()
+			if got := generation(upgraded); got != before {
+				t.Fatal("scoped policy upgrade changed the journal generation")
+			}
 			if mode == RecordJournalCaptureApplication {
 				checkTitle(upgraded, "Old trigger alongside application capture", true)
 				if applied, err := upgraded.migrationApplied(ctx, recordJournalScopedPolicyVersion); err != nil || applied {
@@ -98,32 +110,15 @@ func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
 			}
 		})
 	}
+	t.Run("coverage", testMySQLTriggerUpgradePreservesCoverage)
+	t.Run("interrupted-swap", testMySQLTriggerUpgradeResumesCapture)
 	t.Run("inline-policy-keys", func(t *testing.T) {
 		schema := newCaptureSchema(t, false)
 		ctx := t.Context()
 		previous := openCaptureStore(t, schema.privileged, RecordJournalCaptureTriggers)
 		defer previous.Close()
 		ws := createCaptureWorkspace(t, previous)
-		const trigger = "flow_rj_workspace_states_update"
-		if _, err := previous.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, mysqlJournalInlinePolicyVersion); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := previous.db.ExecContext(ctx, `DROP TRIGGER `+trigger); err != nil {
-			t.Fatal(err)
-		}
-		for _, spec := range recordJournalTriggerSpecs("mysql") {
-			if spec.name == trigger {
-				spec.body = strings.NewReplacer(
-					"CONCAT('$.',p.entry_key)", "CONCAT('$.',JSON_QUOTE(p.entry_key))",
-					"JSON_OBJECTAGG(JSON_UNQUOTE(p.entry_key),", "JSON_OBJECTAGG(p.entry_key,",
-					"COLUMNS(entry_key JSON PATH", "COLUMNS(entry_key VARCHAR(2304) PATH",
-				).Replace(spec.body)
-				if err := previous.installRecordJournalTrigger(ctx, spec); err != nil {
-					t.Fatal(err)
-				}
-				break
-			}
-		}
+		installPre47MySQLJournalTrigger(t, previous)
 		previous.Close()
 		upgraded := openCaptureStore(t, schema.privileged, RecordJournalCaptureTriggers)
 		defer upgraded.Close()
