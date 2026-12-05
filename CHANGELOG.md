@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Measure browser journey feedback against the production build and give the workspace picker check a two-workspace fixture.
 - Give the private-team settings browser check time for all seven page loads on CI.
 - Match the phone project activity composer tab row to the measured layout: a borderless 28px track in a 40px header, with the Update tab at x 100.22 and the editor at x 16.5, in light and dark. Pin the phone document header buttons at 32px, which is their size under touch input.
 - Keep label directories available after deleting a label or group, and resolve current team keys when a request retains valid authorization across a rename.

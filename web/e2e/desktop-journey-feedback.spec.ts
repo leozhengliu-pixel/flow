@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type Locator, type Page } from '@playwright/test'
+import type { AccountBootstrap } from '../src/types/flow'
 import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders, workspaceRead } from './acceptance-fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
+
+// Let Playwright intercept the API requests this spec holds open in the production preview.
+test.use({ serviceWorkers: 'block' })
 
 type Feedback = { selector: string; text?: string; hidden?: boolean }
 
@@ -348,6 +352,16 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const alternate = await createFixtureWorkspace(request, 'Field Office 办公', `browser-${randomUUID()}`)
     const alternateName = `Field Office 办公 ${alternate.urlKey.slice(-8)}`
     await setAcceptanceAppearance(page, profile, workspaceKey, alternate.urlKey)
+    // Auth-disabled tests share an account. Time the picker with this case's memberships.
+    await page.route('**/api/account/bootstrap', async route => {
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const account = await response.json() as AccountBootstrap
+      account.workspaces = account.workspaces.filter(({ workspace }) =>
+        workspace.urlKey === workspaceKey || workspace.urlKey === alternate.urlKey,
+      )
+      await route.fulfill({ response, json: account })
+    })
     await page.goto(`/${workspaceKey}/issues/all`)
     const addFilter = page.locator('[data-filter-menu-trigger]:visible').first()
     for (const [category, name] of [['Assignee', viewer.displayName], ['Team', team.name]]) {
