@@ -1936,7 +1936,7 @@
     "TestScaleBSigningSurvivesSpoolFallback": 22.58,
     "TestScaleBUnavailableTemporaryDirectory": 0,
     "TestScaleBatchReadScopeAndBounds": 4.61,
-    "TestScaleBoundedPeerActivation": 6.8,
+    "TestScaleBoundedPeerActivation": 0.57,
     "TestScaleBudgetConcurrentCancelAndRollback": 0.11,
     "TestScaleBusinessWriterInventory": 1.8,
     "TestScaleCachedFrameDoesNotReserveAnotherEncoding": 12.39,

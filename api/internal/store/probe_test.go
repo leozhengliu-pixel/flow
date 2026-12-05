@@ -10,14 +10,13 @@ import (
 )
 
 func TestScaleJournalSurvivesLoadProbePoolReplacement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	probe, err := f.EnableScaleProbe(DatabaseConfig{Driver: os.Getenv("FLOW_TEST_DATABASE_DRIVER"), URL: os.Getenv("FLOW_TEST_DATABASE_URL")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	workspace, projectID := f.data.Workspace.URLKey, "p21-probe-project"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.probe", projectID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "load probe fixture"), workspace, "scale_p21.probe", projectID, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Instrumented journal", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {

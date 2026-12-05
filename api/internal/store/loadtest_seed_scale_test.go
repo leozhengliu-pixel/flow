@@ -17,7 +17,6 @@ import (
 // it: the heap stays bounded by a batch, not by the seeded workspace, no
 // workspace is decoded and every record is reported.
 func TestBoundedSeedScale(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	scale := 2.0
 	if raw := os.Getenv("FLOW_P21_SEED_SCALE"); raw != "" {
 		value, err := strconv.ParseFloat(raw, 64)
@@ -32,16 +31,14 @@ func TestBoundedSeedScale(t *testing.T) {
 	}
 	defer repo.Close()
 	workspace := "test-workspace"
-	data, _ := repo.storedWorkspace(workspace)
+	data, ok := repo.WorkspaceMetadataFields(workspace, "teams", "users")
+	if !ok || len(data.Teams) == 0 || len(data.Users) == 0 {
+		t.Fatal("load fixture is missing its team or users")
+	}
 	users := []string{}
 	for _, user := range data.Users {
 		users = append(users, user.ID)
 	}
-	view, err := repo.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
 	spec := SyntheticMetadata{
 		Projects: 2321, ProjectBytes: 12000, Trash: 210, TrashBytes: 41000, Documents: 78, DocumentBytes: 64000, Conversations: 400, ConversationBytes: 2000,
 		CountScale: scale, BodyScale: 1, TeamIDs: []string{data.Teams[0].ID}, UserIDs: users, Notifications: len(users) * 2, Relations: true,
@@ -70,10 +67,11 @@ func TestBoundedSeedScale(t *testing.T) {
 		}
 	}()
 	started := time.Now()
-	err = view.SeedSyntheticMetadata(t.Context(), workspace, spec)
+	decodes := repo.WorkspaceMetadataDecodes()
+	err = repo.SeedSyntheticMetadata(t.Context(), workspace, spec)
 	var sizes map[string]int
 	if err == nil {
-		sizes, err = view.WorkspaceStateBytes(t.Context(), workspace)
+		sizes, err = repo.WorkspaceStateBytes(t.Context(), workspace)
 	}
 	close(done)
 	<-sampled
@@ -87,7 +85,7 @@ func TestBoundedSeedScale(t *testing.T) {
 	}
 	seeded := sizes["projects"] + sizes["trash"] + sizes["documents"] + sizes["conversations"]
 	t.Logf("scale=%g seeded=%dB records=%d heapGrowth=%dB elapsed=%s sizes=%v", scale, seeded, records, growth, time.Since(started).Round(time.Millisecond), sizes)
-	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
+	if repo.WorkspaceMetadataDecodes() != decodes || repo.metadataResidency.work.used != 0 {
 		t.Fatal("bounded seed decoded the workspace or leaked work")
 	}
 	want := int(2321*scale+0.999) + int(210*scale+0.999) + int(78*scale+0.999) + int(400*scale+0.999)
