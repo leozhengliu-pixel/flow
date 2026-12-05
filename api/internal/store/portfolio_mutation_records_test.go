@@ -10,9 +10,9 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
-	repo, peer, workspace := copyRevisionPair(t)
-	ctx := t.Context()
+func TestPortfolioMutationsSelectRecordsAfterPeerWrite(t *testing.T) {
+	repo, peer, workspace := residentRevisionPair(t)
+	ctx := WithColdWork(scaleResourceOutputContext(t), "portfolio fixture")
 	const projectID = "project_scope_target"
 	const documentID = "document_scope_target"
 	const createdID = "document_scope_created"
@@ -125,12 +125,12 @@ func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
 }
 
 func TestPortfolioMutationPreservesUnselectedProjectOnReload(t *testing.T) {
-	repo, peer, workspace := copyRevisionPair(t)
+	repo, peer, workspace := residentRevisionPair(t)
 	projectID := raceProject(t, repo, workspace)
 	otherID := raceProject(t, repo, workspace)
 	name := "Edited project"
 	otherName := copyProjectName(t, repo, workspace, otherID)
-	if err := repo.UpdatePortfolioProject(t.Context(), workspace, projectID, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
+	if err := repo.UpdatePortfolioProject(scaleResourceOutputContext(t), workspace, projectID, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == projectID {
 				data.Projects[i].Name = name
