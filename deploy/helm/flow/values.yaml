@@ -262,12 +262,9 @@ config:
   appUrl: "http://flow.example.com"
   logLevel: info
   logFormat: json
-  # Bounded metadata, hydration and the journal default to "on" on SQLite,
-  # MySQL and PostgreSQL. Bounded startup prepares the catalog. See the upgrade and
-  # rollback steps in docs/bounded-metadata-activation.md before changing fleet flags.
-  # Drop FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
-  # FLOW_METADATA_CATALOG=shadow from config.env and any extraEnv or extraEnvFrom
-  # sources. Use server metadata-prepare for an explicit preparation report.
+  # Startup requires bounded metadata, journal capture and a complete catalog
+  # on all databases. Use server metadata-prepare to verify readiness and see
+  # docs/bounded-metadata-activation.md for the environment keys to remove.
   # Remove FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from
   # config.env, config.file.server.env, extraEnv and external ConfigMaps.
   # Use FLOW_RECORD_PEER_SYNC=off during rolling upgrades. Switch all replicas

@@ -1,15 +1,14 @@
 # Bounded metadata
 
-`FLOW_BOUNDED_METADATA` keeps a bounded amount of workspace metadata in
-memory on each API replica instead of loading a whole workspace per request.
-It defaults to on. This page covers admission, sizing and operator controls.
+Each API replica keeps a bounded amount of workspace metadata in memory.
+Startup prepares the journal and catalog before admitting requests.
 
 Anything marked **to be confirmed** is not determined by the code and needs a
 decision or a test by the operator or the maintainers before you rely on it.
 
 ## What it does
 
-With the flag on, each replica:
+Each replica does the following.
 
 - keeps workspace policy data (teams, team settings, workspace settings) of
   every workspace in a resident, paged form. Its evictable row and decoded
@@ -32,11 +31,10 @@ table runs COLD.
 
 ## Related settings
 
-| Variable | Needed for the flag | Notes |
-| --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL. |
-| `FLOW_RECORD_PEER_SYNC` | optional | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
-| `FLOW_RECORD_SPOOL_MAX_BYTES` | optional | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
+| Variable | Notes |
+| --- | --- |
+| `FLOW_RECORD_PEER_SYNC` | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
+| `FLOW_RECORD_SPOOL_MAX_BYTES` | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
 
 `FLOW_METADATA_DIR` appears only in tests; it is not an operator setting.
 
@@ -176,20 +174,21 @@ The `GROUP BY` form above is valid on PostgreSQL, MySQL and SQLite. The
 same checks, with the journal coverage (`record_journal_coverage` and
 `record_journal_dirty` must be empty too), give the `ready` field of
 `server metadata-prepare`, and a worker pass that ends with `skipped=0`
-after the repair pass found nothing left is the signal in the logs. A
-flag-on replica applies the full check itself, per workspace, and refuses a
-workspace that fails it.
+after the repair pass found nothing left is the signal in the logs. Each
+replica applies the full check per workspace and refuses a workspace that
+fails it.
 
 ## Startup refusals
 
-`OpenDatabase` checks the flag before opening the database. A failure aborts
-startup with `bounded metadata coverage is incomplete` followed by one of:
+The serving open checks the consumer inventory and collaboration engine
+before connecting. A failed check aborts startup with
+`bounded metadata coverage is incomplete` and a reason.
 
 | Message after the prefix | Meaning | Fix |
 | --- | --- | --- |
-| `N registered full-workspace consumers (owners); keep FLOW_BOUNDED_METADATA off` | This build still has HOT consumers that are not migrated. | Not an operator fix. Keep the flag off or use a build that has them migrated. |
-| a coverage review error | The consumer inventory in this build is inconsistent. | Report it; keep the flag off. |
-| a collaboration-engine runtime error | The pinned collaboration engine cannot be admitted in this process. | Report it with the error text; keep the flag off. |
+| `N unreviewed full-workspace consumers (owners)` | This build has HOT consumers that still require migration. | Use a build with a complete review. |
+| a coverage review error | The consumer inventory in this build is inconsistent. | Report the error and use a build with a complete review. |
+| a collaboration-engine runtime error | The process could not load the pinned collaboration engine. | Report the error and verify the binary and its runtime dependencies. |
 
 Once the database is open, a workspace is admitted only if its data is
 covered. These errors use the same `bounded metadata coverage is incomplete`
@@ -197,7 +196,7 @@ prefix:
 
 | Message | Meaning |
 | --- | --- |
-| `record journal is not authoritative` | The journal is not ready on this replica, or the mode is not `on`. |
+| `record journal is not authoritative` | The replica could not certify journal readiness. |
 | `record journal authority: ...` (`record journal writer coverage is incomplete`) | The journal's writer coverage for the workspace is incomplete: the journal was enabled on existing data, or old replicas wrote to it. Run `server metadata-prepare` or the catalog worker, which run the journal repair. |
 | `canonical records, catalog or old-writer repair is incomplete for "<workspace>"` | The catalog is not complete or repair is pending. Run `server metadata-prepare` (or the catalog step) again and fix the records it reports as skipped. |
 | `canonical field "<name>" is outside the collection manifest` | The workspace holds a collection this build does not know. |
@@ -375,23 +374,11 @@ something changed since the previous line:
 
 ## Rollback
 
-1. Set `FLOW_BOUNDED_METADATA=off` on every replica and restart them.
-
-The flag changes how a replica holds and routes workspace data. It does not
-change the table layout: both modes read and write the same canonical record
-tables (`workspace_metadata_records`), record versions and journal. The
-catalog rows and checkpoints the flag-on mode maintains stay in place and are
-ignored by a flag-off replica (flag-off never runs the checkpoint opener).
-`TestWorkspaceRoundTripJournalGolden` runs the workspace workflow and checks
-the warm and reopened API outcomes, persisted issue fields, and journal
-head and authorization epoch.
-
-Re-enabling bounded metadata repairs journal coverage and fills unfinished
-catalog checkpoints before admitting bounded reads. If preparation or
-admission fails, startup exits. Correct the reported failure and restart to
-resume preparation.
-After bounded admission, a workspace coverage failure affects only that
-workspace's requests.
+Restore the pre-upgrade database and matching object storage with the previous
+release. Follow the [backup and recovery procedure](bounded-metadata-activation.md#backup-and-recovery).
+When a startup repair is interrupted, correct the reported failure and run
+`server metadata-prepare` to resume repair from the persisted checkpoints.
+After admission, a workspace coverage failure affects that workspace's requests.
 
 ## Pre-production check: the load rig
 

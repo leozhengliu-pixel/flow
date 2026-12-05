@@ -67,7 +67,7 @@ type DatabaseMaintenance struct {
 }
 
 func OpenDatabaseForMaintenance(ctx context.Context, config DatabaseConfig) (*DatabaseMaintenance, error) {
-	s, err := openDatabase(ctx, config, true)
+	s, err := openDatabase(ctx, config, openDatabaseMaintenance)
 	if err != nil {
 		return nil, err
 	}

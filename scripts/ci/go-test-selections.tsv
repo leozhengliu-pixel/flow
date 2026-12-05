@@ -2095,6 +2095,7 @@ dialect	./internal/store	TestSelectedTestViewDefaultsViewerAndExactKeys
 dialect	./internal/store	TestSelectedTestViewIsolatesMalformedWorkspace
 dialect	./internal/store	TestSelectedTestViewPhysicalNULAndPoolOne
 dialect	./internal/store	TestSelectedTestViewViewerBudgetBeforeSQL
+dialect	./internal/store	TestServingStartupRequiresMetadataReadiness
 dialect	./internal/store	TestSessionAggregateFrames
 dialect	./internal/store	TestSessionCanonicalFrames
 dialect	./internal/store	TestSessionFullFieldSmallRowRebase

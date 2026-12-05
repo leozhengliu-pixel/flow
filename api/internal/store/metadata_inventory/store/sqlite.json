@@ -559,10 +559,12 @@
         "mutateTeamMetadata"
       ]
     },
-    "loadOrSeed": {
+    "loadMigrationWorkspaceImages": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests.",
+      "reason": "Historical data migrations load the decoded workspace before serving admission. Startup drops this image before installing the resident policy and logical source.",
+      "temperature": "cold",
+      "temperatureReason": "Startup holds the database lock while loading this temporary migration image.",
       "accessors": [
         "Bootstrap",
         "decodeWorkspaceMetadata"

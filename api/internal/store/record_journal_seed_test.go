@@ -95,7 +95,7 @@ func TestRecordJournalSeedResumesPrimaryKeyPage(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err = openDatabase(t.Context(), config, true)
+	repo, err = openDatabase(t.Context(), config, openDatabaseMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}

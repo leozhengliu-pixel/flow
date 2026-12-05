@@ -1,38 +1,20 @@
 package store
 
-import (
-	"os"
-	"testing"
-)
+import "testing"
 
-func TestBoundedMetadataDefaultsByDatabaseDriver(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	// In-process callers can select a driver independent of the environment.
-	t.Setenv("FLOW_DATABASE_DRIVER", "sqlite")
-	for _, tc := range []struct {
-		name, driver string
-		defaultOn    bool
-	}{
-		{"implicit SQLite", "", true},
-		{"SQLite", "sqlite", true},
-		{"MySQL", "mysql", true},
-		{"PostgreSQL", "postgres", true},
-		{"PostgreSQL alias", " PostgreSQL ", true},
-		{"unsupported driver", "unknown", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, mode := range []string{"unset", "", "on", "off"} {
-				t.Setenv("FLOW_BOUNDED_METADATA", mode)
-				if mode == "unset" {
-					if err := os.Unsetenv("FLOW_BOUNDED_METADATA"); err != nil {
-						t.Fatal(err)
-					}
-				}
-				want := mode == "on" || (mode == "" || mode == "unset") && tc.defaultOn
-				if got := boundedMetadataRequested(tc.driver); got != want {
-					t.Errorf("bounded startup with setting %q = %t, want %t", mode, got, want)
-				}
-			}
-		})
+func TestServingStartupRequiresMetadataReadiness(t *testing.T) {
+	// An old deployment may still pass this setting to the new binary.
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	repo, err := OpenDatabaseContext(t.Context(), preparationDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	var report BoundedMetadataPreparation
+	if err := repo.boundedMetadataReadiness(t.Context(), &report); err != nil || !report.Ready {
+		t.Fatalf("startup metadata readiness = %+v, %v", report, err)
+	}
+	if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() || repo.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("serving startup admitted an unprepared or decoded workspace image")
 	}
 }

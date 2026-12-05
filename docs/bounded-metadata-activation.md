@@ -1,8 +1,8 @@
 # Bounded metadata activation
 
-SQLite, MySQL, and PostgreSQL enable bounded metadata, record hydration, the
-record journal, and Sync V2 by default. Startup repairs journal coverage and
-completes the metadata catalog. Rehearse the upgrade and rollback on a restored
+SQLite, MySQL, and PostgreSQL require bounded metadata, record hydration and
+journal capture. Startup repairs journal coverage and completes the metadata
+catalog before serving. Rehearse the upgrade and rollback on a restored
 copy. Record route status and latency, realtime lag and resyncs, database
 pool waits, background work, and RSS per replica. Keep a database backup
 from before the upgrade.
@@ -61,9 +61,10 @@ from before the upgrade.
    backup before returning traffic. Use the pre-upgrade binary with its
    matching backup when rolling back an upgrade.
 
-Remove `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
-`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, and
-`FLOW_NARROW_MUTATION_VERIFY` from the deployment environment. Use
+Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
+`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
+and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env`, and
+Helm environment entries, including custom `extraEnv` and `extraEnvFrom`. Use
 `server metadata-prepare` for a readiness report before serving traffic.
 
 Startup uses the database's existing startup lock to serialize journal
@@ -72,8 +73,8 @@ Repair and backfill persist checkpoints as they progress. Later starts
 reuse completed checkpoints. If preparation or admission fails, startup
 exits with an error. The `server metadata-prepare` command reports remaining
 gaps and resumes repair.
-Run it before starting bounded replicas, or while the fleet is on legacy
-reads, because the command also revisits completed collections.
+Run it before starting the fleet, since the command also revisits completed
+collections.
 
 On external MySQL without trigger authority, see
 [MySQL without trigger authority](#mysql-without-trigger-authority).
@@ -218,8 +219,10 @@ consumers keep their epoch and cursor checks for queued data.
 
 ## Verify
 
-Look for `bounded metadata memory` and the aggregate `bounded metadata:
-catalog` log with `complete=true` and `incompleteCollections=0`.
+Look for `startup metadata preparation` with `ready=true`,
+`workspaces_uncovered=0` and `collections_incomplete=0`, followed by the
+`bounded metadata memory` log. The readiness endpoint serves HTTP 503 until
+startup completes.
 Treat `Peer sync disabled`, `Peer apply`, `Redis event subscriber`,
 `bounded metadata coverage is incomplete`, and
 `record journal deferred to bounded repair` as investigation signals.
@@ -269,16 +272,12 @@ for new 5xx, persistent lag, mismatched responses or visibility, catalog
 gaps, growing RSS, or stalled background work.
 
 For the load rig, start the baseline with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off FLOW_METADATA_CATALOG=off"` and the
-candidate with `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on FLOW_METADATA_CATALOG=off"`.
-Use `start <topology> on` for both, the same memory setting for both, and real
-Redis. Both variants start with the catalog completed by the seed step.
-Catalog readiness is already required for the baseline to serve bounded
-metadata. See
+`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` and the candidate with
+`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"`. Use the same memory setting for both
+and real Redis. Both variants require a completed catalog. See
 [Load rig options](bounded-metadata.md#pre-production-check-the-load-rig).
 
-Use `LOADRIG_UPGRADE_SEED=1` when seeding to exercise unprepared data, and
-`start <topology> default` to inherit the server defaults. Run
+Use `LOADRIG_UPGRADE_SEED=1` when seeding to exercise unprepared data. Run
 `bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
 command lock. It uses SQLite by default. Set `FLOW_TEST_DATABASE_DRIVER` and
 `FLOW_TEST_DATABASE_URL` to a disposable MySQL or PostgreSQL database to
@@ -286,7 +285,7 @@ exercise that dialect. The profile completes catalog gaps in route
 differential fixtures and starts a separate pair of bounded stores to
 verify compact peer replay with production admission.
 
-## Opt Out Or Roll Back
+## Roll Back
 
 Drain before changing a fleet-wide setting and verify startup and cursor
 recovery on the restarted replica before restoring traffic.
@@ -294,9 +293,10 @@ recovery on the restarted replica before restoring traffic.
 | Setting | Rollback |
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
-| `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
-| `FLOW_RECORD_HYDRATION` | Remove the setting. Scoped reads and writes hydrate their selected records. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
+
+To roll back required startup, restore the pre-upgrade database and matching
+object storage using the procedure above, then start the matching older binary.
 
 ## Rehearsal evidence
 

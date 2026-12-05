@@ -779,10 +779,7 @@ func (s *SQLiteStore) makeAuthEmailNullable(ctx context.Context) error {
 	return nil
 }
 
-func (s *SQLiteStore) loadOrSeed(ctx context.Context) error {
-	if s.metadataResidency != nil {
-		return s.loadResidentWorkspaces(ctx)
-	}
+func (s *SQLiteStore) loadMigrationWorkspaceImages(ctx context.Context) error {
 	s.workspaces = map[string]domain.Bootstrap{}
 	s.copyRevisions = nil
 	historyChanged := map[string]bool{}

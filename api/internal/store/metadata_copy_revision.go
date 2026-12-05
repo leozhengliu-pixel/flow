@@ -26,7 +26,7 @@ import (
 // known (copyRevisions):
 //
 //   - A copy decoded from a read snapshot gets the revision read in the same
-//     snapshot (loadWorkspaceStamped, ReloadAllWorkspaces, loadOrSeed).
+//     snapshot (loadWorkspaceStamped, ReloadAllWorkspaces, loadMigrationWorkspaceImages).
 //   - A reload, or a write's reload of its base, reads the revision (one
 //     statement) and keeps the copy when it is still current: the decode
 //     would produce the same metadata.

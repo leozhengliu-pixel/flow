@@ -249,7 +249,6 @@ func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 }
 
 func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
-	rolloutEnv(t)
 	path := filepath.Join(t.TempDir(), "resume.db")
 	repo, err := OpenSQLite(path)
 	if err != nil {
@@ -265,13 +264,15 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, true)
+	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, openDatabaseMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repo.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	// Keep the original 160 rows and make them span two or more seed batches.
+	repo.db.maxTransactionBytes = 16 << 10
 	repo.db.commitHooks.Store(&commitHooks{afterCommit: func(*sqlTx) { cancel() }})
 	if _, err := repo.RepairRecordJournalPass(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted journal repair returned %v", err)
@@ -291,7 +292,7 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, true)
+	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, openDatabaseMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +300,20 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	if reopened := checkpoint(); reopened != committed {
 		t.Fatalf("restart changed repair checkpoint from %q to %q", committed, reopened)
 	}
-	if ready, err := repo.prepareStartupMetadata(t.Context()); err != nil || !ready {
-		t.Fatalf("resume ready=%t, err=%v", ready, err)
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
 	}
+	repo, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
 	if pending, err := repo.recordJournalStartupPending(t.Context()); err != nil || pending {
 		t.Fatalf("repair markers after completion: pending=%t, err=%v", pending, err)
+	}
+	var count int
+	if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0`, workspace).Scan(&count); err != nil || count != 160 {
+		t.Fatalf("live project versions after serving startup: %d, err=%v", count, err)
 	}
 }
 

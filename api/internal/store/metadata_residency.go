@@ -133,11 +133,11 @@ var metadataResidencyFields = sync.OnceValue(func() map[string]string {
 	return fields
 })
 
-func boundedMetadataRequested(driver string) bool {
+func boundedMetadataFixtureRequested(driver string) bool {
 	return metadataFeatureEnabled("FLOW_BOUNDED_METADATA", driver)
 }
 
-func validateBoundedMetadataCoverage(driver string) error {
+func validateBoundedMetadataCoverage() error {
 	if _, err := metadataConsumerReviews(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)
 	}
@@ -156,7 +156,7 @@ func validateBoundedMetadataCoverage(driver string) error {
 			}
 		}
 		slices.Sort(owners)
-		return fmt.Errorf("%w: %d registered full-workspace consumers (%s); keep FLOW_BOUNDED_METADATA off", ErrBoundedMetadataCoverage, len(consumers), strings.Join(owners, ", "))
+		return fmt.Errorf("%w: %d unreviewed full-workspace consumers (%s)", ErrBoundedMetadataCoverage, len(consumers), strings.Join(owners, ", "))
 	}
 	if err := boundedcrdt.CheckRuntime(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)

@@ -15,7 +15,7 @@ func TestScaleActivationGuardAcceptsColdConsumers(t *testing.T) {
 		t.Log("no COLD consumers left either")
 	}
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	if err := validateBoundedMetadataCoverage("sqlite"); err != nil {
+	if err := validateBoundedMetadataCoverage(); err != nil {
 		t.Fatalf("activation refused: %v", err)
 	}
 }

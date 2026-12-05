@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Remove `FLOW_BOUNDED_METADATA` from process environments, `server.env`, and Helm environment entries. Every server requires bounded metadata, journal capture, and a complete catalog before serving. Back up the database and object storage together, and run `server metadata-prepare` on a restored copy before upgrading. Roll back with the previous release and its matching backup.
 - Remove `FLOW_NARROW_MUTATION_INPUTS` from server and Helm environments. Workspace mutations always use their declared record inputs. The writer fixtures verify warm and reloaded state without a full-writer override.
 - Remove `FLOW_RECORD_JOURNAL` from process environments, `server.env`, and Helm `config.env`. Journal capture is required. Run `server metadata-prepare` against a restored backup to verify coverage. On MySQL, select `auto` or `application` in `server.database.recordJournalCapture` for an account without trigger authority.
 - Remove `FLOW_RECORD_HYDRATION` from process environments, `server.env`, and Helm `config.env`. Scoped reads and writes always load their selected metadata records.

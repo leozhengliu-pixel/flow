@@ -89,7 +89,7 @@
         "store/SQLiteStore.mutateProjectRecordSelection",
         "store/SQLiteStore.installWorkspace",
         "store/SQLiteStore.installReloadedWorkspace",
-        "store/SQLiteStore.loadOrSeed",
+        "store/SQLiteStore.loadMigrationWorkspaceImages",
         "store/SQLiteStore.createWorkspaceLocked",
         "store/SQLiteStore.updateWorkspace",
         "store/SQLiteStore.mutateTeamMetadata",

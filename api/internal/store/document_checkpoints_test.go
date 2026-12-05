@@ -13,7 +13,6 @@ import (
 )
 
 func TestScaleDocumentCheckpointTransactions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "checkpoint.db"),
 		FixtureProfile: "test", FixturePassword: "test-password", DocumentCheckpoints: new(true),
@@ -37,7 +36,7 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 	ctx := t.Context()
 	open := func() *SQLiteStore {
 		t.Helper()
-		repo, err := OpenDatabase(config)
+		repo, err := OpenDatabaseContext(ctx, config)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,18 +107,6 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 		t.Fatal(err)
 	}
 	config.DocumentCheckpoints = new(false)
-	if config.Driver == "sqlite" {
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
-		legacy, err := OpenDatabase(config)
-		if err == nil {
-			_ = legacy.Close()
-			t.Fatal("opened without recovery while checkpoints were pending")
-		}
-		if !strings.Contains(err.Error(), "pending document checkpoints require bounded metadata") {
-			t.Fatal(err)
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	}
 	logs := captureSlog(t)
 	reopened := open()
 	if !strings.Contains(logs.String(), "level=WARN msg=\"document checkpoint acceptance is off and pending receipts remain") {

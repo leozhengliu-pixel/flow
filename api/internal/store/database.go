@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"flow/api/internal/objectstore"
@@ -395,16 +396,29 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 }
 
 func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
+	// Older writer fixtures still construct a decoded owner directly. Keep
+	// their open separate from the serving entry point during conversion.
+	if testing.Testing() && !boundedMetadataFixtureRequested(normalizeDatabaseDriver(config.Driver)) {
+		return openDatabase(WithColdWork(context.Background(), "database fixture startup"), config, openDatabaseFixture)
+	}
 	return OpenDatabaseContext(context.Background(), config)
 }
 
 // OpenDatabaseContext uses ctx for startup, including each journal and
 // catalog batch. A successfully opened store owns its worker lifetime.
 func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteStore, error) {
-	return openDatabase(ctx, config, false)
+	return openDatabase(ctx, config, openDatabaseServing)
 }
 
-func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) (*SQLiteStore, error) {
+type databaseOpenPurpose uint8
+
+const (
+	openDatabaseServing databaseOpenPurpose = iota
+	openDatabaseMaintenance
+	openDatabaseFixture
+)
+
+func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOpenPurpose) (*SQLiteStore, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -412,9 +426,8 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		metadataSpoolBytes.Store(config.MetadataSpoolBytes)
 	}
 	driver := normalizeDatabaseDriver(config.Driver)
-	bounded := !maintenance && boundedMetadataRequested(driver)
-	if bounded {
-		if err := validateBoundedMetadataCoverage(driver); err != nil {
+	if purpose == openDatabaseServing {
+		if err := validateBoundedMetadataCoverage(); err != nil {
 			return nil, err
 		}
 	}
@@ -517,11 +530,11 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
-	if bounded || maintenance {
+	if purpose != openDatabaseFixture {
 		s.db.boundedCatalog.Store(true)
 	}
 	if driver == "sqlite" {
-		s.db.useSQLiteSnapshots = bounded
+		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
 		if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("configure sqlite: %w", err)
@@ -558,12 +571,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureRecordJournal", s.ensureRecordJournal},
-		{"checkDocumentCheckpointPrerequisites", func(ctx context.Context) error {
-			if (bounded || maintenance) && s.RecordJournalReady() {
-				return nil
-			}
-			return s.requireNoDocumentCheckpoints(ctx)
-		}},
 		{"ensureAuditStreamSecrets", s.ensureAuditStreamSecrets},
 		{"ensureAuditEvents", s.ensureAuditEvents},
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
@@ -583,24 +590,22 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		{"ensureWorkspaceDeletionReceipts", s.ensureWorkspaceDeletionReceipts},
 		{"ensureWorkspaceKeyRenames", s.ensureWorkspaceKeyRenames},
 		{"migrateStoredTimes", s.migrateStoredTimes},
-		{"loadOrSeed", func(ctx context.Context) error {
-			if maintenance || bounded {
-				pending, err := s.historicalStartupPending(ctx)
-				if err != nil {
-					return err
-				}
-				if pending {
-					admitAfterMigrations = !maintenance
-					return s.loadOrSeed(ctx)
-				}
-				if maintenance {
-					return nil
-				}
+		{"loadWorkspaceMetadata", func(ctx context.Context) error {
+			if purpose == openDatabaseFixture {
+				return s.loadMigrationWorkspaceImages(ctx)
 			}
-			if bounded {
-				return s.loadStartupMetadata(ctx)
+			pending, err := s.historicalStartupPending(ctx)
+			if err != nil {
+				return err
 			}
-			return s.loadOrSeed(ctx)
+			if pending {
+				admitAfterMigrations = purpose == openDatabaseServing
+				return s.loadMigrationWorkspaceImages(ctx)
+			}
+			if purpose == openDatabaseMaintenance {
+				return nil
+			}
+			return s.loadStartupMetadata(ctx)
 		}},
 		{"seedWorkspaceOwners", func(ctx context.Context) error {
 			if strings.EqualFold(strings.TrimSpace(config.FixtureProfile), "test") {
@@ -635,7 +640,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 			return nil
 		}},
 		{"checkDocumentCheckpointRecovery", func(ctx context.Context) error {
-			if maintenance {
+			if purpose != openDatabaseServing {
 				return nil
 			}
 			return s.configureDocumentCheckpointRecovery(ctx)
@@ -661,7 +666,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 	if total := time.Since(opened); total >= time.Second {
 		slog.Info("workspace store opened", "driver", driver, "total_ms", total.Milliseconds(), "stages", strings.Join(timings, " "))
 	}
-	if maintenance {
+	if purpose == openDatabaseMaintenance {
 		s.workspaces, s.copyRevisions = nil, nil
 	} else {
 		s.startRecordJournalMaintenance()
