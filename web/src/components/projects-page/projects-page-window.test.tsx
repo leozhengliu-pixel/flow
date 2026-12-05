@@ -5,6 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
+import { ApiError } from '@/lib/api-client'
 import type { BootstrapData, SyncManifest } from '@/types/flow'
 import type { ProjectsDataViewProps } from './projects-data-view'
 import type { ProjectsPageSurface } from './projects-page-surface'
@@ -93,6 +94,27 @@ describe('ProjectsPage integration', () => {
     expect(document.querySelector('.scale-p19-project-pager')?.textContent).toContain('23210')
     act(() => captured.surface!.onFilterOpenChange!(true))
     expect(api.listProjectRecords.mock.calls.some(([query]) => query.limit === 1)).toBe(false)
+  })
+
+  it('keeps the requested page when a sync refresh interrupts cursor recovery', async () => {
+    const { data, client } = scope()
+    const mounted = render(page(data))
+    const next = screen.getByRole<HTMLButtonElement>('button', { name: 'Next page' })
+    await waitFor(() => expect(next).toBeEnabled())
+    let recoverySignal: AbortSignal | undefined
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('cursor changed', 409))
+      .mockImplementationOnce((_workspace, _kind, _query, _cursor, signal: AbortSignal) => {
+        recoverySignal = signal
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      })
+    act(() => next.click())
+    await waitFor(() => expect(recoverySignal).toBeDefined())
+
+    act(() => client.applyChanges({ authzEpoch: 'epoch-1', head: '1', next: '1', transactions: [], resyncRequired: false, hasMore: false }))
+    mounted.rerender(page(client.adapt(data)))
+    await waitFor(() => expect(ids()[0]).toBe('p-100'))
+    expect(recoverySignal?.aborted).toBe(true)
+    expect(client.disposed).toBe(false)
   })
 
   it('retains selected IDs for a bulk operation after changing pages', async () => {
