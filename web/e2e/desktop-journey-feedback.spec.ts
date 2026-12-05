@@ -9,10 +9,13 @@ test.use({ serviceWorkers: 'block' })
 
 type Feedback = { selector: string; text?: string; hidden?: boolean }
 
-async function withinBudget(page: Page, label: string, trigger: Locator, event: 'click' | 'pointerover' | 'keydown' | 'blur', act: () => Promise<unknown>, feedback: Feedback) {
+async function withinBudget(page: Page, label: string, trigger: Locator, event: 'click' | 'pointerover' | 'keydown' | 'blur', act: () => Promise<unknown>, feedback: Feedback, triggerSelector?: string) {
   await expect(trigger).toBeVisible()
-  await trigger.evaluate((element, { event, feedback, label }) => {
-    element.addEventListener(event, input => {
+  await trigger.evaluate((element, { event, feedback, label, triggerSelector }) => {
+    const source = triggerSelector ? element.ownerDocument : element
+    const onInput = (input: Event) => {
+      if (triggerSelector && !input.composedPath().some(target => target instanceof Element && target.matches(triggerSelector))) return
+      source.removeEventListener(event, onInput, true)
       const start = input.timeStamp
       const observeFrame = () => {
         const shown = Array.from(document.querySelectorAll(feedback.selector)).some(target => {
@@ -26,8 +29,9 @@ async function withinBudget(page: Page, label: string, trigger: Locator, event: 
         else if (performance.now() - start < 3000) requestAnimationFrame(observeFrame)
       }
       requestAnimationFrame(observeFrame)
-    }, { capture: true, once: true })
-  }, { event, feedback, label })
+    }
+    source.addEventListener(event, onInput, true)
+  }, { event, feedback, label, triggerSelector })
   await act()
   const measured = await page.waitForFunction(name => performance.getEntriesByName(name)[0]?.duration, label, { timeout: 3500 })
   const ms = await measured.jsonValue()
@@ -87,7 +91,8 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const title = page.locator('.document-page .document-title')
     const accepted = await holdRequest(page, /^\/api\/documents$/, 'POST')
     try {
-      await withinBudget(page, 'Create team document', create, 'click', () => activate(create), { selector: '.document-page .document-title' })
+      // A sync reset can replace the directory button before Playwright clicks it.
+      await withinBudget(page, 'Create team document', create, 'click', () => activate(create), { selector: '.document-page .document-title' }, '.team-documents-new')
       await expect(title).not.toBeEditable()
       await shot(page, 'feedback-document-pending')
       const response = await accepted.finish()
