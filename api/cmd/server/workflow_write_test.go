@@ -158,8 +158,7 @@ func workflowWriteNormalize(t *testing.T, value any, runID string, started, fini
 	return walk(result, "")
 }
 
-func TestWorkflowRunDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestWorkflowRunOutcomes(t *testing.T) {
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw201-")
@@ -187,7 +186,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 				editorProducerIssue = workflowWriteEditorProducerIssue(t, baseline, issue.ID)
 			}
 			future := time.Now().UTC().Add(time.Hour)
-			for _, mode := range []string{"warm", "reloaded"} {
+			for _, mode := range workflowClosePhases {
 				t.Run(mode, func(t *testing.T) {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
@@ -200,7 +199,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 					}
 					clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 					past := clock
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw201_fixture", "", nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw201_fixture", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
 							return err
@@ -282,7 +281,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						// writes; its total exceeds one transaction's 32 MiB.
 						body := strings.Repeat("x", 5<<20)
 						for index := range 4 {
-							err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workflowRuns"), workspace,
+							err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workflowRuns"), workspace,
 								"workflow_definition.updated", workflowID, nil, func(data *domain.Bootstrap) error {
 									data.WorkflowRuns = append(data.WorkflowRuns, domain.WorkflowRun{
 										ID: fmt.Sprintf("%sretained-%d", prefix, index), WorkflowID: workflowID,
@@ -297,23 +296,15 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						}
 					}
 					metadataReloadSourceExec(t, database, `UPDATE issue_number_sequences SET last_number=? WHERE workspace_key=?`, baseline.NextIssueNumber-1, workspace)
-					source := repo
-					if mode != "legacy" {
-						if mode == "reloaded" {
-							metadataReloadSourceReloadSource(t, database, repo)
-						}
-						source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if mode == "reloaded" {
-							// The constructor captures the owner's native
-							// generation. Force the bounded SQL path afterward.
-							metadataReloadSourceReloadSource(t, database, source)
-						}
+					if mode == "sql-reloaded" {
+						metadataReloadSourceReloadSource(t, database, repo)
 					}
-					f.s.store = source
 					before := discussionWriteSql(t, sqlFixture)
+					head, err := repo.RecordJournalHead(t.Context(), database.workspaceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decodes := repo.WorkspaceMetadataDecodes()
 					prior, err := repo.Events(t.Context(), workflowID)
 					if err != nil {
 						t.Fatal(err)
@@ -323,16 +314,12 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						priorIDs[event.ID] = true
 					}
 					got := discussionWriteOutcome{Header: make(http.Header)}
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 						got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
 					})
-					captureRealtime := func(_ string, event domain.RealtimeEvent) {
+					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 						got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
-					}
-					source.SetRealtimeSink(captureRealtime)
-					if source != repo {
-						repo.SetRealtimeSink(captureRealtime)
-					}
+					})
 					started := time.Now().UTC()
 					var run domain.WorkflowRun
 					var runErr error
@@ -344,7 +331,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 						defer closeOutput()
 						ctx = store.WithSQLStatementObserver(ctx, func(query string) {
 							statements++
-							peakWork = max(peakWork, source.MetadataWorkUsedForTesting())
+							peakWork = max(peakWork, repo.MetadataWorkUsedForTesting())
 							lastStatement = query
 						})
 						run, runErr = f.s.runWorkflow(ctx, workspace, workflowID, trigger, "issue", issue.ID, dueOnly)
@@ -358,12 +345,21 @@ func TestWorkflowRunDifferential(t *testing.T) {
 							t.Logf("workflow failure SQL=%d peak-work=%d last-statement=%s", statements, peakWork, lastStatement)
 							t.Fatalf("required workflow success refused (%s/%s): status=%q error=%v", test, mode, run.Status, runErr)
 						}
+					case "retry-not-due", "schedule-not-due", "missing-definition", "disabled-definition":
+						want := "not-due"
+						if test == "missing-definition" {
+							want = "not-found"
+						} else if test == "disabled-definition" {
+							want = "invalid"
+						}
+						if errorClass(runErr) != want || run.ID != "" || !reflect.DeepEqual(before, discussionWriteSql(t, sqlFixture)) || len(got.Realtime)+len(got.Webhooks) != 0 {
+							t.Fatalf("refused workflow returned %v, run %q and published %d effects", runErr, run.ID, len(got.Realtime)+len(got.Webhooks))
+						}
 					}
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
+					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("workflow run leaked work or hydrated full metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+						t.Fatal("workflow run leaked work or hydrated full metadata", repo.MetadataWorkUsedForTesting(), repo.WorkspaceMetadataDecodes())
 					}
 					got.Rows = discussionWriteSql(t, sqlFixture)
 					events, err := repo.Events(t.Context(), workflowID)
@@ -375,6 +371,9 @@ func TestWorkflowRunDifferential(t *testing.T) {
 							got.Events = append(got.Events, event)
 						}
 					}
+					if after, err := repo.RecordJournalHead(t.Context(), database.workspaceID); err != nil || (after != head) != (len(got.Events) != 0) {
+						t.Fatalf("journal advanced inconsistently with committed workflow events: %q to %q, %d events, error %v", head, after, len(got.Events), err)
+					}
 					got.Response, err = json.Marshal(map[string]any{"run": run, "error": scaleChatPointError(runErr), "metadata": workflowWriteMetadata(t, database)})
 					if err != nil {
 						t.Fatal(err)
@@ -383,7 +382,7 @@ func TestWorkflowRunDifferential(t *testing.T) {
 					if mode == "warm" {
 						expected = normalized
 					} else if !reflect.DeepEqual(expected, normalized) {
-						t.Fatalf("workflow response/rows/atomic side effects differ from literal (%s/%s), run error=%v", test, mode, runErr)
+						t.Fatalf("workflow response, rows or effects differ after reload (%s/%s), run error=%v", test, mode, runErr)
 					}
 					if test == "partial-action-failure" && (run.Status != "failed" || run.NextRetryAt == nil || len(got.Events) != 1) {
 						t.Fatal("failed action rolled back prior successful actions", run, len(got.Events))

@@ -49,8 +49,6 @@ func projectLinkWrite(t *testing.T, write func(context.Context) error) projectLi
 
 func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
@@ -107,8 +105,6 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 		t.Skip("requires read-committed MySQL transactions")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {

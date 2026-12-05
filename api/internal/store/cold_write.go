@@ -266,7 +266,7 @@ func (s *SQLiteStore) withColdMutation(ctx context.Context, workspace, event str
 	_, scoped := mutationScopeFromContext(ctx)
 	loopContract := event == "loop.output_contract"
 	if mutate == nil || scoped || UsesIssueRecordMutations(ctx) || projectRecordSelectionEnabled(ctx) ||
-		metadataRecordVerificationEnabled(ctx) || !metadataOnlyMutation(event, payload) && !loopContract && !metadataTeamMutation(event, payload) {
+		!metadataOnlyMutation(event, payload) && !loopContract && !metadataTeamMutation(event, payload) {
 		return fmt.Errorf("%w: cold mutation writer is not integrated", ErrBoundedMetadataCoverage)
 	}
 	return s.withColdMutationStore(ctx, workspace, func(ctx context.Context, facade *SQLiteStore) error {

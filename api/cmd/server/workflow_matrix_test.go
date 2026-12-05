@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,16 +19,12 @@ import (
 // all M principals; only authorized admins enter the issue-retry primitive.
 // Due-only scheduler claiming already has large workflow actions's separate exact proof.
 func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	foreign := resourceAccessScaleFixture(t, repo)
-	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, foreign.data.Workspace.URLKey); err != nil {
-		t.Fatal(err)
-	}
 	prefix := idgen.New("sw322-")
 	priorRunID := prefix + "prior"
 	f.reader.repo, f.reader.key, f.reader.workspaceID = repo, workspace, f.data.Workspace.ID
@@ -93,14 +88,9 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 	future := time.Now().UTC().Add(24 * time.Hour)
 	reset := func(t *testing.T, cell workflowCase, workflowID string) {
 		t.Helper()
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			source.SetWebhookSink(nil)
-			source.SetRealtimeSink(nil)
-		}
-		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-			t.Fatal(err)
-		}
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw322_fixture", "", nil, func(data *domain.Bootstrap) error {
+		repo.SetWebhookSink(nil)
+		repo.SetRealtimeSink(nil)
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw322_fixture", "", nil, func(data *domain.Bootstrap) error {
 			var original domain.Bootstrap
 			if err := json.Unmarshal(saved, &original); err != nil {
 				return err
@@ -152,25 +142,20 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 					workflowID += "/escaped"
 				}
 				var expected any
-				legacySQL := 0
-				for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
+				warmSQL := 0
+				for _, mode := range workflowClosePhases {
 					reset(t, cell, workflowID)
-					if strings.HasSuffix(mode, "reloaded") {
+					if mode == "sql-reloaded" {
 						metadataReloadSourceReloadSource(t, f.reader, repo)
 					}
-					source := repo
-					if strings.HasPrefix(mode, "bounded") {
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
-						}
-						source = f.probe
-						if strings.HasSuffix(mode, "reloaded") {
-							metadataReloadSourceReloadSource(t, f.reader, source)
-						}
-					}
-					service := &server{store: source, realtime: newRealtimeHub()}
+					service := &server{store: repo, realtime: newRealtimeHub()}
 					before := discussionWriteSql(t, f)
 					beforeMetadata := workflowWriteMetadata(t, f.reader)
+					head, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decodes := repo.WorkspaceMetadataDecodes()
 					foreignReader := &scaleDatabase{config: f.reader.config, key: foreign.data.Workspace.URLKey, reader: f.reader.reader}
 					var beforeForeign any
 					if cell.foreign {
@@ -202,21 +187,18 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 						defer release()
 						request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
 							statements++
-							peakWork = max(peakWork, source.MetadataWorkUsedForTesting())
+							peakWork = max(peakWork, repo.MetadataWorkUsedForTesting())
 						}))
-						source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+						repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 							got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
 						})
-						captureRealtime := func(_ string, event domain.RealtimeEvent) {
+						repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 							got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
-						}
-						source.SetRealtimeSink(captureRealtime)
-						repo.SetRealtimeSink(captureRealtime)
-						defer source.SetWebhookSink(nil)
-						defer source.SetRealtimeSink(nil)
+						})
+						defer repo.SetWebhookSink(nil)
 						defer repo.SetRealtimeSink(nil)
 						recorder := httptest.NewRecorder()
-						writer := &responseWriter{ResponseRecorder: recorder, t: t, source: source, requireHeld: admin && !cell.foreign}
+						writer := &responseWriter{ResponseRecorder: recorder, t: t, source: repo, requireHeld: admin && !cell.foreign}
 						allowed = service.authorizeWorkspaceRequest(writer, request, user)
 						if allowed {
 							if cell.issueID == "" {
@@ -238,8 +220,16 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 					if allowed != required || required && (got.Code != http.StatusAccepted || run.Status != "succeeded") || !required && got.Code != http.StatusForbidden {
 						t.Fatalf("required workflow permission/success refused: mode=%s required=%t allowed=%t status=%d run=%q body=%s", mode, required, allowed, got.Code, run.Status, got.Response)
 					}
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("workflow output leaked work or hydrated full metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
+					if required {
+						successes++
+					} else {
+						refusals++
+					}
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+						t.Fatal("workflow output leaked work or hydrated full metadata", repo.MetadataWorkUsedForTesting(), repo.WorkspaceMetadataDecodes())
+					}
+					if after, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID); err != nil || (after != head) != required {
+						t.Fatalf("journal advanced inconsistently with workflow authority: %q to %q, authorized=%t, error=%v", head, after, required, err)
 					}
 					got.Rows = discussionWriteSql(t, f)
 					afterMetadata := workflowWriteMetadata(t, f.reader)
@@ -296,25 +286,20 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					normalized := workflowWriteNormalize(t, discussionWriteNormalized(t, got, before, started, finished), run.ID, started, finished)
-					if mode == "bounded-warm" {
-						expected, legacySQL = normalized, statements
+					if mode == "warm" {
+						expected, warmSQL = normalized, statements
 					} else {
 						pairs++
-						if required {
-							successes++
-						} else {
-							refusals++
-						}
 						if !reflect.DeepEqual(expected, normalized) {
 							t.Fatalf("workflow M output/rows/actors/effects differ: mode=%s case=%s", mode, cell.name)
 						}
-						t.Logf("workflow M case=%s mode=%s SQL legacy/bounded=%d/%d increase=%d peak-work=%d", cell.name, mode, legacySQL, statements, statements-legacySQL, peakWork)
+						t.Logf("workflow M case=%s mode=%s SQL warm/reloaded=%d/%d peak-work=%d", cell.name, mode, warmSQL, statements, peakWork)
 					}
 				}
 			})
 		}
 	})
-	if pairs != 152 || successes != 64 || refusals != 88 {
+	if pairs != 76 || successes != 64 || refusals != 88 {
 		t.Fatal("workflow M table lost required permission/output cells", pairs, successes, refusals)
 	}
 	t.Logf("workflow M pairs=%d required-successes=%d exact-refusals=%d; five principals/four credentials, warm and real SQL reload", pairs, successes, refusals)

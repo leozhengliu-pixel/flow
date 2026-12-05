@@ -213,19 +213,6 @@
         "newHandler -> startWorkflowScheduler -> runWorkflow"
       ]
     },
-    "startWorkflowScheduler": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Bounded mode dispatches each 15-second tick to boundedWorkflowScheduleTick. Off mode uses DueWorkflowScheduleItems to retain only due inputs in the original order. TestWorkflowSchedulerDispatchGuard pins the dispatch order. TestWorkflowDueSchedulerWeekdayAndSunday checks warm and SQL-reloaded sources at exact and one-nanosecond-late schedule boundaries, disabled and manual definitions, duplicate IDs and stale retries, including run order, rows, events and publication.",
-      "accessors": [
-        "DueWorkflowScheduleItems"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "15-second workflow ticker reads definitions/runs and executes due or retried work; setup CRUD remains cold.",
-      "callers": [
-        "newHandler -> startWorkflowScheduler -> runWorkflow"
-      ]
-    },
     "updateTriageResponsibility": {
       "owner": "P21",
       "status": "unmigrated",

@@ -1687,12 +1687,7 @@ func (s *SQLiteStore) MutateWorkspaceWithAggregate(ctx context.Context, workspac
 			return fmt.Errorf("%w: record scope is not supported by the %s point callback", ErrMetadataRecordQuery, eventType)
 		}
 		ctx = WithMetadataFields(ctx, metadataRecordFields(scope)...)
-		if metadataRecordVerificationEnabled(ctx) {
-			ctx = WithMetadataFields(ctx, metadataRecordOracleFields()...)
-			mutate = verifiedMetadataRecordMutationAdapter(ctx, eventType, payload, mutate)
-		} else {
-			mutate = metadataRecordMutationAdapter(ctx, mutate)
-		}
+		mutate = metadataRecordMutationAdapter(ctx, mutate)
 	}
 	ctx, trace := startMutationTrace(ctx)
 	defer func() { trace.report(workspaceKey, eventType, err) }()

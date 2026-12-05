@@ -25,6 +25,11 @@ type scaleFixture struct {
 
 func journalScaleDatabase(t *testing.T) scaleFixture {
 	t.Helper()
+	return openJournalScaleDatabase(t, journalScaleDatabaseConfig(t))
+}
+
+func journalScaleDatabaseConfig(t *testing.T) DatabaseConfig {
+	t.Helper()
 	driver, databaseURL := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
 	if (driver == "") != (databaseURL == "") {
 		t.Fatal("P09 requires both FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL")
@@ -35,7 +40,7 @@ func journalScaleDatabase(t *testing.T) scaleFixture {
 	} else if driver == "sqlite" {
 		config.Path = databaseURL
 	}
-	return openJournalScaleDatabase(t, config)
+	return config
 }
 
 func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture {

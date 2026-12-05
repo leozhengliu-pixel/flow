@@ -333,7 +333,6 @@ func TestColdSettingsRoutesDifferential(t *testing.T) {
 				return store.MetadataRecordScope{}, true
 			})
 		}},
-		{"verification", store.EnableMetadataRecordVerificationForTesting},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := coldSettingsState(t, f)

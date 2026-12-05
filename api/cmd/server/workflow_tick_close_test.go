@@ -204,7 +204,7 @@ func TestWorkflowRunCancellationAtomicity(t *testing.T) {
 	}
 }
 
-// The scheduler's bounded dispatch precedes the snapshot loop.
+// Each scheduler tick uses the installed workflow generation.
 func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 	set := token.NewFileSet()
 	file, err := parser.ParseFile(set, "automation_intake.go", nil, 0)
@@ -228,26 +228,9 @@ func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 	if scheduler == nil || runner == nil {
 		t.Fatal("workflow scheduler or runner moved")
 	}
-	var dispatch, literalLoop token.Pos
-	dispatches := 0
-	ast.Inspect(scheduler.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.IfStmt:
-			if print(node.Cond) == "s.store.BoundedMetadataEnabled()" {
-				dispatches++
-				if len(node.Body.List) == 2 && print(node.Body.List[0]) == "s.boundedWorkflowScheduleTick(ctx, now)" && print(node.Body.List[1]) == "continue" {
-					dispatch = node.Pos()
-				}
-			}
-		case *ast.RangeStmt:
-			if print(node.X) == "s.store.WorkspaceKeys()" {
-				literalLoop = node.Pos()
-			}
-		}
-		return true
-	})
-	if dispatches != 1 || dispatch == token.NoPos || literalLoop == token.NoPos || dispatch > literalLoop {
-		t.Fatal("bounded scheduler dispatch no longer precedes the literal snapshot loop")
+	tickText := print(scheduler.Body)
+	if strings.Count(tickText, "s.boundedWorkflowScheduleTick(ctx, time.Now().UTC())") != 1 || strings.Contains(tickText, "s.store.") {
+		t.Fatal("scheduler must dispatch each tick to the installed workflow reader")
 	}
 	runText := print(runner.Body)
 	for _, required := range []string{

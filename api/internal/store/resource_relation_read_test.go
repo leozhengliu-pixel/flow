@@ -262,8 +262,6 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 
 func TestScaleResourceRelationSQLSnapshotRecovery(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	team := f.data.Teams[0].ID

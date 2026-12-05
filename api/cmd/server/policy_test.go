@@ -40,7 +40,7 @@ func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDiffer
 	repo.SetWebhookSink(func(string, domain.DomainEvent) {})
 	repo.SetRealtimeSink(func(string, domain.RealtimeEvent) {})
 	public, private, child := idgen.New("m2-public-"), idgen.New("m2-private-"), idgen.New("m2-child-")
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_m2.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21_m2.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private}

@@ -416,8 +416,6 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 
 func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -461,8 +459,6 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 		t.Skip("requires MySQL")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())

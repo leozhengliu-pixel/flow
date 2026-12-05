@@ -83,7 +83,7 @@ func validateColdMetadataMutation(ctx context.Context, event string, payload any
 	_, scoped := mutationScopeFromContext(ctx)
 	loopContract := event == "loop.output_contract"
 	if scoped || UsesIssueRecordMutations(ctx) || projectRecordSelectionEnabled(ctx) ||
-		metadataRecordVerificationEnabled(ctx) || !metadataOnlyMutation(event, payload) && !loopContract && !metadataTeamMutation(event, payload) {
+		!metadataOnlyMutation(event, payload) && !loopContract && !metadataTeamMutation(event, payload) {
 		return fmt.Errorf("%w: cold mutation writer is not integrated", ErrBoundedMetadataCoverage)
 	}
 	return nil

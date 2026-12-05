@@ -1030,7 +1030,7 @@ installed_identity_remigration_test.go:197 | TestExportCompletionSourceHold | re
 integration_application_identity_test.go:21 | TestApplicationIdentityDifferential | residency,hydration,journal | comparison,selector | 2/28/6/6 | 22.23/8.07
 integration_application_identity_test.go:157 | TestApplicationTaskIdentityDifferential | residency,hydration,journal | comparison,selector | 7/18/9/9 | 18.72/5.51
 integration_gitlab_rotation_test.go:31 | TestGitLabRotationDifferential | residency,hydration,journal,full | comparison,selector | 1/8/12/12 | 6.83/-
-integration_hotspot_sql_test.go:20 | TestIntegrationHotspotSQL | residency,hydration,journal | selector | 2/22/-/- | -/-
+integration_hotspot_sql_test.go | TestIntegrationHotspotSQL | required startup | warm/reloaded SQL limits | 2/22/-/- | 1.55/-
 integration_oauth_test.go:44 | TestIntegrationOAuthDifferential | residency,hydration,journal,full | comparison,selector | 4/24/2/2 | 77.16/23.04
 integration_ownership_test.go:24 | TestIntegrationEnvelopeFallbacksAndOwnership | residency | selector | 4/20/8/8 | 4.21/-
 integration_ownership_test.go:112 | TestIntegrationWorkerNearLimit | residency,hydration,journal | reload,fixture | 6/11/3/3 | 692/-
@@ -1510,9 +1510,7 @@ workflow_headers_test.go:148 | TestWorkflowHeadersDifferential | residency,hydra
 workflow_matrix_test.go:22 | TestWorkflowPermissionAndOutputMatrix | residency,hydration,journal,narrow,full | selector | 6/4/5/5 | 193.21/62.79
 workflow_point_test.go:123 | TestWorkflowPointWriterBounded | residency,hydration,journal,narrow,full | fixture | 7/7/6/6 | 61.64/-
 workflow_tick_close_test.go:31 | TestWorkflowDueSchedulerWeekdayAndSunday | residency,hydration,journal,narrow,full | fixture | 3/6/1/1 | 26.32/-
-workflow_tick_close_test.go:156 | TestWorkflowRunCancellationAtomicity | residency,hydration,journal,narrow,full | comparison,fixture | 4/9/5/5 | 25.16/-
-workflow_tick_test.go:15 | TestWorkflowScheduleTickDifferential | residency,hydration,journal,narrow,full | comparison,selector | 4/23/3/3 | 14.73/6.06
-workflow_write_test.go:161 | TestWorkflowRunDifferential | residency,hydration,journal,narrow,full | comparison,selector | 2/16/1/1 | 411.72/280.3
+workflow_tick_close_test.go | TestWorkflowRunCancellationAtomicity | required startup | warm/reloaded refusal | 4/9/5/5 | 0.99/-
 workspace_account_settings_test.go:230 | TestAccountSettings | residency,hydration,journal,full | selector | 4/8/9/9 | 74.94/-
 workspace_freshness_test.go:27 | TestBoundedWorkspaceReloadWaitsForTarget | residency,hydration | fixture | 8/24/-/- | 4.48/-
 workspace_freshness_test.go:69 | TestWorkspaceReloadPanicBecomesRequestError | residency,hydration | fixture | 2/27/-/- | 4.18/-
@@ -2366,8 +2364,6 @@ record_selection_test.go:128 | TestScaleDifferentialOracleChecksSideEffects | in
 record_selection_test.go:150 | TestScaleStaleReferencesAndAmbiguousRecordsKeepCanonicalInput | hydration | selector | 2/14/2/2 | 0/0
 record_selection_test.go:169 | TestScaleCanonicalReadDoesNotDecodeOtherPayloads | residency,hydration | selector | 2/3/3/3 | 4.62/0.63
 record_selection_test.go:192 | TestScaleOracleKeepsCanonicalActorRefreshOrdering | hydration,record | selector | 1/13/2/2 | 0.01/0
-record_verify_test.go:16 | TestScaleOracleResetsCapturesAndKeepsPayloadAliases | hydration,narrow | selector | 2/14/1/1 | 0.01/0
-record_verify_test.go:45 | TestScaleOracleDetectsMissingInputsAndPreviousValues | hydration | selector | 1/9/1/1 | 0.02/0
 record_verify_test.go:95 | TestScaleRecordInputsPreserveOwnedAttribution | narrow | selector | 2/5/4/4 | 0/0
 record_verify_test.go:138 | TestScaleRecordReloadScopeIsolation | hydration | selector | 3/9/1/1 | 7.48/0.36
 recurrence_normalization_read_test.go:95 | TestRecurringNormalizationWarmReload | residency,hydration | selector | 2/8/1/1 | 3.67/0.68
@@ -2503,7 +2499,7 @@ sql_stage_test.go:244 | TestSQLStageOpenCommitRefused | residency | selector | 3
 sqlite_snapshot_pool_test.go:23 | TestSQLiteSnapshotPool | residency,hydration,journal,pool | selector | 2/3/1/1 | 4.34/-
 sqlite_snapshot_pool_test.go:169 | TestSQLiteSearchReadsUseWAL | residency,pool | selector | 1/4/-/- | -/-
 staged_write_measure_test.go:14 | TestScaleStagedWriteLargeRow | residency | selector | 1/13/4/4 | 4.57/-
-startup_source_test.go:13 | TestStartupMigrationInstalledSource | residency,hydration | selector | 1/3/1/1 | 3.86/0.5
+startup_source_test.go | TestStartupMigratesHistoricalCycleAndPreferencesOnce | required startup | seeded upgrade | 1/3/1/1 | 0.19/-
 stored_time_order_test.go:19 | TestStoredTimestampMigrationAndOrder | residency,journal | selector | 3/14/-/- | 4.36/-
 stored_workspace_test.go:12 | TestStoredWorkspaceResidentBoundary | residency,hydration,journal | selector | 2/13/3/3 | 12.74/0.79
 string_encoding_test.go:36 | TestStringEncodingDifferential | inspect fixture | comparison | 2/10/3/3 | 1.13/0.04

@@ -72,7 +72,6 @@ func TestRequiredStartupRefusesAdmissionAndCanRetry(t *testing.T) {
 }
 
 func TestDefaultMetadataUpgradeReplacesSQLiteContentTriggers(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	path := filepath.Join(t.TempDir(), "flow.db")
 	old, err := OpenSQLiteTestFixture(path)
 	if err != nil {

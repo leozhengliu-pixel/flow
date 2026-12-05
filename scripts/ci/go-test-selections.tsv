@@ -267,6 +267,7 @@ dialect	./cmd/server	TestInstalledExportNamespaceDifferential
 dialect	./cmd/server	TestIntegrationEnvelopeDifferential
 dialect	./cmd/server	TestIntegrationEnvelopeFallbacksAndOwnership
 dialect	./cmd/server	TestIntegrationHTTPRawUTF8
+dialect	./cmd/server	TestIntegrationHotspotSQL
 dialect	./cmd/server	TestIntegrationOAuthDifferential
 dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
@@ -869,8 +870,8 @@ dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
-dialect	./cmd/server	TestWorkflowRunDifferential
-dialect	./cmd/server	TestWorkflowScheduleTickDifferential
+dialect	./cmd/server	TestWorkflowRunOutcomes
+dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgeIdentityDifferential
@@ -1604,6 +1605,7 @@ dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
 dialect	./internal/store	TestRealtimeRecordWarmReloadBoundedBodies
 dialect	./internal/store	TestRecordJournalSeedResumesPrimaryKeyPage
+dialect	./internal/store	TestRecordMutationPreservesInputsAndPublication
 dialect	./internal/store	TestRecurringNormalizationBodyIndependent
 dialect	./internal/store	TestRecurringNormalizationCancellationAdmission
 dialect	./internal/store	TestRecurringNormalizationFirstPage
@@ -1951,11 +1953,8 @@ dialect	./internal/store	TestScaleOffloadedBodyStreamAndFailures
 dialect	./internal/store	TestScaleOffsetTimestampsDecodeAsLegacy
 dialect	./internal/store	TestScaleOldAndScopedWritersKeepBothChanges
 dialect	./internal/store	TestScaleOldWritersFailCoverageAndRevokeAccess
-dialect	./internal/store	TestScaleOracleDetectsMissingInputsAndPreviousValues
 dialect	./internal/store	TestScaleDocumentMutationRefreshesReferencesBeforeActor
-dialect	./internal/store	TestScaleOracleNormalizesGeneratedSlugsOnly
 dialect	./internal/store	TestScaleOracleRepeatedClocksRetainExactSemantics
-dialect	./internal/store	TestScaleOracleResetsCapturesAndKeepsPayloadAliases
 dialect	./internal/store	TestScaleOrderedPagesAndRetention
 dialect	./internal/store	TestScaleOversizedSummaryAndEmptyMapKey
 dialect	./internal/store	TestScaleOwnedChildReadCloseAndBindings
@@ -2144,7 +2143,7 @@ dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
-dialect	./internal/store	TestStartupMigrationInstalledSource
+dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary

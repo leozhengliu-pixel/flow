@@ -47,8 +47,6 @@ func TestProjectDirectoryAPIAndBootstrapProjection(t *testing.T) {
 
 func TestProjectDirectoryRecoversPeerWrites(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -130,8 +128,6 @@ func TestProjectDirectoryRecoversPeerWrites(t *testing.T) {
 
 func TestMCPProjectLookupRechecksAccessAfterProjection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
@@ -181,8 +177,6 @@ func TestMCPProjectLookupRechecksAccessAfterProjection(t *testing.T) {
 
 func TestLegacyMilestoneConnectionRechecksAccessAfterProjection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
@@ -225,8 +219,6 @@ func TestProjectDirectoryRechecksAccessAfterCustomerRead(t *testing.T) {
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", mode)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 			if err != nil {
 				t.Fatal(err)

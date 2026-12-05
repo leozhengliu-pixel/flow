@@ -867,16 +867,7 @@ func (s *server) startWorkflowScheduler() {
 				return
 			case <-ticker.C:
 			}
-			now := time.Now().UTC()
-			if s.store.BoundedMetadataEnabled() {
-				s.boundedWorkflowScheduleTick(ctx, now)
-				continue
-			}
-			for _, key := range s.store.WorkspaceKeys() {
-				for _, item := range s.store.DueWorkflowScheduleItems(key, now) {
-					_, _ = s.runWorkflow(ctx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
-				}
-			}
+			s.boundedWorkflowScheduleTick(ctx, time.Now().UTC())
 		}
 	})
 }

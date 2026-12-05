@@ -635,9 +635,6 @@ func (s *SQLiteStore) coldLegacyMutationFields(ctx context.Context, event string
 	if patch, input, ok := teamSettingsPatchFromContext(ctx, event, payload); ok {
 		return teamSettingsPatchFields(input, patch.development(), s.webhookConfigured())
 	}
-	if metadataRecordVerificationEnabled(ctx) {
-		return nil
-	}
 	var fields []string
 	switch event {
 	case "team.updated", "team.resource_pinned":

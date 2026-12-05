@@ -18,9 +18,8 @@ import (
 )
 
 func TestIntegrationHotspotSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for _, mode := range []string{"legacy", "bounded"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, phase := range workflowClosePhases {
+		t.Run(phase, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			repo, err := store.OpenDatabase(config)
 			if err != nil {
@@ -37,11 +36,12 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 			f.host.Close()
 			seedIntegrationHotspots(t, repo, workspace, 0)
 			source := repo
-			if mode == "bounded" {
-				source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if phase == "sql-reloaded" {
+				source, err = store.OpenDatabaseContext(t.Context(), config)
 				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = source.Close() })
 			}
 			page, err := source.BeginWorkflowRunPage(t.Context(), workspace, "stale-workspace-id", "", 0, 1)
 			if page != nil {
@@ -91,8 +91,8 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 						t.Fatal(err)
 					}
 					seedIntegrationHotspots(t, repo, workspace, growth)
-					if mode == "bounded" {
-						if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+					if phase == "sql-reloaded" {
+						if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -125,7 +125,7 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 				if summary == nil || !summary.UnknownCustomer || len(summary.Customers) != 1 || summary.Customers[0].ID != "hotspot-customer" || !summary.Customers[0].Important {
 					t.Fatalf("direct and linked customer requests were not merged: %+v", summary)
 				}
-				checkIntegrationHotspotSQL(t, config.Driver, mode, writeSQL, historySQL, projectSQL)
+				checkIntegrationHotspotSQL(t, config.Driver, writeSQL, historySQL, projectSQL)
 				counts := [3]int{len(writeSQL), len(historySQL), len(projectSQL)}
 				t.Logf("unrelated rows per collection=%d workflow.run=%d workflow.runs=%d project.list=%d", growth, counts[0], counts[1], counts[2])
 				if growth == 0 {
@@ -133,6 +133,9 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 				} else if counts[0] > baseline[0] || counts[1] > baseline[1] || counts[2] > baseline[2] {
 					t.Fatalf("SQL statements grew with unrelated records: got %v, want %v", counts, baseline)
 				}
+			}
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
 			}
 			data, ok := repo.BootstrapFor(workspace)
 			if !ok || !slices.ContainsFunc(data.Notifications, func(n domain.Notification) bool { return n.ID == "hotspot-existing-notification" }) ||
@@ -143,7 +146,7 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 	}
 }
 
-func checkIntegrationHotspotSQL(t *testing.T, driver, mode string, write, history, projects []string) {
+func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, projects []string) {
 	t.Helper()
 	appendNotification := false
 	eventAt := 0
@@ -190,18 +193,14 @@ func checkIntegrationHotspotSQL(t *testing.T, driver, mode string, write, histor
 	// The project page now reads policy and checks live credentials and
 	// policy again after customer rows. Bounded recovery reads team policy
 	// in bounded batches and checks the identity provider settings.
-	projectBudget := 18
-	if mode == "bounded" {
-		projectBudget = 23
-	}
-	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > projectBudget {
+	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > 23 {
 		t.Fatalf("unexpected SQL budget: summaries=%d workflow.run=%d workflow.runs=%d project.list=%d", summaries, len(write), len(history), len(projects))
 	}
 }
 
 func seedIntegrationHotspots(t *testing.T, repo *store.SQLiteStore, workspace string, growth int) {
 	t.Helper()
-	err := repo.MutateWorkspace(t.Context(), workspace, "test.integration_hotspots", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.integration_hotspots", "", nil, func(data *domain.Bootstrap) error {
 		stamp := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 		data.WorkflowRuns = []domain.WorkflowRun{{ID: "hotspot-evicted-run", WorkflowID: "evicted", StartedAt: stamp}}
 		for i := range 497 {
