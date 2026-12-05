@@ -110,8 +110,9 @@ type pointSettingsPrincipal struct {
 
 func pointSettingsPrincipals(t *testing.T, f scalePlatformFixture) []pointSettingsPrincipal {
 	t.Helper()
+	ctx := workspaceFixtureContext(t.Context())
 	public, private, child := idgen.New("m3-public-"), idgen.New("m3-private-"), idgen.New("m3-child-")
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private, Access: "public"}
@@ -133,7 +134,7 @@ func pointSettingsPrincipals(t *testing.T, f scalePlatformFixture) []pointSettin
 		_, user := resourceAccessScaleJoin(t, f, spec.name, idgen.New("m3-principal-")+"@example.test", spec.role, spec.teams...)
 		principals = append(principals, pointSettingsPrincipal{spec.name, user})
 		if spec.role == "guest" {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.grant", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "scale_p21.grant", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Projects {
 					if data.Projects[index].ID == "m3-hidden" {
 						data.Projects[index].MemberIDs = []string{user.ID}

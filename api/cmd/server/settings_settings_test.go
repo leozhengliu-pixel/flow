@@ -16,7 +16,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestSettingsPointDifferential(t *testing.T) {
+func TestSettingsPointSurvivesReload(t *testing.T) {
 	issueSeed := func(data *domain.Bootstrap, actor domain.User) {
 		data.IssueTemplates = []domain.IssueTemplate{
 			{ID: "sw5-issue-template", Name: "Target", Scope: "workspace", Creator: actor},
@@ -40,7 +40,7 @@ func TestSettingsPointDifferential(t *testing.T) {
 		s.updateIntegration(w, r)
 	}
 	var templateTeamID string
-	operations := []pointDifferentialOperation{
+	operations := []pointOperation{
 		{
 			name: "issue-template-delete", kind: "issueTemplates", id: "sw5-issue-template", body: `{}`,
 			seed: issueSeed, handler: (*server).deleteWorkspaceIssueTemplate,
@@ -127,7 +127,7 @@ func TestSettingsPointDifferential(t *testing.T) {
 		if clear {
 			name += "-clear"
 		}
-		operations = append(operations, pointDifferentialOperation{
+		operations = append(operations, pointOperation{
 			name: name, kind: "documentTemplates", id: "sw5-document-template", body: `{}`,
 			seed: func(data *domain.Bootstrap, actor domain.User) {
 				documentSeed(data, actor)
@@ -146,7 +146,7 @@ func TestSettingsPointDifferential(t *testing.T) {
 			otherKeys: []store.RecordKey{{Kind: "documentTemplates", ID: "sw5-other-document-template"}},
 		})
 	}
-	checkPointOperationDifferential(t, operations)
+	checkPointOperationsSurviveReload(t, operations)
 }
 
 func TestSettingsPointFailures(t *testing.T) {

@@ -356,7 +356,7 @@ dialect	./cmd/server	TestPeerJournalOldWriterAndTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalNotificationCardDifferential
-dialect	./cmd/server	TestPointDeletesDifferential
+dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointResourceAuthorization
 dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPresenceDifferential
@@ -421,7 +421,7 @@ dialect	./cmd/server	TestScaleActivationPointResourceAuthorizationBudget
 dialect	./cmd/server	TestScaleActivationPulseReplaysCommittedUpdate
 dialect	./cmd/server	TestScaleActivationRealtimeReplaysDelayedAndMissingHints
 dialect	./cmd/server	TestScaleActivationViewCreateAuthorizationBudget
-dialect	./cmd/server	TestScaleAdvancedPointDifferential
+dialect	./cmd/server	TestScaleAdvancedPointSurvivesReload
 dialect	./cmd/server	TestScaleAgentReplyNotificationsDifferential
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
@@ -429,7 +429,7 @@ dialect	./cmd/server	TestScaleApplicationTaskContextDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextOutputOwner
 dialect	./cmd/server	TestScaleApplicationWebhookSweepQueueDifferential
 dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
-dialect	./cmd/server	TestScaleAuditDifferential
+dialect	./cmd/server	TestScaleAuditSurvivesReload
 dialect	./cmd/server	TestScaleAuthDisabledRealtimeRetainsViewer
 dialect	./cmd/server	TestScaleAuthorizationEpochRevocations
 dialect	./cmd/server	TestScaleAuthorizationStopsOnFreshnessError
@@ -462,7 +462,7 @@ dialect	./cmd/server	TestScaleChatRequestStatusDifferential
 dialect	./cmd/server	TestScaleChatUnlinkDifferential
 dialect	./cmd/server	TestScaleClientHintsAreBounded
 dialect	./cmd/server	TestScaleCodingBootstrapIsRuntimeProtocol
-dialect	./cmd/server	TestScaleCodingSettingsDifferential
+dialect	./cmd/server	TestScaleCodingSettingsSurvivesReload
 dialect	./cmd/server	TestScaleColdWritersLoopContractStore
 dialect	./cmd/server	TestScaleColdWritersLoopContractStoreOffsetTimes
 dialect	./cmd/server	TestScaleColdWritersPulseSchedulerWithApplicationMembers
@@ -480,7 +480,7 @@ dialect	./cmd/server	TestScaleConnectorDiscoveryDifferential
 dialect	./cmd/server	TestScaleConversationIdentityGolden
 dialect	./cmd/server	TestScaleCoreReadsDifferential
 dialect	./cmd/server	TestScaleCountReauthenticatesAfterMetadataDrift
-dialect	./cmd/server	TestScaleCredentialRevocationDifferential
+dialect	./cmd/server	TestScaleCredentialRevocationSurvivesReload
 dialect	./cmd/server	TestScaleCredentialRotationDifferential
 dialect	./cmd/server	TestScaleCredentialScopedNotificationState
 dialect	./cmd/server	TestScaleCredentialsAndUploadDifferential
@@ -580,9 +580,9 @@ dialect	./cmd/server	TestScaleHotWebhookDisableCallbackDifferential
 dialect	./cmd/server	TestScaleHotWebhookFailureAdapter
 dialect	./cmd/server	TestScaleHugeHistoryEncodingIsBounded
 dialect	./cmd/server	TestScaleIdentityDifferential
-dialect	./cmd/server	TestScaleIdentityProviderDifferential
+dialect	./cmd/server	TestScaleIdentityProviderSurvivesReload
 dialect	./cmd/server	TestScaleIntegrationDifferential
-dialect	./cmd/server	TestScaleIntegrationErrorDifferential
+dialect	./cmd/server	TestScaleIntegrationErrorSurvivesReload
 dialect	./cmd/server	TestScaleInvalidRecordKeysKeepBusinessErrors
 dialect	./cmd/server	TestScaleIssueBatchConcurrent
 dialect	./cmd/server	TestScaleIssueBatchContentStateDifferential
@@ -604,7 +604,7 @@ dialect	./cmd/server	TestScaleIssueUpdateStoreBoundaries
 dialect	./cmd/server	TestScaleIssueUpdateTeamMoveDifferential
 dialect	./cmd/server	TestScaleIssueUpdateWithoutAuthDifferential
 dialect	./cmd/server	TestScaleJSONByteDifferential
-dialect	./cmd/server	TestScaleJiraLinkDifferential
+dialect	./cmd/server	TestScaleJiraLinkSurvivesReload
 dialect	./cmd/server	TestScaleJournalGapPreservesLiveRevocation
 dialect	./cmd/server	TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounded
 dialect	./cmd/server	TestScaleAIConversationGolden
@@ -629,7 +629,7 @@ dialect	./cmd/server	TestScaleMutationSideEffectsDifferentialMutationInputs
 dialect	./cmd/server	TestScalePortfolioMutationsGolden
 dialect	./cmd/server	TestScaleDocumentSideEffectsGolden
 dialect	./cmd/server	TestScaleNormalizeScanMatchesRegexp
-dialect	./cmd/server	TestScaleNotificationPreferencesDifferential
+dialect	./cmd/server	TestScaleNotificationPreferencesSurvivesReload
 dialect	./cmd/server	TestScaleNotificationStateWire
 dialect	./cmd/server	TestScaleOAuthDifferential
 dialect	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
@@ -676,7 +676,7 @@ dialect	./cmd/server	TestScalePulseRemainingRequestDifferential
 dialect	./cmd/server	TestScalePulseSummaryReadDifferential
 dialect	./cmd/server	TestScalePulseSummaryWriterSchedulerDifferential
 dialect	./cmd/server	TestScalePulseSummaryWriterServerPolicyDifferential
-dialect	./cmd/server	TestScalePushSubscriptionDifferential
+dialect	./cmd/server	TestScalePushSubscriptionSurvivesReload
 dialect	./cmd/server	TestScaleQueueBoundsAndCoalescesHeads
 dialect	./cmd/server	TestScaleQueuedAndReplayPermissionDifferential
 dialect	./cmd/server	TestScaleQueuedAndReplayRevocationPermission
@@ -778,7 +778,7 @@ dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
-dialect	./cmd/server	TestSettingsPointDifferential
+dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSnapshotReservationDifferential

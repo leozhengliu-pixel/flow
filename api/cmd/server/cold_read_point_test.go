@@ -13,9 +13,9 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestPointDeletesDifferential(t *testing.T) {
+func TestPointDeletesSurvivesReload(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	checkPointOperationDifferential(t, []pointDifferentialOperation{
+	checkPointOperationsSurviveReload(t, []pointOperation{
 		{
 			name: "project-template-delete", kind: "projectTemplates", id: "sw4-template",
 			seed: func(data *domain.Bootstrap, actor domain.User) {
