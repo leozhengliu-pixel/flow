@@ -61,14 +61,15 @@ for (const width of [1440, 390]) {
         language: width < 500 ? 'zh-CN' : 'en-US', interfaceTheme: width < 500 ? 'Light' : 'Dark',
         timezone, pulseSchedule: 'never',
       } })).ok()).toBe(true)
-      let core = await (await request.get('/api/bootstrap', { headers })).json()
-      const profile = await request.patch('/api/account/profile', { headers, data: { displayName: width < 500 ? '王明' : 'Alexandra Montgomery', username: 'p20-viewer' } })
+      const displayName = width < 500 ? '王明' : 'Alexandra Montgomery'
+      const profile = await request.patch('/api/account/profile', { headers, data: { displayName, username: 'p20-viewer' } })
       expect(profile.ok(), await profile.text()).toBe(true)
-      core = await (await request.get('/api/bootstrap', { headers })).json()
+      let core = await (await request.get('/api/bootstrap', { headers })).json()
       const team = core.teams[0]
       const response = await request.post('/api/documents', { headers, data: { title: 'P20 document', content: 'P20 saved body survives metadata edits.', teamIds: [team.id] } })
       expect(response.status()).toBe(201)
       const doc = await response.json()
+      expect(doc.creator.id).toBe(core.viewer.id)
       expect((await request.patch(`/api/documents/${doc.id}`, { headers, data: { content: 'P20 current body survives metadata edits.' } })).ok()).toBe(true)
       let records = 0
       page.on('request', request => {
@@ -108,7 +109,7 @@ for (const width of [1440, 390]) {
       const ownerSearch = page.getByRole('textbox', { name: /Change owner|更改所有者/ })
       const creatorName = doc.creator.displayName || doc.creator.name
       await ownerSearch.fill(creatorName)
-      await expect(page.getByRole('option').filter({ hasText: creatorName })).toBeVisible()
+      await expect(page.getByRole('option', { name: creatorName, exact: true, selected: true })).toBeVisible()
       await capture(page, `owner-${suffix}`, ownerSearch.locator('xpath=ancestor::*[@role="dialog"][1]'))
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
@@ -121,9 +122,9 @@ for (const width of [1440, 390]) {
         await subscribers.focus()
         await subscribers.press('Enter')
       }
-      const subscriber = page.getByRole('checkbox', { name: creatorName, exact: true })
+      const subscriber = page.getByRole('checkbox', { name: displayName, exact: true })
       await expect(subscriber).toBeVisible()
-      await page.locator('.document-subscribers__filter').fill(creatorName)
+      await page.locator('.document-subscribers__filter').fill(displayName)
       await expect(subscriber).toBeVisible()
       await page.locator('.document-subscribers__filter').fill('')
       if (await subscriber.getAttribute('aria-checked') !== 'true') await subscriber.click()
@@ -134,7 +135,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: /^(Share|分享)$/ }).click()
       const share = page.getByRole('dialog', { name: /^(Share|分享)$/ })
       await expect(share.getByRole('combobox', { name: /^(Add people|添加成员)$/ })).toBeEnabled()
-      await expect(share.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(creatorName)
+      await expect(share.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(displayName)
       await expect(share.getByRole('button', { name: /^(Share|分享)$/ })).toHaveCount(0)
       await capture(page, `share-${suffix}`, share)
       await page.keyboard.press('Escape')
