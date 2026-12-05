@@ -17,14 +17,6 @@
       "accessors": ["MutateWorkspaceWithAggregate"],
       "temperature": "hot",
       "callers": ["POST /api/views", "server/bounded_views_personal.go:mutateSavedView"]
-    },
-    "sharedViewInputs": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "The flag-off branch uses BootstrapFor. The bounded branch retains the first matching typed token, exact project and private team headers, and workspace identity through response encoding.",
-      "accessors": ["BootstrapFor"],
-      "temperature": "hot",
-      "callers": ["GET /api/shared/views/{token}"]
     }
   }
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,63 @@ import (
 
 	"flow/api/internal/domain"
 )
+
+func TestSharedSavedViewReadsThroughRevisionChurn(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	shared := domain.SavedView{ID: "shared", Name: "Installed", ShareToken: "fixture-token", Scope: "workspace"}
+	other := domain.SavedView{ID: "other"}
+	if err := f.MutateWorkspace(ctx, workspace, "view.created", shared.ID, nil, func(data *domain.Bootstrap) error {
+		data.SavedViews = append(data.SavedViews, shared, other)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	update := func(item domain.SavedView) {
+		t.Helper()
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='savedViews' AND record_key=?`, body, workspace, item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, epoch, err := f.accessStampAndEpoch(ctx, workspace)
+	if err != nil || epoch == "" {
+		t.Fatalf("fixture stamp and epoch: %v", err)
+	}
+	shared.Name = "Stored"
+	update(shared)
+	writes := 0
+	readCtx := WithSQLStatementObserver(ctx, func(query string) {
+		if strings.HasPrefix(query, "SELECT "+metadataStampColumns) {
+			writes++
+			other.Name = fmt.Sprintf("Concurrent edit %d", writes)
+			update(other)
+		}
+	})
+	data, release, err := view.BeginSharedSavedViewRead(readCtx, workspace, shared.ShareToken)
+	if err != nil {
+		t.Fatalf("shared view refused during %d non-policy writes: %v", writes, err)
+	}
+	defer release()
+	after, currentEpoch, err := f.accessStampAndEpoch(ctx, workspace)
+	if err != nil || writes < 2 || after.revision <= before.revision || currentEpoch != epoch {
+		t.Fatalf("fixture did not advance the revision alone: writes=%d epoch=%s -> %s err=%v", writes, epoch, currentEpoch, err)
+	}
+	if len(data.SavedViews) != 1 || data.SavedViews[0].Name != shared.Name {
+		t.Fatal("shared view did not select the stored definition")
+	}
+}
 
 func TestBoundedSavedViewScopedCascade(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")

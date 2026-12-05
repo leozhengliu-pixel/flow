@@ -438,6 +438,7 @@ dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
 dialect	./cmd/server	TestScaleAuditDifferential
 dialect	./cmd/server	TestScaleAuthDisabledRealtimeRetainsViewer
 dialect	./cmd/server	TestScaleAuthorizationEpochRevocations
+dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestScaleAuthorizationStopsOnFreshnessError
 dialect	./cmd/server	TestScaleBConcurrentLargeResponsesShareStoreBudget
 dialect	./cmd/server	TestScaleBHTTPSpoolCleanup
@@ -2130,6 +2131,7 @@ dialect	./internal/store	TestSharedBlockCache
 dialect	./internal/store	TestSharedIssueCancellationStages
 dialect	./internal/store	TestSharedIssueSourcesAndLargeOwnership
 dialect	./internal/store	TestSharedRetryFramingAdversaries
+dialect	./internal/store	TestSharedSavedViewReadsThroughRevisionChurn
 dialect	./internal/store	TestSnapshotAdditionalAdmission
 dialect	./internal/store	TestSnapshotAdditionalAdmissionConcurrent
 dialect	./internal/store	TestSnapshotBudgetCancellationAndVersionPreflight
