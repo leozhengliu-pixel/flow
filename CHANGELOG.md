@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check that document point authorization skips retries for API key usage updates and that the legacy document migration persists creator owner grants.
 - Keep project filters, page rows, and sync versions consistent during concurrent edits. Recheck access after loading project, milestone, and customer data before returning a page.
 - Keep measuring team document creation when a directory refresh replaces the New document button.
 - Check that the issue composer opens during a cached workspace switch, shows a waiting notice after submit, and sends one create to the destination after account confirmation.
