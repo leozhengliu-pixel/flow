@@ -40,7 +40,7 @@ func holdLoadErrorsWork(t *testing.T, repo *store.SQLiteStore, free int) func() 
 }
 
 func TestScaleActivationViewCreateAuthorizationBudget(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	s := peer.service
 	repo, workspace := s.store, f.data.Workspace.URLKey
@@ -123,7 +123,7 @@ func TestScaleActivationViewCreateAuthorizationBudget(t *testing.T) {
 }
 
 func TestScaleActivationMetadataMutationBudget(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	s := peers[0].service
 	repo, workspace := s.store, f.data.Workspace.URLKey
 	request := func(method, path, id string, input any, handler http.HandlerFunc) *httptest.ResponseRecorder {
@@ -179,7 +179,7 @@ func TestScaleActivationMetadataMutationBudget(t *testing.T) {
 }
 
 func TestScaleActivationMutationScratchBudget(t *testing.T) {
-	peers, f, issue, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, issue, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	for _, tc := range []struct {

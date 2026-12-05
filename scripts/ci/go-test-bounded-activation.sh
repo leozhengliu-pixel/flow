@@ -5,8 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../api"
 
 export FLOW_TEST_BOUNDED_ACTIVATION=1
-export FLOW_BOUNDED_METADATA=off FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on
-export FLOW_RECORD_PEER_SYNC=on FLOW_METADATA_CATALOG=off
+export FLOW_RECORD_PEER_SYNC=on
 
 suites=$(../scripts/ci/go-test-shard.sh selection bounded-activation ./cmd/server)
 exec go test -p 1 ./cmd/server -run "$suites" -count=1 "$@"

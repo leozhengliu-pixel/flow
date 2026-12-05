@@ -1,40 +1,36 @@
 #!/bin/bash
-# Load rig for activating FLOW_BOUNDED_METADATA: seed a realistic workspace, start Flow in a target
-# topology with the flag off or on, drive a mixed workload and report flag off vs on.
+# Seed a realistic workspace, start Flow in a target topology, and report on
+# a mixed workload.
 #
 #   scripts/loadrig/loadrig.sh build                      build bin/flow-server and bin/loadrig.test (-tags loadtest)
 #   scripts/loadrig/loadrig.sh seed  <sqlite|pg2|mysql2>   seed one workspace (SCALE=1, 10, ...) and keep it as the seed copy
 #   scripts/loadrig/loadrig.sh snapshot <sqlite|pg2|mysql2> <name> save the current seed as a reusable size snapshot
 #   scripts/loadrig/loadrig.sh restore <sqlite|pg2|mysql2> <name> restore a host snapshot into the active database container
-#   scripts/loadrig/loadrig.sh start <sqlite|pg2|mysql2> <default|on|off> start the replicas on a fresh copy of the seed
+#   scripts/loadrig/loadrig.sh start <sqlite|pg2|mysql2>  start the replicas on a fresh copy of the seed
 #   scripts/loadrig/loadrig.sh drive <label>               drive the started replicas (VUS, DURATION, ...)
 #   scripts/loadrig/loadrig.sh stop                        stop the replicas (by PID)
 #   scripts/loadrig/loadrig.sh archive <label>             copy and gzip replica logs for a finished run
-#   scripts/loadrig/loadrig.sh pair  <sqlite|pg2|mysql2>   start off, drive, stop, start on, drive, stop, compare
-#   scripts/loadrig/loadrig.sh smoke                       build, seed 1x and run a tiny pair on both topologies, then clean up
+#   scripts/loadrig/loadrig.sh smoke                       build, seed 1x and run a short workload, then clean up
 #   scripts/loadrig/loadrig.sh down                        stop everything the rig started and remove its containers and data
 #
 # Topologies: sqlite = one replica on SQLite; pg2 = two replicas on PostgreSQL (container loadrig-pg) with Redis
 # coordination (container loadrig-redis when the redis:7-alpine image is present, else an in-memory Redis process);
 # mysql2 = two replicas on MySQL 8.4 (container loadrig-mysql from the local mysql:8.4 image, 1.5 GiB) with the same
 # Redis coordination. Each start copies the selected seed snapshot into a fresh run database inside the container.
-# The historical on/off profiles pin hydration, journaling and sync v2.
-# The default profile leaves feature flags unset in the replica environment.
 #
 # Settings (environment): LOADRIG_HOME (~/.flow-local/live/loadrig), LOADRIG_PORT_BASE (47610), SCALE (1), VUS (10), DURATION (60s), WARMUP (5s),
 # LOADRIG_API_PORT (port base, +1 for the second replica), LOADRIG_METRIC_PORT (port base+10), THINK (300ms), STREAMS (VUS/2), MIX (op=weight,...: only the listed ops run; a leading "default," keeps the other default weights), MODEL (fake|proxy|off; fake = local fake model, proxy = the
 # shared 127.0.0.1:8787 proxy, deepseek-v4.1-flash), AGENT_EVERY (20s), AGENT_MAX (0 = no cap; proxy defaults to 6),
 # FLOW_LOADRIG_SEARCH_QUERY (optional fixed search URL query), FLOW_LOADRIG_SYNC_REPLAY_AFTER (optional fixed cursor for single-transaction sync reads),
 # FLOW_LOADRIG_ROTATE_READS (on rotates reads across replicas),
-# LOADRIG_UPGRADE_SEED (1 creates the seed with the old defaults and no catalog coverage),
 # GOMAXPROCS_REPLICA (4), GOMEMLIMIT_REPLICA (1536MiB), MAX_LOAD (20: refuse to start above this load average),
 # LOADRIG_MYSQL_MEMORY (1536m, Docker's memory limit for MySQL), LOADRIG_CONTAINER_PREFIX (loadrig),
 # KEEP (1 keeps data after smoke), LOADRIG_ALLOW_PULL (1 allows pulling a missing image), EXTRA_ENV ("NAME=value ..."
-# added to every replica, e.g. EXTRA_ENV="FLOW_METADATA_CATALOG=off" to skip startup preparation).
+# added to every replica).
 # LOADRIG_DATA_ROOT selects a per-size seed and fixture directory while retaining one shared runtime home.
 # LOADRIG_SEED_DB selects a database snapshot created by the snapshot command.
 # Reports: $LOADRIG_HOME/reports/<label>.{md,json}, <label>.replica-*.log.gz,
-# compare-<topology>.md, seed-<topology>.json.
+# seed-<topology>.json.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -300,8 +296,8 @@ cmd_seed() {
   mkdir -p "$DATA/$topology-out"; rm -f "$DATA/$topology-out/fixture.json"
   log "seeding $topology at scale $scale"
   # shellcheck disable=SC2046
-  (cd "$HOME_DIR" && env $(db_env "$topology" seed) FLOW_LOADRIG_SEED=1 FLOW_LOADRIG_UPGRADE_SEED="${LOADRIG_UPGRADE_SEED:-0}" FLOW_LOADRIG_OUT="$DATA/$topology-out" FLOW_LOADRIG_SCALE="$scale" \
-    FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on FLOW_WORKSPACE_TUTORIAL=off \
+  (cd "$HOME_DIR" && env $(db_env "$topology" seed) FLOW_LOADRIG_SEED=1 FLOW_LOADRIG_OUT="$DATA/$topology-out" FLOW_LOADRIG_SCALE="$scale" \
+    FLOW_WORKSPACE_TUTORIAL=off \
     GOMAXPROCS="${GOMAXPROCS_SEED:-4}" GOMEMLIMIT="${GOMEMLIMIT_SEED:-3GiB}" \
     "$BIN/loadrig.test" -test.run '^TestLoadRigSeed$' -test.v -test.timeout 4h) 2>&1 | tee "$REPORTS/seed-$topology.log" | grep -E '^(=== RUN|--- |\s+loadrig_seed_test.go|PASS|FAIL|ok|panic)' | cut -c1-300 >&2 || true
   [ -f "$DATA/$topology-out/fixture.json" ] || die "seed failed"
@@ -392,17 +388,8 @@ cmd_restore() {
 
 # ---- Replicas -------------------------------------------------------------------------------------------------------
 cmd_start() {
-  local topology="$1" flag="$2" replicas=1
+  local topology="$1" replicas=1
   local seed_db="${LOADRIG_SEED_DB:-flow_seed}"
-  local feature_env=()
-  case "$flag" in
-    on|off)
-      feature_env=(FLOW_RECORD_HYDRATION=on FLOW_RECORD_JOURNAL=on
-        FLOW_RECORD_SPOOL_MAX_BYTES=268435456 FLOW_WORKSPACE_TUTORIAL=off "FLOW_BOUNDED_METADATA=$flag")
-      ;;
-    default) ;;
-    *) die "flag must be default, on or off" ;;
-  esac
   ensure_built
   wait_for_capacity_load
   check_load
@@ -434,21 +421,21 @@ cmd_start() {
     # shellcheck disable=SC2046
     env $(db_env "$topology" run) $redis_env $(model_env) \
       FLOW_HTTP_ADDR="127.0.0.1:$port" FLOW_APP_URL="http://127.0.0.1:$port" FLOW_STORAGE_LOCAL_PATH="$RUN/uploads" \
-      ${feature_env[@]+"${feature_env[@]}"} FLOW_LOADRIG_METRICS_ADDR="127.0.0.1:$mport" \
+      FLOW_WORKSPACE_TUTORIAL=off FLOW_LOADRIG_METRICS_ADDR="127.0.0.1:$mport" \
       GOMAXPROCS="${GOMAXPROCS_REPLICA:-4}" GOMEMLIMIT="${GOMEMLIMIT_REPLICA-1536MiB}" ${EXTRA_ENV:-} \
       "$BIN/flow-server" >"$RUN/replica-$index.log" 2>&1 &
     echo $! > "$RUN/replica-$index.pid"
     bases="$bases${bases:+,}http://127.0.0.1:$port"; metrics="$metrics${metrics:+,}http://127.0.0.1:$mport"; pids="$pids${pids:+,}$(cat "$RUN/replica-$index.pid")"
     local began=$SECONDS
     until curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/health" | grep -q 200; do
-      kill -0 "$(cat "$RUN/replica-$index.pid")" 2>/dev/null || { tail -5 "$RUN/replica-$index.log" | cut -c1-300 >&2; die "replica $index exited during startup ($topology, flag $flag)"; }
+      kill -0 "$(cat "$RUN/replica-$index.pid")" 2>/dev/null || { tail -5 "$RUN/replica-$index.log" | cut -c1-300 >&2; die "replica $index exited during startup ($topology)"; }
       [ $((SECONDS - began)) -lt "${START_TIMEOUT:-600}" ] || die "replica $index did not become healthy"
       sleep 1
     done
-    log "replica $index up in $((SECONDS - began))s (pid $(cat "$RUN/replica-$index.pid"), $topology, flag $flag, RSS $(ps -o rss= -p "$(cat "$RUN/replica-$index.pid")" | awk '{printf "%.0f MiB", $1/1024}'))"
+    log "replica $index up in $((SECONDS - began))s (pid $(cat "$RUN/replica-$index.pid"), $topology, RSS $(ps -o rss= -p "$(cat "$RUN/replica-$index.pid")" | awk '{printf "%.0f MiB", $1/1024}'))"
     echo "$((SECONDS - began))" > "$RUN/replica-$index.startup"
   done
-  printf 'TOPOLOGY=%s\nFLAG=%s\nBASES=%s\nMETRICS=%s\nPIDS=%s\n' "$topology" "$flag" "$bases" "$metrics" "$pids" > "$RUN/current.env"
+  printf 'TOPOLOGY=%s\nBASES=%s\nMETRICS=%s\nPIDS=%s\n' "$topology" "$bases" "$metrics" "$pids" > "$RUN/current.env"
 }
 
 cmd_stop() {
@@ -485,9 +472,9 @@ cmd_drive() {
   local agent_max="${AGENT_MAX:-0}"
   [ "${MODEL:-fake}" = proxy ] && agent_max="${AGENT_MAX:-6}"
   rm -f "$REPORTS/$label.md"
-  log "driving $label: ${VUS:-10} VUs for ${DURATION:-60s} on $TOPOLOGY (flag $FLAG)"
+  log "driving $label: ${VUS:-10} VUs for ${DURATION:-60s} on $TOPOLOGY"
   (cd "$HOME_DIR" && FLOW_LOADRIG_DRIVE=1 FLOW_LOADRIG_OUT="$REPORTS" FLOW_LOADRIG_LABEL="$label" FLOW_LOADRIG_FIXTURE="$DATA/$TOPOLOGY-out/fixture.json" \
-    FLOW_LOADRIG_BASES="$BASES" FLOW_LOADRIG_METRICS="$METRICS" FLOW_LOADRIG_PIDS="$PIDS" FLOW_LOADRIG_TOPOLOGY="$TOPOLOGY" FLOW_LOADRIG_FLAG="$FLAG" \
+    FLOW_LOADRIG_BASES="$BASES" FLOW_LOADRIG_METRICS="$METRICS" FLOW_LOADRIG_PIDS="$PIDS" FLOW_LOADRIG_TOPOLOGY="$TOPOLOGY" \
     FLOW_LOADRIG_VUS="${VUS:-10}" FLOW_LOADRIG_DURATION="${DURATION:-60s}" FLOW_LOADRIG_WARMUP="${WARMUP:-5s}" FLOW_LOADRIG_THINK="${THINK:-300ms}" \
     FLOW_LOADRIG_STREAMS="${STREAMS:-}" FLOW_LOADRIG_MIX="${MIX:-}" FLOW_LOADRIG_MODEL="${MODEL:-fake}" FLOW_LOADRIG_AGENT_EVERY="${AGENT_EVERY:-20s}" \
     FLOW_LOADRIG_AGENT_MAX="$agent_max" GOMAXPROCS="${GOMAXPROCS_DRIVER:-2}" \
@@ -500,16 +487,6 @@ cmd_drive() {
 cmd_compare() {
   FLOW_LOADRIG_COMPARE_A="$1" FLOW_LOADRIG_COMPARE_B="$2" FLOW_LOADRIG_COMPARE_OUT="$3" "$BIN/loadrig.test" -test.run '^TestLoadRigCompare$' >/dev/null
   log "comparison: $3"
-}
-
-cmd_pair() {
-  local topology="$1" tag="${TAG:-$1}"
-  for flag in off on; do
-    cmd_start "$topology" "$flag"
-    cmd_drive "$tag-$flag"
-    cmd_stop
-  done
-  cmd_compare "$REPORTS/$tag-off.json" "$REPORTS/$tag-on.json" "$REPORTS/compare-$tag.md"
 }
 
 cmd_down() {
@@ -538,7 +515,9 @@ cmd_smoke() {
   ensure_built
   for topology in sqlite pg2; do
     cmd_seed "$topology"
-    TAG="smoke-$topology" cmd_pair "$topology"
+    cmd_start "$topology"
+    cmd_drive "smoke-$topology"
+    cmd_stop
   done
   trap - EXIT
   if [ "${KEEP:-0}" = 1 ]; then cmd_down; else cmd_clean; fi
@@ -547,12 +526,11 @@ cmd_smoke() {
 case "${1:-help}" in
   build) cmd_build ;;
   seed) cmd_seed "${2:?topology}" ;;
-  start) cmd_start "${2:?topology}" "${3:?flag default|on|off}" ;;
+  start) cmd_start "${2:?topology}" ;;
   archive) cmd_archive "${2:?label}" ;;
   admitted) shift; wait_for_capacity_load; check_load; exec "$@" ;;
   drive) cmd_drive "${2:?label}" ;;
   stop) cmd_stop; stop_pid "$RUN/model.pid" ;;
-  pair) cmd_pair "${2:?topology}" ;;
   snapshot) cmd_snapshot "${2:?topology}" "${3:?name}" ;;
   restore) cmd_restore "${2:?topology}" "${3:?name}" ;;
   compare) cmd_compare "${2:?a.json}" "${3:?b.json}" "${4:?out.md}" ;;

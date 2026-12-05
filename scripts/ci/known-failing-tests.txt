@@ -17,6 +17,7 @@
 # a red build green; this list only shrinks.
 # The internal and portfolio record goldens and the small-write golden have no exclusions.
 # The resource access, presence, document and trash goldens have no exclusions.
+# The startup, journal repair and mixed-replica activation goldens have no exclusions.
 
 # Fail under the race detector on CI
 

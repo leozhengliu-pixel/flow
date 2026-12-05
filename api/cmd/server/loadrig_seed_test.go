@@ -8,19 +8,8 @@ package main
 // history, 2,321 projects, ~100 documents with large bodies, cycles, labels,
 // views, loops, workflows, webhooks, API keys and OAuth applications).
 //
-// A bounded store refuses to start on an empty database, so the seed runs in
-// two phases on the target database (SQLite path or PostgreSQL URL from the
-// usual FLOW_DATABASE_* variables):
-//
-//	A. flag off (record hydration and journal on): the configuration through
-//	   the API on an in-process server, members and sessions, issues through
-//	   the production bulk importer and their comments and activity through
-//	   the production content writer, plus a sample of real HTTP edits;
-//	B. flag on (FLOW_LOADRIG_SEED_WRITER=bounded, the default): the large
-//	   metadata collections through the bounded seed writer, which appends
-//	   records without decoding the workspace (the legacy full mutation is
-//	   quadratic in the workspace size). FLOW_LOADRIG_SEED_WRITER=legacy uses
-//	   the flag-off writer instead.
+// It seeds configuration, members, issues and activity with the production
+// APIs and writers, then appends large synthetic metadata records in batches.
 //
 // It writes FLOW_LOADRIG_OUT/fixture.json (0600: session tokens and API key
 // secrets) and FLOW_LOADRIG_OUT/seed.json (timings and sizes, no secrets).
@@ -28,7 +17,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -62,24 +50,12 @@ func TestLoadRigSeed(t *testing.T) {
 	users := loadRigEnvInt(t, "FLOW_LOADRIG_USERS", min(2000, scaled(40)))
 	issueCount := loadRigEnvInt(t, "FLOW_LOADRIG_ISSUES", scaled(5000))
 	httpEdits := loadRigEnvInt(t, "FLOW_LOADRIG_HTTP_EDITS", min(120, scaled(40)))
-	writer := loadRigEnv("FLOW_LOADRIG_SEED_WRITER", "bounded")
-	if writer != "bounded" && writer != "legacy" {
-		t.Fatal("FLOW_LOADRIG_SEED_WRITER must be bounded or legacy")
-	}
 	config := loadRigDatabaseConfig()
 	if config.Driver == "sqlite" && config.Path == "" {
 		t.Fatal("FLOW_DATABASE_PATH is required for a SQLite seed")
 	}
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	upgrade := os.Getenv("FLOW_LOADRIG_UPGRADE_SEED") == "1"
-	if upgrade {
-		writer = "legacy"
-		for _, flag := range []string{"FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG"} {
-			t.Setenv(flag, "off")
-		}
-	}
-	report := map[string]any{"scale": scale, "driver": config.Driver, "writer": writer, "started": time.Now().UTC()}
+	report := map[string]any{"scale": scale, "driver": config.Driver, "writer": "bounded", "started": time.Now().UTC()}
 	phases := map[string]float64{}
 	problems := []string{}
 	note := func(format string, args ...any) {
@@ -96,17 +72,19 @@ func TestLoadRigSeed(t *testing.T) {
 	ctx := t.Context()
 	fixture := loadRigFixture{Workspace: "test-workspace", Scale: scale, Extra: map[string][]string{}}
 
-	// Phase A: flag off.
 	var repo *store.SQLiteStore
-	timed("open-legacy", func() {
+	timed("open", func() {
 		var err error
-		if repo, err = store.OpenDatabase(config); err != nil {
+		if repo, err = store.OpenDatabaseContext(ctx, config); err != nil {
 			t.Fatal(err)
 		}
+		if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() {
+			t.Fatal("load seed requires an admitted store and a ready journal")
+		}
 	})
+	t.Cleanup(func() { _ = repo.Close() })
 	service := &server{store: repo, uploadPath: t.TempDir()}
-	// Seed the same data in every arm without racing scheduled writes. The
-	// actual replicas start their workers before the measured window.
+	// The actual replicas start their workers before the measured window.
 	service.workflowSchedulerStarted.Store(true)
 	service.deliverySchedulerStarted.Store(true)
 	service.loopReconcilerStarted.Store(true)
@@ -120,7 +98,11 @@ func TestLoadRigSeed(t *testing.T) {
 		}
 		return true
 	}
-	fixture.WorkspaceID = repo.Bootstrap().Workspace.ID
+	var err error
+	fixture.WorkspaceID, err = repo.WorkspaceIDForKey(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
 	adminID := scaleIdentityFromClient(t, host.URL, admin, "admin", nil)
 	fixture.Admin = loadRigIdentity{ID: adminID.ID, Token: adminID.Token, Role: "admin"}
 	suffix := loadRigEnv("FLOW_LOADRIG_SUFFIX", fmt.Sprintf("%08d", time.Now().UnixNano()%100000000))
@@ -267,7 +249,7 @@ func TestLoadRigSeed(t *testing.T) {
 		}
 	})
 
-	data, ok := repo.BootstrapFor(ws)
+	data, ok := repo.BootstrapForContext(store.WithColdWork(ctx, "load fixture"), ws)
 	if !ok {
 		t.Fatal("seeded workspace missing")
 	}
@@ -328,8 +310,7 @@ func TestLoadRigSeed(t *testing.T) {
 			}
 			return status, err
 		}
-		// Keep both seeds deterministic when the writer validates the
-		// workspace revision. The measured window drives concurrent edits.
+		// The measured window drives concurrent edits.
 		for i := range httpEdits {
 			index := (i * 7919) % issueCount
 			if index%25 == 0 { // archived issues refuse edits
@@ -347,23 +328,6 @@ func TestLoadRigSeed(t *testing.T) {
 	})
 	fixture.Words = []string{"payment", "webhook", "search", "import", "cycle", "milestone", "attachment", "inbox", "comment", "notification", "Load"}
 	host.Close()
-	completeCatalog := func(name string) {
-		timed(name, func() {
-			collections, err := repo.CompleteLoadRigMetadataCatalog(ctx)
-			if err != nil {
-				t.Fatalf("metadata catalog: %v", err)
-			}
-			t.Logf("metadata catalog complete over %d collections", collections)
-		})
-	}
-	if !upgrade {
-		completeCatalog("catalog-legacy")
-	}
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Phase B: the large metadata collections.
 	identityIDs := []string{fixture.Admin.ID}
 	for _, identity := range fixture.Identities {
 		identityIDs = append(identityIDs, identity.ID)
@@ -377,36 +341,14 @@ func TestLoadRigSeed(t *testing.T) {
 		Documents: documents, DocumentBytes: 64000, Conversations: 400, ConversationBytes: 2000,
 		CountScale: scale, BodyScale: 1, TeamIDs: teamIDs, UserIDs: identityIDs, Notifications: len(identityIDs) * 2, Relations: true,
 	}
-	if writer == "bounded" {
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	}
 	if bytes := loadRigEnvInt(t, "FLOW_LOADRIG_SEED_BATCH_BYTES", 0); bytes > 0 {
 		store.SetLoadRigSeedBatchBytes(bytes)
 	}
-	timed("open-"+writer, func() {
-		var err error
-		if repo, err = store.OpenDatabase(config); err != nil {
-			t.Fatalf("open the %s store for the metadata seed: %v", writer, err)
-		}
-	})
 	timed("metadata", func() {
-		err := repo.SeedSyntheticMetadata(ctx, ws, spec)
-		if errors.Is(err, store.ErrBoundedMetadataCoverage) && writer == "bounded" {
-			// The bounded seed writer commits canonical rows only; its final
-			// reload refuses them until the catalog covers them (activation
-			// blocker 11). Complete the catalog and reload again.
-			note("bounded seed writer: final reload refused until the catalog is completed (%v)", err)
-			if _, err = repo.CompleteLoadRigMetadataCatalog(ctx); err == nil {
-				err = repo.ReloadWorkspace(ctx, ws)
-			}
-		}
-		if err != nil {
+		if err := repo.SeedSyntheticMetadata(ctx, ws, spec); err != nil {
 			t.Fatalf("seed metadata: %v", err)
 		}
 	})
-	if !upgrade {
-		completeCatalog("catalog-" + writer)
-	}
 	syntheticDocuments := int(math.Ceil(float64(spec.Documents) * scale))
 	for i := range syntheticDocuments {
 		fixture.Documents = append(fixture.Documents, loadRigRef{ID: fmt.Sprintf("lt-doc-%04d", i), TeamID: teamIDs[i%len(teamIDs)]})
@@ -477,7 +419,7 @@ func TestLoadRigSeed(t *testing.T) {
 		"apiKeys": len(fixture.APIKeys), "syntheticProjects": int(math.Ceil(2321 * scale)), "syntheticDocuments": syntheticDocuments,
 		"trash": int(math.Ceil(210 * scale)), "conversations": int(math.Ceil(400 * scale)), "notifications": int(math.Ceil(float64(spec.Notifications) * scale))}
 	report["problems"] = problems
-	fixture.Seed = map[string]any{"scale": scale, "issues": issueCount, "writer": writer}
+	fixture.Seed = map[string]any{"scale": scale, "issues": issueCount, "writer": "bounded"}
 	if err := loadRigWriteJSON(filepath.Join(out, "fixture.json"), fixture, 0o600); err != nil {
 		t.Fatal(err)
 	}

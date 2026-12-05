@@ -128,7 +128,7 @@ func TestScaleRecoveryStartupGolden(t *testing.T) {
 	var seededWorkspaces int
 	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states`).Scan(&seededWorkspaces)
 	_ = db.Close()
-	if err != nil || seededWorkspaces == 0 {
+	if err != nil || seededWorkspaces != 1 {
 		t.Fatalf("invalid recovery seed: %d workspaces, %v", seededWorkspaces, err)
 	}
 	runtime.GC()
@@ -151,7 +151,7 @@ func TestScaleRecoveryStartupGolden(t *testing.T) {
 	if workspaces != seededWorkspaces || decodes != 0 || repo.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("recovery startup workspaces=%d (want %d), full decodes=%d, work retained=%d", workspaces, seededWorkspaces, decodes, repo.MetadataWorkUsedForTesting())
 	}
-	if elapsed > 3*time.Minute || after.HeapAlloc-min(after.HeapAlloc, before.HeapAlloc) > 192<<20 {
+	if elapsed > 90*time.Second || after.HeapAlloc-min(after.HeapAlloc, before.HeapAlloc) > 64<<20 {
 		t.Errorf("recovery startup exceeded its time or heap budget: elapsed=%s retained_heap=%d", elapsed, after.HeapAlloc-min(after.HeapAlloc, before.HeapAlloc))
 	}
 	for _, workspace := range repo.WorkspaceKeys() {

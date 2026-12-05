@@ -20,74 +20,62 @@ func TestScaleSmallCommitUsesOneStatement(t *testing.T) {
 			t.Fatalf("prepared canonical write bypasses capture: %s", query)
 		}
 	}
-	for _, mode := range []string{"shadow", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			f := journalScaleDatabase(t)
-			if f.dialect != "sqlite" {
-				t.Skip("SQLite statement fusion; other dialects use the bounded commit path")
-			}
-			after := scaleHead(t, f)
-			fused, reads := 0, 0
-			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-				if strings.Contains(query, "flow_rj_project") {
-					fused++
-				}
-				if strings.HasPrefix(strings.TrimSpace(query), "SELECT") && strings.Contains(query, "record_journal_dirty") {
-					reads++
-				}
-			})
-			tx, err := f.db.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			journalScalePut(t, tx, f.data.Workspace.URLKey, "projects", "one-statement", map[string]string{"id": "one-statement", "name": "Current summary"})
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 10, 2048)
-			if err != nil || len(page.Transactions) != 1 || len(page.Transactions[0].Records) != 1 || fused != 1 || reads != 0 {
-				t.Fatalf("small commit did not use one statement: fused=%d reads=%d page=%+v err=%v", fused, reads, page, err)
-			}
-		})
+	f := journalScaleDatabase(t)
+	if f.dialect != "sqlite" {
+		t.Skip("SQLite statement fusion; other dialects use the bounded commit path")
+	}
+	after := scaleHead(t, f)
+	fused, reads := 0, 0
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "flow_rj_project") {
+			fused++
+		}
+		if strings.HasPrefix(strings.TrimSpace(query), "SELECT") && strings.Contains(query, "record_journal_dirty") {
+			reads++
+		}
+	})
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, f.data.Workspace.URLKey, "projects", "one-statement", map[string]string{"id": "one-statement", "name": "Current summary"})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 10, 2048)
+	if err != nil || len(page.Transactions) != 1 || len(page.Transactions[0].Records) != 1 || fused != 1 || reads != 0 {
+		t.Fatalf("small commit did not use one statement: fused=%d reads=%d page=%+v err=%v", fused, reads, page, err)
 	}
 }
 
-func TestScaleOffHasNoRowTriggers(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestScaleCanonicalWritePublishesJournalAndCatalog(t *testing.T) {
 	f := journalScaleDatabase(t)
-	var count int
-	query := `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'flow_rj_%' AND tbl_name NOT IN ('record_journal_flush','record_journal_commit','record_journal_commit_v2','record_journal_commit_v3','record_journal_projection_v3','record_journal_context')`
-	if f.dialect == "postgres" {
-		query = `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=current_schema() AND trigger_name LIKE 'flow_rj_%' AND event_object_table NOT IN ('record_journal_flush','record_journal_commit')`
-	} else if f.dialect == "mysql" {
-		query = `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name LIKE 'flow_rj_%' AND event_object_table NOT IN ('record_journal_flush','record_journal_commit')`
-	}
-	if err := f.db.QueryRowContext(t.Context(), query).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("off retains canonical row triggers: %d %v", count, err)
-	}
+	workspace, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+	before := scaleHead(t, f)
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	journalScalePut(t, tx, f.data.Workspace.URLKey, "projects", "off-project", map[string]string{"id": "off-project", "name": "Untracked"})
-	if tx.journalToken != "" || tx.journalBudget != nil {
-		t.Fatal("off performs application journal work")
-	}
+	key := RecordKey{"projects", "off-project"}
+	journalScalePut(t, tx, workspace, key.Kind, key.ID, map[string]string{"id": key.ID, "name": "Captured"})
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"record_versions", "record_journal_dirty", "metadata_catalog"} {
-		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table+` WHERE workspace_key=? AND field='projects' AND record_key='off-project'`, f.data.Workspace.URLKey).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("off wrote %s: %d %v", table, count, err)
+	for _, table := range []string{"workspace_metadata_records", "record_versions", "metadata_catalog"} {
+		var count int
+		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table+` WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.Kind, key.ID).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("committed %s rows = %d, %v", table, count, err)
 		}
+	}
+	page, err := f.ReadCommittedChanges(t.Context(), id, before, 10, 2048)
+	if err != nil || len(page.Transactions) != 1 || len(page.Transactions[0].Records) != 1 || page.Next == before {
+		t.Fatalf("canonical write did not publish one committed record: %+v, %v", page, err)
 	}
 }
 
 func TestScaleSmallCommitFaultRollsBackEverySidecar(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	head := scaleHead(t, f)
@@ -121,7 +109,6 @@ func TestScaleSmallCommitFaultRollsBackEverySidecar(t *testing.T) {
 }
 
 func TestScaleUnchangedSummaryKeepsRelations(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for i, name := range []string{"First", "First", "Renamed"} {
@@ -145,7 +132,6 @@ func TestScaleUnchangedSummaryKeepsRelations(t *testing.T) {
 }
 
 func TestScaleContentKeysMatchGoEncoding(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	parameter := "?"
 	if f.dialect == "postgres" {
@@ -164,7 +150,6 @@ func TestScaleContentKeysMatchGoEncoding(t *testing.T) {
 }
 
 func TestScaleTimezoneKeepsEpochAndAccessChangesRevoke(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	write := func(timezone, access string) {
@@ -202,7 +187,6 @@ func TestScaleTimezoneKeepsEpochAndAccessChangesRevoke(t *testing.T) {
 }
 
 func TestScaleSQLiteBodyEditsKeepAuthorization(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite trigger migration")
@@ -274,7 +258,6 @@ func TestScaleSQLiteBodyEditsKeepAuthorization(t *testing.T) {
 }
 
 func TestScaleSQLitePolicyEpochKeepsSessionAcrossCredentialWrites(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite policy epoch")
@@ -331,7 +314,6 @@ func TestScaleSQLitePolicyEpochKeepsSessionAcrossCredentialWrites(t *testing.T) 
 }
 
 func TestScaleSQLitePolicyEpochChecksExistingCollectionRows(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite policy epoch")
@@ -373,7 +355,6 @@ func TestScaleSQLitePolicyEpochChecksExistingCollectionRows(t *testing.T) {
 }
 
 func TestScaleSQLiteTextRowsUseByteOffsets(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite TEXT and BLOB storage classes")
@@ -394,7 +375,6 @@ func TestScaleSQLiteTextRowsUseByteOffsets(t *testing.T) {
 }
 
 func TestScaleContentKeyFitsCanonicalIDLimits(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	resource, id := strings.Repeat("<", 191), strings.Repeat(">", 191)
 	raw, _ := json.Marshal(map[string]string{"id": id, "body": "Small content"})
@@ -409,7 +389,6 @@ func TestScaleContentKeyFitsCanonicalIDLimits(t *testing.T) {
 }
 
 func TestScaleInlineKeysAreBoundedAndSpillIsAtomic(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite transaction input")
@@ -444,7 +423,6 @@ func TestScaleInlineKeysAreBoundedAndSpillIsAtomic(t *testing.T) {
 }
 
 func TestScaleInlineProtocolBypassFailsCoverageAndRepairs(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite transaction input")
@@ -473,7 +451,6 @@ func TestScaleInlineProtocolBypassFailsCoverageAndRepairs(t *testing.T) {
 }
 
 func TestScaleLockedOrderIsReusedAndInvalidatedByWrites(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite single-record order cache")
@@ -516,7 +493,6 @@ func TestScaleLockedOrderIsReusedAndInvalidatedByWrites(t *testing.T) {
 }
 
 func TestScaleAccountNoopPreservesTimestampAndWriteBudget(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite account comparison")
@@ -557,8 +533,7 @@ func TestScaleAccountNoopPreservesTimestampAndWriteBudget(t *testing.T) {
 	}
 }
 
-func TestScaleEnableRequiresBoundedRepair(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
+func TestScaleJournalResyncRepairsTombstonesAndRevokes(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	before, err := f.AuthzEpoch(t.Context(), workspaceID)
@@ -575,17 +550,8 @@ func TestScaleEnableRequiresBoundedRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := scaleHead(t, f)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	// Exercise the same startup transition on the owned store. Other
-	// enabled handles must stop trusting the database-wide authority too.
-	f.db.journalReady.Store(false)
-	if err := f.ensureRecordJournal(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readAuthzEpoch(t.Context(), f.db, workspaceID); !errors.Is(err, ErrRecordJournalUnavailable) {
-		t.Fatalf("enabled peer trusted disabled authority: %v", err)
-	}
-	tx, err = f.db.BeginTx(t.Context(), nil)
+	untracked := &sqlDatabase{DB: f.db.DB, dialect: f.dialect}
+	tx, err = untracked.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,22 +563,32 @@ func TestScaleEnableRequiresBoundedRepair(t *testing.T) {
 		id := fmt.Sprintf("off-project-%03d", i)
 		journalScalePut(t, tx, workspace, "projects", id, map[string]string{"id": id, "name": "Written while off"})
 	}
+	// Reproduce the persisted state of a backup taken without capture,
+	// including when the fixture database currently has triggers installed.
+	for _, query := range []string{
+		`DELETE FROM record_journal_dirty WHERE workspace_key=? AND field='projects' AND (record_key='removed-while-off' OR record_key LIKE 'off-project-%')`,
+		`DELETE FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key LIKE 'off-project-%'`,
+		`UPDATE record_versions SET version=1,deleted=0 WHERE workspace_key=? AND field='projects' AND record_key='removed-while-off'`,
+	} {
+		if _, err := tx.ExecContext(t.Context(), query, workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	if err := f.ensureRecordJournal(t.Context()); err != nil {
-		t.Fatal(err)
+	if count, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+		t.Fatalf("schedule repair: %d workspaces, %v", count, err)
 	}
 	current, err := f.AuthzEpoch(t.Context(), workspaceID)
 	if err != nil || current == before {
-		t.Fatalf("enable did not revoke old access contexts: %s -> %s %v", before, current, err)
+		t.Fatalf("resync did not revoke old access contexts: %s -> %s %v", before, current, err)
 	}
 	if _, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 256<<10); !errors.Is(err, ErrRecordJournalCoverage) {
-		t.Fatalf("enable trusted missing history: %v", err)
+		t.Fatalf("resync trusted missing history: %v", err)
 	}
 	if _, _, err := f.RecordVersion(t.Context(), workspace, RecordKey{"projects", "off-project-000"}); !errors.Is(err, ErrRecordJournalCoverage) {
-		t.Fatalf("enable trusted missing versions: %v", err)
+		t.Fatalf("resync trusted missing versions: %v", err)
 	}
 	passes := 0
 	for remaining := true; remaining; {
@@ -627,7 +603,7 @@ func TestScaleEnableRequiresBoundedRepair(t *testing.T) {
 	}
 	version, deleted, err := f.RecordVersion(t.Context(), workspace, RecordKey{"projects", "removed-while-off"})
 	if err != nil || !deleted || version != "2" {
-		t.Fatalf("off deletion lost tombstone: %s %t %v", version, deleted, err)
+		t.Fatalf("repair lost tombstone: %s %t %v", version, deleted, err)
 	}
 	page, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 256<<10)
 	if err != nil || page.ResyncRequired || len(page.Transactions) == 0 {
@@ -641,7 +617,6 @@ func TestScaleEnableRequiresBoundedRepair(t *testing.T) {
 }
 
 func TestScaleSmallSummaryMatchesStreaming(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	inputs := []string{
 		` { "id":"p09-projection", "name":"A name", "description":"Secret body", "teamIds":["one","two"], "createdAt":"2026-11-11T10:00:00Z" } `,
@@ -689,14 +664,14 @@ func TestScaleSmallSummaryMatchesStreaming(t *testing.T) {
 }
 
 func TestScaleActivationRepairMakesProgressWithinWriteBudget(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	teams := make([]string, 500)
 	for i := range teams {
 		teams[i] = fmt.Sprintf("grant-%03d", i)
 	}
-	tx, err := f.db.BeginTx(t.Context(), nil)
+	untracked := &sqlDatabase{DB: f.db.DB, dialect: f.dialect}
+	tx, err := untracked.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,9 +683,8 @@ func TestScaleActivationRepairMakesProgressWithinWriteBudget(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	if err := f.ensureRecordJournal(t.Context()); err != nil {
-		t.Fatal(err)
+	if count, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+		t.Fatalf("schedule repair: %d workspaces, %v", count, err)
 	}
 	f.db.maxTransactionBytes = 600 << 10
 	for pass := 0; ; pass++ {
