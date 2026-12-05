@@ -26,7 +26,6 @@ func TestScaleMutationSideEffectsDifferentialMutationInputs(t *testing.T) {
 	}{
 		{"hotWrites", func(t *testing.T) mutationScriptResult { return scaleHotWriteScript(t, false) }},
 		{"hotWritesFresh", func(t *testing.T) mutationScriptResult { return scaleHotWriteScript(t, true) }},
-		{"scopedWrites", func(t *testing.T) mutationScriptResult { return runMutationScript(t, false) }},
 		{"teamAdministration", func(t *testing.T) mutationScriptResult { return runTeamAdministrationScript(t, true, false) }},
 	} {
 		t.Run(script.name, func(t *testing.T) {

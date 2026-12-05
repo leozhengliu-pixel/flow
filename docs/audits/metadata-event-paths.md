@@ -114,21 +114,18 @@ Earlier verified hot/records runs are retained under
 
 `TestAuditedMetadataEventsAvoidIssueHydration` has a subtest per converted event:
 invalid issue-record JSON makes an accidental full hydration fail before the
-callback, and the dispatch trace must be `metadata`. The companion full-path
-comparison checks all metadata/search rows, stored domain event contents,
-webhook previous values and realtime envelopes against
-`ForceFullMutationsForTesting(true)`, ignoring only event IDs and creation times.
-Callback errors and `ErrNoMutation` must not write entity or domain-event rows.
-The comparison also checks stored migration source-input bytes. The direct
-membership-count callbacks have explicit tests that require loaded issues;
-silently treating them as metadata-only would fail instead of returning zero.
+callback, and the dispatch trace must be `metadata`. `TestAuditedMetadataEventsGolden`
+checks expected metadata rows, migration source input and audit rows, stored
+domain events, and ordered webhook, realtime and replay delivery. Canceled
+callbacks, callback errors and `ErrNoMutation` leave entity and event rows
+untouched. The membership-count callbacks have tests that require loaded issues.
 
-`TestMetadataEventHandlerFullPathParity` runs the production feedback, approval,
-undo and key-rotation/revocation scenarios on both paths, preserving their HTTP,
-authorization and validation assertions. No REST, schema or web change is needed.
+`TestMetadataEventHandlerGolden` runs the production feedback, approval,
+undo and key-rotation/revocation scenarios with their HTTP, authorization and
+validation assertions.
 It also runs document upload/link/update/delete and private-team ACL scenarios,
 intake validation/conflict scenarios, credential authentication after rotation,
-and member-attributed review writeback/failure/retry scenarios on both paths.
+and member-attributed review writeback/failure/retry scenarios.
 Repeated production feedback/intake handlers retain timestamps, write zero
 observed entity/domain-event rows and publish zero realtime/webhook envelopes.
 Migration handlers cover preview audit/source retention, mapping edits and
@@ -173,11 +170,12 @@ volumes. Its MySQL issue/discussion digest before and after was
 PostgreSQL/SQLite seed a small issue/comment/activity fixture; they are shared-path
 correctness checks, not 75k scale claims. All providers and callbacks are scripted.
 
-Verification commands, all exit 0:
+Verification commands for the current fixtures.
 
 ```sh
 bash scripts/perf/metadata-event-paths.sh
 cd api
-~/.flow-local/heavy.sh env GOMAXPROCS=2 go test -p 1 ./internal/store ./cmd/server -run '^(TestAuditedMetadata.*|TestIssueCountCallbacksKeepLoadedIssues|TestMetadataEventHandlerFullPathParity)$' -count=1
+~/.flow-local/heavy.sh env GOMAXPROCS=2 go test -p 1 ./internal/store -run '^(TestAuditedMetadata.*|TestIssueCountCallbacksKeepLoadedIssues)$' -count=1
+~/.flow-local/heavy.sh env GOMAXPROCS=2 go test -p 1 ./cmd/server -run '^TestMetadataEventHandlerGolden$' -count=1
 ~/.flow-local/heavy.sh env GOMAXPROCS=2 go vet -p 1 ./...
 ```

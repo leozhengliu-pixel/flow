@@ -142,15 +142,13 @@ func (f scaleIssueUpdateFixture) triageWriterBudgetGenerate(t *testing.T, ids []
 	}
 }
 
-// sw440Check asserts what the legacy run of a case must have done for the
-// differential to be meaningful.
-func triageWriterBudgetCheck(t *testing.T, legacy scaleIssueUpdateOutcome, started time.Time, private string, auto, moved bool) {
+func triageWriterBudgetCheck(t *testing.T, got scaleIssueUpdateOutcome, started time.Time, private string, auto, moved bool) {
 	t.Helper()
-	if legacy.Code != http.StatusOK {
-		t.Fatalf("legacy status %d: %s", legacy.Code, legacy.Body)
+	if got.Code != http.StatusOK {
+		t.Fatalf("generation status %d: %.500s", got.Code, got.Body)
 	}
 	var issues []domain.Issue
-	if err := json.Unmarshal(legacy.Body, &issues); err != nil {
+	if err := json.Unmarshal(got.Body, &issues); err != nil {
 		t.Fatal(err)
 	}
 	generated, toPrivate, renumbered, archived := 0, 0, 0, 0
@@ -169,53 +167,49 @@ func triageWriterBudgetCheck(t *testing.T, legacy scaleIssueUpdateOutcome, start
 		}
 	}
 	accepted, history := 0, 0
-	for _, row := range legacy.State.Suggestions {
+	for _, row := range got.State.Suggestions {
 		if strings.Contains(row[2].(string), `"state":"accepted"`) && strings.Contains(row[0].(string), "issue_suggestion_") {
 			accepted++
 		}
 	}
-	for _, row := range legacy.State.Content {
+	for _, row := range got.State.Content {
 		if strings.HasPrefix(row[3].(string), `{"id":"sw440-`) {
 			history++
 		}
 	}
-	t.Logf("legacy: %d results (%d archived), %d generated, %d accepted, %d renumbered (%d into the private team), %d history rows, %d events, %d webhooks, %d realtime",
-		len(issues), archived, generated, accepted, renumbered, toPrivate, history, len(legacy.State.Events), len(legacy.Webhooks), len(legacy.Realtime))
+	t.Logf("%d results (%d archived), %d generated, %d accepted, %d renumbered (%d into the private team), %d history rows",
+		len(issues), archived, generated, accepted, renumbered, toPrivate, history)
 	if generated < 700 || archived == 0 {
-		t.Fatalf("legacy generated suggestions for %d issues (%d archived)", generated, archived)
+		t.Fatalf("generated suggestions for %d issues (%d archived)", generated, archived)
 	}
 	if history < 5000 {
-		t.Fatalf("legacy kept %d seeded history rows", history)
+		t.Fatalf("generation kept %d seeded history rows", history)
 	}
-	if len(legacy.State.Events) != 1 || len(legacy.Webhooks) != 1 || len(legacy.Realtime) != 1 {
-		t.Fatalf("legacy events/webhooks/realtime %d/%d/%d, want one suggestion write", len(legacy.State.Events), len(legacy.Webhooks), len(legacy.Realtime))
+	if len(got.State.Events) != 1 || len(got.Webhooks) != 1 || len(got.Realtime) != 1 {
+		t.Fatalf("events/webhooks/realtime %d/%d/%d, want one suggestion write", len(got.State.Events), len(got.Webhooks), len(got.Realtime))
 	}
 	if auto && accepted == 0 {
-		t.Fatal("legacy auto actions accepted nothing")
+		t.Fatal("auto actions accepted nothing")
 	}
 	if moved && (renumbered < 50 || toPrivate == 0) {
-		t.Fatalf("legacy triage moved %d issues, %d into the private team", renumbered, toPrivate)
+		t.Fatalf("triage moved %d issues, %d into the private team", renumbered, toPrivate)
 	}
 }
 
 // Triage generation over a 1000-issue scope with a realistic history, called
-// as the batch route calls it after its write, from an empty work budget:
-// legacy, warm and SQL-reloaded runs agree byte for byte on the result, issue,
-// history, suggestion, document, sequence and alias rows, events, webhooks,
-// realtime and the installed image. Team auto-moves append to and merge into
-// the moved issues' history.
-func TestThousandIssueTriageGenerationDifferential(t *testing.T) {
+// as the batch route calls it after its write, from an empty work budget.
+func TestThousandIssueTriageGenerationGolden(t *testing.T) {
 	triageWriterBudgetRun(t, "suggest", nil, false)
 }
 
-func TestThousandIssueTriageAutoActionsDifferential(t *testing.T) {
+func TestThousandIssueTriageAutoActionsGolden(t *testing.T) {
 	triageWriterBudgetRun(t, "auto-actions", func(settings *domain.TriageIntelligenceSettings) {
 		settings.AssigneeAction, settings.ProjectAction, settings.LabelAction = "auto", "auto", "auto"
 		settings.DuplicateAction, settings.RelatedAction = "auto", "auto"
 	}, false)
 }
 
-func TestThousandIssueTriageTeamAutoMoveDifferential(t *testing.T) {
+func TestThousandIssueTriageTeamAutoMoveGolden(t *testing.T) {
 	triageWriterBudgetRun(t, "team-auto-move", func(settings *domain.TriageIntelligenceSettings) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"
 	}, true)
@@ -236,22 +230,24 @@ func triageWriterBudgetRun(t *testing.T, name string, actions func(*domain.Triag
 			setup = triageBatchActions(f, actions)
 		}
 		f.prepareTriageReset(t, f.prepare(scaleIssueUpdateCase{setup: setup, issue: f.triage.ID}))
-		started := time.Now().UTC()
-		outcomes := f.differential(t, name, func(service *server) *httptest.ResponseRecorder {
-			bounded := service.store.BoundedMetadataEnabled()
-			if bounded && service.store.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("the bounded run does not start from an empty work budget")
-			}
-			service.store.MetadataWorkPeakForTesting()
-			began := time.Now()
-			w := f.triageWriterBudgetGenerate(t, ids)(service)
-			t.Logf("bounded=%t generation took %s", bounded, time.Since(began))
-			if bounded {
-				t.Logf("bounded peak work %.1f MB", float64(service.store.MetadataWorkPeakForTesting())/(1<<20))
-			}
-			return w
-		})
-		triageWriterBudgetCheck(t, outcomes[0], started, f.private, actions != nil, moved)
+		for _, source := range []string{"warm", "reloaded"} {
+			t.Run(source, func(t *testing.T) {
+				var head int64
+				got, started := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+					head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
+					if service.store.MetadataWorkUsedForTesting() != 0 {
+						t.Fatal("generation started with owned work")
+					}
+					service.store.MetadataWorkPeakForTesting()
+					began := time.Now()
+					w := f.triageWriterBudgetGenerate(t, ids)(service)
+					t.Logf("generation took %s, peak work %.1f MB", time.Since(began), float64(service.store.MetadataWorkPeakForTesting())/(1<<20))
+					return w
+				})
+				triageWriterBudgetCheck(t, got, started, f.private, actions != nil, moved)
+				f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
+			})
+		}
 	})
 }
 

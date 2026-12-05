@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,80 +18,33 @@ import (
 	"flow/api/internal/store"
 )
 
-// TestMutationFastPathsMatchFullPath runs everyday project, release,
-// document, cycle and initiative edits twice — once through the
-// metadata-only and scoped mutation paths, once forced through the full
-// workspace path — and requires the same persisted workspace, realtime
-// payloads and domain events (including webhook previous values).
-func TestMutationFastPathsMatchFullPath(t *testing.T) {
-	fast := runMutationScript(t, false)
-	full := runMutationScript(t, true)
-	if len(fast.events) < 20 || len(fast.webhooks) < 20 {
-		t.Fatalf("captured %d realtime and %d webhook events; the sinks are not wired", len(fast.events), len(fast.webhooks))
-	}
-	if len(fast.events) != len(full.events) {
-		t.Fatalf("realtime events: fast %d, full %d\nfast=%v\nfull=%v", len(fast.events), len(full.events), fast.events, full.events)
-	}
-	for index := range fast.events {
-		if fast.events[index] != full.events[index] {
-			t.Errorf("realtime event %d differs:\nfast %s\nfull %s", index, fast.events[index], full.events[index])
-		}
-	}
-	if len(fast.webhooks) != len(full.webhooks) {
-		t.Fatalf("webhook events: fast %d, full %d", len(fast.webhooks), len(full.webhooks))
-	}
-	for index := range fast.webhooks {
-		if fast.webhooks[index] != full.webhooks[index] {
-			t.Errorf("webhook event %d differs:\nfast %s\nfull %s", index, fast.webhooks[index], full.webhooks[index])
-		}
-	}
-	for key, value := range full.state {
-		if fast.state[key] != value {
-			t.Errorf("bootstrap %q differs:\nfast %.2000s\nfull %.2000s", key, fast.state[key], value)
-		}
-	}
-	if fast.remindersArchived != 2 {
-		t.Fatalf("archived %d seeded update reminders, want 2", fast.remindersArchived)
-	}
-	if !fast.automated {
-		t.Fatal("release completion automation did not move the release issue")
-	}
-}
-
 type mutationScriptResult struct {
-	events            []string
-	webhooks          []string
-	state             map[string]string
-	automated         bool
-	remindersArchived int
-	cleaned           bool
+	events   []string
+	webhooks []string
+	state    map[string]string
+	cleaned  bool
 }
 
-func runMutationScript(t *testing.T, forceFull bool) mutationScriptResult {
-	t.Helper()
-	// This oracle forces the legacy full-workspace dispatch.
-	if forceFull {
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	}
-	restore := store.ForceFullMutationsForTesting(forceFull)
-	defer restore()
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+func TestMutationFastPathsGolden(t *testing.T) {
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	path := filepath.Join(t.TempDir(), "flow.db")
+	repository, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	result := mutationScriptResult{state: map[string]string{}}
-	// The arms compare every realtime event: a delivery scheduler tick (a
-	// Pulse summary, say) landing inside only the slower arm is not part of
-	// the script.
 	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
 	handler := newTestHandler(t, service)
-	// newHandler installs the server's sinks; capture the store's output instead.
+	if err := service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var realtime []domain.RealtimeEvent
+	var webhooks []domain.DomainEvent
 	repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-		result.events = append(result.events, event.Type+" "+mutationNanoID.ReplaceAllString(event.AggregateID, "<n>")+" "+normalizeMutationJSON(event.Payload, true))
+		realtime = append(realtime, event)
 	})
 	repository.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-		result.webhooks = append(result.webhooks, event.Type+" "+mutationNanoID.ReplaceAllString(event.AggregateID, "<n>")+" "+normalizeMutationJSON(event.Payload, false)+" "+normalizeMutationJSON(event.PreviousValues, false))
+		webhooks = append(webhooks, event)
 	})
 	call := func(method, path string, input any, want int) map[string]any {
 		t.Helper()
@@ -100,6 +54,10 @@ func runMutationScript(t *testing.T, forceFull bool) mutationScriptResult {
 	}
 	id := func(value map[string]any) string { text, _ := value["id"].(string); return text }
 	fixture := repository.Bootstrap()
+	head, err := repository.WorkspaceChangeHead(t.Context(), fixture.Workspace.URLKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	team, project, user := fixture.Teams[0], fixture.Projects[0], fixture.Users[0]
 	doneState := ""
 	for _, state := range requestJSON[[]domain.WorkflowState](t, handler, http.MethodGet, "/api/teams/"+team.ID+"/states", nil, http.StatusOK) {
@@ -169,20 +127,43 @@ func runMutationScript(t *testing.T, forceFull bool) mutationScriptResult {
 	call(http.MethodDelete, "/api/releases/"+id(second), nil, http.StatusNoContent)
 
 	moved := requestJSON[domain.Issue](t, handler, http.MethodGet, "/api/issue-records/"+id(issue), nil, http.StatusOK)
-	result.automated = moved.State.ID == doneState
-	bootstrap := requestJSON[map[string]json.RawMessage](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
-	for key, raw := range bootstrap {
-		result.state[key] = normalizeMutationJSON(raw, false)
+	if moved.State.ID != doneState || moved.ProjectMilestoneID != nil {
+		t.Fatal("release automation or milestone deletion did not update the issue")
 	}
-	// The HTTP bootstrap filters the inbox to the viewer; compare every
-	// stored record-backed collection as well.
-	stored, ok := repository.BootstrapFor(fixture.Workspace.URLKey)
+	reopened, err := store.OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	stored, ok := reopened.BootstrapFor(fixture.Workspace.URLKey)
 	if !ok {
 		t.Fatal("workspace missing")
 	}
-	for key, value := range map[string]any{"store.notifications": stored.Notifications, "store.deliveries": stored.NotificationDeliveries, "store.activities": stored.Activities, "store.comments": stored.Comments, "store.issues": stored.Issues} {
-		raw, _ := json.Marshal(value)
-		result.state[key] = normalizeMutationJSON(raw, false)
+	row, err := reopened.IssueRecord(t.Context(), fixture.Workspace.URLKey, id(issue))
+	if err != nil || row.State.ID != doneState || row.ProjectMilestoneID != nil || row.Title != "Scoped" {
+		t.Fatal("release automation and milestone deletion did not persist", err)
+	}
+	if settings := stored.UserSettings[user.ID]; settings.FontSize != "large" || settings.HomeView != "inbox" {
+		t.Fatal("account settings patches did not preserve both values", settings)
+	}
+	if p := projectFromStore(t, reopened, project.ID); p.Icon != "Rocket" || p.Color != "#4ea7fc" || p.UpdateSchedule == nil || p.UpdateSchedule.Mode != "never" {
+		t.Fatal("project edits did not persist")
+	}
+	if updates := stored.ProjectUpdates[project.ID]; len(updates) != 1 || updates[0].ID != id(update) || updates[0].Body != "On track (edited)" {
+		t.Fatal("project update postimage differs", updates)
+	}
+	if !slices.ContainsFunc(stored.Documents, func(d domain.Document) bool {
+		return d.ID == id(document) && d.IssueID == id(other) && d.Content == "Hello"
+	}) ||
+		!slices.ContainsFunc(stored.Initiatives, func(i domain.Initiative) bool {
+			return i.ID == id(initiative) && i.Summary == "Ship" && slices.Equal(i.ProjectIDs, []string{project.ID})
+		}) {
+		t.Fatal("document or initiative did not retain its committed links")
+	}
+	if !slices.ContainsFunc(stored.Releases, func(r domain.Release) bool {
+		return r.ID == id(release) && r.Name == "1.0.0" && slices.Equal(r.IssueIDs, []string{id(issue), id(other)})
+	}) || slices.ContainsFunc(stored.Releases, func(r domain.Release) bool { return r.ID == id(second) }) {
+		t.Fatal("release edits or deletion did not persist")
 	}
 	archived := 0
 	for _, notification := range stored.Notifications {
@@ -190,8 +171,49 @@ func runMutationScript(t *testing.T, forceFull bool) mutationScriptResult {
 			archived++
 		}
 	}
-	result.remindersArchived = archived
-	return result
+	if archived != 2 {
+		t.Fatalf("archived %d seeded reminders, want 2", archived)
+	}
+	changes, err := reopened.WorkspaceChanges(t.Context(), fixture.Workspace.ID, head, 100)
+	if err != nil || changes.HasMore || changes.ResyncRequired {
+		t.Fatal("could not replay mutation script", err)
+	}
+	var webhookTypes, realtimeTypes []string
+	for _, event := range webhooks {
+		webhookTypes = append(webhookTypes, event.Type)
+	}
+	for _, event := range realtime {
+		realtimeTypes = append(realtimeTypes, event.Type)
+	}
+	wantWebhooks := strings.Fields(`
+		loop.created test.reminder_seeded team.settings_updated user_settings.updated user_settings.updated
+		project.updated project.milestone_created issue.created issue.created project.milestone_deleted
+		project.update_created project.update_updated project.update_commented project.update_reaction_toggled
+		project.commented project.comment_updated project.comment_reaction_toggled test.reminder_seeded
+		project.updated document.created document.updated cycle.updated initiative.created initiative.updated
+		release_pipeline.created release.created release.updated release.updated release.updated release.note_created
+		test.issue_ages release.updated release.created release.deleted`)
+	wantRealtime := slices.Insert(slices.Clone(wantWebhooks), 1, "notification.created")
+	wantRealtime = slices.Insert(wantRealtime, 18, "notification.created")
+	if !slices.Equal(webhookTypes, wantWebhooks) || !slices.Equal(realtimeTypes, wantRealtime) {
+		t.Fatalf("publication order changed: hooks=%v realtime=%v", webhookTypes, realtimeTypes)
+	}
+	if len(changes.Records) != len(webhooks) {
+		t.Fatalf("replayed %d changes for %d webhooks", len(changes.Records), len(webhooks))
+	}
+	for i, change := range changes.Records {
+		event := webhooks[i]
+		if change.Seq != head+int64(i)+1 || change.Event.ID != event.ID || change.Event.Type != event.Type || change.Event.AggregateID != event.AggregateID ||
+			!reflect.DeepEqual(change.Event.Payload, event.Payload) {
+			t.Fatalf("replay event %d differs from published event %s", i, event.Type)
+		}
+		rows, err := reopened.Events(t.Context(), event.AggregateID)
+		if err != nil || !slices.ContainsFunc(rows, func(row domain.DomainEvent) bool {
+			return row.ID == event.ID && reflect.DeepEqual(row.PreviousValues, event.PreviousValues)
+		}) {
+			t.Fatalf("SQL event %d lost webhook previous values: %v", i, err)
+		}
+	}
 }
 
 var (
@@ -247,10 +269,8 @@ func normalizeMutationJSON(raw []byte, dropCounts bool) string {
 	return strings.TrimSpace(string(encoded))
 }
 
-// Page loads run the schedule maintenance. When a reminder cannot be
-// delivered the trigger stays true; the job must then leave the workspace (and
-// every other client's realtime stream) alone instead of rewriting it on each
-// load.
+// A delivery sweep can keep finding an overdue project whose lead has the
+// inbox disabled. Only the first sweep should write and publish.
 func TestScheduleMaintenanceSkipsNoOpWrites(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
@@ -258,7 +278,11 @@ func TestScheduleMaintenanceSkipsNoOpWrites(t *testing.T) {
 	}
 	defer repository.Close()
 	maintained := 0
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newTestHandler(t, service)
+	if err := service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 		if event.Type == "schedules.maintained" {
 			maintained++
@@ -266,11 +290,12 @@ func TestScheduleMaintenanceSkipsNoOpWrites(t *testing.T) {
 	})
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	project := bootstrap.Projects[0]
+	now := time.Now().UTC().Truncate(time.Minute)
 	requestJSON[map[string]any](t, handler, http.MethodPut, "/api/project-update-settings", map[string]any{"cadenceDays": 1}, http.StatusOK)
 	if err := repository.MutateWorkspace(workspaceFixtureContext(context.Background()), bootstrap.Workspace.URLKey, "test.project_aged", project.ID, nil, func(data *domain.Bootstrap) error {
 		for index := range data.Projects {
 			if data.Projects[index].ID == project.ID {
-				data.Projects[index].CreatedAt = time.Now().UTC().Add(-72 * time.Hour)
+				data.Projects[index].CreatedAt = now.Add(-72 * time.Hour)
 				data.Projects[index].Health = "onTrack"
 			}
 		}
@@ -289,6 +314,13 @@ func TestScheduleMaintenanceSkipsNoOpWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
+	if maintained != 0 {
+		t.Fatal("bootstrap triggered schedule maintenance")
+	}
+	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
+	if err := service.processDueDeliveries(ctx, now); err != nil {
+		t.Fatal(err)
+	}
 	if maintained != 1 {
 		t.Fatalf("first maintenance published %d events, want 1 (health %q)", maintained, projectFromStore(t, repository, project.ID).Health)
 	}
@@ -296,8 +328,10 @@ func TestScheduleMaintenanceSkipsNoOpWrites(t *testing.T) {
 	if stored.Health != "noUpdate" {
 		t.Fatalf("overdue project health = %q", stored.Health)
 	}
-	for range 3 {
-		requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
+	for minute := 1; minute <= 3; minute++ {
+		if err := service.processDueDeliveries(ctx, now.Add(time.Duration(minute)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if maintained != 1 {
 		t.Fatalf("no-op maintenance kept publishing: %d events", maintained)

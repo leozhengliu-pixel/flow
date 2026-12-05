@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,16 +22,15 @@ import (
 	"flow/api/internal/store"
 )
 
-// PATCH /api/issue-records/{id} through the bounded UpdateIssueRecord and
-// the bounded destination checks, compared with the legacy writer and the
-// paged projection: plain edits, markdown/structured/legacy-editor
+// PATCH /api/issue-records/{id} through UpdateIssueRecord and the destination
+// checks: plain edits, markdown/structured/legacy-editor
 // descriptions with mentions and former-member checks against the previous
 // state and queued collaboration updates, team moves (labels, states,
 // documents, children, projects, numbering and notification audience),
 // destination project/cycle/assignee checks, private teams, guests and
 // credentials, cancellation, concurrent writers and the stale-close/archive
-// automation. Legacy, warm and SQL-reloaded runs must agree byte for byte
-// except generated IDs and clocks.
+// automation. Field edits pin the warm and SQL-reloaded outcomes. Team moves
+// still exercise the legacy projection and writer.
 
 var scaleIssueUpdateCollaboration = regexp.MustCompile(`collab_\d+_[0-9a-f]{16}`)
 
@@ -57,15 +57,16 @@ type scaleIssueUpdateCase struct {
 	name string
 	opts scaleTeamMoveOptions
 	// edit adjusts the moved issue after the team-move seed.
-	edit  func(*domain.Issue)
-	setup func(*testing.T)
-	user  domain.User
-	key   *domain.APIKey
-	issue string
-	body  map[string]any
-	stop  bool
-	code  int
-	// check inspects the legacy outcome (every source equals it).
+	edit            func(*domain.Issue)
+	setup           func(*testing.T)
+	user            domain.User
+	key             *domain.APIKey
+	issue           string
+	body            map[string]any
+	stop            bool
+	code            int
+	cyclePromotesTo string
+	// check inspects the verified outcome.
 	check func(*testing.T, scaleIssueUpdateOutcome)
 }
 
@@ -250,6 +251,60 @@ func (f scaleIssueUpdateFixture) run(t *testing.T, source string, call func(*ser
 	return got, started
 }
 
+func issueGoldenHead(t *testing.T, repo *store.SQLiteStore, workspace string) int64 {
+	t.Helper()
+	head, err := repo.WorkspaceChangeHead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+func (f scaleIssueUpdateFixture) checkIssueGoldenEvents(t *testing.T, head int64, got scaleIssueUpdateOutcome, want ...string) []store.ChangeRecord {
+	t.Helper()
+	changes, err := f.repository.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 100)
+	if err != nil || changes.HasMore || changes.ResyncRequired || len(changes.Records) != len(want) ||
+		len(got.State.Events) != len(want) || len(got.Webhooks) != len(want) {
+		t.Fatalf("SQL events=%d webhooks=%d replay=%d, want %v, replay error=%v", len(got.State.Events), len(got.Webhooks), len(changes.Records), want, err)
+	}
+	primary := 0
+	for _, raw := range got.Realtime {
+		var event domain.RealtimeEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "notification.created" && len(want) != 0 {
+			continue
+		}
+		if primary >= len(want) || event.Type != want[primary] || event.AggregateID != changes.Records[primary].Event.AggregateID {
+			t.Fatalf("realtime event %d = %s on %s, want sequence %v", primary, event.Type, event.AggregateID, want)
+		}
+		primary++
+	}
+	if primary != len(want) {
+		t.Fatalf("realtime published %d primary events, want %v", primary, want)
+	}
+	for i, kind := range want {
+		durable, sql := changes.Records[i], got.State.Events[i]
+		var sqlPayload, sqlPrevious json.RawMessage
+		if raw, _ := sql[2].(string); raw != "" {
+			sqlPayload = json.RawMessage(raw)
+		}
+		if raw, _ := sql[3].(string); raw != "" {
+			sqlPrevious = json.RawMessage(raw)
+		}
+		var hook domain.DomainEvent
+		if err := json.Unmarshal(got.Webhooks[i], &hook); err != nil || durable.Event.Type != kind || sql[0] != kind || hook.Type != kind ||
+			durable.Seq != head+int64(i)+1 || hook.AggregateID != durable.Event.AggregateID || sql[1] != hook.AggregateID ||
+			!reflect.DeepEqual(notificationsJSON(t, hook.Payload), notificationsJSON(t, durable.Event.Payload)) ||
+			!reflect.DeepEqual(notificationsJSON(t, hook.Payload), notificationsJSON(t, sqlPayload)) ||
+			!reflect.DeepEqual(notificationsJSON(t, hook.PreviousValues), notificationsJSON(t, sqlPrevious)) {
+			t.Fatalf("event %d (%s) differs across SQL, replay and webhook, error=%v", i, kind, err)
+		}
+	}
+	return changes.Records
+}
+
 func (f scaleIssueUpdateFixture) reloaded(t *testing.T) json.RawMessage {
 	t.Helper()
 	if oracle := f.reloadOracle; oracle != nil {
@@ -342,28 +397,28 @@ func (f scaleIssueUpdateFixture) runCases(t *testing.T, cases []scaleIssueUpdate
 			outcomes := f.differential(t, test.name, func(service *server) *httptest.ResponseRecorder {
 				return f.patch(service, test.user, test.key, test.issue, test.body, test.stop)
 			})
-			legacy := outcomes[0]
-			t.Logf("legacy status %d", legacy.Code)
-			if dir := os.Getenv("FLOW_ISSUE_UPDATE_DUMP"); dir != "" && legacy.Code >= 500 {
-				_ = os.WriteFile(dir+"/failed-"+test.name+".json", []byte(scaleIssueUpdateNormalize(t, legacy, time.Time{})), 0o600)
+			got := outcomes[0]
+			t.Logf("status %d", got.Code)
+			if dir := os.Getenv("FLOW_ISSUE_UPDATE_DUMP"); dir != "" && got.Code >= 500 {
+				_ = os.WriteFile(dir+"/failed-"+test.name+".json", []byte(scaleIssueUpdateNormalize(t, got, time.Time{})), 0o600)
 			}
-			if test.code != 0 && legacy.Code != test.code {
-				t.Fatalf("legacy status %d, want %d: %s", legacy.Code, test.code, legacy.Body)
+			if test.code != 0 && got.Code != test.code {
+				t.Fatalf("status %d, want %d: %s", got.Code, test.code, got.Body)
 			}
-			if legacy.Code != http.StatusOK && len(legacy.State.Events) != 0 {
-				t.Fatalf("legacy failure published %d events", len(legacy.State.Events))
+			if (got.Code != http.StatusOK || test.name == "noop") && (len(got.State.Events)+len(got.Webhooks)+len(got.Realtime) != 0) {
+				t.Fatal("refused or unchanged issue PATCH published events")
 			}
 			if test.check != nil {
-				test.check(t, legacy)
+				test.check(t, got)
 			}
-			if team, move := test.body["teamId"].(string); move && legacy.Code == http.StatusOK {
-				issue := scaleTeamMoveIssue(t, scaleTeamMoveOutcome{State: legacy.State.scaleTeamMoveState}, test.issue)
-				if issue.Team.ID != team || team != f.public && (len(issue.PreviousIdentifiers) == 0 || len(legacy.State.Aliases) == 0) {
-					t.Fatalf("legacy move: team %s previous %v aliases %v", issue.Team.ID, issue.PreviousIdentifiers, legacy.State.Aliases)
+			if team, move := test.body["teamId"].(string); move && got.Code == http.StatusOK {
+				issue := scaleTeamMoveIssue(t, scaleTeamMoveOutcome{State: got.State.scaleTeamMoveState}, test.issue)
+				if issue.Team.ID != team || team != f.public && (len(issue.PreviousIdentifiers) == 0 || len(got.State.Aliases) == 0) {
+					t.Fatalf("move: team %s previous %v aliases %v", issue.Team.ID, issue.PreviousIdentifiers, got.State.Aliases)
 				}
 				// The installed documents (rows, or the inline field).
 				var installed struct{ Documents []domain.Document }
-				if err := json.Unmarshal(legacy.Installed, &installed); err != nil {
+				if err := json.Unmarshal(got.Installed, &installed); err != nil {
 					t.Fatal(err)
 				}
 				scoped := 0
@@ -373,10 +428,171 @@ func (f scaleIssueUpdateFixture) runCases(t *testing.T, cases []scaleIssueUpdate
 					}
 				}
 				if team != f.public && test.issue == f.triage.ID && scoped == 0 {
-					t.Fatal("legacy move did not rescope the attached documents")
+					t.Fatal("move did not rescope the attached documents")
 				}
 			}
 		})
+	}
+}
+
+func (f scaleIssueUpdateFixture) runFieldGoldens(t *testing.T, cases []scaleIssueUpdateCase) {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
+	jobs := func(t *testing.T) [][]any {
+		return f.rows(t, `SELECT id,kind,data FROM post_commit_jobs WHERE workspace_key=? ORDER BY id`, workspace)
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if test.issue == "" {
+				test.issue = f.triage.ID
+			}
+			f.scaleTriageWriterFixture.prepare = f.prepare(test)
+			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
+			for _, source := range []string{"warm", "reloaded"} {
+				t.Run(source, func(t *testing.T) {
+					var head int64
+					var before domain.Issue
+					var priorJobs [][]any
+					got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+						head = issueGoldenHead(t, service.store, workspace)
+						priorJobs = jobs(t)
+						if test.code == http.StatusOK {
+							var err error
+							before, err = service.store.IssueRecord(t.Context(), workspace, test.issue)
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						prior := f.state(t)
+						w := f.patch(service, test.user, test.key, test.issue, test.body, test.stop)
+						if (test.code != http.StatusOK || test.name == "noop") && (!reflect.DeepEqual(prior, f.state(t)) || !reflect.DeepEqual(priorJobs, jobs(t))) {
+							t.Fatal("refused or unchanged issue PATCH wrote SQL rows")
+						}
+						return w
+					})
+					if got.Code != test.code {
+						t.Fatalf("PATCH returned %d, want %d: %s", got.Code, test.code, got.Body)
+					}
+					if test.code != http.StatusOK || test.name == "noop" {
+						f.checkIssueGoldenEvents(t, head, got)
+						return
+					}
+					committed := f.checkIssueGoldenEvents(t, head, got, "issue.updated")[0]
+					row := scaleTeamMoveIssue(t, scaleTeamMoveOutcome{State: got.State.scaleTeamMoveState}, test.issue)
+					checkIssueFieldsPostimage(t, test, row, before, got.Body)
+					credential := ""
+					if test.key != nil {
+						credential = test.key.ID
+					}
+					var wantJobs []store.PostCommitJob
+					if test.cyclePromotesTo == "" {
+						wantJobs = append(wantJobs, store.PostCommitJob{Kind: store.PostCommitTriage, IDs: []string{row.ID}, UserID: test.user.ID, CredentialID: credential})
+					}
+					if row.DocumentContent != nil {
+						previous := "document_content_" + row.ID
+						if before.DocumentContent != nil {
+							previous = before.DocumentContent.ID
+						}
+						wantJobs = append(wantJobs, store.PostCommitJob{Kind: store.PostCommitDiscard, IDs: []string{previous}})
+						if updates, ok := test.body["documentUpdateIds"].([]string); ok {
+							wantJobs = append(wantJobs, store.PostCommitJob{Kind: store.PostCommitCompact, Subject: row.DocumentContent.ID, IDs: updates})
+						}
+					}
+					for i := range wantJobs {
+						wantJobs[i].ID = fmt.Sprintf("%s_%04d", committed.Event.ID, i)
+					}
+					var newJobs []store.PostCommitJob
+					for _, raw := range jobs(t) {
+						if slices.ContainsFunc(priorJobs, func(prior []any) bool { return prior[0] == raw[0] }) {
+							continue
+						}
+						var job store.PostCommitJob
+						if err := json.Unmarshal([]byte(raw[2].(string)), &job); err != nil {
+							t.Fatal(err)
+						}
+						job.ID, job.Kind = raw[0].(string), raw[1].(string)
+						newJobs = append(newJobs, job)
+					}
+					if !reflect.DeepEqual(newJobs, wantJobs) {
+						t.Fatalf("committed jobs differ from the expected order or payloads: got %d, want %d", len(newJobs), len(wantJobs))
+					}
+				})
+			}
+		})
+	}
+}
+
+func checkIssueFieldsPostimage(t *testing.T, test scaleIssueUpdateCase, row, before domain.Issue, body json.RawMessage) {
+	t.Helper()
+	var receipt domain.Issue
+	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID != row.ID || receipt.Version != row.Version || row.Version != before.Version+1 {
+		t.Fatal("field edit did not return the committed issue version", err)
+	}
+	if test.cyclePromotesTo != "" && (before.State.Type != "backlog" || row.State.ID != test.cyclePromotesTo || row.State.Type != "unstarted" ||
+		receipt.State.ID != row.State.ID || row.TriagedAt == nil || row.StatusChangedAt == nil || row.SortOrder != before.SortOrder) {
+		t.Fatalf("cycle assignment saved state %q, want %q with triage and status timestamps and the original rank", row.State.ID, test.cyclePromotesTo)
+	}
+	for field, value := range test.body {
+		var actual any
+		switch field {
+		case "title":
+			actual = row.Title
+		case "priority":
+			actual = row.Priority
+		case "estimate":
+			if row.Estimate != nil {
+				actual = int(*row.Estimate)
+			}
+		case "dueDate":
+			if row.DueDate != nil {
+				actual = *row.DueDate
+			}
+		case "sortOrder":
+			actual = row.SortOrder
+		case "icon":
+			actual = row.Icon
+		case "description":
+			actual = row.Description
+		case "descriptionState":
+			actual = row.DescriptionState
+		case "descriptionData":
+			if row.DocumentContent != nil {
+				actual = row.DocumentContent.ContentData
+			}
+		case "assigneeId":
+			if row.Assignee != nil {
+				actual = row.Assignee.ID
+			}
+		case "projectId":
+			actual = ""
+			if row.Project != nil {
+				actual = row.Project.ID
+			}
+		case "cycleId":
+			if row.CycleID != nil {
+				actual = *row.CycleID
+			}
+		case "stateId":
+			actual = row.State.ID
+		case "labelIds":
+			actual = scaleTeamMoveLabelIDs(row)
+		case "documentUpdateIds", "expectedVersion":
+			continue
+		default:
+			t.Fatal("missing postimage assertion for", field)
+		}
+		if !reflect.DeepEqual(notificationsJSON(t, actual), notificationsJSON(t, value)) {
+			t.Fatalf("stored %s = %v, want %v", field, actual, value)
+		}
+	}
+	if row.DocumentContent != nil {
+		version := int64(1)
+		if before.DocumentContent != nil {
+			version += before.DocumentContent.Version
+		}
+		if row.DocumentContent.Version != version || row.DocumentContent.Content != row.Description || receipt.DocumentContent == nil || receipt.DocumentContent.ID != row.DocumentContent.ID {
+			t.Fatal("description did not return the stored document generation and version")
+		}
 	}
 }
 
@@ -394,7 +610,7 @@ func scaleIssueUpdateNotifications(outcome scaleIssueUpdateOutcome) map[string]b
 	return recipients
 }
 
-func TestScaleIssueUpdateFieldsDifferential(t *testing.T) {
+func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -409,8 +625,8 @@ func TestScaleIssueUpdateFieldsDifferential(t *testing.T) {
 		subscribe(issue)
 		issue.DocumentContent = &domain.DocumentContent{ID: "document_content_" + issue.ID, Version: 2, Content: "Earlier", ContentState: previousState}
 	}
-	// Each Yjs document has a new client ID. Reuse the same queued edit for
-	// all runs so the differential compares identical input bytes.
+	// The collaboration generator chooses a client ID. Replay the exact update
+	// bytes in both bounded views.
 	queuedEdit, err := base64.StdEncoding.DecodeString(mentioningCollaborationState(f.former.ID))
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +642,7 @@ func TestScaleIssueUpdateFieldsDifferential(t *testing.T) {
 		raw, _ := json.Marshal(mentioningDocument("Editor ", ids...))
 		return string(raw)
 	}
-	f.runCases(t, []scaleIssueUpdateCase{
+	f.runFieldGoldens(t, []scaleIssueUpdateCase{
 		{name: "plain-fields", edit: subscribe, user: owner, code: http.StatusOK,
 			body: map[string]any{"title": "Retitled", "priority": 2, "estimate": 5, "dueDate": "2026-12-01", "sortOrder": 7.5, "icon": "Bug"}},
 		{name: "plain-fields-member", edit: subscribe, user: member, code: http.StatusOK, body: map[string]any{"title": "Member edit", "priority": 1}},
@@ -452,31 +668,31 @@ func TestScaleIssueUpdateFieldsDifferential(t *testing.T) {
 		{name: "assignee-member", edit: subscribe, user: owner, code: http.StatusOK, body: map[string]any{"assigneeId": member.ID}},
 		{name: "assignee-outside-workspace", user: owner, code: http.StatusForbidden, body: map[string]any{"assigneeId": "iu-nobody"}},
 		{name: "assignee-former", user: owner, code: http.StatusBadRequest, body: map[string]any{"assigneeId": f.former.ID}},
-		{name: "assignee-guest-sees-team", user: guest, code: 0, body: map[string]any{"assigneeId": member.ID}},
+		{name: "assignee-guest-sees-team", user: guest, code: http.StatusOK, body: map[string]any{"assigneeId": member.ID}},
 		{name: "subscribers-with-former", user: owner, code: http.StatusBadRequest, body: map[string]any{"subscriberIds": []string{member.ID, f.former.ID}}},
 		{name: "project-valid", edit: subscribe, user: owner, code: http.StatusOK, body: map[string]any{"projectId": "triage-p-public"}},
 		{name: "project-private-member", user: member, code: http.StatusForbidden, body: map[string]any{"projectId": "triage-p-private"}},
 		{name: "project-missing", user: owner, code: http.StatusForbidden, body: map[string]any{"projectId": "iu-missing-project"}},
 		{name: "project-selected-key-outside", user: owner, key: selected, code: http.StatusForbidden, body: map[string]any{"projectId": "triage-p-private"}},
-		{name: "project-selected-key-inside", user: owner, key: selected, code: 0, body: map[string]any{"projectId": "triage-p-public"}},
+		{name: "project-selected-key-inside", user: owner, key: selected, code: http.StatusOK, body: map[string]any{"projectId": "triage-p-public"}},
 		{name: "project-clear", opts: scaleTeamMoveOptions{project: "triage-p-public"}, user: owner, code: http.StatusOK, body: map[string]any{"projectId": ""}},
-		{name: "cycle-valid", edit: subscribe, user: member, code: http.StatusOK, body: map[string]any{"cycleId": "iu-cycle-public"}},
+		{name: "cycle-valid", edit: subscribe, user: member, code: http.StatusOK, cyclePromotesTo: "state_todo", body: map[string]any{"cycleId": "iu-cycle-public"}},
 		{name: "cycle-private-member", user: member, code: http.StatusForbidden, body: map[string]any{"cycleId": "iu-cycle-private"}},
-		{name: "cycle-private-admin-member", user: admin, code: 0, body: map[string]any{"cycleId": "iu-cycle-private"}},
+		{name: "cycle-private-admin-member", user: admin, code: http.StatusBadRequest, body: map[string]any{"cycleId": "iu-cycle-private"}},
 		{name: "cycle-missing", user: owner, code: http.StatusForbidden, body: map[string]any{"cycleId": "iu-missing-cycle"}},
 		{name: "cycle-other-team", user: owner, code: http.StatusBadRequest, body: map[string]any{"cycleId": "iu-cycle-parent"}},
-		{name: "cycle-selected-key", user: owner, key: selected, code: 0, body: map[string]any{"cycleId": "iu-cycle-public"}},
+		{name: "cycle-selected-key", user: owner, key: selected, code: http.StatusOK, cyclePromotesTo: "state_todo", body: map[string]any{"cycleId": "iu-cycle-public"}},
 		{name: "labels", edit: subscribe, user: owner, code: http.StatusOK, body: map[string]any{"labelIds": []string{"triage-l-public", "tm-l-area"}}},
 		{name: "state-with-family", edit: subscribe, user: owner, code: http.StatusOK, body: map[string]any{"stateId": f.triage.State.ID, "priority": 3}},
-		{name: "parent", user: owner, code: 0, body: map[string]any{"parentId": f.hidden.ID}},
-		{name: "guest-edit", user: guest, code: 0, body: map[string]any{"title": "Guest edit"}},
-		{name: "outsider-private-issue", user: member, issue: f.hidden.ID, code: 0, body: map[string]any{"title": "Hidden edit"}},
-		{name: "selected-key-edit", user: owner, key: selected, code: 0, body: map[string]any{"title": "Key edit"}},
-		{name: "expected-version", user: owner, code: 0, body: map[string]any{"title": "Versioned", "expectedVersion": 1}},
+		{name: "parent", user: owner, code: http.StatusForbidden, body: map[string]any{"parentId": f.hidden.ID}},
+		{name: "guest-edit", user: guest, code: http.StatusOK, body: map[string]any{"title": "Guest edit"}},
+		{name: "outsider-private-issue", user: member, issue: f.hidden.ID, code: http.StatusNotFound, body: map[string]any{"title": "Hidden edit"}},
+		{name: "selected-key-edit", user: owner, key: selected, code: http.StatusOK, body: map[string]any{"title": "Key edit"}},
+		{name: "expected-version", user: owner, code: http.StatusOK, body: map[string]any{"title": "Versioned", "expectedVersion": 1}},
 		{name: "expected-document-version-conflict", user: owner, code: http.StatusConflict, body: map[string]any{"description": "Stale", "expectedDocumentVersion": 7}},
 		{name: "cancelled", user: owner, stop: true, code: http.StatusRequestTimeout, body: map[string]any{"title": "Cancelled"}},
 		{name: "missing-issue", user: owner, issue: "iu-missing-issue", code: http.StatusNotFound, body: map[string]any{"title": "Missing"}},
-		{name: "by-identifier", user: owner, issue: f.triage.Identifier, code: 0, body: map[string]any{"title": "By identifier"}},
+		{name: "by-identifier", user: owner, issue: f.triage.Identifier, code: http.StatusNotFound, body: map[string]any{"title": "By identifier"}},
 	})
 }
 

@@ -173,19 +173,11 @@ func cloneStructInPlace(target reflect.Value, plan *structClonePlan) {
 	}
 }
 
-// issueUpdateMetadata prepares an owned callback input when narrow inputs
-// are enabled. Otherwise it retains the legacy clone without record-backed
-// collections, except Projects and Trash, which it shares with stored. They
-// are the largest collections (a deep copy of a large workspace's projects is
-// tens of MiB per issue edit) and no issue update callback changes them: the
-// callbacks (the issue update handler, the stale and auto-archive scheduler)
-// only look projects up, and do not use the trash. UpdateIssueRecord persists
-// none of the callback's metadata changes except documents, and runs the
-// callback under writeMu, so the shared collections cannot change meanwhile
-// (no writer edits a copy in place without writeMu).
-// TestIssueWritesLeaveTheSharedCollectionsAlone (cmd/server) checks it.
+// Typed edits own the selected metadata fields. Untyped scheduler callbacks
+// still use the shared input setting; with it off they borrow Projects and
+// Trash under writeMu and may only read those collections.
 func issueUpdateMetadata(stored domain.Bootstrap, fields ...string) domain.Bootstrap {
-	if narrowMutationInputs() {
+	if len(fields) > 0 || narrowMutationInputs() {
 		var owned domain.Bootstrap
 		if len(fields) > 0 {
 			owned = metadataFieldSnapshot(stored, fields)

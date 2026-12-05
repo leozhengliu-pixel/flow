@@ -1,27 +1,26 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // A 1000-issue POST /api/issue-records/batch with Triage Intelligence on: the
 // batch writer commits, then generateTriageIntelligenceForIssues scores every
 // triage issue of the batch over its spooled candidate summaries in one
-// suggestion write. Legacy, warm and SQL-reloaded runs agree byte for byte on
-// the response, issue/content/suggestion/document rows, sequence, aliases,
-// events, webhooks, realtime and the installed image; the legacy run must
-// generate suggestions for every triage issue (a bounded generation failure
-// would be logged and dropped, so it surfaces as a difference).
+// suggestion write. The receipt, durable job, final rows and publication
+// order are checked on warm and SQL-reloaded stores.
 
 const triageBatchTeam = "sw400-team"
 
@@ -172,31 +171,31 @@ func triageBatchActions(f scaleIssueUpdateFixture, edit func(*domain.TriageIntel
 }
 
 // Keep the batch cases and the expensive auto-action sources independently shardable.
-func TestThousandIssueBatchTriageDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageGolden(t *testing.T) {
 	triageBatchRun(t, "priority-suggest", "warm", "reloaded")
 }
 
-func TestThousandIssueBatchTriageAutoDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageAutoGolden(t *testing.T) {
 	triageBatchRun(t, "priority-auto", "warm")
 }
 
-func TestThousandIssueBatchTriageAutoReloadedDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageAutoReloadedGolden(t *testing.T) {
 	triageBatchRun(t, "priority-auto", "reloaded")
 }
 
-func TestThousandIssueBatchTriageMoveDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageMoveGolden(t *testing.T) {
 	triageBatchRun(t, "team-auto-move", "warm")
 }
 
-func TestThousandIssueBatchTriageMoveReloadedDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageMoveReloadedGolden(t *testing.T) {
 	triageBatchRun(t, "team-auto-move", "reloaded")
 }
 
-func TestThousandIssueBatchTriageMoveIntoTriageDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageMoveIntoTriageGolden(t *testing.T) {
 	triageBatchRun(t, "batch-move-into-triage-team", "warm")
 }
 
-func TestThousandIssueBatchTriageMoveIntoTriageReloadedDifferential(t *testing.T) {
+func TestThousandIssueBatchTriageMoveIntoTriageReloadedGolden(t *testing.T) {
 	triageBatchRun(t, "batch-move-into-triage-team", "reloaded")
 }
 
@@ -230,84 +229,31 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 		}
 		t.Run(test.name, func(t *testing.T) {
 			f.prepareTriageReset(t, f.prepare(scaleIssueUpdateCase{setup: test.setup, issue: f.triage.ID}))
-			var logged []string
-			started := time.Now().UTC()
-			outcomes := f.differentialSources(t, test.name, append([]string{"legacy"}, sources...), func(service *server) *httptest.ResponseRecorder {
-				var buffer bytes.Buffer
-				writer, flags := log.Writer(), log.Flags()
-				log.SetOutput(&buffer)
-				defer func() {
-					log.SetOutput(writer)
-					log.SetFlags(flags)
-				}()
-				w := f.batch(service, owner, nil, ids, test.update, false)
-				drainPostCommitJobs(t, service)
-				logged = append(logged, buffer.String())
-				if strings.Contains(buffer.String(), "triage") {
-					t.Logf("bounded=%t logged: %s", service.store.BoundedMetadataEnabled(), buffer.String())
-				}
-				return w
-			})
-			for index, text := range logged {
-				if strings.Contains(text, "triage") {
-					t.Fatalf("run %d logged a triage failure: %s", index, text)
-				}
-			}
-			legacy := outcomes[0]
-			if legacy.Code != http.StatusOK {
-				t.Fatalf("legacy status %d: %s", legacy.Code, legacy.Body)
-			}
-			var issues []domain.Issue
-			if err := json.Unmarshal(legacy.Body, &issues); err != nil {
-				t.Fatal(err)
-			}
-			if len(issues) != len(ids) {
-				t.Fatalf("legacy returned %d issues", len(issues))
-			}
-			generated, eligible, accepted, moved := 0, 0, 0, 0
-			idsInBatch := make(map[string]bool, len(ids))
-			for _, issue := range issues {
-				idsInBatch[issue.ID] = true
-				if issue.TriagedAt == nil && issue.State.Type == "backlog" {
-					eligible++
-				}
-				if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
-					t.Fatal("receipt included post-commit suggestions")
-				}
-			}
-			for _, row := range legacy.State.Issues {
-				var issue domain.Issue
-				if err := json.Unmarshal([]byte(row[3].(string)), &issue); err != nil {
-					t.Fatal(err)
-				}
-				if !idsInBatch[issue.ID] {
-					continue
-				}
-				if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
-					generated++
-				}
-				if len(issue.PreviousIdentifiers) > 0 {
-					moved++
-				}
-			}
-			for _, row := range legacy.State.Suggestions {
-				if strings.Contains(row[2].(string), `"state":"accepted"`) && strings.Contains(row[0].(string), "issue_suggestion_") {
-					accepted++
-				}
-			}
-			t.Logf("legacy: %d issues, %d triage-eligible after the batch, %d generated, %d accepted, %d events, %d suggestions rows",
-				len(issues), eligible, generated, accepted, len(legacy.State.Events), len(legacy.State.Suggestions))
-			if generated < 900 {
-				t.Fatalf("legacy generated suggestions for only %d issues", generated)
-			}
-			if len(legacy.State.Events) != 2 {
-				t.Fatalf("legacy published %d events, want the batch and the suggestion write", len(legacy.State.Events))
-			}
-			if strings.Contains(test.name, "auto") && accepted == 0 {
-				t.Fatal("legacy auto actions accepted nothing")
-			}
-			if moved < test.moved {
-				t.Fatalf("legacy triage moved %d issues, want at least %d", moved, test.moved)
+			for _, source := range sources {
+				t.Run(source, func(t *testing.T) {
+					var head int64
+					var receipt []domain.Issue
+					got, started := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+						head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
+						w := f.batch(service, owner, nil, ids, test.update, false)
+						receipt = checkBatchReceipt(t, f, w, ids, test.update)
+						ctx := service.coldWorkerContext(t.Context())
+						job, err := service.store.ClaimPostCommitJob(ctx, time.Now(), postCommitLease)
+						if err != nil || job.Kind != store.PostCommitTriage || job.Workspace != f.data.Workspace.URLKey ||
+							job.UserID != owner.ID || job.Attempts != 1 || job.UseModel || !slices.Equal(job.IDs, ids) {
+							t.Fatal("batch did not commit its ordered triage job", err)
+						}
+						if err := service.runPostCommitJob(ctx, job); err != nil {
+							t.Fatal(err)
+						}
+						if err := service.store.FinishPostCommitJob(ctx, job); !errors.Is(err, store.ErrPostCommitLeaseLost) {
+							t.Fatal("generation did not consume the claimed job", err)
+						}
+						return w
+					})
+					f.checkBatchTriageRows(t, receipt, got, started, strings.Contains(test.name, "auto"), test.moved)
+					f.checkIssueGoldenEvents(t, head, got, "issue.batch_updated", "issue.suggestions_generated")
+				})
 			}
 		})
 		return
@@ -315,10 +261,78 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 	t.Fatal("unknown SW400 case", name)
 }
 
+func checkBatchReceipt(t *testing.T, f scaleIssueUpdateFixture, w *httptest.ResponseRecorder, ids []string, update map[string]any) []domain.Issue {
+	t.Helper()
+	var receipt []domain.Issue
+	if err := json.Unmarshal(w.Body.Bytes(), &receipt); w.Code != http.StatusOK || err != nil || len(receipt) != len(ids) {
+		t.Fatalf("batch receipt status=%d issues=%d want=%d, decode error=%v", w.Code, len(receipt), len(ids), err)
+	}
+	rows := map[string]domain.Issue{}
+	for _, raw := range f.scaleTriageWriterFixture.state(t).Issues {
+		var issue domain.Issue
+		if err := json.Unmarshal([]byte(raw[3].(string)), &issue); err != nil {
+			t.Fatal(err)
+		}
+		rows[issue.ID] = issue
+	}
+	for i, issue := range receipt {
+		row := rows[ids[i]]
+		priority, hasPriority := update["priority"].(int)
+		team, hasTeam := update["teamId"].(string)
+		if issue.ID != ids[i] || issue.Version != row.Version || issue.Team.ID != row.Team.ID || issue.Priority != row.Priority ||
+			hasPriority && row.Priority != priority || hasTeam && row.Team.ID != team {
+			t.Fatalf("receipt %d and committed issue row disagree for %s", i, ids[i])
+		}
+	}
+	return receipt
+}
+
+func (f scaleIssueUpdateFixture) checkBatchTriageRows(t *testing.T, receipt []domain.Issue, got scaleIssueUpdateOutcome, started time.Time, auto bool, minMoves int) {
+	t.Helper()
+	ids := map[string]bool{}
+	for _, issue := range receipt {
+		ids[issue.ID] = true
+		if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
+			t.Fatal("receipt included post-commit suggestions")
+		}
+	}
+	generated, moved, accepted := 0, 0, 0
+	for _, row := range got.State.Issues {
+		var issue domain.Issue
+		if err := json.Unmarshal([]byte(row[3].(string)), &issue); err != nil {
+			t.Fatal(err)
+		}
+		if issue.SuggestionsGeneratedAt != nil && !issue.SuggestionsGeneratedAt.Before(started) {
+			if !ids[issue.ID] {
+				t.Fatal("generated suggestions for unbatched issue", issue.ID)
+			}
+			generated++
+		}
+		if ids[issue.ID] && len(issue.PreviousIdentifiers) > 0 {
+			moved++
+		}
+	}
+	for _, row := range got.State.Suggestions {
+		var item domain.IssueSuggestion
+		if err := json.Unmarshal([]byte(row[2].(string)), &item); err != nil {
+			t.Fatal(err)
+		}
+		if item.SuggestedIssueID == item.IssueID {
+			t.Fatal("suggestion targets its own issue", item.ID)
+		}
+		if item.State == "accepted" && strings.HasPrefix(item.ID, "issue_suggestion_") {
+			accepted++
+		}
+	}
+	if generated < 900 || moved < minMoves || (accepted > 0) != auto {
+		t.Fatalf("triage produced %d generations, %d moves and %d accepted suggestions", generated, moved, accepted)
+	}
+}
+
 // The same 1000-issue batch with triage off over issues that already carry
 // an update history (activities and notifications to their subscribers):
-// the batch writer alone, legacy against bounded.
-func TestThousandIssueBatchWithHistoryDifferential(t *testing.T) {
+// the batch writer preserves every historical row.
+func TestThousandIssueBatchWithHistoryGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -349,7 +363,40 @@ func TestThousandIssueBatchWithHistoryDifferential(t *testing.T) {
 	if f.baseline, err = json.Marshal(full); err != nil {
 		t.Fatal(err)
 	}
-	f.runBatchCases(t, []scaleIssueBatchCase{
-		{name: "1000-with-history", user: f.data.Viewer, ids: ids, update: map[string]any{"priority": 2}, code: http.StatusOK},
-	})
+	for _, source := range []string{"warm", "reloaded"} {
+		t.Run(source, func(t *testing.T) {
+			workspace, owner := f.data.Workspace.URLKey, f.data.Viewer
+			var head int64
+			got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+				head = issueGoldenHead(t, service.store, workspace)
+				update := map[string]any{"priority": 2}
+				w := f.batch(service, owner, nil, ids, update, false)
+				checkBatchReceipt(t, f, w, ids, update)
+				before := f.state(t)
+				if again := f.batch(service, owner, nil, []string{ids[0], ids[0]}, update, false); again.Code != http.StatusOK {
+					t.Fatal("unchanged duplicate request status", again.Code)
+				}
+				if stopped := f.batch(service, owner, nil, ids[:2], map[string]any{"priority": 1}, true); stopped.Code != http.StatusRequestTimeout {
+					t.Fatal("canceled batch status", stopped.Code)
+				}
+				if refused := f.batch(service, owner, nil, ids[:2], map[string]any{"teamId": f.private}, false); refused.Code != http.StatusForbidden {
+					t.Fatal("batch move into an inaccessible team status", refused.Code)
+				}
+				if !reflect.DeepEqual(before, f.state(t)) {
+					t.Fatal("unchanged, canceled or refused batch changed SQL state")
+				}
+				return w
+			})
+			seeded := 0
+			for _, row := range got.State.Content {
+				if data := row[3].(string); strings.HasPrefix(data, `{"id":"sw402-a-`) || strings.HasPrefix(data, `{"id":"sw402-n-`) {
+					seeded++
+				}
+			}
+			if seeded != 4*len(ids) {
+				t.Fatalf("retained %d seeded history rows, want %d", seeded, 4*len(ids))
+			}
+			f.checkIssueGoldenEvents(t, head, got, "issue.batch_updated")
+		})
+	}
 }

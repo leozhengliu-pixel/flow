@@ -49,6 +49,7 @@ func discussionInputsPreference(value domain.NotificationPreferences) domain.Not
 func TestDiscussionInputsLiteralReferences(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off") // The bounded loader always selects its own inputs.
 	f := journalScaleDatabase(t)
 	workspace, actorID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -129,105 +130,98 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 			t.Fatal(err)
 		}
-		for _, narrow := range []bool{true, false} {
-			t.Run(fmt.Sprintf("reload=%t/narrow=%t", reload, narrow), func(t *testing.T) {
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", map[bool]string{true: "on", false: "off"}[narrow])
-				sqlInput := discussionInputsSqlInput(actorID)
-				actual := cloneBootstrap(sqlInput)
-				actual.Viewer = mutationInputActor(sqlInput.Viewer)
-				actual.NextIssueNumber = sqlInput.NextIssueNumber
-				hooks := 0
-				actual.FormerMembers = func() map[string]bool { hooks++; return map[string]bool{"former": true} }
-				actual.CollaborationUpdates = func(id string) ([][]byte, error) { hooks++; return [][]byte{[]byte(id)}, nil }
-				view.writeMu.Lock()
-				defer view.writeMu.Unlock()
-				read, err := view.loadIssueDiscussionInputs(t.Context(), workspace, &actual)
-				if err != nil {
-					t.Fatal(err)
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
+			sqlInput := discussionInputsSqlInput(actorID)
+			actual := cloneBootstrap(sqlInput)
+			actual.Viewer = mutationInputActor(sqlInput.Viewer)
+			actual.NextIssueNumber = sqlInput.NextIssueNumber
+			hooks := 0
+			actual.FormerMembers = func() map[string]bool { hooks++; return map[string]bool{"former": true} }
+			actual.CollaborationUpdates = func(id string) ([][]byte, error) { hooks++; return [][]byte{[]byte(id)}, nil }
+			view.writeMu.Lock()
+			defer view.writeMu.Unlock()
+			read, err := view.loadIssueDiscussionInputs(t.Context(), workspace, &actual)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.close()
+			if !reflect.DeepEqual(actual.Workspace, sqlInput.Workspace) || !reflect.DeepEqual(actual.Viewer, sqlInput.Viewer) || actual.ViewerRole != sqlInput.ViewerRole ||
+				actual.NextIssueNumber != sqlInput.NextIssueNumber || !reflect.DeepEqual(actual.Issues, sqlInput.Issues) ||
+				!reflect.DeepEqual(actual.Comments, sqlInput.Comments) || !reflect.DeepEqual(actual.Activities, sqlInput.Activities) ||
+				!reflect.DeepEqual(actual.Notifications, sqlInput.Notifications) || !reflect.DeepEqual(actual.NotificationDeliveries, sqlInput.NotificationDeliveries) ||
+				!reflect.DeepEqual(actual.CommentActions, sqlInput.CommentActions) || !reflect.DeepEqual(actual.UserSettings, sqlInput.UserSettings) || hooks != 0 {
+				t.Fatal("metadata loader changed caller SQL containers, live actor or hooks")
+			}
+			if !actual.FormerMembers()["former"] {
+				t.Fatal("former-member hook was replaced")
+			}
+			if updates, err := actual.CollaborationUpdates("owned"); err != nil || string(updates[0]) != "owned" || hooks != 2 {
+				t.Fatal("collaboration hook was replaced", err)
+			}
+			literal, fields := issueScopeCallbackInput(stored, true)
+			literal.Viewer = mutationInputActor(sqlInput.Viewer)
+			literal.Issues, literal.Comments = cloneBootstrap(sqlInput).Issues, cloneBootstrap(sqlInput).Comments
+			literal.Activities, literal.Notifications = cloneBootstrap(sqlInput).Activities, cloneBootstrap(sqlInput).Notifications
+			if len(fields) > 0 {
+				copyMutationProjects(&literal, stored)
+			}
+			refreshDisplayReferences(&literal)
+			refreshIssueReferences(&literal)
+			refreshDisplayReferences(&actual)
+			refreshIssueReferences(&actual)
+			if !reflect.DeepEqual(actual.Issues, literal.Issues) || !reflect.DeepEqual(actual.Comments, literal.Comments) ||
+				!reflect.DeepEqual(actual.Activities, literal.Activities) || !reflect.DeepEqual(actual.Notifications, literal.Notifications) {
+				t.Fatal("literal display/reference refresh changed", changedMetadataFields(literal, actual))
+			}
+			full := map[string]bool{actorID: true, "duplicate": true, "creator": true, "delegate": true, "commenter": true, "activity-actor": true, "notification-actor": true}
+			wantUsers := make([]domain.User, len(stored.Users))
+			for index, user := range stored.Users {
+				wantUsers[index] = user
+				if !full[user.ID] {
+					wantUsers[index] = domain.User{ID: user.ID, Email: user.Email, Name: user.Name, DisplayName: user.DisplayName}
 				}
-				defer read.close()
-				if !reflect.DeepEqual(actual.Workspace, sqlInput.Workspace) || !reflect.DeepEqual(actual.Viewer, sqlInput.Viewer) || actual.ViewerRole != sqlInput.ViewerRole ||
-					actual.NextIssueNumber != sqlInput.NextIssueNumber || !reflect.DeepEqual(actual.Issues, sqlInput.Issues) ||
-					!reflect.DeepEqual(actual.Comments, sqlInput.Comments) || !reflect.DeepEqual(actual.Activities, sqlInput.Activities) ||
-					!reflect.DeepEqual(actual.Notifications, sqlInput.Notifications) || !reflect.DeepEqual(actual.NotificationDeliveries, sqlInput.NotificationDeliveries) ||
-					!reflect.DeepEqual(actual.CommentActions, sqlInput.CommentActions) || !reflect.DeepEqual(actual.UserSettings, sqlInput.UserSettings) || hooks != 0 {
-					t.Fatal("metadata loader changed caller SQL containers, live actor or hooks")
+			}
+			if !reflect.DeepEqual(actual.Users, wantUsers) {
+				t.Fatal("ordered existence directory or selected full-reference users changed")
+			}
+			first := slices.IndexFunc(actual.Users, func(user domain.User) bool { return user.ID == "duplicate" })
+			last := newIssueReferences(actual).users["duplicate"]
+			if first < 0 || actual.Users[first].Name != "First duplicate" || last.Name != "Last duplicate" {
+				t.Fatal("first existence/last reference duplicate precedence changed")
+			}
+			var wantProjects []domain.Project
+			for _, project := range stored.Projects {
+				if project.ID == "selected-project" {
+					wantProjects = append(wantProjects, domain.Project{ID: project.ID, Name: project.Name, Icon: project.Icon, Color: project.Color})
 				}
-				if !actual.FormerMembers()["former"] {
-					t.Fatal("former-member hook was replaced")
+			}
+			wantPreferences := map[string]domain.NotificationPreferences{}
+			recipients := []string{"subscriber", "thread-only", "delivery-only", "notification-recipient"}
+			for _, user := range stored.Users {
+				recipients = append(recipients, user.ID)
+			}
+			for _, key := range recipients {
+				if preference, found := stored.NotificationPreferences[key]; found {
+					wantPreferences[key] = discussionInputsPreference(preference)
 				}
-				if updates, err := actual.CollaborationUpdates("owned"); err != nil || string(updates[0]) != "owned" || hooks != 2 {
-					t.Fatal("collaboration hook was replaced", err)
-				}
-				literal, fields := issueScopeCallbackInput(stored, true)
-				literal.Viewer = mutationInputActor(sqlInput.Viewer)
-				literal.Issues, literal.Comments = cloneBootstrap(sqlInput).Issues, cloneBootstrap(sqlInput).Comments
-				literal.Activities, literal.Notifications = cloneBootstrap(sqlInput).Activities, cloneBootstrap(sqlInput).Notifications
-				if len(fields) > 0 {
-					copyMutationProjects(&literal, stored)
-				}
-				refreshDisplayReferences(&literal)
-				refreshIssueReferences(&literal)
-				refreshDisplayReferences(&actual)
-				refreshIssueReferences(&actual)
-				if !reflect.DeepEqual(actual.Issues, literal.Issues) || !reflect.DeepEqual(actual.Comments, literal.Comments) ||
-					!reflect.DeepEqual(actual.Activities, literal.Activities) || !reflect.DeepEqual(actual.Notifications, literal.Notifications) {
-					t.Fatal("literal display/reference refresh changed", changedMetadataFields(literal, actual))
-				}
-				full := map[string]bool{actorID: true, "duplicate": true, "creator": true, "delegate": true, "commenter": true, "activity-actor": true, "notification-actor": true}
-				wantUsers := make([]domain.User, len(stored.Users))
-				for index, user := range stored.Users {
-					wantUsers[index] = user
-					if !full[user.ID] {
-						wantUsers[index] = domain.User{ID: user.ID, Email: user.Email, Name: user.Name, DisplayName: user.DisplayName}
-					}
-				}
-				if !reflect.DeepEqual(actual.Users, wantUsers) {
-					t.Fatal("ordered existence directory or selected full-reference users changed")
-				}
-				first := slices.IndexFunc(actual.Users, func(user domain.User) bool { return user.ID == "duplicate" })
-				last := newIssueReferences(actual).users["duplicate"]
-				if first < 0 || actual.Users[first].Name != "First duplicate" || last.Name != "Last duplicate" {
-					t.Fatal("first existence/last reference duplicate precedence changed")
-				}
-				var wantProjects []domain.Project
-				for _, project := range stored.Projects {
-					if project.ID == "selected-project" {
-						wantProjects = append(wantProjects, domain.Project{ID: project.ID, Name: project.Name, Icon: project.Icon, Color: project.Color})
-					}
-				}
-				wantPreferences := map[string]domain.NotificationPreferences{}
-				recipients := []string{"subscriber", "thread-only", "delivery-only", "notification-recipient"}
-				for _, user := range stored.Users {
-					recipients = append(recipients, user.ID)
-				}
-				for _, key := range recipients {
-					if preference, found := stored.NotificationPreferences[key]; found {
-						wantPreferences[key] = discussionInputsPreference(preference)
-					}
-				}
-				settings := stored.TeamSettings["selected-team"]
-				wantSettings := map[string]domain.TeamSettings{"selected-team": {Timezone: settings.Timezone, ResolvedSummaries: settings.ResolvedSummaries}}
-				if !reflect.DeepEqual(actual.Projects, wantProjects) || !reflect.DeepEqual(actual.TeamSettings, wantSettings) ||
-					!reflect.DeepEqual(actual.NotificationPreferences, wantPreferences) ||
-					!reflect.DeepEqual(actual.PushSubscriptions, []domain.PushSubscription{{UserID: "duplicate", Enabled: true}, {UserID: "duplicate"}, {UserID: "thread-only", Enabled: true}}) ||
-					!reflect.DeepEqual(actual.ThreadSubscriptions, stored.ThreadSubscriptions[:2]) {
-					t.Fatal("project summary, raw settings, preferences, push or thread closure changed")
-				}
-				var wantSLAs []domain.IssueSLA
-				if !narrow {
-					wantSLAs = stored.IssueSLAs[:2]
-				}
-				if !reflect.DeepEqual(actual.IssueSLAs, wantSLAs) {
-					t.Fatal("narrow SLA omission or full-input relevant SLA changed")
-				}
-				read.close()
-				read.close()
-				if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
-					t.Fatal("discussion input close leaked work or decoded full metadata")
-				}
-			})
-		}
+			}
+			settings := stored.TeamSettings["selected-team"]
+			wantSettings := map[string]domain.TeamSettings{"selected-team": {Timezone: settings.Timezone, ResolvedSummaries: settings.ResolvedSummaries}}
+			if !reflect.DeepEqual(actual.Projects, wantProjects) || !reflect.DeepEqual(actual.TeamSettings, wantSettings) ||
+				!reflect.DeepEqual(actual.NotificationPreferences, wantPreferences) ||
+				!reflect.DeepEqual(actual.PushSubscriptions, []domain.PushSubscription{{UserID: "duplicate", Enabled: true}, {UserID: "duplicate"}, {UserID: "thread-only", Enabled: true}}) ||
+				!reflect.DeepEqual(actual.ThreadSubscriptions, stored.ThreadSubscriptions[:2]) {
+				t.Fatal("project summary, raw settings, preferences, push or thread closure changed")
+			}
+			if actual.IssueSLAs != nil {
+				t.Fatal("discussion loaded unrelated SLA inputs")
+			}
+			read.close()
+			read.close()
+			if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
+				t.Fatal("discussion input close leaked work or decoded full metadata")
+			}
+		})
 	}
 }
 

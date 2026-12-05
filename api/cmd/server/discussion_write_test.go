@@ -117,6 +117,161 @@ func discussionWriteSql(t *testing.T, f notificationsFixture) discussionWriteRow
 	return result
 }
 
+func checkDiscussionReplay(t *testing.T, f notificationsFixture, head int64, got discussionWriteOutcome, kind, issue, actor string) {
+	t.Helper()
+	changes, err := f.repository.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 100)
+	if err != nil || changes.HasMore || changes.ResyncRequired || len(changes.Records) != len(got.Events) {
+		t.Fatalf("discussion replay after %d: %d changes for %d events, error %v", head, len(changes.Records), len(got.Events), err)
+	}
+	if len(got.Events) == 0 {
+		return
+	}
+	event := got.Events[0]
+	if len(got.Events) != 1 || event.Type != kind || event.AggregateID != issue || changes.Records[0].Seq != head+1 ||
+		changes.Records[0].Event.ID != event.ID || changes.Records[0].ActorID != actor {
+		t.Fatalf("unexpected committed discussion event %s on %s", event.Type, event.AggregateID)
+	}
+	var hook struct {
+		domain.DomainEvent
+		ActorID string `json:"actorId"`
+	}
+	if err := json.Unmarshal(got.Webhooks[0].(json.RawMessage), &hook); err != nil || hook.ID != event.ID || hook.ActorID != actor ||
+		hook.Type != kind || hook.AggregateID != issue || !reflect.DeepEqual(notificationsJSON(t, hook.Payload), notificationsJSON(t, event.Payload)) ||
+		!reflect.DeepEqual(notificationsJSON(t, hook.PreviousValues), notificationsJSON(t, event.PreviousValues)) {
+		t.Fatal("webhook differs from discussion commit", err)
+	}
+	if len(got.Realtime) == 0 {
+		t.Fatal("discussion commit sent no realtime event")
+	}
+	for index, raw := range got.Realtime {
+		var current domain.RealtimeEvent
+		if err := json.Unmarshal(raw.(json.RawMessage), &current); err != nil {
+			t.Fatal(err)
+		}
+		if index == len(got.Realtime)-1 {
+			if current.ID != event.ID || current.Type != kind || current.AggregateID != issue || current.ActorID != actor {
+				t.Fatal("last realtime event does not identify the discussion commit")
+			}
+		} else if current.Type != "notification.created" || !slices.ContainsFunc(got.Rows.Content, func(row discussionWriteContent) bool {
+			return row.Kind == "notification" && row.ID == current.AggregateID
+		}) {
+			t.Fatal("realtime notice has no committed row", current.Type, current.AggregateID)
+		}
+	}
+}
+
+func checkDiscussionComment(t *testing.T, got discussionWriteOutcome, operation, issue, root, reply, created, actor string, noSummary bool) {
+	t.Helper()
+	if got.Code >= 400 {
+		return
+	}
+	comments := map[string]domain.Comment{}
+	for _, row := range got.Rows.Content {
+		if row.Kind == "comment" && row.Resource == issue {
+			var value domain.Comment
+			if err := json.Unmarshal(row.Data, &value); err != nil || row.ID != value.ID {
+				t.Fatal("invalid discussion row", err)
+			}
+			comments[row.ID] = value
+		}
+	}
+	if operation == "delete" || operation == "delete-reply" {
+		deleted := reply
+		if operation == "delete" {
+			deleted = root
+		}
+		if comments[deleted].ID != "" || comments[reply].ID != "" || operation == "delete-reply" && comments[root].ID == "" {
+			t.Fatal("incorrect root/reply rows after deletion")
+		}
+		for _, row := range got.Rows.Subscriptions {
+			var item domain.ThreadSubscription
+			if err := json.Unmarshal(row.([]any)[1].(json.RawMessage), &item); err != nil || item.CommentID == deleted {
+				t.Fatal("deleted comment retained a subscription", err)
+			}
+		}
+		return
+	}
+	var response domain.Comment
+	if err := json.Unmarshal(got.Response, &response); err != nil {
+		t.Fatal(err)
+	}
+	row := comments[response.ID]
+	if row.ID == "" || row.Version != response.Version || row.Body != response.Body || row.User.ID != response.User.ID ||
+		!reflect.DeepEqual(row.ParentID, response.ParentID) || !reflect.DeepEqual(row.Reactions, response.Reactions) {
+		t.Fatal("comment response and committed row differ")
+	}
+	switch operation {
+	case "create", "reply":
+		if row.ID != created || row.Version != 1 || row.User.ID != actor || (row.ParentID != nil) != (operation == "reply") ||
+			row.ParentID != nil && *row.ParentID != root {
+			t.Fatal("comment creation lost idempotency key, author, version or parent")
+		}
+	case "retry", "unchanged":
+		if row.ID != root || row.Version != 3 || row.Body != "Original root" {
+			t.Fatal("unchanged or replayed create did not return seeded root")
+		}
+	case "update", "former-update":
+		wantVersion := int64(4)
+		if operation == "former-update" {
+			wantVersion = 5
+		}
+		if row.Version != wantVersion || !strings.HasPrefix(row.Body, "Edited ") {
+			t.Fatal("comment edit did not persist body and version")
+		}
+	case "resolve", "reopen":
+		if row.ID != root || row.Version != 4 || row.Resolved != (operation == "resolve") ||
+			(row.ThreadSummary != nil) != (operation == "resolve" && !noSummary) {
+			t.Fatal("thread resolution did not persist expected version, state and summary")
+		}
+	case "comment-reaction":
+		var reaction domain.ReactionInput
+		if err := json.Unmarshal(got.Events[0].Payload, &reaction); err != nil || reaction.CommentID != root || reaction.Added == nil ||
+			slices.Contains(row.Reactions[reaction.Emoji], actor) != *reaction.Added || row.Version != 3 {
+			t.Fatal("reaction row differs from published toggle", err)
+		}
+	}
+}
+
+func checkDiscussionNotices(t *testing.T, f notificationsFixture, got discussionWriteOutcome, issue, recipient, seed string, coalesced bool) {
+	t.Helper()
+	counts := map[string]int{}
+	for _, row := range got.Rows.Content {
+		if row.Kind != "notification" || row.Owner != recipient || row.Resource != issue {
+			continue
+		}
+		var item domain.Notification
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		counts[item.Category]++
+		if item.ID == seed {
+			want := 2
+			if coalesced {
+				want = 3
+			}
+			if item.OccurrenceCount != want {
+				t.Fatalf("seeded notification occurrence count = %d, want %d", item.OccurrenceCount, want)
+			}
+		}
+		if !slices.ContainsFunc(got.Rows.Content, func(delivery discussionWriteContent) bool {
+			return delivery.Kind == "delivery" && delivery.ID == "delivery_"+item.ID+"_chat" && delivery.Owner == recipient && delivery.Status == "pending"
+		}) {
+			t.Fatal("missing chat delivery for inbox notification", item.Category)
+		}
+	}
+	want := map[string]int{"comments": 1}
+	if !coalesced {
+		want["mentions"] = 1
+	}
+	if !reflect.DeepEqual(counts, want) {
+		t.Fatalf("notification categories = %v, want %v", counts, want)
+	}
+	page, err := f.repository.QueryNotifications(t.Context(), store.NotificationQuery{Workspace: f.data.Workspace.URLKey, UserID: recipient, Limit: 100})
+	if err != nil || page.UnreadCount != len(want) {
+		t.Fatalf("discussion badge = %d, want %d, error %v", page.UnreadCount, len(want), err)
+	}
+}
+
 func generatedDigestTime(due, started, finished time.Time) bool {
 	inRequest := func(clock time.Time) bool {
 		return !clock.Before(started) && !clock.After(finished)
@@ -276,7 +431,7 @@ func discussionWriteNormalized(t *testing.T, result discussionWriteOutcome, befo
 	return normalized
 }
 
-func TestNativeDiscussionWriteDifferential(t *testing.T) {
+func TestNativeDiscussionWriteGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -474,230 +629,226 @@ func TestNativeDiscussionWriteDifferential(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		for _, test := range tests {
 			t.Run(fmt.Sprintf("reload=%t/%s", reload, test.name), func(t *testing.T) {
-				var outcomes []any
-				var baselines []discussionWriteRows
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					reset(test, reload)
-					target := public.ID
-					if test.private {
-						target = child.ID
-					}
-					var key *domain.APIKey
-					for _, credential := range pointSettingsCredentialCases() {
-						if credential.name == test.credential {
-							key = credential.key
-							if key != nil && test.credential == "selected-set" {
-								key.TeamIDs = []string{f.public}
-							}
-						}
-					}
-					user := f.principals[test.actor].user
-					method, tail, commentID := http.MethodPost, "/comments", ""
-					var body any = map[string]any{"body": "Created exact comment", "bodyData": mention(owner)}
-					handler := (*server).createComment
-					switch test.operation {
-					case "reply":
-						body = map[string]any{"body": "Exact thread reply", "parentId": target + "-root"}
-					case "update", "update-other", "unchanged", "conflict", "resolve", "reopen", "former-update":
-						method, commentID, handler = http.MethodPatch, target+"-root", (*server).updateComment
-						body = map[string]any{"body": "Edited exact root", "expectedVersion": 3}
-						switch test.operation {
-						case "update-other":
-							commentID = target + "-reply"
-						case "unchanged":
-							body = map[string]any{"resolved": false, "expectedVersion": 3}
-						case "conflict":
-							body = map[string]any{"body": "Stale edit", "expectedVersion": 99}
-						case "resolve", "reopen":
-							body = map[string]any{"resolved": test.operation == "resolve", "expectedVersion": 3}
-						case "former-update":
-							commentID = target + "-former"
-							body = map[string]any{"body": "Edited retained mention", "bodyData": mention(former), "expectedVersion": 4}
-						}
-					case "delete", "delete-reply":
-						method, commentID, handler, body = http.MethodDelete, target+"-root", (*server).deleteComment, nil
-						if test.operation == "delete-reply" {
-							commentID = target + "-reply"
-						}
-					case "comment-reaction":
-						commentID, handler, body = target+"-root", (*server).toggleCommentReaction, map[string]any{"emoji": "like"}
-					case "former-create":
-						body = map[string]any{"body": "Refused new former mention", "bodyData": mention(former)}
-					}
-					if commentID != "" {
-						tail += "/" + commentID
-						if test.operation == "comment-reaction" {
-							tail += "/reactions"
-						}
-					}
-					makeRequest := func() *http.Request {
-						r := f.literalRequest(user, key, body)
-						if key == nil {
-							r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessions[user.ID]})
-						}
-						ref := target
-						if test.alias {
-							ref = "swold-59001"
-						}
-						r.Method, r.URL.Path = method, "/api/issue-records/"+ref+tail
-						r.Header.Set("Content-Type", "application/json")
-						creationKey := prefix + "created"
-						if test.operation == "retry" {
-							creationKey = target + "-root"
-						}
-						return r.WithContext(store.WithCommentCreationKey(r.Context(), creationKey))
-					}
-					r := makeRequest()
-					if test.revoked {
-						if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issues"), workspace, "scale_p21.sw59_revoke", parent.ID, nil, func(data *domain.Bootstrap) error {
-							for index := range data.Issues {
-								if data.Issues[index].ID == parent.ID {
-									data.Issues[index].Permissions = nil
-								}
-							}
-							return nil
-						}); err != nil {
-							t.Fatal(err)
-						}
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
-						}
-						if test.replay {
-							r = makeRequest()
-						}
-					}
-					before := discussionWriteSql(t, f)
-					baselines = append(baselines, before)
-					prior, err := repo.Events(t.Context(), target)
-					if err != nil {
-						t.Fatal(err)
-					}
-					priorIDs := map[string]bool{}
-					for _, event := range prior {
-						priorIDs[event.ID] = true
-					}
-					got := discussionWriteOutcome{}
-					statements, observedPeakWork := 0, 0
-					sampleWork := func() { observedPeakWork = max(observedPeakWork, source.MetadataWorkUsedForTesting()) }
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						sampleWork()
-						if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
-							t.Error("native discussion webhook lost ownership before publication")
-						}
-						raw, err := json.Marshal(map[string]any{
-							"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
-							"payload": event.Payload, "previousValues": event.PreviousValues, "snapshot": event.Snapshot, "createdAt": event.CreatedAt,
-						})
-						if err != nil {
-							t.Fatal(err)
-						}
-						got.Webhooks = append(got.Webhooks, json.RawMessage(raw))
-					})
-					captureRealtime := func(_ string, event domain.RealtimeEvent) {
-						sampleWork()
-						if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
-							t.Error("native discussion realtime output lost ownership before publication")
-						}
-						raw, err := json.Marshal(map[string]any{
-							"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
-							"seq": event.Seq, "clientId": event.ClientID, "payload": event.Payload, "createdAt": event.CreatedAt,
-						})
-						if err != nil {
-							t.Fatal(err)
-						}
-						got.Realtime = append(got.Realtime, json.RawMessage(raw))
-					}
-					source.SetRealtimeSink(captureRealtime)
-					if source != repo {
-						// The shared SQL fixture's committed-notification callback
-						// belongs to its original store, while the writer uses source.
-						repo.SetRealtimeSink(captureRealtime)
-					}
-					r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
-						statements++
-						sampleWork()
-					}))
-					started := time.Now().UTC()
-					func() {
-						r, closeOutput := beginRequestResourceReads(r)
-						defer closeOutput()
-						restore := store.ForceFullMutationsForTesting(source == repo)
-						defer restore()
-						service := &server{store: source}
-						w := &responseWriter{
-							ResponseRecorder: httptest.NewRecorder(), t: t, source: source,
-							requireHeld: test.code < http.StatusBadRequest || test.code == http.StatusConflict,
-							sampleWork:  sampleWork,
-						}
-						mux := http.NewServeMux()
-						pattern := "/api/issue-records/{id}/comments"
-						if commentID != "" {
-							pattern += "/{commentId}"
-							if test.operation == "comment-reaction" {
-								pattern += "/reactions"
-							}
-						}
-						mux.HandleFunc(method+" "+pattern, service.issueRecordAlias(func(w http.ResponseWriter, r *http.Request) { handler(service, w, r) }))
-						if key == nil {
-							service.authenticate(mux).ServeHTTP(w, r)
-						} else if service.authorizeWorkspaceRequest(w, r, user) {
-							mux.ServeHTTP(w, r)
-						}
-						got.Code = w.Code
-						got.Header = w.Header().Clone()
-						if w.Body.Len() != 0 {
-							got.Response = slices.Clone(w.Body.Bytes())
-						}
-					}()
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					repo.SetRealtimeSink(nil)
-					t.Logf("bounded=%t request_SQL=%d observed_peak_work=%d", source.BoundedMetadataEnabled(), statements, observedPeakWork)
-					got.Rows = discussionWriteSql(t, f)
-					events, err := repo.Events(t.Context(), target)
-					if err != nil {
-						t.Fatal(err)
-					}
-					for _, event := range events {
-						if !priorIDs[event.ID] {
-							got.Events = append(got.Events, event)
-						}
-					}
-					primaryIDs := map[string]bool{}
-					for _, event := range got.Events {
-						primaryIDs[event.ID] = true
-					}
-					primaryRealtime := 0
-					for _, raw := range got.Realtime {
-						var event domain.RealtimeEvent
-						if err := json.Unmarshal(raw.(json.RawMessage), &event); err != nil {
-							t.Fatal(err)
-						}
-						if primaryIDs[event.ID] {
-							primaryRealtime++
-						}
-					}
-					if got.Code != test.code || len(got.Events) != test.events || len(got.Webhooks) != test.events || primaryRealtime != test.events || test.events == 0 && len(got.Realtime) != 0 {
-						t.Fatalf("actual native discussion write status=%d want=%d primary events=%d/%d/%d want=%d total realtime=%d response=%s", got.Code, test.code, len(got.Events), len(got.Webhooks), primaryRealtime, test.events, len(got.Realtime), got.Response)
-					}
-					if test.events == 0 && !reflect.DeepEqual(before, got.Rows) {
-						t.Fatal("refused, unchanged or retried discussion write changed SQL business rows")
-					}
-					for _, row := range got.Rows.Content {
-						if row.Kind == "notification" && (row.Owner == former.ID || test.operation == "reply" && row.Owner == muted.ID) {
-							t.Fatal("discussion notified a former member or muted thread participant")
-						}
-					}
-					if source == f.probe && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("native discussion write leaked work or decoded complete workspace metadata")
-					}
-					outcomes = append(outcomes, discussionWriteNormalized(t, got, before, started, time.Now().UTC()))
+				source := f.probe
+				reset(test, reload)
+				target := public.ID
+				if test.private {
+					target = child.ID
 				}
-				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					if !reflect.DeepEqual(baselines[0], baselines[1]) {
-						t.Log("fixture reset SQL preimages differ", policyFirstDifference(baselines[0], baselines[1]))
+				var key *domain.APIKey
+				for _, credential := range pointSettingsCredentialCases() {
+					if credential.name == test.credential {
+						key = credential.key
+						if key != nil && test.credential == "selected-set" {
+							key.TeamIDs = []string{f.public}
+						}
 					}
-					t.Fatal("actual native discussion response/SQL/publication differential", policyFirstDifference(outcomes[0], outcomes[1]))
+				}
+				user := f.principals[test.actor].user
+				method, tail, commentID := http.MethodPost, "/comments", ""
+				var body any = map[string]any{"body": "Created exact comment", "bodyData": mention(owner)}
+				handler := (*server).createComment
+				switch test.operation {
+				case "reply":
+					body = map[string]any{"body": "Exact thread reply", "parentId": target + "-root"}
+				case "update", "update-other", "unchanged", "conflict", "resolve", "reopen", "former-update":
+					method, commentID, handler = http.MethodPatch, target+"-root", (*server).updateComment
+					body = map[string]any{"body": "Edited exact root", "expectedVersion": 3}
+					switch test.operation {
+					case "update-other":
+						commentID = target + "-reply"
+					case "unchanged":
+						body = map[string]any{"resolved": false, "expectedVersion": 3}
+					case "conflict":
+						body = map[string]any{"body": "Stale edit", "expectedVersion": 99}
+					case "resolve", "reopen":
+						body = map[string]any{"resolved": test.operation == "resolve", "expectedVersion": 3}
+					case "former-update":
+						commentID = target + "-former"
+						body = map[string]any{"body": "Edited retained mention", "bodyData": mention(former), "expectedVersion": 4}
+					}
+				case "delete", "delete-reply":
+					method, commentID, handler, body = http.MethodDelete, target+"-root", (*server).deleteComment, nil
+					if test.operation == "delete-reply" {
+						commentID = target + "-reply"
+					}
+				case "comment-reaction":
+					commentID, handler, body = target+"-root", (*server).toggleCommentReaction, map[string]any{"emoji": "like"}
+				case "former-create":
+					body = map[string]any{"body": "Refused new former mention", "bodyData": mention(former)}
+				}
+				if commentID != "" {
+					tail += "/" + commentID
+					if test.operation == "comment-reaction" {
+						tail += "/reactions"
+					}
+				}
+				makeRequest := func() *http.Request {
+					r := f.literalRequest(user, key, body)
+					if key == nil {
+						r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessions[user.ID]})
+					}
+					ref := target
+					if test.alias {
+						ref = "swold-59001"
+					}
+					r.Method, r.URL.Path = method, "/api/issue-records/"+ref+tail
+					r.Header.Set("Content-Type", "application/json")
+					creationKey := prefix + "created"
+					if test.operation == "retry" {
+						creationKey = target + "-root"
+					}
+					return r.WithContext(store.WithCommentCreationKey(r.Context(), creationKey))
+				}
+				r := makeRequest()
+				if test.revoked {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issues"), workspace, "scale_p21.sw59_revoke", parent.ID, nil, func(data *domain.Bootstrap) error {
+						for index := range data.Issues {
+							if data.Issues[index].ID == parent.ID {
+								data.Issues[index].Permissions = nil
+							}
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+						t.Fatal(err)
+					}
+					if test.replay {
+						r = makeRequest()
+					}
+				}
+				before := discussionWriteSql(t, f)
+				head, err := source.WorkspaceChangeHead(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prior, err := repo.Events(t.Context(), target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				priorIDs := map[string]bool{}
+				for _, event := range prior {
+					priorIDs[event.ID] = true
+				}
+				got := discussionWriteOutcome{}
+				statements, observedPeakWork := 0, 0
+				sampleWork := func() { observedPeakWork = max(observedPeakWork, source.MetadataWorkUsedForTesting()) }
+				source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					sampleWork()
+					if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
+						t.Error("native discussion webhook lost ownership before publication")
+					}
+					raw, err := json.Marshal(map[string]any{
+						"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
+						"payload": event.Payload, "previousValues": event.PreviousValues, "snapshot": event.Snapshot, "createdAt": event.CreatedAt,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got.Webhooks = append(got.Webhooks, json.RawMessage(raw))
+				})
+				captureRealtime := func(_ string, event domain.RealtimeEvent) {
+					sampleWork()
+					if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
+						t.Error("native discussion realtime output lost ownership before publication")
+					}
+					raw, err := json.Marshal(map[string]any{
+						"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
+						"seq": event.Seq, "clientId": event.ClientID, "payload": event.Payload, "createdAt": event.CreatedAt,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got.Realtime = append(got.Realtime, json.RawMessage(raw))
+				}
+				source.SetRealtimeSink(captureRealtime)
+				if source != repo {
+					// The shared SQL fixture's committed-notification callback
+					// belongs to its original store, while the writer uses source.
+					repo.SetRealtimeSink(captureRealtime)
+				}
+				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
+					statements++
+					sampleWork()
+				}))
+				func() {
+					r, closeOutput := beginRequestResourceReads(r)
+					defer closeOutput()
+					service := &server{store: source}
+					w := &responseWriter{
+						ResponseRecorder: httptest.NewRecorder(), t: t, source: source,
+						requireHeld: test.code < http.StatusBadRequest || test.code == http.StatusConflict,
+						sampleWork:  sampleWork,
+					}
+					mux := http.NewServeMux()
+					pattern := "/api/issue-records/{id}/comments"
+					if commentID != "" {
+						pattern += "/{commentId}"
+						if test.operation == "comment-reaction" {
+							pattern += "/reactions"
+						}
+					}
+					mux.HandleFunc(method+" "+pattern, service.issueRecordAlias(func(w http.ResponseWriter, r *http.Request) { handler(service, w, r) }))
+					if key == nil {
+						service.authenticate(mux).ServeHTTP(w, r)
+					} else if service.authorizeWorkspaceRequest(w, r, user) {
+						mux.ServeHTTP(w, r)
+					}
+					got.Code = w.Code
+					got.Header = w.Header().Clone()
+					if w.Body.Len() != 0 {
+						got.Response = slices.Clone(w.Body.Bytes())
+					}
+				}()
+				source.SetWebhookSink(nil)
+				source.SetRealtimeSink(nil)
+				repo.SetRealtimeSink(nil)
+				t.Logf("bounded=%t request_SQL=%d observed_peak_work=%d", source.BoundedMetadataEnabled(), statements, observedPeakWork)
+				got.Rows = discussionWriteSql(t, f)
+				events, err := repo.Events(t.Context(), target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, event := range events {
+					if !priorIDs[event.ID] {
+						got.Events = append(got.Events, event)
+					}
+				}
+				primaryIDs := map[string]bool{}
+				for _, event := range got.Events {
+					primaryIDs[event.ID] = true
+				}
+				primaryRealtime := 0
+				for _, raw := range got.Realtime {
+					var event domain.RealtimeEvent
+					if err := json.Unmarshal(raw.(json.RawMessage), &event); err != nil {
+						t.Fatal(err)
+					}
+					if primaryIDs[event.ID] {
+						primaryRealtime++
+					}
+				}
+				if got.Code != test.code || len(got.Events) != test.events || len(got.Webhooks) != test.events || primaryRealtime != test.events || test.events == 0 && len(got.Realtime) != 0 {
+					t.Fatalf("actual native discussion write status=%d want=%d primary events=%d/%d/%d want=%d total realtime=%d response=%s", got.Code, test.code, len(got.Events), len(got.Webhooks), primaryRealtime, test.events, len(got.Realtime), got.Response)
+				}
+				if test.events == 0 && !reflect.DeepEqual(before, got.Rows) {
+					t.Fatal("refused, unchanged or retried discussion write changed SQL business rows")
+				}
+				for _, row := range got.Rows.Content {
+					if row.Kind == "notification" && (row.Owner == former.ID || test.operation == "reply" && row.Owner == muted.ID) {
+						t.Fatal("discussion notified a former member or muted thread participant")
+					}
+				}
+				if source == f.probe && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+					t.Fatal("native discussion write leaked work or decoded complete workspace metadata")
+				}
+				operations := map[string]string{"create": "created", "reply": "created", "update": "updated", "former-update": "updated", "delete": "deleted", "delete-reply": "deleted", "resolve": "resolved", "reopen": "unresolved", "comment-reaction": "reaction_toggled"}
+				checkDiscussionReplay(t, f, head, got, "comment."+operations[test.operation], target, user.ID)
+				checkDiscussionComment(t, got, test.operation, target, target+"-root", target+"-reply", prefix+"created", user.ID, test.noSummary)
+				if test.operation == "reply" {
+					checkDiscussionNotices(t, f, got, target, owner.ID, prefix+"existing-notification", true)
 				}
 			})
 		}

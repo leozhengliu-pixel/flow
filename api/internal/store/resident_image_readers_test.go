@@ -834,7 +834,7 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 	"store/SQLiteStore.ResolveAccess": {"TeamMembers whole",
 		"The image is used only when its copy revision is certified, which a bounded store never is (copyRevisionLocked); bounded reads the SQL " +
 			"policy records (resourcePolicyRecords), and TeamMembers is assigned from SQL."},
-	"store/SQLiteStore.UpdateIssueRecord": {"ActivityHistoryError ActivityHistoryHeads ActivityHistoryLoader Documents ImportJobs MigrationJobs NextIssueNumber Projects States Trash Users ViewerTeamIDs whole",
+	"store/SQLiteStore.UpdateIssueRecord": {"Documents ImportJobs MigrationJobs NextIssueNumber Projects States Trash Users whole",
 		"Bounded issue writer: its callback inputs are installed from the logical source (loadIssueWorkflowStates, loadIssueHotInputs, " +
 			"loadIssueProjectInputs; issueMoveAudience from SQL), and an update outside those shapes refuses with ErrBoundedMetadataCoverage."},
 	"store/SQLiteStore.boundedOAuthMetadataTransaction": {"whole",

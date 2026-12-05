@@ -1,11 +1,14 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,8 +156,9 @@ func TestAuditedMetadataEventsAvoidIssueHydration(t *testing.T) {
 	}
 }
 
-func TestAuditedMetadataEventsMatchFullPath(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // Compare the two compatibility callback paths.
+func TestAuditedMetadataEventsGolden(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off") // The metadata-only dispatcher is the writer under test.
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	seed, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "seed.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -164,81 +168,109 @@ func TestAuditedMetadataEventsMatchFullPath(t *testing.T) {
 	seed.Close()
 	for _, test := range metadataEventCases() {
 		t.Run(test.event, func(t *testing.T) {
-			type outcome struct {
-				metadata  metadataDump
-				hook      domain.DomainEvent
-				realtime  domain.RealtimeEvent
-				persisted string
-				inputs    map[string]string
+			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "events.db"))
+			if err != nil {
+				t.Fatal(err)
 			}
-			results := []outcome{}
-			for _, full := range []bool{false, true} {
-				repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "comparison.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				data := cloneBootstrap(base)
-				writeFullMetadata(t, repo, data.Workspace.URLKey, data)
-				repo.installWorkspace(data.Workspace.URLKey, collectionMetadata(data), false)
-				got := outcome{}
-				repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { got.hook = event })
-				repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.realtime = event })
-				restore := ForceFullMutationsForTesting(full)
-				err = repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), data.Workspace.URLKey, test.event, test.aggregate, map[string]string{"fixture": "metadata"}, func(next *domain.Bootstrap) error { test.apply(next); return nil })
-				restore()
-				if err != nil {
-					t.Fatal(err)
-				}
-				got.metadata = dumpWorkspaceMetadata(t, repo, data.Workspace.URLKey)
-				got.inputs = map[string]string{}
-				rows, err := repo.db.QueryContext(t.Context(), `SELECT id,data FROM workspace_content_records WHERE workspace_key=? AND kind='migration_input'`, data.Workspace.URLKey)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for rows.Next() {
-					var id, raw string
-					if err := rows.Scan(&id, &raw); err != nil {
-						t.Fatal(err)
-					}
-					got.inputs[id] = raw
-				}
-				if err := rows.Err(); err != nil {
-					t.Fatal(err)
-				}
-				rows.Close()
-				var eventType, aggregate string
-				var payload, previous []byte
-				if err := repo.db.QueryRowContext(t.Context(), `SELECT event_type,aggregate_id,payload,previous_values FROM domain_events WHERE event_type=? ORDER BY created_at DESC LIMIT 1`, test.event).Scan(&eventType, &aggregate, &payload, &previous); err != nil {
-					t.Fatal(err)
-				}
-				encoded, _ := json.Marshal([]any{eventType, aggregate, json.RawMessage(payload), json.RawMessage(previous)})
-				got.persisted = string(encoded)
-				got.hook.ID, got.hook.CreatedAt = "", time.Time{}
-				got.realtime.ID, got.realtime.CreatedAt = "", time.Time{}
-				results = append(results, got)
-				// ErrNoMutation is the callback contract for unchanged feedback.
-				writes := auditWrites(t, repo)
-				if _, err := repo.db.ExecContext(t.Context(), `CREATE TRIGGER audit_metadata_events AFTER INSERT ON domain_events BEGIN INSERT INTO write_audit VALUES('domain_events'); END`); err != nil {
-					t.Fatal(err)
-				}
-				restore = ForceFullMutationsForTesting(full)
-				err = repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), data.Workspace.URLKey, test.event, test.aggregate, nil, func(*domain.Bootstrap) error { return ErrNoMutation })
-				restore()
-				if err != nil || len(writes()) != 0 {
-					t.Fatalf("no-op wrote rows: %v", err)
-				}
-				// Callback errors retain identity and never publish or write.
-				sentinel := errors.New("callback failure")
-				restore = ForceFullMutationsForTesting(full)
-				err = repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), data.Workspace.URLKey, test.event, test.aggregate, nil, func(*domain.Bootstrap) error { return sentinel })
-				restore()
-				if !errors.Is(err, sentinel) || len(writes()) != 0 {
-					t.Fatalf("callback error=%v", err)
-				}
-				repo.Close()
+			defer repo.Close()
+			data := cloneBootstrap(base)
+			workspace, workspaceID := data.Workspace.URLKey, data.Workspace.ID
+			writeFullMetadata(t, repo, workspace, data)
+			repo.installWorkspace(workspace, collectionMetadata(data), false)
+			prior := eventIDs(t, repo, workspace)
+			head, err := repo.WorkspaceChangeHead(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(results[0], results[1]) {
-				t.Fatalf("metadata/full outcomes differ: metadata=%t webhook=%t realtime=%t persisted=%t inputs=%t", reflect.DeepEqual(results[0].metadata, results[1].metadata), reflect.DeepEqual(results[0].hook, results[1].hook), reflect.DeepEqual(results[0].realtime, results[1].realtime), results[0].persisted == results[1].persisted, reflect.DeepEqual(results[0].inputs, results[1].inputs))
+			var order []string
+			var hook domain.DomainEvent
+			var realtime domain.RealtimeEvent
+			repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { hook = event; order = append(order, "webhook") })
+			repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = event; order = append(order, "realtime") })
+			ctx := WithColdWork(t.Context(), "workspace fixture")
+			payload := map[string]string{"fixture": "metadata"}
+			if err := repo.MutateWorkspace(ctx, workspace, test.event, test.aggregate, payload, func(next *domain.Bootstrap) error { test.apply(next); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(order, []string{"webhook", "realtime"}) || hook.ID == "" || realtime.ID != hook.ID ||
+				hook.Type != test.event || realtime.Type != test.event || hook.AggregateID != test.aggregate || realtime.AggregateID != test.aggregate ||
+				!reflect.DeepEqual(discussionWriterJSON(t, hook.Payload), discussionWriterJSON(t, payload)) {
+				t.Fatal("incorrect webhook and realtime sequence", order)
+			}
+			wantEvent := []any{test.event, test.aggregate, hook.Payload, hook.PreviousValues}
+			if !reflect.DeepEqual(discussionWriterJSON(t, newEvents(t, repo, workspace, prior)), discussionWriterJSON(t, []any{wantEvent})) {
+				t.Fatal("persisted event differs from webhook")
+			}
+			checkDiscussionWriterCommit(t, repo, workspace, head, []domain.DomainEvent{hook}, []domain.RealtimeEvent{realtime}, test.event, test.aggregate, hook.ActorID, []string{test.event})
+			// Encode the expected postimage from the seed and the case's edit.
+			// Only compare the changed records here. Loader-owned defaults may
+			// live in the SQL root independently of these callbacks.
+			want := cloneBootstrap(data)
+			test.apply(&want)
+			want.AuditLog = nil // Audits have their own SQL records and cursor.
+			encoded, err := repo.encodeWorkspaceMetadata(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, records, err := splitWorkspaceMetadata(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			committed := dumpWorkspaceMetadata(t, repo, workspace)
+			for key, row := range records {
+				name := key.field + "/" + key.key
+				order := row.order
+				if test.event == "migration.previewed" && key.field == "migrationJobs" {
+					// The prepend preserves the seeded job's SQL ordinal.
+					order--
+				}
+				if committed.records[name] != fmt.Sprintf("%d:%s", order, row.data) {
+					t.Fatalf("metadata row %s differs from its expected postimage", name)
+				}
+			}
+			if len(committed.records) != len(records) {
+				t.Fatal("unexpected metadata rows")
+			}
+			audit, err := repo.AuditEntriesAfter(ctx, workspaceID, 0, time.Time{}, "", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.event == "migration.previewed" {
+				if len(audit) != 1 || audit[0].ID != "audit_metadata_preview" || audit[0].ResourceID != test.aggregate || audit[0].Action != "previewed" || audit[0].Actor.ID != data.Viewer.ID {
+					t.Fatal("preview audit missing")
+				}
+				var raw []byte
+				if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='migration_input' AND id=?`, workspace, test.aggregate).Scan(&raw); err != nil ||
+					!strings.Contains(string(raw), `"source":"flow"`) {
+					t.Fatal("preview input was not retained", err)
+				}
+			} else if len(audit) != 0 {
+				t.Fatal("unexpected audit entry")
+			}
+			// ErrNoMutation is the callback contract for unchanged feedback.
+			writes := auditWrites(t, repo)
+			if _, err := repo.db.ExecContext(t.Context(), `CREATE TRIGGER audit_metadata_events AFTER INSERT ON domain_events BEGIN INSERT INTO write_audit VALUES('domain_events'); END`); err != nil {
+				t.Fatal(err)
+			}
+			err = repo.MutateWorkspace(ctx, workspace, test.event, test.aggregate, nil, func(*domain.Bootstrap) error { return ErrNoMutation })
+			if err != nil || len(writes()) != 0 {
+				t.Fatalf("no-op wrote rows: %v", err)
+			}
+			// Callback errors retain identity and never publish or write.
+			sentinel := errors.New("callback failure")
+			err = repo.MutateWorkspace(ctx, workspace, test.event, test.aggregate, nil, func(next *domain.Bootstrap) error { test.apply(next); return sentinel })
+			if !errors.Is(err, sentinel) || len(writes()) != 0 {
+				t.Fatalf("callback error=%v", err)
+			}
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			err = repo.MutateWorkspace(canceled, workspace, test.event, test.aggregate, nil, func(*domain.Bootstrap) error {
+				t.Fatal("canceled callback ran")
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) || len(writes()) != 0 || len(order) != 2 ||
+				!reflect.DeepEqual(committed, dumpWorkspaceMetadata(t, repo, workspace)) {
+				t.Fatalf("cancellation, error or no-op wrote or published: %v", err)
 			}
 		})
 	}

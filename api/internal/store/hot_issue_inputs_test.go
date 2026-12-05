@@ -231,9 +231,10 @@ func TestScaleHotIssueInputsUpdateDifferential(t *testing.T) {
 	input := domain.IssueUpdateInput{Title: new("Updated"), AssigneeID: &person.ID, LabelIDs: &[]string{label.ID}}
 	stores := []*SQLiteStore{f.SQLiteStore, view}
 	var outputs []domain.Issue
-	beforeComparisons, beforeDifferences := NarrowMutationVerificationCounts()
 	for index, repo := range stores {
+		calls := 0
 		output, err := repo.UpdateIssueRecord(t.Context(), workspace, issues[index].ID, &issues[index].Version, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, current *domain.Issue) error {
+			calls++
 			current.Title = *input.Title
 			user := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == *input.AssigneeID })
 			labelIndex := slices.IndexFunc(data.Labels, func(item domain.IssueLabel) bool { return item.ID == label.ID })
@@ -249,14 +250,13 @@ func TestScaleHotIssueInputsUpdateDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if calls != 1 {
+			t.Fatalf("typed update ran %d callbacks", calls)
+		}
 		output.ID, output.Identifier, output.Number, output.UpdatedAt = "", "", 0, time.Time{}
 		outputs = append(outputs, output)
 	}
 	if !reflect.DeepEqual(outputs[0], outputs[1]) || view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("literal/bounded update or ownership differs", outputs)
-	}
-	afterComparisons, afterDifferences := NarrowMutationVerificationCounts()
-	if afterComparisons-beforeComparisons != 1 || afterDifferences != beforeDifferences {
-		t.Fatal("verification did not stay on the bounded mixed-source callback")
 	}
 }

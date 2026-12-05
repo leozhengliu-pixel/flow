@@ -602,20 +602,19 @@ issue_record_create.go:214 generic writeContentRecord | domain.Notification | si
 issue_record_create.go:220 generic writeContentRecord | domain.NotificationDelivery | sized time.Time
 issue_record_create.go:247 store.SQLiteStore.createIssueRecords -> store.enrichRealtimePayload | []byte | plain
 issue_record_create.go:44 store.SQLiteStore.createIssueRecords -> store.SQLiteStore.createBoundedIssueRecords | any | dynamic
-issue_record_mutation.go:186 store.SQLiteStore.UpdateIssueRecord -> store.checkIssueFieldVersion | any | dynamic
-issue_record_mutation.go:302 store.SQLiteStore.UpdateIssueRecord -> store.SQLiteStore.loadIssueWorkflowStates | any | dynamic
-issue_record_mutation.go:413 store.SQLiteStore.UpdateIssueRecord -> store.SQLiteStore.verifyMutationCallback | any | dynamic
-issue_record_mutation.go:491 generic writeContentRecord | domain.ActivityEvent | sized domain.ActivityMetadata, time.Time
-issue_record_mutation.go:509 generic writeContentRecord | domain.Notification | sized time.Time
-issue_record_mutation.go:515 generic writeContentRecord | domain.NotificationDelivery | sized time.Time
-issue_record_mutation.go:559 store.SQLiteStore.UpdateIssueRecord -> store.SQLiteStore.encodeMetadataRealtimePayload | domain.Issue | sized time.Time; dynamic
-issue_record_mutation.go:564 store.SQLiteStore.UpdateIssueRecord -> store.enrichMetadataRealtimePayload | []byte | plain
-issue_record_mutation.go:626 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | any | dynamic
-issue_record_mutation.go:637 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | domain.Issue | sized time.Time; dynamic
-issue_record_mutation.go:642 store.issueUpdateEventFields -> store.issueRecordDecodeWork | []byte | plain
-issue_record_mutation.go:67 store.SQLiteStore.UpdateIssueRecord -> store.issueRecordCallbackFields | any | dynamic
-issue_record_mutation.go:676 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | map[string]json.RawMessage | sized json.RawMessage
-issue_record_mutation.go:682 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | map[string]json.RawMessage | sized json.RawMessage
+issue_record_mutation.go:190 store.SQLiteStore.UpdateIssueRecord -> store.checkIssueFieldVersion | any | dynamic
+issue_record_mutation.go:306 store.SQLiteStore.UpdateIssueRecord -> store.SQLiteStore.loadIssueWorkflowStates | any | dynamic
+issue_record_mutation.go:477 generic writeContentRecord | domain.ActivityEvent | sized domain.ActivityMetadata, time.Time
+issue_record_mutation.go:495 generic writeContentRecord | domain.Notification | sized time.Time
+issue_record_mutation.go:501 generic writeContentRecord | domain.NotificationDelivery | sized time.Time
+issue_record_mutation.go:545 store.SQLiteStore.UpdateIssueRecord -> store.SQLiteStore.encodeMetadataRealtimePayload | domain.Issue | sized time.Time; dynamic
+issue_record_mutation.go:550 store.SQLiteStore.UpdateIssueRecord -> store.enrichMetadataRealtimePayload | []byte | plain
+issue_record_mutation.go:612 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | any | dynamic
+issue_record_mutation.go:623 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | domain.Issue | sized time.Time; dynamic
+issue_record_mutation.go:628 store.issueUpdateEventFields -> store.issueRecordDecodeWork | []byte | plain
+issue_record_mutation.go:66 store.SQLiteStore.UpdateIssueRecord -> store.issueRecordCallbackFields | any | dynamic
+issue_record_mutation.go:662 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | map[string]json.RawMessage | sized json.RawMessage
+issue_record_mutation.go:668 store.issueUpdateEventFields -> store.encodeOwnedMetadataValue | map[string]json.RawMessage | sized json.RawMessage
 issue_records.go:344 store.issueRecordDetail -> store.marshalMetadataJSON | domain.Issue | sized time.Time; dynamic
 issue_records.go:355 store.issueRecordValues -> store.marshalMetadataJSON | domain.Issue | sized time.Time; dynamic
 issue_records.go:379 store.issueRecordValues -> store.marshalMetadataJSON | domain.Issue | sized time.Time; dynamic

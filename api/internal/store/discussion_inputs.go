@@ -10,7 +10,7 @@ import (
 
 var issueDiscussionInputFields = []string{
 	"users", "teams", "states", "labels", "projects", "teamSettings",
-	"notificationPreferences", "pushSubscriptions", "threadSubscriptions", "issueSlas",
+	"notificationPreferences", "pushSubscriptions", "threadSubscriptions",
 }
 
 func (r *issueHotInputs) discussionCollectionShape(ctx context.Context, field string) error {
@@ -104,11 +104,7 @@ func (s *SQLiteStore) loadIssueDiscussionInputs(ctx context.Context, workspace s
 	if err != nil {
 		return nil, err
 	}
-	narrow := narrowMutationInputs()
 	for _, field := range issueDiscussionInputFields {
-		if field == "issueSlas" && narrow {
-			continue
-		}
 		if err := read.discussionCollectionShape(ctx, field); err != nil {
 			return nil, err
 		}
@@ -247,15 +243,6 @@ func (s *SQLiteStore) loadIssueDiscussionInputs(ctx context.Context, workspace s
 		return issueHotMatches(ctx, record, "UserID", recipients)
 	}, "UserID", "Enabled"); err != nil {
 		return nil, err
-	}
-	// The old narrow discussion input omits SLAs. Its full-input switch does
-	// expose them to notificationUrgent, so retain that distinction.
-	if !narrow {
-		if err := read.selectSlice(ctx, "issueSlas", func(record metadataLogicalNode) (bool, error) {
-			return issueHotMatches(ctx, record, "IssueID", issues)
-		}); err != nil {
-			return nil, err
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

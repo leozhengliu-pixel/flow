@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,26 +17,6 @@ import (
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
-
-type advancedScheduleStream struct {
-	bytes.Buffer
-	ctx  context.Context
-	work *store.MetadataJSONRead
-}
-
-func (b *advancedScheduleStream) Write(part []byte) (int, error) {
-	if err := b.work.ReserveEncoded(b.ctx, b.Len()+len(part)); err != nil {
-		return 0, err
-	}
-	return b.Buffer.Write(part)
-}
-
-func (b *advancedScheduleStream) WriteString(part string) (int, error) {
-	if err := b.work.ReserveEncoded(b.ctx, b.Len()+len(part)); err != nil {
-		return 0, err
-	}
-	return b.Buffer.WriteString(part)
-}
 
 func advancedScheduleNative(t *testing.T, source *store.SQLiteStore, workspace string) domain.Bootstrap {
 	t.Helper()
@@ -56,83 +38,50 @@ func advancedScheduleNative(t *testing.T, source *store.SQLiteStore, workspace s
 	}
 	defer headers.Close()
 	data := headers.Data
-	for _, name := range []string{"projectUpdates", "trash", "issueSlas", "slaEvents"} {
-		work, err := source.BeginMetadataJSONRead(t.Context())
+	// Inspect the stored postimage through a spool. The duplicate fixture
+	// can contain two 5 MiB bodies that the ticker never decodes.
+	decodeField := func(name string, dst any) {
+		t.Helper()
+		spool, err := store.NewRecordSpool()
 		if err != nil {
 			t.Fatal(err)
 		}
-		buffer := &advancedScheduleStream{ctx: t.Context(), work: work}
-		if err := read.StreamFieldJSON(t.Context(), name, buffer); err != nil {
-			work.Close()
+		defer spool.Close()
+		if err := read.StreamFieldJSON(t.Context(), name, spool); err != nil {
 			t.Fatal(err)
 		}
-		if err := work.ReserveDecode(t.Context(), buffer.Bytes(), nil); err != nil {
-			work.Close()
+		if _, err := spool.Seek(0, io.SeekStart); err != nil {
 			t.Fatal(err)
 		}
-		switch name {
-		case "projectUpdates":
-			var updates map[string][]struct {
-				CreatedAt time.Time
-				DueAt     *time.Time
-				Missing   bool
-			}
-			err = json.Unmarshal(buffer.Bytes(), &updates)
-			data.ProjectUpdates = nil
-			if updates != nil {
-				data.ProjectUpdates = make(map[string][]domain.ProjectUpdate, len(updates))
-			}
-			for project, rows := range updates {
-				if rows == nil {
-					data.ProjectUpdates[project] = nil
-					continue
-				}
-				projectUpdates := make([]domain.ProjectUpdate, len(rows))
-				for i, row := range rows {
-					projectUpdates[i] = domain.ProjectUpdate{CreatedAt: row.CreatedAt, DueAt: row.DueAt, Missing: row.Missing}
-				}
-				data.ProjectUpdates[project] = projectUpdates
-			}
-		case "trash":
-			err = json.Unmarshal(buffer.Bytes(), &data.Trash)
-		case "issueSlas":
-			err = json.Unmarshal(buffer.Bytes(), &data.IssueSLAs)
-		case "slaEvents":
-			err = json.Unmarshal(buffer.Bytes(), &data.SLAEvents)
-		}
-		work.Close()
-		if err != nil {
+		if err := json.NewDecoder(spool).Decode(dst); err != nil {
 			t.Fatal(err)
 		}
 	}
+	var updates map[string][]struct {
+		CreatedAt time.Time
+		DueAt     *time.Time
+		Missing   bool
+	}
+	decodeField("projectUpdates", &updates)
+	data.ProjectUpdates = nil
+	if updates != nil {
+		data.ProjectUpdates = make(map[string][]domain.ProjectUpdate, len(updates))
+	}
+	for project, rows := range updates {
+		if rows == nil {
+			data.ProjectUpdates[project] = nil
+			continue
+		}
+		projectUpdates := make([]domain.ProjectUpdate, len(rows))
+		for i, row := range rows {
+			projectUpdates[i] = domain.ProjectUpdate{CreatedAt: row.CreatedAt, DueAt: row.DueAt, Missing: row.Missing}
+		}
+		data.ProjectUpdates[project] = projectUpdates
+	}
+	decodeField("trash", &data.Trash)
+	decodeField("issueSlas", &data.IssueSLAs)
+	decodeField("slaEvents", &data.SLAEvents)
 	return data
-}
-
-func advancedScheduleHeaders(data domain.Bootstrap) domain.Bootstrap {
-	result := data
-	if data.Projects != nil {
-		result.Projects = make([]domain.Project, len(data.Projects))
-	}
-	for index, project := range data.Projects {
-		result.Projects[index] = domain.Project{ID: project.ID, CreatedAt: project.CreatedAt,
-			UpdateCadence: project.UpdateCadence, UpdateSchedule: project.UpdateSchedule,
-			Status: project.Status, Health: project.Health}
-	}
-	if data.ProjectUpdates != nil {
-		result.ProjectUpdates = map[string][]domain.ProjectUpdate{}
-	}
-	for parent, updates := range data.ProjectUpdates {
-		var next []domain.ProjectUpdate
-		if updates != nil {
-			next = make([]domain.ProjectUpdate, len(updates))
-		}
-		if len(updates) > 0 {
-			next[0] = domain.ProjectUpdate{CreatedAt: updates[0].CreatedAt,
-				DueAt: updates[0].DueAt, Missing: updates[0].Missing}
-		}
-		result.ProjectUpdates[parent] = next
-	}
-	return result
 }
 
 func advancedScheduleProjectSpools(t *testing.T, source *store.SQLiteStore, workspace string) map[string]*store.RecordSpool {
@@ -269,32 +218,30 @@ func advancedScheduleReloadSource(t *testing.T, f notificationsFixture, source *
 	}
 }
 
-// The ticker differential runs one top-level test per scenario group so the
-// shards can spread it: every case is a complete literal/bounded pair, and
-// the single test of all 17 scenarios needed most of an hour under the race
-// detector. The 5 MiB duplicate-update cases run one test per source mode.
-func TestAdvancedScheduleTickerDifferential(t *testing.T) {
+// Keep the scenario groups separate for shard scheduling. Large inline
+// project updates exercise the installed and SQL-reloaded inputs separately.
+func TestAdvancedScheduleTickerGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{false, true}, "missing", "cancelled", "missing-workspace")
 }
 
-func TestAdvancedScheduleTickerDueDifferential(t *testing.T) {
+func TestAdvancedScheduleTickerDueGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{false, true}, "due-soon", "current-archive", "inbox-off-noop", "expired-document", "member-reminder-fanout")
 }
 
-func TestAdvancedScheduleTickerSLADifferential(t *testing.T) {
+func TestAdvancedScheduleTickerSLAGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{false, true}, "sla-breach", "sla-paused", "sla-removed", "sla-subscriber-fanout",
 		"sla-many-unique-rules", "sla-duplicate-winning-rules", "duplicate-updates")
 }
 
-func TestAdvancedScheduleTickerLargeMapDifferential(t *testing.T) {
+func TestAdvancedScheduleTickerLargeMapGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{false, true}, "duplicate-large-map")
 }
 
-func TestAdvancedScheduleTickerLargeInlineWarmDifferential(t *testing.T) {
+func TestAdvancedScheduleTickerLargeInlineWarmGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{false}, "duplicate-large-inline")
 }
 
-func TestAdvancedScheduleTickerLargeInlineReloadedDifferential(t *testing.T) {
+func TestAdvancedScheduleTickerLargeInlineReloadedGolden(t *testing.T) {
 	advancedScheduleTicker(t, []bool{true}, "duplicate-large-inline")
 }
 
@@ -302,14 +249,12 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	workspace := f.data.Workspace.URLKey
-	// The initial invitation fixture has not installed every loader default.
-	// Capture its normalized state once, before either differential leg.
+	// Load directory defaults before capturing the seed for each case.
 	advancedScheduleReloadSource(t, f, f.repository)
 	baseline, found := f.repository.BootstrapFor(workspace)
 	if !found || len(baseline.Issues) == 0 {
@@ -319,8 +264,7 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 	if baseline.NotificationPreferences == nil {
 		baseline.NotificationPreferences = map[string]domain.NotificationPreferences{}
 	}
-	// Reload normalizes missing user defaults. Seed those defaults explicitly
-	// so both legs start with the same durable rows and captured clock.
+	// Give warm and reloaded inputs the same preference defaults and clock.
 	for _, user := range baseline.Users {
 		if _, found := baseline.NotificationPreferences[user.ID]; !found {
 			preferences := defaultPreferences(user.ID)
@@ -375,296 +319,471 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 				smallPeak := 0
 				for _, bodyBytes := range sizes {
 					t.Run(fmt.Sprintf("%s/reload=%t/%s/body=%d", test.name, reload, principal.name, bodyBytes), func(t *testing.T) {
-						var outcomes []any
-						var projectSpools []map[string]*store.RecordSpool
-						var metadataPreimages [][]any
-						for _, source := range []*store.SQLiteStore{f.repository, f.probe} {
-							for _, target := range []*store.SQLiteStore{f.repository, f.probe} {
-								target.SetWebhookSink(nil)
-								target.SetRealtimeSink(nil)
+						source := f.probe
+						for _, target := range []*store.SQLiteStore{f.repository, f.probe} {
+							target.SetWebhookSink(nil)
+							target.SetRealtimeSink(nil)
+						}
+						restore := store.ForceFullMutationsForTesting(true)
+						err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
+							// Replace the state: unmarshalling into it would merge maps
+							// and keep an earlier case's rows (its 5 MiB project updates
+							// stayed in every later case's metadata root).
+							var restored domain.Bootstrap
+							if err := json.Unmarshal(saved, &restored); err != nil {
+								return err
 							}
-							restore := store.ForceFullMutationsForTesting(true)
-							err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
-								// Replace the state: unmarshalling into it would merge maps
-								// and keep an earlier case's rows (its 5 MiB project updates
-								// stayed in every later case's metadata root).
-								var restored domain.Bootstrap
-								if err := json.Unmarshal(saved, &restored); err != nil {
-									return err
-								}
-								*data = restored
-								for index := range data.Projects {
-									data.Projects[index].UpdateCadence, data.Projects[index].UpdateSchedule = "none", nil
-								}
-								project := domain.Project{ID: prefix + "project", Name: "Advanced schedule", Description: strings.Repeat("p", bodyBytes),
-									CreatedAt: anchor.Add(-72 * time.Hour), UpdateCadence: "default", Health: "onTrack",
-									Lead: &data.Viewer, MemberIDs: []string{data.Viewer.ID}, Status: domain.ProjectStatus{Type: "started"}}
-								if test.name == "duplicate-large-inline" {
-									project.ID = prefix + strings.Repeat("p", 192-len(prefix))
-								}
-								if test.name == "member-reminder-fanout" {
-									project.MemberIDs = nil
-									for _, recipient := range f.principals {
-										project.MemberIDs = append(project.MemberIDs, recipient.user.ID, recipient.user.ID)
-									}
-								}
-								if test.name == "due-soon" {
-									project.CreatedAt = anchor.Add(-12 * time.Hour)
-								}
-								if test.name == "current-archive" {
-									project.CreatedAt = anchor
-								}
-								if test.name == "inbox-off-noop" {
-									project.Health = "noUpdate"
-									preferences := defaultPreferences(data.Viewer.ID)
-									preferences.UpdatedAt = anchor
-									preferences.Inbox.Enabled = false
-									data.NotificationPreferences[data.Viewer.ID] = preferences
-								}
-								data.Projects = append(data.Projects, project)
-								data.Settings["projectUpdates"] = map[string]any{"cadenceDays": 1, "reminders": true, "missingNotifications": true}
-								data.Settings["sla"] = map[string]any{"enabled": strings.HasPrefix(test.name, "sla-")}
-								update := domain.ProjectUpdate{ID: prefix + "update", ProjectID: project.ID, Body: strings.Repeat("u", bodyBytes),
-									CreatedAt: project.CreatedAt, User: data.Viewer}
-								data.ProjectUpdates[project.ID] = []domain.ProjectUpdate{update}
-								if test.name == "duplicate-updates" || combinedGate {
-									data.ProjectUpdates[project.ID] = append(data.ProjectUpdates[project.ID], update)
-								}
-								if test.name == "current-archive" {
-									data.Notifications = append(data.Notifications, domain.Notification{ID: prefix + "reminder", RecipientID: data.Viewer.ID,
-										ProjectID: project.ID, Type: "projectUpdateReminder", Actor: data.Viewer, CreatedAt: anchor.Add(-time.Hour), UpdatedAt: anchor.Add(-time.Hour)})
-								}
-								if test.name == "inbox-off-noop" {
-									due := project.CreatedAt.AddDate(0, 0, 1)
-									data.ProjectUpdates[project.ID][0].DueAt, data.ProjectUpdates[project.ID][0].Missing = &due, true
-								}
-								if test.name == "expired-document" {
-									payload, _ := json.Marshal(domain.Document{ID: prefix + "document", CollaborationID: prefix + "generation"})
-									data.Trash = append(data.Trash, domain.TrashEntry{ID: prefix + "trash", ResourceType: "document",
-										ResourceID: prefix + "document", Payload: payload, DeletedAt: anchor.Add(-90 * 24 * time.Hour), ExpiresAt: anchor.Add(-time.Hour)})
-									data.Comments[prefix+"document"] = []domain.Comment{{ID: prefix + "comment", Body: "Expired thread", User: data.Viewer}}
-								}
-								if strings.HasPrefix(test.name, "sla-") {
-									if test.name == "sla-subscriber-fanout" {
-										data.Issues[0].SubscriberIDs = nil
-										for _, recipient := range f.principals {
-											data.Issues[0].SubscriberIDs = append(data.Issues[0].SubscriberIDs, recipient.user.ID, recipient.user.ID)
-										}
-									}
-									issue := data.Issues[0]
-									rule := domain.SLARule{ID: prefix + "rule", Enabled: true, TeamIDs: []string{issue.Team.ID}, TargetMinutes: 60}
-									if test.name == "sla-paused" {
-										rule.PauseStatuses = []string{issue.State.ID}
-									}
-									if test.name == "sla-removed" {
-										rule.Enabled = false
-									}
-									data.SLARules = []domain.SLARule{rule}
-									if test.name == "sla-many-unique-rules" {
-										for index := range 64 {
-											other := rule
-											other.ID = fmt.Sprintf("%sother-rule-%d", prefix, index)
-											data.SLARules = append(data.SLARules, other)
-										}
-									}
-									if test.name == "sla-duplicate-winning-rules" {
-										paused := rule
-										paused.PauseStatuses = []string{issue.State.ID}
-										data.SLARules = append(data.SLARules, paused, rule)
-									}
-									data.IssueSLAs = []domain.IssueSLA{{ID: prefix + "sla", IssueID: issue.ID, RuleID: rule.ID,
-										Status: "active", DueAt: anchor.Add(-2 * time.Hour), StartedAt: anchor.Add(-3 * time.Hour)}}
-								}
-								return nil
-							})
-							restore()
-							if err != nil {
-								t.Fatal(err)
+							*data = restored
+							for index := range data.Projects {
+								data.Projects[index].UpdateCadence, data.Projects[index].UpdateSchedule = "none", nil
 							}
-							if combinedGate {
-								rows := f.reader.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
-								if !rows.Next() {
-									rows.Close()
-									t.Fatal("combined duplicate gate lost seeded root")
-								}
-								var raw []byte
-								if err := rows.Scan(&raw); err != nil {
-									rows.Close()
-									t.Fatal(err)
-								}
-								if err := rows.Err(); err != nil {
-									rows.Close()
-									t.Fatal(err)
-								}
-								rows.Close()
-								var root map[string]json.RawMessage
-								if err := json.Unmarshal(raw, &root); err != nil {
-									t.Fatal(err)
-								}
-								var manifest map[string]string
-								if err := json.Unmarshal(root["_flowCollections"], &manifest); err != nil {
-									t.Fatal(err)
-								}
-								want := "map"
-								if test.name == "duplicate-large-inline" {
-									want = ""
-								}
-								if manifest["projectUpdates"] != want {
-									t.Fatal("combined duplicate fixture has wrong canonical shape", manifest["projectUpdates"], want)
+							project := domain.Project{ID: prefix + "project", Name: "Advanced schedule", Description: strings.Repeat("p", bodyBytes),
+								CreatedAt: anchor.Add(-72 * time.Hour), UpdateCadence: "default", Health: "onTrack",
+								Lead: &data.Viewer, MemberIDs: []string{data.Viewer.ID}, Status: domain.ProjectStatus{Type: "started"}}
+							if test.name == "duplicate-large-inline" {
+								project.ID = prefix + strings.Repeat("p", 192-len(prefix))
+							}
+							if test.name == "member-reminder-fanout" {
+								project.MemberIDs = nil
+								for _, recipient := range f.principals {
+									project.MemberIDs = append(project.MemberIDs, recipient.user.ID, recipient.user.ID)
 								}
 							}
-							if reload {
-								advancedScheduleReloadSource(t, f, f.repository)
+							if test.name == "due-soon" {
+								project.CreatedAt = anchor.Add(-12 * time.Hour)
 							}
-							if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, workspace); err != nil {
-								t.Fatal(err)
+							if test.name == "current-archive" {
+								project.CreatedAt = anchor
 							}
-							if reload && source.BoundedMetadataEnabled() {
-								advancedScheduleReloadSource(t, f, source)
+							if test.name == "inbox-off-noop" {
+								project.Health = "noUpdate"
+								preferences := defaultPreferences(data.Viewer.ID)
+								preferences.UpdatedAt = anchor
+								preferences.Inbox.Enabled = false
+								data.NotificationPreferences[data.Viewer.ID] = preferences
 							}
-							before := discussionWriteSql(t, f)
-							metadataPreimages = append(metadataPreimages, metadataRows(t, f, workspace))
-							if len(metadataPreimages) == 2 && !reflect.DeepEqual(metadataPreimages[0], metadataPreimages[1]) {
-								t.Fatal("literal and bounded ticker legs began with different canonical metadata", policyFirstDifference(metadataPreimages[0], metadataPreimages[1]))
+							data.Projects = append(data.Projects, project)
+							data.Settings["projectUpdates"] = map[string]any{"cadenceDays": 1, "reminders": true, "missingNotifications": true}
+							data.Settings["sla"] = map[string]any{"enabled": strings.HasPrefix(test.name, "sla-")}
+							update := domain.ProjectUpdate{ID: prefix + "update", ProjectID: project.ID, Body: strings.Repeat("u", bodyBytes),
+								CreatedAt: project.CreatedAt, User: data.Viewer}
+							data.ProjectUpdates[project.ID] = []domain.ProjectUpdate{update}
+							if test.name == "duplicate-updates" || combinedGate {
+								data.ProjectUpdates[project.ID] = append(data.ProjectUpdates[project.ID], update)
 							}
-							got := discussionWriteOutcome{}
-							source.SetWebhookSink(func(_ string, event domain.DomainEvent) { got.Events = append(got.Events, event) })
-							captureRealtime := func(_ string, event domain.RealtimeEvent) {
-								raw, err := json.Marshal(event)
-								if err != nil {
-									t.Error(err)
-								}
-								got.Realtime = append(got.Realtime, json.RawMessage(raw))
+							if test.name == "current-archive" {
+								data.Notifications = append(data.Notifications, domain.Notification{ID: prefix + "reminder", RecipientID: data.Viewer.ID,
+									ProjectID: project.ID, Type: "projectUpdateReminder", Actor: data.Viewer, CreatedAt: anchor.Add(-time.Hour), UpdatedAt: anchor.Add(-time.Hour)})
 							}
-							source.SetRealtimeSink(captureRealtime)
-							if source != f.repository {
-								f.repository.SetRealtimeSink(captureRealtime)
+							if test.name == "inbox-off-noop" {
+								due := project.CreatedAt.AddDate(0, 0, 1)
+								data.ProjectUpdates[project.ID][0].DueAt, data.ProjectUpdates[project.ID][0].Missing = &due, true
 							}
-							peak, statements, writes := 0, 0, 0
-							ctx := f.literalRequest(principal.user, principal.key, nil).Context()
-							ctx = store.WithSQLStatementObserver(ctx, func(query string) {
-								statements++
-								peak = max(peak, source.MetadataWorkUsedForTesting())
-								lower := strings.ToLower(strings.TrimSpace(query))
-								if (strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "delete")) &&
-									(strings.Contains(lower, "issue_records") || strings.Contains(lower, "workspace_metadata_records") || strings.Contains(lower, "workspace_content_records")) {
-									writes++
-								}
-							})
-							if test.name == "cancelled" {
-								var cancel context.CancelFunc
-								ctx, cancel = context.WithCancel(ctx)
-								cancel()
-							}
-							key := workspace
-							if test.name == "missing-workspace" {
-								key = prefix + "missing"
-							}
-							started := time.Now().UTC()
-							svc := &server{store: source, uploadPath: t.TempDir()}
-							_ = svc.maintainAdvancedSchedulesAt(ctx, key, anchor)
 							if test.name == "expired-document" {
-								if count, err := svc.purgeExpiredTrash(ctx, key, anchor); count != 1 || err != nil {
-									t.Fatalf("storage sweep purged %d trash entries: %v", count, err)
-								}
+								payload, _ := json.Marshal(domain.Document{ID: prefix + "document", CollaborationID: prefix + "generation"})
+								data.Trash = append(data.Trash, domain.TrashEntry{ID: prefix + "trash", ResourceType: "document",
+									ResourceID: prefix + "document", Payload: payload, DeletedAt: anchor.Add(-90 * 24 * time.Hour), ExpiresAt: anchor.Add(-time.Hour)})
+								data.Comments[prefix+"document"] = []domain.Comment{{ID: prefix + "comment", Body: "Expired thread", User: data.Viewer}}
 							}
-							finished := time.Now().UTC()
-							source.SetWebhookSink(nil)
-							source.SetRealtimeSink(nil)
-							f.repository.SetRealtimeSink(nil)
-							if source.MetadataWorkUsedForTesting() != 0 {
-								t.Fatal("ticker leaked operation ownership", source.MetadataWorkUsedForTesting())
-							}
-							got.Rows = discussionWriteSql(t, f)
-							native := advancedScheduleNative(t, source, workspace)
-							projectSpools = append(projectSpools, advancedScheduleProjectSpools(t, source, workspace))
-							if combinedGate {
-								projectID := prefix + "project"
-								if test.name == "duplicate-large-inline" {
-									projectID = prefix + strings.Repeat("p", 192-len(prefix))
-								}
-								var selected *domain.Project
-								for index := range native.Projects {
-									if native.Projects[index].ID == projectID {
-										selected = &native.Projects[index]
-										break
+							if strings.HasPrefix(test.name, "sla-") {
+								if test.name == "sla-subscriber-fanout" {
+									data.Issues[0].SubscriberIDs = nil
+									for _, recipient := range f.principals {
+										data.Issues[0].SubscriberIDs = append(data.Issues[0].SubscriberIDs, recipient.user.ID, recipient.user.ID)
 									}
 								}
-								updates := native.ProjectUpdates[projectID]
-								if selected == nil || selected.Health != "noUpdate" || len(updates) != 2 ||
-									updates[0].DueAt == nil || !updates[0].Missing || updates[1].DueAt != nil || updates[1].Missing {
-									t.Fatal("combined duplicate gate lost occurrence order or Health/DueAt/Missing mutation")
+								issue := data.Issues[0]
+								rule := domain.SLARule{ID: prefix + "rule", Enabled: true, TeamIDs: []string{issue.Team.ID}, TargetMinutes: 60}
+								if test.name == "sla-paused" {
+									rule.PauseStatuses = []string{issue.State.ID}
 								}
-								if !source.BoundedMetadataEnabled() && (len(selected.Description) != bodyBytes ||
-									len(updates[0].Body) != bodyBytes || len(updates[1].Body) != bodyBytes) {
-									t.Fatal("combined duplicate gate has wrong literal body lengths")
+								if test.name == "sla-removed" {
+									rule.Enabled = false
 								}
+								data.SLARules = []domain.SLARule{rule}
+								if test.name == "sla-many-unique-rules" {
+									for index := range 64 {
+										other := rule
+										other.ID = fmt.Sprintf("%sother-rule-%d", prefix, index)
+										data.SLARules = append(data.SLARules, other)
+									}
+								}
+								if test.name == "sla-duplicate-winning-rules" {
+									paused := rule
+									paused.PauseStatuses = []string{issue.State.ID}
+									data.SLARules = append(data.SLARules, paused, rule)
+								}
+								data.IssueSLAs = []domain.IssueSLA{{ID: prefix + "sla", IssueID: issue.ID, RuleID: rule.ID,
+									Status: "active", DueAt: anchor.Add(-2 * time.Hour), StartedAt: anchor.Add(-3 * time.Hour)}}
 							}
-							metadata := metadataRows(t, f, workspace)
-							headers := advancedScheduleHeaders(native)
-							got.Response, err = json.Marshal(map[string]any{"metadata": metadata, "metadataRoot": metadataRoot(t, f, workspace), "projects": headers.Projects,
-								"projectUpdates": headers.ProjectUpdates, "trash": native.Trash, "issueSlas": native.IssueSLAs, "slaEvents": native.SLAEvents})
-							if err != nil {
+							return nil
+						})
+						restore()
+						if err != nil {
+							t.Fatal(err)
+						}
+						if combinedGate {
+							rows := f.reader.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
+							if !rows.Next() {
+								rows.Close()
+								t.Fatal("combined duplicate gate lost seeded root")
+							}
+							var raw []byte
+							if err := rows.Scan(&raw); err != nil {
+								rows.Close()
 								t.Fatal(err)
 							}
-							value := discussionWriteNormalized(t, got, before, started, finished)
-							ids := map[string]string{}
-							for index, event := range native.SLAEvents {
-								ids[event.ID] = fmt.Sprintf("<sla-event:%d>", index)
+							if err := rows.Err(); err != nil {
+								rows.Close()
+								t.Fatal(err)
 							}
-							var normalize func(any, string) any
-							normalize = func(value any, field string) any {
-								switch item := value.(type) {
-								case string:
-									if replacement, found := ids[item]; found {
-										return replacement
-									}
-									if clock, err := time.Parse(time.RFC3339Nano, item); err == nil && !clock.Before(started) && !clock.After(finished) {
-										return "<generated-clock>"
-									}
-								case map[string]any:
-									for key, child := range item {
-										if strings.EqualFold(key, "seq") && fmt.Sprint(child) != "0" {
-											item[key] = "<committed-cursor>"
-										} else {
-											item[key] = normalize(child, key)
-										}
-									}
-								case []any:
-									for index := range item {
-										item[index] = normalize(item[index], field)
-									}
-								}
-								return value
+							rows.Close()
+							var root map[string]json.RawMessage
+							if err := json.Unmarshal(raw, &root); err != nil {
+								t.Fatal(err)
 							}
-							outcomes = append(outcomes, normalize(value, ""))
-							noMutation := test.name == "inbox-off-noop" || test.name == "cancelled" || test.name == "missing-workspace"
-							if noMutation && len(got.Events) != 0 || !noMutation && len(got.Events) == 0 {
-								t.Fatal("ticker fixture did not exercise its expected mutation decision", test.name, len(got.Events))
+							var manifest map[string]string
+							if err := json.Unmarshal(root["_flowCollections"], &manifest); err != nil {
+								t.Fatal(err)
 							}
-							if source.BoundedMetadataEnabled() {
-								if smallPeak == 0 {
-									smallPeak = peak
-								}
-								if peak > smallPeak+(2<<20) {
-									t.Fatal("immutable project/update bodies changed ticker peak", smallPeak, peak)
-								}
+							want := "map"
+							if test.name == "duplicate-large-inline" {
+								want = ""
 							}
-							t.Logf("bounded=%t SQL=%d record_writes=%d peak_work=%d body_bytes=%d",
-								source.BoundedMetadataEnabled(), statements, writes, peak, bodyBytes)
+							if manifest["projectUpdates"] != want {
+								t.Fatal("combined duplicate fixture has wrong canonical shape", manifest["projectUpdates"], want)
+							}
 						}
-						for _, field := range []string{"projects", "projectUpdates"} {
-							exactSpools(t, field, projectSpools[0][field], projectSpools[1][field])
+						if reload {
+							advancedScheduleReloadSource(t, f, f.repository)
 						}
-						if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-							if !reflect.DeepEqual(metadataPreimages[0], metadataPreimages[1]) {
-								t.Log("metadata fixture preimages differ", policyFirstDifference(metadataPreimages[0], metadataPreimages[1]))
+						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, workspace); err != nil {
+							t.Fatal(err)
+						}
+						if reload {
+							advancedScheduleReloadSource(t, f, source)
+						}
+						before := discussionWriteSql(t, f)
+						metadataBefore := metadataRows(t, f, workspace)
+						rootBefore := metadataRoot(t, f, workspace)
+						head, err := source.WorkspaceChangeHead(t.Context(), workspace)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got := discussionWriteOutcome{}
+						source.SetWebhookSink(func(_ string, event domain.DomainEvent) { got.Events = append(got.Events, event) })
+						captureRealtime := func(_ string, event domain.RealtimeEvent) {
+							raw, err := json.Marshal(event)
+							if err != nil {
+								t.Error(err)
 							}
-							t.Fatal("advanced ticker changed exact SQL/native/publication output", test.name, reload, principal.name, bodyBytes, policyFirstDifference(outcomes[0], outcomes[1]))
+							got.Realtime = append(got.Realtime, json.RawMessage(raw))
 						}
+						source.SetRealtimeSink(captureRealtime)
+						if source != f.repository {
+							f.repository.SetRealtimeSink(captureRealtime)
+						}
+						peak, statements, writes := 0, 0, 0
+						ctx := f.literalRequest(principal.user, principal.key, nil).Context()
+						ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+							statements++
+							peak = max(peak, source.MetadataWorkUsedForTesting())
+							lower := strings.ToLower(strings.TrimSpace(query))
+							if (strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "delete")) &&
+								(strings.Contains(lower, "issue_records") || strings.Contains(lower, "workspace_metadata_records") || strings.Contains(lower, "workspace_content_records")) {
+								writes++
+							}
+						})
+						if test.name == "cancelled" {
+							var cancel context.CancelFunc
+							ctx, cancel = context.WithCancel(ctx)
+							cancel()
+						}
+						key := workspace
+						if test.name == "missing-workspace" {
+							key = prefix + "missing"
+						}
+						svc := &server{store: source, uploadPath: t.TempDir()}
+						err = svc.maintainAdvancedSchedulesAt(ctx, key, anchor)
+						if test.name == "cancelled" {
+							if !errors.Is(err, context.Canceled) {
+								t.Fatalf("canceled ticker returned %v", err)
+							}
+						} else if err != nil {
+							t.Fatal("advance schedules", err)
+						}
+						if test.name == "expired-document" {
+							if count, err := svc.purgeExpiredTrash(ctx, key, anchor); count != 1 || err != nil {
+								t.Fatalf("storage sweep purged %d trash entries: %v", count, err)
+							}
+						}
+						source.SetWebhookSink(nil)
+						source.SetRealtimeSink(nil)
+						f.repository.SetRealtimeSink(nil)
+						if source.MetadataWorkUsedForTesting() != 0 {
+							t.Fatal("ticker leaked operation ownership", source.MetadataWorkUsedForTesting())
+						}
+						got.Rows = discussionWriteSql(t, f)
+						native := advancedScheduleNative(t, source, workspace)
+						if combinedGate {
+							projectID := prefix + "project"
+							if test.name == "duplicate-large-inline" {
+								projectID = prefix + strings.Repeat("p", 192-len(prefix))
+							}
+							var selected *domain.Project
+							for index := range native.Projects {
+								if native.Projects[index].ID == projectID {
+									selected = &native.Projects[index]
+									break
+								}
+							}
+							updates := native.ProjectUpdates[projectID]
+							if selected == nil || selected.Health != "noUpdate" || len(updates) != 2 ||
+								updates[0].DueAt == nil || !updates[0].Missing || updates[1].DueAt != nil || updates[1].Missing {
+								t.Fatal("combined duplicate gate lost occurrence order or Health/DueAt/Missing mutation")
+							}
+							if !source.BoundedMetadataEnabled() && (len(selected.Description) != bodyBytes ||
+								len(updates[0].Body) != bodyBytes || len(updates[1].Body) != bodyBytes) {
+								t.Fatal("combined duplicate gate has wrong literal body lengths")
+							}
+						}
+						noMutation := test.name == "inbox-off-noop" || test.name == "cancelled" || test.name == "missing-workspace"
+						changes, err := source.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 100)
+						if err != nil || changes.HasMore || changes.ResyncRequired {
+							t.Fatal("ticker change replay failed", err)
+						}
+						if noMutation {
+							if len(got.Events)+len(got.Realtime)+len(changes.Records) != 0 || !reflect.DeepEqual(before, got.Rows) ||
+								!reflect.DeepEqual(metadataBefore, metadataRows(t, f, workspace)) || !bytes.Equal(rootBefore, metadataRoot(t, f, workspace)) {
+								t.Fatal("no-op ticker changed SQL rows or published")
+							}
+						} else {
+							checkAdvancedScheduleCommit(t, f, got, changes, native, test.name, prefix, anchor)
+						}
+						if combinedGate {
+							installed := advancedScheduleProjectSpools(t, source, workspace)
+							advancedScheduleReloadSource(t, f, source)
+							reopened := advancedScheduleProjectSpools(t, source, workspace)
+							for _, field := range []string{"projects", "projectUpdates"} {
+								exactSpools(t, field, installed[field], reopened[field])
+							}
+						}
+						if source.BoundedMetadataEnabled() {
+							if smallPeak == 0 {
+								smallPeak = peak
+							}
+							if peak > smallPeak+(2<<20) {
+								t.Fatal("immutable project/update bodies changed ticker peak", smallPeak, peak)
+							}
+						}
+						t.Logf("bounded=%t SQL=%d record_writes=%d peak_work=%d body_bytes=%d",
+							source.BoundedMetadataEnabled(), statements, writes, peak, bodyBytes)
 					})
 				}
 			}
 		}
+	}
+}
+
+func checkAdvancedScheduleCommit(t *testing.T, f notificationsFixture, got discussionWriteOutcome, changes store.ChangePage, native domain.Bootstrap, scenario, prefix string, at time.Time) {
+	t.Helper()
+	wantCommits := 1
+	if scenario == "expired-document" {
+		wantCommits++ // The storage sweep commits separately from the delivery sweep.
+	}
+	if len(got.Events) != wantCommits || len(changes.Records) != wantCommits {
+		t.Fatalf("ticker published %d and replayed %d commits, want %d", len(got.Events), len(changes.Records), wantCommits)
+	}
+	for i, hook := range got.Events {
+		change := changes.Records[i]
+		if hook.Type != "schedules.maintained" || hook.AggregateID != "advanced_schedules" ||
+			change.Seq != changes.Head-int64(wantCommits-i-1) || change.Event.ID != hook.ID ||
+			change.Event.Type != hook.Type || change.Event.AggregateID != hook.AggregateID ||
+			!reflect.DeepEqual(notificationsJSON(t, change.Event.Payload), notificationsJSON(t, hook.Payload)) {
+			t.Fatal("ticker replay differs from its webhook event", i)
+		}
+	}
+	var realtime []domain.RealtimeEvent
+	for _, raw := range got.Realtime {
+		var event domain.RealtimeEvent
+		if err := json.Unmarshal(raw.(json.RawMessage), &event); err != nil {
+			t.Fatal(err)
+		}
+		realtime = append(realtime, event)
+	}
+	if len(realtime) < wantCommits {
+		t.Fatal("ticker realtime is missing committed schedule events")
+	}
+	noticeCount := len(realtime) - wantCommits
+	for i, event := range realtime[noticeCount:] {
+		if event.ID != got.Events[i].ID || event.Type != got.Events[i].Type {
+			t.Fatal("ticker realtime did not end with its committed schedule events", i)
+		}
+	}
+	for _, event := range realtime[:noticeCount] {
+		if event.Type != "notification.created" || !slices.ContainsFunc(got.Rows.Content, func(row discussionWriteContent) bool {
+			return row.Kind == "notification" && row.ID == event.AggregateID
+		}) {
+			t.Fatal("ticker published a notice without its notification row", event.Type, event.AggregateID)
+		}
+	}
+	projectID := prefix + "project"
+	if scenario == "duplicate-large-inline" {
+		projectID = prefix + strings.Repeat("p", 192-len(prefix))
+	}
+	index := slices.IndexFunc(native.Projects, func(project domain.Project) bool { return project.ID == projectID })
+	updates := native.ProjectUpdates[projectID]
+	if index < 0 || len(updates) == 0 || updates[0].DueAt == nil || !updates[0].DueAt.Equal(updates[0].CreatedAt.Add(24*time.Hour)) {
+		t.Fatal("first project update lost its due date")
+	}
+	missing := scenario != "due-soon" && scenario != "current-archive"
+	if updates[0].Missing != missing || (native.Projects[index].Health == "noUpdate") != missing {
+		t.Fatal("project and first update disagree with the schedule")
+	}
+	if strings.HasPrefix(scenario, "sla-") {
+		want := "breached"
+		wantEvents := []string{"breached"}
+		switch scenario {
+		case "sla-paused":
+			want, wantEvents = "paused", []string{"paused"}
+		case "sla-removed":
+			want, wantEvents = "removed", nil
+		case "sla-duplicate-winning-rules":
+			// The final rule resumes the SLA. It stays breached, with
+			// the original breach timestamp and no duplicate event.
+			wantEvents = []string{"breached", "paused", "resumed"}
+		}
+		index := slices.IndexFunc(native.IssueSLAs, func(sla domain.IssueSLA) bool { return sla.ID == prefix+"sla" })
+		if index < 0 || native.IssueSLAs[index].Status != want {
+			status := "missing"
+			if index >= 0 {
+				status = native.IssueSLAs[index].Status
+			}
+			t.Fatalf("stored SLA status = %s, want %s", status, want)
+		}
+		sla := native.IssueSLAs[index]
+		var events []string
+		for _, event := range native.SLAEvents {
+			if event.SLAID == sla.ID {
+				if event.IssueID != sla.IssueID || !event.CreatedAt.Equal(at) {
+					t.Fatal("SLA event lost its issue or tick timestamp", event.Type)
+				}
+				events = append(events, event.Type)
+			}
+		}
+		if !slices.Equal(events, wantEvents) {
+			t.Fatalf("SLA events = %v, want %v", events, wantEvents)
+		}
+		if scenario == "sla-duplicate-winning-rules" && (sla.PausedAt != nil || sla.BreachedAt == nil || !sla.BreachedAt.Equal(at)) {
+			t.Fatal("resumed SLA lost its breach timestamp or stayed paused")
+		}
+		if scenario == "sla-subscriber-fanout" {
+			checkSLASubscriberFanout(t, f, got.Rows.Content, sla, got.Events[0].ActorID)
+		}
+	}
+	recipients := map[string]bool{}
+	for _, row := range got.Rows.Content {
+		if scenario == "expired-document" && row.Kind == "comment" && row.Resource == prefix+"document" {
+			t.Fatal("expired document retained its discussion row")
+		}
+		if row.Kind != "notification" || row.Resource != projectID {
+			continue
+		}
+		var item domain.Notification
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "current-archive" {
+			if item.ID != prefix+"reminder" || item.ArchivedAt == nil || !item.ArchivedAt.Equal(at) || item.ReadAt == nil || !item.ReadAt.Equal(at) {
+				t.Fatal("current update did not archive the reminder")
+			}
+		} else if item.OccurrenceCount != 1 || item.ArchivedAt != nil {
+			t.Fatal("reminder was duplicated or archived")
+		}
+		if recipients[item.RecipientID] {
+			t.Fatal("project reminder fan-out includes the same recipient twice")
+		}
+		recipients[item.RecipientID] = true
+	}
+	if scenario == "member-reminder-fanout" {
+		for _, principal := range f.principals {
+			if !recipients[principal.user.ID] {
+				t.Fatal("missing project reminder for", principal.name)
+			}
+		}
+	}
+	if scenario == "expired-document" && slices.ContainsFunc(native.Trash, func(item domain.TrashEntry) bool { return item.ID == prefix+"trash" }) {
+		t.Fatal("expired document retained its trash entry")
+	}
+	rows := f.reader.query(t, `SELECT id,kind,data FROM post_commit_jobs WHERE workspace_key=? ORDER BY id`, f.data.Workspace.URLKey)
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id, kind string
+		var raw []byte
+		if err := rows.Scan(&id, &kind, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(got.Events, func(event domain.DomainEvent) bool { return strings.HasPrefix(id, event.ID+"_") }) {
+			continue
+		}
+		var job store.PostCommitJob
+		if err := json.Unmarshal(raw, &job); err != nil || id != got.Events[wantCommits-1].ID+"_0000" || kind != store.PostCommitDiscard || !slices.Equal(job.IDs, []string{prefix + "document", prefix + "generation"}) {
+			t.Fatal("incorrect scheduled outbox job", id, kind, job.IDs, err)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 && scenario != "expired-document" || count != 1 && scenario == "expired-document" {
+		t.Fatal("incorrect number of scheduled outbox jobs", count)
+	}
+}
+
+func checkSLASubscriberFanout(t *testing.T, f notificationsFixture, rows []discussionWriteContent, sla domain.IssueSLA, actor string) {
+	t.Helper()
+	var activityID string
+	for _, row := range rows {
+		if row.Kind != "activity" || row.Resource != sla.IssueID {
+			continue
+		}
+		var activity domain.ActivityEvent
+		if err := json.Unmarshal(row.Data, &activity); err != nil {
+			t.Fatal(err)
+		}
+		if activity.Type == "issue.sla_breached" && activity.Metadata["slaId"] == sla.ID {
+			if activityID != "" || activity.Actor.ID != actor {
+				t.Fatal("duplicate or misattributed SLA breach activity")
+			}
+			activityID = activity.ID
+		}
+	}
+	if activityID == "" {
+		t.Fatal("SLA breach activity missing")
+	}
+	want := map[string]bool{}
+	for _, principal := range f.principals {
+		if principal.user.ID != actor {
+			want[principal.user.ID] = true
+		}
+	}
+	for _, row := range rows {
+		if row.Kind != "notification" || row.Resource != sla.IssueID {
+			continue
+		}
+		var notice domain.Notification
+		if err := json.Unmarshal(row.Data, &notice); err != nil {
+			t.Fatal(err)
+		}
+		if notice.ActivityID == activityID {
+			if !want[notice.RecipientID] || notice.Category != "subscriptions" || notice.OccurrenceCount != 1 {
+				t.Fatal("unexpected or duplicate SLA breach notification", notice.RecipientID)
+			}
+			delete(want, notice.RecipientID)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing SLA breach notifications", want)
 	}
 }

@@ -16,38 +16,25 @@ import (
 	"flow/api/internal/store"
 )
 
-// Exercise the production callbacks, authorization and HTTP errors on both
-// dispatch paths. Store tests separately compare persisted rows and envelopes.
-func TestMetadataEventHandlerFullPathParity(t *testing.T) {
-	for _, full := range []bool{false, true} {
-		name := "metadata"
-		if full {
-			name = "full"
-		}
-		t.Run(name, func(t *testing.T) {
-			if full {
-				t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			}
-			restore := store.ForceFullMutationsForTesting(full)
-			defer restore()
-			t.Run("feedback", TestAgentMessageAndSessionFeedback)
-			t.Run("approval", TestAgentChatSavedApprovalStillResolves)
-			t.Run("changes", TestAgentChangeSetRecordsWritesAndUndoesThem)
-			t.Run("release_keys", TestReleaseAccessKeyRotationGraceAndRevocation)
-			t.Run("document_upload", TestDocumentAttachmentUploadIsServedToDocumentViewersOnly)
-			t.Run("document_links", TestMCPDocumentAttachmentUploadFlow)
-			t.Run("document_permissions", TestMCPDocumentAttachmentPermissions)
-			t.Run("email_intake", TestSystemEmailIntakeAddressWizardFlow)
-			t.Run("email_templates", TestEmailIntakeExcludedDomainAndTemplate)
-			t.Run("application_secret", TestApplicationSecretRotationAndDeveloperTokens)
-			t.Run("review_writeback", TestReviewWriteBackPostsAsTheMember)
-			t.Run("review_retry", TestReviewWriteBackRefusedMemberFailsThenRetrySucceeds)
-			t.Run("unchanged", testMetadataUnchangedHandlers)
-			t.Run("migration_bookkeeping", testMetadataMigrationHandlers)
-			t.Run("sync_decisions", testMetadataSyncDecisions)
-			t.Run("token_bookkeeping", TestGitLabTokenLifecycleStoresEncryptedTokenRotatesAndDisconnects)
-		})
-	}
+// Exercise the production callbacks, authorization and HTTP errors. The store
+// golden pins the persisted rows and publication order.
+func TestMetadataEventHandlerGolden(t *testing.T) {
+	t.Run("feedback", TestAgentMessageAndSessionFeedback)
+	t.Run("approval", TestAgentChatSavedApprovalStillResolves)
+	t.Run("changes", TestAgentChangeSetRecordsWritesAndUndoesThem)
+	t.Run("release_keys", TestReleaseAccessKeyRotationGraceAndRevocation)
+	t.Run("document_upload", TestDocumentAttachmentUploadIsServedToDocumentViewersOnly)
+	t.Run("document_links", TestMCPDocumentAttachmentUploadFlow)
+	t.Run("document_permissions", TestMCPDocumentAttachmentPermissions)
+	t.Run("email_intake", TestSystemEmailIntakeAddressWizardFlow)
+	t.Run("email_templates", TestEmailIntakeExcludedDomainAndTemplate)
+	t.Run("application_secret", TestApplicationSecretRotationAndDeveloperTokens)
+	t.Run("review_writeback", TestReviewWriteBackPostsAsTheMember)
+	t.Run("review_retry", TestReviewWriteBackRefusedMemberFailsThenRetrySucceeds)
+	t.Run("unchanged", testMetadataUnchangedHandlers)
+	t.Run("migration_bookkeeping", testMetadataMigrationHandlers)
+	t.Run("sync_decisions", testMetadataSyncDecisions)
+	t.Run("token_bookkeeping", TestGitLabTokenLifecycleStoresEncryptedTokenRotatesAndDisconnects)
 }
 
 func testMetadataMigrationHandlers(t *testing.T) {

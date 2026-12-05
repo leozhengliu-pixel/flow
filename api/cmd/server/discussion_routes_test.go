@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // Authorization and aliased point writes have their own differential tables.
 // Invoke the real handlers with the harness's authenticated actor context so
 // this table reaches the ordinary Tier A writer without an issue-record marker.
-func TestDiscussionRoutesDifferential(t *testing.T) {
+func TestDiscussionRoutesGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -131,90 +132,98 @@ func TestDiscussionRoutesDifferential(t *testing.T) {
 		{name: "reaction-remove", method: http.MethodPost, tail: "/" + rootID + "/reactions", pattern: "/{commentId}/reactions", body: map[string]any{"emoji": "like"}, handler: (*server).toggleCommentReaction, code: http.StatusOK, events: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var outcomes []any
-			for _, source := range []*store.SQLiteStore{repo, f.probe} {
-				reset(t, test.resolved)
-				before := discussionWriteSql(t, f)
-				prior, err := repo.Events(t.Context(), issue.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				priorIDs := map[string]bool{}
-				for _, event := range prior {
-					priorIDs[event.ID] = true
-				}
-				got := discussionWriteOutcome{}
-				source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-					got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, map[string]any{
-						"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
-						"payload": event.Payload, "previousValues": event.PreviousValues, "snapshot": event.Snapshot, "createdAt": event.CreatedAt,
-					}))
-				})
-				captureRealtime := func(_ string, event domain.RealtimeEvent) {
-					got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, map[string]any{
-						"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
-						"seq": event.Seq, "clientId": event.ClientID, "payload": event.Payload, "createdAt": event.CreatedAt,
-					}))
-				}
-				source.SetRealtimeSink(captureRealtime)
-				if source != repo {
-					repo.SetRealtimeSink(captureRealtime)
-				}
-				request := f.literalRequest(owner, nil, test.body)
-				request.Method, request.URL.Path = test.method, "/api/issues/"+issue.ID+"/comments"+test.tail
-				request.Header.Set("Content-Type", "application/json")
-				creationKey := prefix + "created"
-				if test.retry {
-					creationKey = rootID
-				}
-				request = request.WithContext(store.WithCommentCreationKey(request.Context(), creationKey))
-				if store.IsIssueDiscussionMutation(request.Context()) || store.UsesIssueRecordMutations(request.Context()) {
-					t.Fatal("ordinary callback fixture unexpectedly selected a scoped writer")
-				}
-				code, events := test.code, test.events
-				started := time.Now().UTC()
-				func() {
-					request, closeOutput := beginRequestResourceReads(request)
-					defer closeOutput()
-					restore := store.ForceFullMutationsForTesting(source == repo)
-					defer restore()
-					service := &server{store: source}
-					call := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { test.handler(service, w, r) })
-					mux := http.NewServeMux()
-					mux.Handle(test.method+" /api/issues/{id}/comments"+test.pattern, call)
-					response := &responseWriter{ResponseRecorder: httptest.NewRecorder(), t: t, source: source, requireHeld: code < 400 || code == http.StatusConflict}
-					mux.ServeHTTP(response, request)
-					got.Code, got.Header = response.Code, response.Header().Clone()
-					if response.Body.Len() > 0 {
-						got.Response = slices.Clone(response.Body.Bytes())
-					}
-				}()
-				source.SetWebhookSink(nil)
-				source.SetRealtimeSink(nil)
-				repo.SetRealtimeSink(nil)
-				got.Rows = discussionWriteSql(t, f)
-				after, err := repo.Events(t.Context(), issue.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, event := range after {
-					if !priorIDs[event.ID] {
-						got.Events = append(got.Events, event)
-					}
-				}
-				if got.Code != code || len(got.Events) != events || len(got.Webhooks) != events {
-					t.Fatalf("bounded=%t status=%d want=%d events/webhooks=%d/%d want=%d body=%s", source.BoundedMetadataEnabled(), got.Code, code, len(got.Events), len(got.Webhooks), events, got.Response)
-				}
-				if events == 0 && (!reflect.DeepEqual(before, got.Rows) || len(got.Realtime) != 0) {
-					t.Fatal("refused, unchanged, conflicted or retried route changed business rows/publications")
-				}
-				if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-					t.Fatal("ordinary discussion route retained work or decoded full workspace metadata")
-				}
-				outcomes = append(outcomes, discussionWriteNormalized(t, got, before, started, time.Now().UTC()))
+			source := f.probe
+			reset(t, test.resolved)
+			before := discussionWriteSql(t, f)
+			prior, err := repo.Events(t.Context(), issue.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-				t.Fatal("ordinary discussion route/SQL/event/realtime/webhook differential", policyFirstDifference(outcomes[0], outcomes[1]))
+			priorIDs := map[string]bool{}
+			for _, event := range prior {
+				priorIDs[event.ID] = true
+			}
+			got := discussionWriteOutcome{}
+			source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+				got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, map[string]any{
+					"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
+					"payload": event.Payload, "previousValues": event.PreviousValues, "snapshot": event.Snapshot, "createdAt": event.CreatedAt,
+				}))
+			})
+			captureRealtime := func(_ string, event domain.RealtimeEvent) {
+				got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, map[string]any{
+					"id": event.ID, "type": event.Type, "aggregateId": event.AggregateID, "actorId": event.ActorID,
+					"seq": event.Seq, "clientId": event.ClientID, "payload": event.Payload, "createdAt": event.CreatedAt,
+				}))
+			}
+			source.SetRealtimeSink(captureRealtime)
+			if source != repo {
+				repo.SetRealtimeSink(captureRealtime)
+			}
+			request := f.literalRequest(owner, nil, test.body)
+			request.Method, request.URL.Path = test.method, "/api/issues/"+issue.ID+"/comments"+test.tail
+			request.Header.Set("Content-Type", "application/json")
+			creationKey := prefix + "created"
+			if test.retry {
+				creationKey = rootID
+			}
+			request = request.WithContext(store.WithCommentCreationKey(request.Context(), creationKey))
+			if store.IsIssueDiscussionMutation(request.Context()) || store.UsesIssueRecordMutations(request.Context()) {
+				t.Fatal("ordinary callback fixture unexpectedly selected a scoped writer")
+			}
+			code, events := test.code, test.events
+			head, err := source.WorkspaceChangeHead(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				request, closeOutput := beginRequestResourceReads(request)
+				defer closeOutput()
+				service := &server{store: source}
+				call := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { test.handler(service, w, r) })
+				mux := http.NewServeMux()
+				mux.Handle(test.method+" /api/issues/{id}/comments"+test.pattern, call)
+				response := &responseWriter{ResponseRecorder: httptest.NewRecorder(), t: t, source: source, requireHeld: code < 400 || code == http.StatusConflict}
+				mux.ServeHTTP(response, request)
+				got.Code, got.Header = response.Code, response.Header().Clone()
+				if response.Body.Len() > 0 {
+					got.Response = slices.Clone(response.Body.Bytes())
+				}
+			}()
+			source.SetWebhookSink(nil)
+			source.SetRealtimeSink(nil)
+			repo.SetRealtimeSink(nil)
+			got.Rows = discussionWriteSql(t, f)
+			after, err := repo.Events(t.Context(), issue.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range after {
+				if !priorIDs[event.ID] {
+					got.Events = append(got.Events, event)
+				}
+			}
+			if got.Code != code || len(got.Events) != events || len(got.Webhooks) != events {
+				t.Fatalf("bounded=%t status=%d want=%d events/webhooks=%d/%d want=%d body=%s", source.BoundedMetadataEnabled(), got.Code, code, len(got.Events), len(got.Webhooks), events, got.Response)
+			}
+			if events == 0 && (!reflect.DeepEqual(before, got.Rows) || len(got.Realtime) != 0) {
+				t.Fatal("refused, unchanged, conflicted or retried route changed business rows/publications")
+			}
+			if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+				t.Fatal("ordinary discussion route retained work or decoded full workspace metadata")
+			}
+			operations := map[string]string{"update": "updated", "unresolve": "unresolved", "resolve": "resolved", "delete": "deleted", "reaction-add": "reaction_toggled", "reaction-remove": "reaction_toggled", "create": "created", "reply": "created"}
+			checkDiscussionReplay(t, f, head, got, "comment."+operations[test.name], issue.ID, owner.ID)
+			operation := test.name
+			if operation == "unresolve" {
+				operation = "reopen"
+			}
+			if strings.HasPrefix(operation, "reaction-") {
+				operation = "comment-reaction"
+			}
+			checkDiscussionComment(t, got, operation, issue.ID, rootID, replyID, prefix+"created", owner.ID, false)
+			if test.name == "create" {
+				checkDiscussionNotices(t, f, got, issue.ID, member.ID, prefix+"notification", false)
 			}
 		})
 	}

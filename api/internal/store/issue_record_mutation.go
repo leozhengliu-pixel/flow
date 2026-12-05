@@ -31,9 +31,8 @@ type IssueMutationScope struct {
 // UpdateIssueRecord is a bounded entity transaction. The callback may update
 // the target, its immediate family, and the supplied related IDs. Large graph
 // changes must be scheduled as batches rather than materialized in a request.
-// Its metadata changes other than to documents are discarded. With narrow
-// mutation inputs disabled, data.Projects and data.Trash share the stored
-// copy and must not be changed (issueUpdateMetadata).
+// Its metadata changes other than to documents are discarded. Untyped
+// callbacks must treat Projects and Trash as read-only (issueUpdateMetadata).
 func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id string, expected *int64, scope IssueMutationScope, mutate func(*domain.Bootstrap, *domain.Issue) error) (domain.Issue, error) {
 	mutationKey := ChatMutationKey(ctx)
 	mutationActor := ""
@@ -414,25 +413,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			copyMutationProjects(&metadata, storedMetadata)
 		}
 		stopWorkRetry()
-		if len(fields) > 0 && s.verifyMixedSourceMutation() {
-			_, err = s.verifyMutationCallback(ctx, tx, "issue", storedMetadata, &metadata, fields, scope.Payload, func(input *domain.Bootstrap) (string, error) {
-				for i := range input.Issues {
-					if input.Issues[i].ID == id {
-						return id, mutate(input, &input.Issues[i])
-					}
-				}
-				return id, sql.ErrNoRows
-			})
-			fields = nil
-			for i := range metadata.Issues {
-				if metadata.Issues[i].ID == id {
-					target = &metadata.Issues[i]
-					break
-				}
-			}
-		} else {
-			err = mutate(&metadata, target)
-		}
+		err = mutate(&metadata, target)
 		metadata.CollaborationUpdates = nil
 		metadata.FormerMembers = nil
 		metadata.CollaborationWork = nil

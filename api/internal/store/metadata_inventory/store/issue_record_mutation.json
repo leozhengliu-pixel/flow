@@ -5,7 +5,7 @@
     "UpdateIssueRecord": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded issue-update inputs retain native editor state, scheduler payloads and owned lookups; mentions and the existing issue-update field, permission, concurrency and inline groups cover those primitives. Team moves reuse the shared sequence/workflow/label/document kernel. Marked actor moves keep live SQL membership and sequence ordering; marked no-actor and unmarked moves preserve installed member/team-member snapshots, including duplicate first-match suspended-member precedence. Unmarked moves use installed NextIssueNumber without changing the SQL sequence. issue update snapshot move compares complete response, SQL, notification and webhook/realtime effects and independent installed/actual-SQL-reloaded images, including a same-version peer move after the handler read. Normal, persistent SQLite twice and race proofs pass. Off mode retains the literal original. This access migration does not certify large-record admission or production activation.",
+      "reason": "Typed issue updates execute the selected callback once per attempt on owned inputs and preserve the peer's canonical document on a keyed retry. Untyped scheduler callbacks retain their full input. Team moves reuse the shared sequence, workflow, label and document kernel. Marked actor moves check live membership and acquire the sequence before the issue row. Unmarked moves use the installed membership and sequence. Field, permission, concurrency and inline tests cover editor state, notification and publication effects and SQL reloads.",
       "accessors": [
         "Bootstrap",
         "storedWorkspace"

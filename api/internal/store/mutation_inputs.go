@@ -37,9 +37,6 @@ var discussionCallbackFields = []string{
 }
 
 func issueRecordCallbackFields(payload any) []string {
-	if !narrowMutationInputs() {
-		return nil
-	}
 	input, ok := payload.(domain.IssueUpdateInput)
 	if !ok {
 		// Schedulers and other callbacks keep their complete input until they

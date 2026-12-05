@@ -21,5 +21,5 @@
 # Fail under the race detector on CI
 
 # PostgreSQL and MySQL (Scale differentials jobs)
-./cmd/server TestAdvancedScheduleTickerLargeInlineWarmDifferential postgres,mysql # combined duplicate gate lost occurrence order (Health/DueAt/Missing of the 192-byte inline project ID); fails on the base commit too (owner: advanced schedule ticker)
-./cmd/server TestAdvancedScheduleTickerLargeInlineReloadedDifferential postgres,mysql # combined duplicate gate lost occurrence order (Health/DueAt/Missing of the 192-byte inline project ID); fails on the base commit too (owner: advanced schedule ticker)
+./cmd/server TestAdvancedScheduleTickerLargeInlineWarmGolden postgres,mysql # 192-byte inline project ID fails the combined duplicate fixture on the base commit too. PostgreSQL returned SQLSTATE 22001 against VARCHAR(191) (owner: advanced schedule ticker)
+./cmd/server TestAdvancedScheduleTickerLargeInlineReloadedGolden postgres,mysql # combined duplicate gate lost occurrence order (Health/DueAt/Missing of the 192-byte inline project ID); fails on the base commit too (owner: advanced schedule ticker)

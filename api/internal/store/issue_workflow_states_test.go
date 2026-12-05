@@ -178,9 +178,10 @@ func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 		heldAtCommit = view.metadataResidency.work.used > 0
 	}})
 	defer f.db.commitHooks.Store(nil)
-	comparisons, differences := NarrowMutationVerificationCounts()
+	calls := 0
 	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{StateID: &state.ID}}
 	updated, err := view.UpdateIssueRecord(t.Context(), workspace, issue.ID, &issue.Version, scope, func(data *domain.Bootstrap, current *domain.Issue) error {
+		calls++
 		if view.metadataResidency.work.used == 0 {
 			t.Fatal("callback states lack an owned allowance")
 		}
@@ -196,9 +197,8 @@ func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 	if err != nil || updated.State != state || updated.Version != issue.Version+1 {
 		t.Fatal("bounded workflow update failed", updated, err)
 	}
-	afterComparisons, afterDifferences := NarrowMutationVerificationCounts()
-	if afterComparisons != comparisons+1 || afterDifferences != differences {
-		t.Fatal("typed state update bypassed or failed P04 verification", afterComparisons-comparisons, afterDifferences-differences)
+	if calls != 1 {
+		t.Fatalf("typed state update ran %d callbacks", calls)
 	}
 	if !heldAtCommit || view.metadataResidency.work.used != 0 || view.WorkspaceMetadataDecodes() != beforeDecodes {
 		t.Fatal("workflow lease/decode contract changed", heldAtCommit, view.metadataResidency.work.used)

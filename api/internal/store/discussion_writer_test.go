@@ -120,6 +120,33 @@ func discussionWriterJSON(t *testing.T, value any) any {
 	return result
 }
 
+func checkDiscussionWriterCommit(t *testing.T, repo *SQLiteStore, workspace string, head int64, hooks []domain.DomainEvent, realtime []domain.RealtimeEvent, kind, aggregate, actor string, wantRealtime []string) {
+	t.Helper()
+	workspaceID, err := repo.WorkspaceIDForKey(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := repo.WorkspaceChanges(t.Context(), workspaceID, head, 10)
+	if err != nil || page.HasMore || page.ResyncRequired || len(page.Records) != 1 || len(hooks) != 1 {
+		t.Fatalf("discussion replay=%d webhooks=%d, want one commit: %v", len(page.Records), len(hooks), err)
+	}
+	commit, hook := page.Records[0], hooks[0]
+	if commit.Seq != head+1 || commit.Event.ID != hook.ID || hook.Type != kind || hook.AggregateID != aggregate || hook.ActorID != actor ||
+		!reflect.DeepEqual(discussionWriterJSON(t, commit.Event.Payload), discussionWriterJSON(t, hook.Payload)) {
+		t.Fatal("discussion replay and webhook differ")
+	}
+	var kinds []string
+	for _, event := range realtime {
+		kinds = append(kinds, event.Type)
+		if event.Type == kind && (event.ID != hook.ID || event.AggregateID != aggregate || event.ActorID != actor) {
+			t.Fatal("discussion realtime event and webhook identify different commits")
+		}
+	}
+	if !slices.Equal(kinds, wantRealtime) {
+		t.Fatalf("realtime sequence %v, want %v", kinds, wantRealtime)
+	}
+}
+
 func discussionWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.Time) {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
@@ -156,7 +183,7 @@ func discussionWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at t
 	}
 }
 
-func TestDiscussionWriterDifferential(t *testing.T) {
+func TestDiscussionWriterGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
@@ -167,185 +194,204 @@ func TestDiscussionWriterDifferential(t *testing.T) {
 				workspace, at := f.data.Workspace.URLKey, time.Now().UTC().Add(-time.Minute)
 				actor := f.data.Viewer
 				actor.Via = &domain.ActorBot{ID: "sw63-via", Type: domain.ActorBotTypeOAuthApplication, Name: "Exact writer attribution"}
-				type outcome struct {
-					Rows                       discussionWriterBusiness
-					Captures                   []json.RawMessage
-					Events, Webhooks, Realtime []any
-					Calls                      int
+				discussionWriterSeed(t, f, issue, at)
+				repo := scaleIssuePersistenceView(t, f, true, reload)
+				before := businessRows(t, repo, workspace, issue.ID)
+				prior := eventIDs(t, repo, workspace)
+				head, err := repo.WorkspaceChangeHead(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
 				}
-				var outputs []any
-				for _, bounded := range []bool{false, true} {
-					discussionWriterSeed(t, f, issue, at)
-					repo := scaleIssuePersistenceView(t, f, bounded, reload)
-					before := businessRows(t, repo, workspace, issue.ID)
-					prior := eventIDs(t, repo, workspace)
-					var closes []func()
-					closeOutput := func() {
-						for _, close := range closes {
-							close()
-							close()
-						}
+				var closes []func()
+				closeOutput := func() {
+					for _, close := range closes {
+						close()
+						close()
 					}
-					t.Cleanup(closeOutput)
-					ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
-						closes = append(closes, close)
-						return true
-					})
-					ctx = ContextWithActor(WithIssueDiscussionMutation(ctx, issue.ID, issue.ID+"-root"), actor)
-					var captured []*domain.Bootstrap
-					type callbackResult struct {
-						Comment *domain.Comment
-						Viewer  domain.User
-						Via     *domain.ActorBot
-						Role    string
+				}
+				t.Cleanup(closeOutput)
+				ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+					closes = append(closes, close)
+					return true
+				})
+				ctx = ContextWithActor(WithIssueDiscussionMutation(ctx, issue.ID, issue.ID+"-root"), actor)
+				var captured []*domain.Bootstrap
+				type callbackResult struct {
+					Comment *domain.Comment
+					Viewer  domain.User
+					Via     *domain.ActorBot
+					Role    string
+				}
+				var pending []callbackResult
+				var hooks []domain.DomainEvent
+				var realtime []domain.RealtimeEvent
+				calls := 0
+				repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					if repo.MetadataWorkUsedForTesting() == 0 {
+						t.Error("writer webhook escaped output ownership")
 					}
-					var pending []callbackResult
-					got := outcome{}
-					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						if bounded && repo.MetadataWorkUsedForTesting() == 0 {
-							t.Error("writer webhook escaped output ownership")
-						}
-						raw, err := json.Marshal([]any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
-						if err != nil {
-							t.Fatal(err)
-						}
-						got.Webhooks = append(got.Webhooks, json.RawMessage(raw))
-					})
-					primaryRealtime := 0
-					captureRealtime := func(_ string, event domain.RealtimeEvent) {
-						if bounded && repo.MetadataWorkUsedForTesting() == 0 {
-							t.Error("writer realtime output escaped ownership")
-						}
-						if event.Type == "comment.updated" || event.Type == "comment.deleted" {
-							primaryRealtime++
-						}
-						raw, err := json.Marshal([]any{event.Type, event.AggregateID, event.ActorID, event.ClientID, event.Payload})
-						if err != nil {
-							t.Fatal(err)
-						}
-						got.Realtime = append(got.Realtime, json.RawMessage(raw))
+					hooks = append(hooks, event)
+				})
+				captureRealtime := func(_ string, event domain.RealtimeEvent) {
+					if repo.MetadataWorkUsedForTesting() == 0 {
+						t.Error("writer realtime output escaped ownership")
 					}
-					repo.SetRealtimeSink(captureRealtime)
-					if repo != f.SQLiteStore {
-						// The shared transaction's notification signals use the
-						// original SQL store; the primary event uses the writer.
-						f.SetRealtimeSink(captureRealtime)
+					realtime = append(realtime, event)
+				}
+				repo.SetRealtimeSink(captureRealtime)
+				if repo != f.SQLiteStore {
+					// The shared transaction's notification signals use the
+					// original SQL store; the primary event uses the writer.
+					f.SetRealtimeSink(captureRealtime)
+				}
+				event := "comment.updated"
+				if mode == "deleted" {
+					event = "comment.deleted"
+				}
+				payload := map[string]any{"commentId": issue.ID + "-root", "body": "After exact root"}
+				callback := func(data *domain.Bootstrap) (string, error) {
+					calls++
+					if data.Viewer.ID != actor.ID || !reflect.DeepEqual(data.Viewer.Via, actor.Via) {
+						t.Fatal("writer replaced live request attribution")
 					}
-					event := "comment.updated"
-					if mode == "deleted" {
-						event = "comment.deleted"
-					}
-					payload := map[string]any{"commentId": issue.ID + "-root", "body": "After exact root"}
-					callback := func(data *domain.Bootstrap) (string, error) {
-						got.Calls++
-						if data.Viewer.ID != actor.ID || !reflect.DeepEqual(data.Viewer.Via, actor.Via) {
-							t.Fatal("writer replaced live request attribution")
+					captured = append(captured, data)
+					captureResult := func() {
+						result := callbackResult{Viewer: data.Viewer, Via: data.Viewer.Via, Role: data.ViewerRole}
+						if mode != "deleted" {
+							comment := data.Comments[issue.ID][0]
+							result.Comment = &comment
 						}
-						captured = append(captured, data)
-						captureResult := func() {
-							result := callbackResult{Viewer: data.Viewer, Via: data.Viewer.Via, Role: data.ViewerRole}
-							if mode != "deleted" {
-								comment := data.Comments[issue.ID][0]
-								result.Comment = &comment
-							}
-							pending = append(pending, result)
-						}
-						if mode == "noop" {
-							captureResult()
-							return issue.ID, ErrNoMutation
-						}
-						if mode == "deleted" {
-							data.Comments[issue.ID] = slices.DeleteFunc(data.Comments[issue.ID], func(comment domain.Comment) bool {
-								return comment.ID == issue.ID+"-root" || comment.ParentID != nil && *comment.ParentID == issue.ID+"-root"
-							})
-							data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(subscription domain.ThreadSubscription) bool {
-								return subscription.IssueID == issue.ID && subscription.CommentID == issue.ID+"-root"
-							})
-						} else {
-							comment := &data.Comments[issue.ID][0]
-							comment.Body, comment.Version, comment.EditedAt = "After exact root", comment.Version+1, new(at.Add(3*time.Second))
-							data.Notifications[0].OccurrenceCount++
-							data.Notifications[0].UpdatedAt = at.Add(3 * time.Second)
-							data.NotificationDeliveries[0].Status, data.NotificationDeliveries[0].UpdatedAt = "pending-disabled", at.Add(3*time.Second)
-						}
-						data.Activities[issue.ID] = append(data.Activities[issue.ID], domain.ActivityEvent{
-							ID: issue.ID + "-activity", Type: event, Actor: data.Viewer, CreatedAt: at.Add(3 * time.Second),
-							Metadata: domain.ActivityMetadata{"commentId": issue.ID + "-root"},
-						})
-						captureResult()
-						if mode == "retry" && got.Calls == 1 {
-							return issue.ID, ErrConcurrentWrite
-						}
-						return issue.ID, nil
-					}
-					var err error
-					if bounded {
-						err = repo.mutateBoundedIssueDiscussion(ctx, workspace, event, payload, callback)
-					} else {
-						restore := ForceFullMutationsForTesting(true)
-						err = repo.mutateIssueScope(ctx, workspace, event, payload, callback)
-						restore()
-					}
-					repo.SetWebhookSink(nil)
-					repo.SetRealtimeSink(nil)
-					if repo != f.SQLiteStore {
-						f.SetRealtimeSink(nil)
-					}
-					if err != nil {
-						t.Fatal("actual discussion writer", bounded, mode, err)
-					}
-					wantCalls, wantEvents := 1, 1
-					if mode == "retry" {
-						wantCalls = 2
+						pending = append(pending, result)
 					}
 					if mode == "noop" {
-						wantEvents = 0
+						captureResult()
+						return issue.ID, ErrNoMutation
 					}
-					wantSignals := 0
-					if mode == "changed" || mode == "retry" {
-						wantSignals = 1
+					if mode == "deleted" {
+						data.Comments[issue.ID] = slices.DeleteFunc(data.Comments[issue.ID], func(comment domain.Comment) bool {
+							return comment.ID == issue.ID+"-root" || comment.ParentID != nil && *comment.ParentID == issue.ID+"-root"
+						})
+						data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(subscription domain.ThreadSubscription) bool {
+							return subscription.IssueID == issue.ID && subscription.CommentID == issue.ID+"-root"
+						})
+					} else {
+						comment := &data.Comments[issue.ID][0]
+						comment.Body, comment.Version, comment.EditedAt = "After exact root", comment.Version+1, new(at.Add(3*time.Second))
+						data.Notifications[0].OccurrenceCount++
+						data.Notifications[0].UpdatedAt = at.Add(3 * time.Second)
+						data.NotificationDeliveries[0].Status, data.NotificationDeliveries[0].UpdatedAt = "pending-disabled", at.Add(3*time.Second)
 					}
-					if got.Calls != wantCalls || len(got.Webhooks) != wantEvents || primaryRealtime != wantEvents || len(got.Realtime) != wantEvents+wantSignals {
-						t.Fatal("writer callback/publication count changed", got.Calls, len(got.Webhooks), len(got.Realtime))
+					data.Activities[issue.ID] = append(data.Activities[issue.ID], domain.ActivityEvent{
+						ID: issue.ID + "-activity", Type: event, Actor: data.Viewer, CreatedAt: at.Add(3 * time.Second),
+						Metadata: domain.ActivityMetadata{"commentId": issue.ID + "-root"},
+					})
+					captureResult()
+					if mode == "retry" && calls == 1 {
+						return issue.ID, ErrConcurrentWrite
 					}
-					if bounded && (len(closes) != wantCalls || repo.MetadataWorkUsedForTesting() == 0) {
-						t.Fatal("attempt outputs were released before their containing response", len(closes), wantCalls)
-					}
-					for _, data := range captured {
-						if bounded && reflect.DeepEqual(*data, domain.Bootstrap{}) {
-							t.Fatal("writer cleared a captured attempt before output close")
-						}
-					}
-					for _, result := range pending {
-						raw, err := json.Marshal(result)
-						if err != nil {
-							t.Fatal(err)
-						}
-						got.Captures = append(got.Captures, raw)
-					}
-					got.Rows = businessRows(t, repo, workspace, issue.ID)
-					got.Events = newEvents(t, repo, workspace, prior)
-					if len(got.Events) != wantEvents || mode == "noop" && !reflect.DeepEqual(before, got.Rows) {
-						t.Fatal("writer no-op or durable event semantics changed")
-					}
-					outputs = append(outputs, discussionWriterJSON(t, got))
-					closeOutput()
-					if bounded {
-						for _, data := range captured {
-							if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("closed writer attempt retained borrowed callback data")
-							}
-						}
-						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("actual discussion writer leaked work or decoded full metadata")
-						}
+					return issue.ID, nil
+				}
+				err = repo.mutateBoundedIssueDiscussion(ctx, workspace, event, payload, callback)
+				repo.SetWebhookSink(nil)
+				repo.SetRealtimeSink(nil)
+				if repo != f.SQLiteStore {
+					f.SetRealtimeSink(nil)
+				}
+				if err != nil {
+					t.Fatal("actual discussion writer", mode, err)
+				}
+				wantCalls, wantEvents := 1, 1
+				if mode == "retry" {
+					wantCalls = 2
+				}
+				if mode == "noop" {
+					wantEvents = 0
+				}
+				if calls != wantCalls || len(newEvents(t, repo, workspace, prior)) != wantEvents {
+					t.Fatal("writer callback or persisted event count changed", calls)
+				}
+				if len(closes) != wantCalls || repo.MetadataWorkUsedForTesting() == 0 {
+					t.Fatal("attempt outputs were released before their containing response", len(closes), wantCalls)
+				}
+				for _, data := range captured {
+					if reflect.DeepEqual(*data, domain.Bootstrap{}) {
+						t.Fatal("writer cleared a captured attempt before output close")
 					}
 				}
-				if !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatal("literal/bounded discussion writer business/output differential", outputs)
+				for _, result := range pending {
+					raw, err := json.Marshal(result)
+					if err != nil || !json.Valid(raw) || result.Viewer.ID != actor.ID || !reflect.DeepEqual(result.Via, actor.Via) {
+						t.Fatal("invalid owned callback response", err)
+					}
+				}
+				rows := businessRows(t, repo, workspace, issue.ID)
+				if mode == "noop" {
+					if !reflect.DeepEqual(before, rows) || len(hooks)+len(realtime) != 0 {
+						t.Fatal("discussion no-op wrote or published")
+					}
+				} else {
+					wantRealtime := []string{event}
+					if mode != "deleted" {
+						wantRealtime = []string{"notification.created", event}
+					}
+					checkDiscussionWriterCommit(t, repo, workspace, head, hooks, realtime, event, issue.ID, actor.ID, wantRealtime)
+					checkDiscussionWriterRows(t, repo, workspace, issue.ID, mode, before, rows, at)
+				}
+				closeOutput()
+				for _, data := range captured {
+					if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
+						t.Fatal("closed writer attempt retained borrowed callback data")
+					}
+				}
+				if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+					t.Fatal("actual discussion writer leaked work or decoded full metadata")
 				}
 			})
 		}
+	}
+}
+
+func checkDiscussionWriterRows(t *testing.T, repo *SQLiteStore, workspace, issue, mode string, before, after discussionWriterBusiness, at time.Time) {
+	t.Helper()
+	if before.IssueVersion != after.IssueVersion || !reflect.DeepEqual(before.Issue, after.Issue) {
+		t.Fatal("discussion edit changed the issue row")
+	}
+	var comments []domain.Comment
+	var activities []domain.ActivityEvent
+	var notification domain.Notification
+	var delivery domain.NotificationDelivery
+	for _, raw := range after.Content {
+		row := raw.([]any)
+		var value any
+		switch row[2] {
+		case issue + "-root", issue + "-reply":
+			comments = append(comments, domain.Comment{})
+			value = &comments[len(comments)-1]
+		case issue + "-activity":
+			activities = append(activities, domain.ActivityEvent{})
+			value = &activities[len(activities)-1]
+		case issue + "-notification":
+			value = &notification
+		case "delivery_" + issue + "-notification_chat":
+			value = &delivery
+		default:
+			continue
+		}
+		if err := json.Unmarshal(row[3].(json.RawMessage), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subs := legacyDiscussionWriteInstalled(t, repo, workspace).ThreadSubscriptions
+	if len(activities) != 1 || activities[0].Metadata["commentId"] != issue+"-root" || !activities[0].CreatedAt.Equal(at.Add(3*time.Second)) {
+		t.Fatal("discussion activity row missing")
+	}
+	if mode == "deleted" {
+		if len(comments) != 0 || len(subs) != 1 || subs[0].ID != issue+"-unrelated-watch" {
+			t.Fatal("thread deletion failed to remove only the selected subscription and comments")
+		}
+	} else if len(comments) != 2 || comments[0].Body != "Untouched reply" || comments[0].Version != 2 || comments[1].Body != "After exact root" || comments[1].Version != 4 ||
+		notification.OccurrenceCount != 3 || notification.GroupKey != "exact-group" || delivery.Status != "pending-disabled" || !reflect.DeepEqual(before.Threads, after.Threads) {
+		t.Fatal("discussion SQL postimage lost a comment, notification, delivery or subscription")
 	}
 }
 
