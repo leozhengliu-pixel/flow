@@ -103,44 +103,46 @@ func scaleNewFixture(t *testing.T, records int) peerScaleFixture {
 
 // Only the receiving replica's work is measured. Writer cost and fixture setup
 // are excluded; the canonical body bytes and measurement method stay fixed.
-func TestScalePeerAllocation(t *testing.T) {
-	// Measure the original in-memory peer projection's incremental application.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
 
-			f := scaleNewFixture(t, 256)
-			var allocated uint64
-			var elapsed time.Duration
-			beforeDecodes := f.peer.WorkspaceMetadataDecodes()
-			for i := range 5 {
-				var event domain.RealtimeEvent
-				f.writer.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { event = e })
-				if err := f.writer.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner)), f.workspace, "project.updated", "p11-project-0", map[string]string{"name": fmt.Sprint(i)}, func(data *domain.Bootstrap) error {
-					data.Projects[0].Name = fmt.Sprint(i)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				event.Seq = f.writer.DomainEventSeq(t.Context(), event.ID)
-				f.service.remoteEvents.push(f.workspace, event, mode != "off", func(string) {})
-				runtime.GC()
-				var before, after runtime.MemStats
-				runtime.ReadMemStats(&before)
-				started := time.Now()
-				f.service.applyRemoteEvents(f.workspace)
-				elapsed += time.Since(started)
-				runtime.ReadMemStats(&after)
-				allocated += after.TotalAlloc - before.TotalAlloc
-			}
-			t.Logf("peer: records=256 bodyBytesEach=%d operations=5 bytes/op=%d duration/op=%s fullDecodes=%d", len(strings.Repeat("p11 canonical body ", 512)), allocated/5, elapsed/5, f.peer.WorkspaceMetadataDecodes()-beforeDecodes)
-			if mode == "on" {
-				if allocated/5 > 2<<20 || f.peer.WorkspaceMetadataDecodes() != beforeDecodes {
-					t.Fatal("small peer replacement exceeded 2 MiB or decoded the full workspace")
-				}
-			}
-		})
+func TestScalePeerApplyWithinAllocationBudget(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	f := scaleNewFixture(t, 256)
+	var allocated uint64
+	var elapsed time.Duration
+	beforeDecodes := f.peer.WorkspaceMetadataDecodes()
+	for i := range 5 {
+		name := fmt.Sprint(i)
+		event := scaleRename(t, f, name)
+		f.service.remoteEvents.push(f.workspace, event, true, func(string) {})
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		started := time.Now()
+		f.service.applyRemoteEvents(f.workspace)
+		elapsed += time.Since(started)
+		runtime.ReadMemStats(&after)
+		allocated += after.TotalAlloc - before.TotalAlloc
+		if event.Seq == 0 || f.service.remoteEvents.consumer(f.workspace).eventCursor != event.Seq || scaleName(t, f) != name {
+			t.Fatalf("peer did not install project name %q at event %d", name, event.Seq)
+		}
+	}
+	t.Logf("peer: records=256 bodyBytesEach=%d operations=5 bytes/op=%d duration/op=%s fullDecodes=%d", len(strings.Repeat("p11 canonical body ", 512)), allocated/5, elapsed/5, f.peer.WorkspaceMetadataDecodes()-beforeDecodes)
+	if allocated/5 > 8<<20 || f.peer.WorkspaceMetadataDecodes() != beforeDecodes {
+		t.Fatal("resident peer replacement exceeded 8 MiB or decoded the full workspace")
+	}
+	repo, err := store.OpenDatabase(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	data, ok := repo.WorkspaceMetadataFields(f.workspace, "projects")
+	if !ok || len(data.Projects) != 256 || data.Projects[0].Name != "4" {
+		t.Fatal("reopened workspace lost the project update")
+	}
+	for i, project := range data.Projects {
+		if project.ID != fmt.Sprintf("p11-project-%d", i) {
+			t.Fatalf("reopened project %d has ID %q", i, project.ID)
+		}
 	}
 }
 

@@ -54,8 +54,8 @@ bounded-activation	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
 bounded-activation	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 bounded-activation	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 bounded-activation	./cmd/server	TestScaleOffKeepsLegacyQueue
-bounded-activation	./cmd/server	TestScaleOffPreservesLegacyCoordination
-bounded-activation	./cmd/server	TestScalePeerAllocation
+bounded-activation	./cmd/server	TestScaleLegacyRedisReloadsResidentWorkspace
+bounded-activation	./cmd/server	TestScalePeerApplyWithinAllocationBudget
 bounded-activation	./cmd/server	TestScalePeerSyncReusesCurrentInstalledGeneration
 bounded-activation	./cmd/server	TestScalePermissionDifferentialAndQueuedRevocation
 bounded-activation	./cmd/server	TestScaleProjectUpdateDifferential
@@ -634,11 +634,11 @@ dialect	./cmd/server	TestScaleNotificationStateWire
 dialect	./cmd/server	TestScaleOAuthDifferential
 dialect	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 dialect	./cmd/server	TestScaleOffKeepsLegacyQueue
-dialect	./cmd/server	TestScaleOffPreservesLegacyCoordination
+dialect	./cmd/server	TestScaleLegacyRedisReloadsResidentWorkspace
 dialect	./cmd/server	TestScaleOlderDocumentSuffixLink
 dialect	./cmd/server	TestScalePortfolioCascadesGolden
 dialect	./cmd/server	TestScaleParallelProjectEncodingDifferential
-dialect	./cmd/server	TestScalePeerAllocation
+dialect	./cmd/server	TestScalePeerApplyWithinAllocationBudget
 dialect	./cmd/server	TestScalePeerCompatibilityPermission
 dialect	./cmd/server	TestScaleResourceAccessPeerRevocation
 dialect	./cmd/server	TestScalePeerSyncReusesCurrentInstalledGeneration

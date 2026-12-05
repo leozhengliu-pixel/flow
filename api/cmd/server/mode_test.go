@@ -14,8 +14,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleOffPreservesLegacyCoordination(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestScaleLegacyRedisReloadsResidentWorkspace(t *testing.T) {
 	for _, test := range []struct {
 		name, peerMode string
 	}{
@@ -93,7 +92,6 @@ func TestScaleOffPreservesLegacyCoordination(t *testing.T) {
 }
 
 func TestScaleLegacyFreshnessChecksSQLBeforeReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 
 	t.Run("current installed copy", func(t *testing.T) {
