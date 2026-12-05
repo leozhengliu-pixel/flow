@@ -71,8 +71,7 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 					}
 				})
 				readCtx = WithSQLStatementObserver(readCtx, func(query string) {
-					// Journal repair runs at entry to the bounded reload, before
-					// either the incremental or the full loader takes writeMu.
+					// Journal repair runs at entry to a shared workspace reload.
 					if strings.Contains(query, "OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=w.workspace_key)") {
 						reloads.Add(1)
 					}
@@ -104,13 +103,11 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 				}
 				close(resume)
 				reads.Wait()
-				actual := reloads.Load()
-				if !f.BoundedMetadataEnabled() {
-					actual = f.WorkspaceMetadataDecodes() - decodes
+				if actual := reloads.Load(); actual != 0 {
+					t.Fatalf("read-side workspace reloads = %d, want 0", actual)
 				}
-				t.Logf("%d detail readers, %d workspace reloads", readers, actual)
-				if actual != 1 {
-					t.Fatalf("workspace reloads = %d, want 1", actual)
+				if f.BoundedMetadataEnabled() && f.WorkspaceMetadataDecodes() != decodes {
+					t.Fatal("bounded detail recovery decoded the full workspace")
 				}
 				if f.MetadataWorkUsedForTesting() != 0 {
 					t.Fatal("read leaked admitted metadata work")

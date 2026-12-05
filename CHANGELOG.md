@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Read document detail and history from their SQL policy snapshot when a concurrent commit leaves the installed copy behind. Keep the selected versions available across content edits and check live access before delivery.
 - Exercise phone document metadata with the negotiated detail response and saved account preferences.
 - Keep Projects and Initiatives available in workspaces with many milestones by removing redundant snapshot copies from their read budget.
 - Read directory pages from their SQL policy snapshot when a concurrent metadata write leaves the installed source behind.

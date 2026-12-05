@@ -112,10 +112,8 @@ func (s *SQLiteStore) RefuseDocumentCanonicalHydrationForTesting(refuse bool) {
 	s.documentCanonicalRefused.Store(refuse)
 }
 
-// ValidateAuthority checks, with one live statement, that the workspace's
-// metadata stamp and authorization epoch are still the ones this read was
-// authorized at. A request that authorized from this read and then reads
-// further rows (comments, version bodies) calls it once before answering.
+// ValidateAuthority checks live authorization before a request publishes
+// further rows (such as comments or version bodies) selected by this read.
 func (r *DocumentRead) ValidateAuthority(ctx context.Context) error {
 	if r == nil || r.owner == nil || r.owner.store == nil || r.workspace == "" {
 		return errMetadataLogicalClosed
@@ -133,11 +131,16 @@ func (r *DocumentRead) ValidateAuthority(ctx context.Context) error {
 	}
 	// A live read: never an enclosing snapshot's older revision.
 	live := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
-	stamp, epoch, err := s.accessStampAndEpoch(live, r.workspace)
+	return r.validateAuthorityStamp(live)
+}
+
+func (r *DocumentRead) validateAuthorityStamp(ctx context.Context) error {
+	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)
 	if err != nil {
 		return err
 	}
-	if stamp != r.stamp || epoch != r.epoch {
+	checkRevision := epoch == "" || r.origin == DocumentReadUnverifiedInstalled || r.origin == DocumentReadStaleInstalled
+	if stamp.workspaceID != r.stamp.workspaceID || epoch != r.epoch || checkRevision && stamp != r.stamp {
 		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return ctx.Err()
@@ -279,7 +282,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	owner.source = source
-	current := source.Stamp() == stamp
+	current := source.Stamp() == stamp && !source.behind.Load()
 	owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	if request.PointPolicy && !borrowed && policy.Workspace.ID == stamp.workspaceID && source.Stamp().workspaceID == stamp.workspaceID && !source.behind.Load() && (current || source.Stamp().revision < 0) {
 		read.installed, read.origin = current, DocumentReadInstalled
@@ -297,6 +300,33 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		}
 		return read, nil
 	}
+	// A selector run against an older source can miss a new alias, even if
+	// the canonical body for every previously known ID is still available.
+	var recovered DocumentReadOrigin
+	if !current && epoch != "" {
+		switch {
+		case callerData.Workspace.ID == stamp.workspaceID:
+			candidate, err := read.documentCallerSource(snapshot, callerData, stamp, request)
+			if err != nil {
+				return nil, err
+			}
+			owner.source.Release()
+			owner.source = candidate
+			recovered = DocumentReadCaller
+		case !s.documentCanonicalRefused.Load() && (source.behind.Load() || source.Stamp().revision >= 0):
+			if source.Stamp().workspaceID != stamp.workspaceID {
+				return nil, ErrAuthForbidden
+			}
+			fields := append([]string{"workspace", "viewer", "documents", "projects", "favorites"}, documentReadPolicyFields...)
+			if request.Trash {
+				fields = append(fields, "trash")
+			}
+			if err := owner.recoverSnapshotSource(snapshot, tx, workspace, stamp, fields); err != nil {
+				return nil, err
+			}
+			recovered = DocumentReadCanonical
+		}
+	}
 	canonical := false
 	scope, selected, err := read.documentLegacyScope(snapshot, request)
 	if err != nil {
@@ -307,7 +337,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	if fallback && !request.ProjectionFallback {
 		return nil, ErrResourceAccessChanged
 	}
-	if !current {
+	if !current && recovered == "" {
 		if valid && !s.documentCanonicalRefused.Load() {
 			var raw []byte
 			var size int
@@ -337,8 +367,10 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			read.Data = domain.Bootstrap{}
 		}
 	}
-	read.installed = !canonical && !fallback
+	read.installed = current && !fallback
 	switch {
+	case recovered != "":
+		read.origin = recovered
 	case canonical:
 		read.origin = DocumentReadCanonical
 	case fallback && callerData.Workspace.ID != "":
@@ -354,7 +386,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		// another commit.
 		read.origin = DocumentReadUnverifiedInstalled
 	}
-	if fallback && callerData.Workspace.ID != "" {
+	if fallback && recovered == "" && callerData.Workspace.ID != "" {
 		candidate, captureErr := read.documentCallerSource(snapshot, callerData, stamp, request)
 		if captureErr != nil {
 			return nil, captureErr
@@ -442,25 +474,12 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		if err = tx.Rollback(); err != nil {
 			return nil, err
 		}
-		if userID != "" && s.db.journalReady.Load() {
-			current, epochErr := s.AuthzEpoch(ctx, stamp.workspaceID)
-			if epochErr != nil {
-				return nil, epochErr
-			}
-			if current != epoch {
-				return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
-			}
+		if err = read.validateAuthorityStamp(ctx); err != nil {
+			return nil, err
 		}
 	}
 	// A borrowed read preserves its enclosing snapshot, including pool size
 	// one. Its enclosing boundary owns the final live authority revalidation.
-	latest, err := readMetadataStamp(ctx, s.db, workspace)
-	if err != nil {
-		return nil, err
-	}
-	if latest != stamp {
-		return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
-	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 
 	"flow/api/internal/domain"
 )
 
-// BeginDocumentDetailRead selects the document and its viewer policy from the
-// installed generation. Full detail and history summaries share this read.
+// BeginDocumentDetailRead selects the document and its viewer policy from one
+// generation. Full detail and history summaries share this read.
 func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (*DocumentRead, error) {
 	if workspace == "" {
 		s.mu.RLock()
@@ -24,14 +25,13 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 		return nil, err
 	}
 	for attempt := 1; ; attempt++ {
-		read, err := s.beginDocumentDetailRead(ctx, workspace, userID, key, request, stamp, epoch)
+		read, err := s.beginDocumentDetailRead(ctx, workspace, userID, key, request, stamp, epoch, attempt)
 		if !errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrAuthForbidden) || attempt == 3 {
 			return read, err
 		}
 		if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
 			return nil, err
 		}
-		accessChangedReadHook(ctx, attempt)
 		current, currentEpoch, err := s.accessStampAndEpoch(ctx, workspace)
 		if err != nil {
 			return nil, err
@@ -99,9 +99,9 @@ func (s *SQLiteStore) refreshDocumentDetailCopy(ctx context.Context, workspace s
 	return ErrResourceAccessChanged
 }
 
-func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest, stamp copyStamp, epoch string) (_ *DocumentRead, err error) {
+func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest, stamp copyStamp, epoch string, attempt int) (_ *DocumentRead, err error) {
 	owner := &ResourceRead{store: s}
-	read := &DocumentRead{owner: owner, stamp: stamp, epoch: epoch}
+	read := &DocumentRead{owner: owner, stamp: stamp, epoch: epoch, workspace: workspace}
 	defer func() {
 		if err != nil {
 			read.Close()
@@ -115,6 +115,12 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 	} else {
 		err = read.installedDocumentDetail(ctx, workspace, userID, key, request)
 	}
+	if errors.Is(err, ErrResourceAccessChanged) {
+		accessChangedReadHook(ctx, attempt)
+		if epoch != "" {
+			err = read.documentDetailFromSnapshot(ctx, workspace, userID, key, request)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -126,23 +132,87 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 
 // ValidateDetail also guards summary bodies read after selecting the document.
 func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
-	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.Data.Workspace.URLKey)
+	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)
 	if err != nil {
 		return err
 	}
 	if stamp.workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	// Inline responses come from one installed generation. When the journal
-	// is available, its epoch protects authorization without rejecting writes
-	// to unrelated records such as API key usage telemetry.
-	if epoch != r.epoch || (r.WireSummary || epoch == "") && stamp != r.stamp {
+	// Wire bodies loaded later must match the selected document's versions.
+	// The policy epoch protects delivery of that versioned response.
+	if epoch != r.epoch || epoch == "" && stamp != r.stamp {
 		return ErrResourceAccessChanged
 	}
 	return ctx.Err()
 }
 
 func (r *DocumentRead) AuthzEpoch() string { return r.epoch }
+
+func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
+	s := r.owner.store
+	var tx *sqlTx
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == workspace {
+		tx = held.reader
+		if tx == nil {
+			return ErrMetadataRecordQuery
+		}
+	} else {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+	}
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
+	if err != nil {
+		return err
+	}
+	if stamp.workspaceID != r.stamp.workspaceID {
+		return ErrAuthForbidden
+	}
+	if epoch != r.epoch {
+		return ErrResourceAccessChanged
+	}
+	r.stamp = stamp
+	if !s.BoundedMetadataEnabled() {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+			return err
+		}
+		if len(raw) > s.maxStateBytes {
+			return fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)
+		}
+		data, err := s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
+		if err != nil {
+			return err
+		}
+		normalizeStoredMetadata(&data)
+		return r.selectLegacyDocumentDetail(ctx, userID, key, request, data)
+	}
+	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
+	fields := append(slices.Clone(policyFields), "documents")
+	if request.Trash {
+		fields = append(fields, "trash")
+	}
+	if userID != "" && !request.AuthorizationOnly {
+		fields = append(fields, "favorites")
+	}
+	if (&resourceAccessPolicy{key: key}).selected() {
+		fields = append(fields, "projects")
+	}
+	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
+		return err
+	}
+	for _, field := range policyFields {
+		if err := r.documentNativeField(ctx, field, true); err != nil {
+			return err
+		}
+	}
+	return r.selectInstalledDocumentDetail(ctx, userID, key, request, r.Data)
+}
 
 func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
 	s := r.owner.store
@@ -156,12 +226,19 @@ func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, u
 	}
 	r.owner.source = source
 	stamp := source.Stamp()
-	if stamp.workspaceID != r.stamp.workspaceID || source.behind.Load() || (stamp.revision >= 0 && stamp != r.stamp) {
+	if stamp.workspaceID != r.stamp.workspaceID {
+		return ErrAuthForbidden
+	}
+	if source.behind.Load() || stamp.revision >= 0 && stamp != r.stamp {
 		return ErrResourceAccessChanged
 	}
+	r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
+	return r.selectInstalledDocumentDetail(ctx, userID, key, request, data)
+}
+
+func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID string, key *domain.APIKey, request DocumentReadRequest, data domain.Bootstrap) error {
 	r.Data = resourcePolicyMetadata(data)
 	r.Data.Viewer = data.Viewer
-	r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
 		return err
 	}
@@ -207,6 +284,10 @@ func (r *DocumentRead) legacyDocumentDetail(ctx context.Context, workspace, user
 	if known && installed.revision != r.stamp.revision {
 		return ErrResourceAccessChanged
 	}
+	return r.selectLegacyDocumentDetail(ctx, userID, key, request, data)
+}
+
+func (r *DocumentRead) selectLegacyDocumentDetail(ctx context.Context, userID string, key *domain.APIKey, request DocumentReadRequest, data domain.Bootstrap) error {
 	r.Data = resourcePolicyMetadata(data)
 	r.Data.Viewer = data.Viewer
 	if err := r.documentDetailViewer(ctx, userID); err != nil {
