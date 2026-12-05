@@ -35,7 +35,6 @@ func catalogScalar(t *testing.T, f scaleFixture, raw string) (metadataCatalogRow
 
 func TestCatalogScalarEOF(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	values := []string{"0", "-0", "1", "-1", "12", "0.0", "-0.125", "1e0", "1E+2", "1e-2", "-12.5E-7", "1e309", "1e-1000", " 1", "\n-0.125", "1 \t\r\n"}
@@ -63,7 +62,6 @@ func TestCatalogScalarEOF(t *testing.T) {
 
 func TestCatalogScalarInvalidEOF(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	for index, raw := range []string{"", " ", "-", "+", ".", "1.", "1e", "1E", "1e+", "1e-", "--1", "01", "-01", "+1", ".1", "00", "-00", "1.e1", "1e1e1", "1..0", "NaN", "Infinity", "-Infinity", "1+2", "1e+e", "[1", "{", "tru", "nul", "]", "0." + strings.Repeat("0", 4094) + "e"} {
@@ -80,7 +78,6 @@ func TestCatalogScalarInvalidEOF(t *testing.T) {
 
 func TestCatalogScalarOtherBranches(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	for _, raw := range []string{`null`, `true`, `false`, `"scalar"`, `[]`, `[1,2]`, `{}`, `{"id":"source-id","name":"Name","description":"Private body"}`} {
@@ -114,7 +111,6 @@ func TestCatalogScalarOtherBranches(t *testing.T) {
 
 func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)

@@ -21,7 +21,6 @@ func TestIssueReadFreshnessDifferential(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	open := func(t *testing.T) *store.SQLiteStore {
 		t.Helper()

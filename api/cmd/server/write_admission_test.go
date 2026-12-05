@@ -72,7 +72,7 @@ func writeAdmissionRequest(t *testing.T, client *http.Client, method, url, works
 // retry wait with a retryable 503 naming the admission stage and the cause,
 // and nothing is written.
 func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
 	restore := store.SetMetadataWorkRetryWaitForTesting(300 * time.Millisecond)
@@ -125,7 +125,7 @@ func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
 // A write that waits for the write lock past its admission deadline is
 // refused with a retryable 503 naming write.lock_wait.
 func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	restore := store.SetInteractiveWriteAdmissionBudgetForTesting(time.Second)
@@ -153,7 +153,7 @@ func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
 // write lock gives it back to a person's write at its next checkpoint: the
 // write is made promptly instead of after the background write.
 func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	ctx, cancel := context.WithCancel(t.Context())
@@ -196,7 +196,7 @@ func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
 // hold the work budget, every metadata read and projection slot, and the
 // write lock.
 func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo := peer.service.store
 	releaseWork, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting())

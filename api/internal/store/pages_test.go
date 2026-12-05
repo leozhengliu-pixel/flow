@@ -358,7 +358,6 @@ func TestScaleCatalogPreparationResumesJournalGap(t *testing.T) {
 }
 
 func TestScaleWorkspaceRenamePurgeAndOldReplicaDeletion(t *testing.T) {
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	s, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "lifecycle.db"))
 	if err != nil {
 		t.Fatal(err)

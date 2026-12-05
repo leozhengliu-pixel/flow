@@ -72,7 +72,6 @@ func openOutageStore(t *testing.T, config store.DatabaseConfig, bounded bool) *s
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config.FixtureProfile, config.FixturePassword = "test", "test-password"
 	repo, err := store.OpenDatabase(config)

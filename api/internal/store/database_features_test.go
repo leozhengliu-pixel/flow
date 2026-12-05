@@ -2,13 +2,11 @@ package store
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
 func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	t.Setenv("FLOW_METADATA_CATALOG", "")
 	// In-process callers can select a driver independent of the environment.
 	t.Setenv("FLOW_DATABASE_DRIVER", "sqlite")
 	for _, tc := range []struct {
@@ -40,20 +38,11 @@ func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
 					"FLOW_BOUNDED_METADATA": bounded,
 					"FLOW_RECORD_HYDRATION": RecordHydrationEnabled(ctx),
 					"FLOW_RECORD_JOURNAL":   repo.RecordJournalEnabled(),
-					"FLOW_METADATA_CATALOG": metadataCatalogAutoEnabled(bounded),
 				} {
 					if got != want {
 						t.Errorf("%s with setting %q = %t, want %t", flag, mode, got, want)
 					}
 				}
-			}
-			t.Setenv("FLOW_METADATA_CATALOG", "off")
-			if metadataCatalogAutoEnabled(true) {
-				t.Error("explicit catalog opt-out ignored with bounded metadata on")
-			}
-			t.Setenv("FLOW_METADATA_CATALOG", "on")
-			if !metadataCatalogAutoEnabled(false) {
-				t.Error("explicit catalog opt-in ignored with bounded metadata off")
 			}
 		})
 	}
@@ -64,7 +53,6 @@ func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	t.Setenv("FLOW_METADATA_CATALOG", "")
 	if !boundedMetadataRequested("sqlite") {
 		t.Fatal("enabling dependencies alone did not enable bounded metadata on SQLite")
 	}
@@ -78,25 +66,5 @@ func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
 				t.Fatal("implicit bounded metadata ignored an explicit dependency setting")
 			}
 		})
-	}
-}
-
-func TestRetiredCatalogShadowKeepsBoundedStartup(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	t.Setenv("FLOW_METADATA_CATALOG", " Shadow ")
-	logs := captureSlog(t)
-	for _, mode := range []string{"", "on"} {
-		t.Setenv("FLOW_BOUNDED_METADATA", mode)
-		if !boundedMetadataRequested("sqlite") || !metadataCatalogAutoEnabled(true) {
-			t.Fatalf("retired catalog shadow disabled preparation with bounded metadata %q", mode)
-		}
-		if err := validateBoundedMetadataCoverage("sqlite"); err != nil {
-			t.Fatalf("retired catalog shadow blocked bounded metadata %q: %v", mode, err)
-		}
-	}
-	if metadataCatalogAutoEnabled(false) || !strings.Contains(logs.String(), "FLOW_METADATA_CATALOG=shadow is retired") {
-		t.Fatalf("retired catalog shadow changed the default or did not warn: %s", logs.String())
 	}
 }

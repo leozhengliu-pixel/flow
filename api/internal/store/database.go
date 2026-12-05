@@ -418,7 +418,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 			return nil, err
 		}
 	}
-	prepare := !maintenance && metadataCatalogAutoEnabled(bounded)
 	sqlDriver, dsn, sqlitePath, err := databaseConnection(config, driver)
 	if err != nil {
 		return nil, err
@@ -518,7 +517,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
-	if bounded || prepare || maintenance {
+	if bounded || maintenance {
 		s.db.boundedCatalog.Store(true)
 	}
 	if driver == "sqlite" {
@@ -585,7 +584,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		{"ensureWorkspaceKeyRenames", s.ensureWorkspaceKeyRenames},
 		{"migrateStoredTimes", s.migrateStoredTimes},
 		{"loadOrSeed", func(ctx context.Context) error {
-			if maintenance || bounded && prepare {
+			if maintenance || bounded {
 				pending, err := s.historicalStartupPending(ctx)
 				if err != nil {
 					return err
@@ -598,7 +597,10 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 					return nil
 				}
 			}
-			return s.loadStartupMetadata(ctx, bounded, prepare)
+			if bounded {
+				return s.loadStartupMetadata(ctx)
+			}
+			return s.loadOrSeed(ctx)
 		}},
 		{"seedWorkspaceOwners", func(ctx context.Context) error {
 			if strings.EqualFold(strings.TrimSpace(config.FixtureProfile), "test") {
@@ -628,7 +630,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, maintenance bool) 
 		{"backfillAllProjectProgress", s.backfillAllProjectProgress},
 		{"admitMetadata", func(ctx context.Context) error {
 			if admitAfterMigrations {
-				return s.loadStartupMetadata(ctx, bounded, prepare)
+				return s.loadStartupMetadata(ctx)
 			}
 			return nil
 		}},

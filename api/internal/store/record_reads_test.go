@@ -25,7 +25,6 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 	// Compare the shadow adapter against the legacy policy and verify that
 	// a shadow-only catalog cannot back public reads.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	scaleCursorKey(t)
 	for name, fixture := range resourceAccessScaleStores(t) {
 		t.Run(name, func(t *testing.T) {

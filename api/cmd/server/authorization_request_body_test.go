@@ -18,7 +18,6 @@ import (
 func TestAuthorizationBodyRouteFamilies(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "on")
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", mode)

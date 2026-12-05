@@ -15,7 +15,6 @@ func TestScaleBoundedPeerActivation(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	open := func() *store.SQLiteStore {
 		t.Helper()

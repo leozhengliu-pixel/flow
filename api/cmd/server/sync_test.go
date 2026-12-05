@@ -284,7 +284,7 @@ func TestScaleSyncResponseBudget(t *testing.T) {
 }
 
 func TestScaleSyncResponseEncodingAdmission(t *testing.T) {
-	peers, _, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, _, _, _ := scaleActivationHTTPPeers(t)
 	s := peers[0].service
 	body := map[string]string{"title": strings.Repeat("x", 128<<10)}
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)

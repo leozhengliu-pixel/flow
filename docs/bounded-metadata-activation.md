@@ -40,18 +40,16 @@ from before the upgrade.
 Remove old overrides for the settings you want to inherit. Explicit `on`
 and `off` values take precedence on every database.
 
-Remove `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_VERIFY` and any
-`FLOW_METADATA_CATALOG=shadow` override. The two removed variables are
-ignored. The retired catalog value logs a warning and inherits startup
-preparation. Use `server metadata-prepare` for a readiness report before
-activation.
+Remove `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_VERIFY`, and
+`FLOW_METADATA_CATALOG` from the deployment environment. Use
+`server metadata-prepare` for a readiness report before activation.
 
 Startup uses the database's existing startup lock to serialize journal
 installation and catalog preparation across replicas.
 Repair and backfill persist checkpoints as they progress. Later starts
-reuse completed checkpoints. If preparation or admission fails, automatic
-startup uses legacy reads and checks again on restart. The optional
-`server metadata-prepare` command reports remaining gaps and resumes repair.
+reuse completed checkpoints. If preparation or admission fails, startup
+exits with an error. The `server metadata-prepare` command reports remaining
+gaps and resumes repair.
 Run it before starting bounded replicas, or while the fleet is on legacy
 reads, because the command also revisits completed collections.
 
@@ -276,7 +274,6 @@ recovery on the restarted replica before restoring traffic.
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
-| `FLOW_METADATA_CATALOG` | Set `off` to skip automatic preparation and keep existing catalog rows. Run `server metadata-prepare` to prepare explicitly. |
 | `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync and any explicit startup preparation off first. Journal `off` removes the capture triggers, and clients reconnect with compatibility cursors. Re-enabling it requires another coverage repair. |
 | `FLOW_RECORD_HYDRATION` | Switch bounded metadata off first, then revert hydration and verify legacy reads and writes. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |

@@ -38,7 +38,6 @@ table runs COLD.
 | `FLOW_RECORD_HYDRATION` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. Bounded record scopes keep unloaded values. |
 | `FLOW_RECORD_JOURNAL` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. The explicit modes are `off`, `shadow` and `on`. |
 | `FLOW_RECORD_PEER_SYNC` | optional | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
-| `FLOW_METADATA_CATALOG` | complete catalog | Unset repairs the record journal and completes missing catalog checkpoints before bounded admission. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | optional | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
 
 `FLOW_METADATA_DIR` appears only in tests; it is not an operator setting.
@@ -49,10 +48,6 @@ table runs COLD.
 | --- | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | `off` (default) | Uses Redis workspace versions and event envelopes for legacy reload and publication. Unrecognized values also select `off`. |
 | | `on` | Installs a covered SQL journal page before publishing replayed events. Reloads on gaps or unsupported pages. Sends a compact Redis head hint when a durable event has a journal cursor. |
-| `FLOW_METADATA_CATALOG` | unset (default) | Completes missing checkpoints at startup when bounded metadata is enabled. |
-| | `on` | Runs the startup preparation even with bounded reads off. |
-| | `off` | Skips automatic preparation. Catalog reads and journal writes still use the persisted rows and checkpoints. |
-| | `shadow` (retired) | Logs a warning and uses the default startup behavior. |
 
 Compact peer sync needs a locally ready journal and falls back to `off`
 when the journal is unavailable. Coordination must be configured to start the
@@ -98,10 +93,9 @@ invalidations to clients.
 needs it, then the catalog over every collection, once and at full speed, and
 exits. Give it the same configuration as the server (environment or
 `--config`). The command needs the journal in `on` or `shadow` mode. All
-supported databases can use the unset journal default. The command opens the
-database with bounded metadata and automatic preparation disabled. It runs
-in bounded, checkpointed transactions while flag-off replicas serve the
-database. Interrupt it with `Ctrl-C` or `SIGTERM` and rerun it to resume.
+supported databases can use the unset journal default. The command runs
+database migrations and bounded, checkpointed transactions without admitting
+a resident image. Interrupt it with `Ctrl-C` or `SIGTERM` and rerun it to resume.
 A second run repeats the catalog scan and checks for remaining journal gaps.
 
 It writes progress to stderr and a JSON report to stdout:
@@ -146,9 +140,13 @@ rescans everything).
 ### Completing the metadata catalog
 
 Bounded startup repairs the journal and finishes missing catalog checkpoints.
+An incomplete journal or catalog, an unsupported runtime, or admission beyond
+the configured source budget stops startup. Inspect capture with
+`server record-journal-capture status`. That command and `server audit-verify`
+read SQL without running migrations or admitting a resident image.
 To prepare ahead of activation, run `server metadata-prepare` and check its
-`ready` report. The command also revisits completed collections. Remove the
-retired `FLOW_METADATA_CATALOG=shadow` value from deployment environments.
+`ready` report. The command also revisits completed collections. Remove
+`FLOW_METADATA_CATALOG` from deployment environments.
 It logs a warning and uses the default startup behavior.
 
 Preparation continues past a collection it cannot catalog. The command's
@@ -242,10 +240,9 @@ metadata work instead of growing memory past it. The reservation is
 conservative: admitting a workspace with a 24 MB document reserved 384 MB of
 work and peaked at about 52 MB of live heap. A `metadata_work_budget`
 reason without record sizes means the process budget was in use by other work.
-Restart to retry admission. An explicit
-`FLOW_BOUNDED_METADATA=on` with `FLOW_METADATA_CATALOG=off` requires a prepared
-database and reports incomplete admission as a startup error. The journal
-opens checkpoints for new collections when their first records are written.
+Restart to retry admission. All bounded starts prepare the journal and
+catalog before admission. The journal opens checkpoints for new collections
+when their first records are written.
 
 ## Recommended rollout
 
@@ -340,7 +337,6 @@ cache and work budgets, and the effective Go runtime limit at startup.
 | `bounded metadata: legacy view wait refused` | A whole-workspace read was refused (queue full or timeout). Attributes: `accessor`, `reason`, `timeout`, `waiting`. Users see 503 with `Retry-After`. |
 | `slow workspace mutation` | A write or its workspace lock hold exceeded `FLOW_SLOW_MUTATION_MS`. Includes per-stage timings. |
 | `record journal deferred to bounded repair` | A very large transaction skipped journal sidecars; the catalog is unavailable for those keys until repair runs. |
-| `FLOW_METADATA_CATALOG=shadow is retired` | Flow uses default startup preparation. Remove the override and use `server metadata-prepare` for a one-shot report. |
 | `Peer sync disabled: FLOW_RECORD_PEER_SYNC=... requires an enabled, ready record journal` | Peer sync fell back to off. |
 
 Repeated COLD slot or legacy-view refusals on a route mean that route is
@@ -395,54 +391,46 @@ change the table layout: both modes read and write the same canonical record
 tables (`workspace_metadata_records`), record versions and journal. The
 catalog rows and checkpoints the flag-on mode maintains stay in place and are
 ignored by a flag-off replica (flag-off never runs the checkpoint opener).
-`TestScaleRollbackRoundTrip` writes a broad set of changes flag-on, reopens
-the database flag-off and compares every table and API response with a run
-that stayed flag-off; it also checks the opposite direction.
+`TestWorkspaceRoundTripJournalGolden` runs the workspace workflow and checks
+the warm and reopened API outcomes, persisted issue fields, and journal
+head and authorization epoch.
 
 Re-enabling bounded metadata repairs journal coverage and fills unfinished
-catalog checkpoints before admitting bounded reads. Startup serves
-the legacy path if preparation or admission fails. A restart retries
-preparation. With `FLOW_BOUNDED_METADATA=on` and automatic preparation
-explicitly disabled, startup requires the catalog and journal to be ready.
+catalog checkpoints before admitting bounded reads. If preparation or
+admission fails, startup exits. Correct the reported failure and restart to
+resume preparation.
 After bounded admission, a workspace coverage failure affects only that
 workspace's requests.
 
 ## Pre-production check: the load rig
 
 `scripts/loadrig/loadrig.sh` seeds a realistic workspace and drives a mixed
-workload against the same data with the flag off and on, then writes a
-comparison report.
+workload against a fresh copy of the seed.
 
 ```bash
 scripts/loadrig/loadrig.sh build
-SCALE=10 scripts/loadrig/loadrig.sh seed pg2     # or sqlite
-scripts/loadrig/loadrig.sh pair pg2              # off, drive, stop, on, drive, stop, compare
+SCALE=10 scripts/loadrig/loadrig.sh seed pg2
+scripts/loadrig/loadrig.sh start pg2
+scripts/loadrig/loadrig.sh drive release-candidate
+scripts/loadrig/loadrig.sh stop
 ```
 
 - Topologies include `sqlite` (one replica), `pg2` (two replicas on
   PostgreSQL) and `mysql2` (two replicas on MySQL 8.4). Both two-replica
   topologies use Redis coordination.
-- `seed` normally runs with hydration and the journal enabled and
-  completes the catalog. `LOADRIG_UPGRADE_SEED=1` creates a seed with the
-  previous defaults and leaves its journal and catalog unprepared.
-- Each `start` uses a fresh copy. `start <topology> default` inherits the code
-  defaults from the server. Clear feature overrides before starting it.
-- The explicit `on` and `off` profiles use `FLOW_RECORD_HYDRATION=on`,
-  `FLOW_RECORD_JOURNAL=on`. The `on` profile adds
-  `FLOW_BOUNDED_METADATA=on` and prepares the journal and catalog at startup.
+- `seed` uses the server's normal startup and writes batches through the
+  bounded writer. Each `start` uses a fresh copy and runs startup readiness.
 - Settings include `SCALE`, `VUS`, `DURATION`, `WARMUP`, `THINK`, `MIX`,
   `MODEL`, `GOMAXPROCS_REPLICA` and `GOMEMLIMIT_REPLICA`; the script header
   lists them all. Reports go to `$LOADRIG_HOME/reports`.
 - `LOADRIG_MYSQL_MEMORY` sets the MySQL container limit for `mysql2`
-  (default `1536m`). Use the same limit for both flag states and verify the
-  database stays up throughout the measurement.
+  (default `1536m`). Use the same limit across runs you plan to compare.
 - Set `LOADRIG_CONTAINER_PREFIX` alongside `LOADRIG_HOME` when the rig needs
   dedicated container names and a separate reports directory.
 
-Compare latency, error rate, 503 count and memory between the two runs on
-data of your size before you enable the flag in production. **To be
-confirmed:** acceptance thresholds; the rig reports numbers but defines no
-pass/fail limits.
+Use `loadrig.sh compare <previous.json> <current.json> <report.md>` to compare
+latency, error rate, 503 count and memory. Keep the previous reports for
+comparison.
 
 ## To be confirmed
 

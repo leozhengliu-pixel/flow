@@ -19,7 +19,7 @@ import (
 // quadratic time to open: 2,300 projects with 68 points in each of the five
 // progress history series did not open within 145 s, against 6.7 s with
 // bounded metadata off. These tests open such a workspace (scaled down to
-// CI time) both ways and bound the bounded start by the flags-off one.
+// CI time) and verify the admitted records within a fixed startup budget.
 //
 // FLOW_TEST_STARTUP_HISTORY_PROJECTS and FLOW_TEST_STARTUP_HISTORY_POINTS
 // scale the fixture; FLOW_TEST_STARTUP_HISTORY_CPUPROFILE names a file for a
@@ -44,23 +44,9 @@ func startupHistoryScale(t *testing.T) (projects, points int) {
 	return projects, points
 }
 
-func startupHistoryFlags(t *testing.T, bounded string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "on")
-}
-
-// timeStartupHistoryOpen opens a store and closes it again, returning how
-// long the open took.
-func timeStartupHistoryOpen(t *testing.T, bounded bool, open func() *SQLiteStore) time.Duration {
+func checkStartupHistory(t *testing.T, projects, points int, workspaceID, head string, open func() *SQLiteStore) {
 	t.Helper()
-	value := "off"
-	if bounded {
-		value = "on"
-	}
-	startupHistoryFlags(t, value)
-	if path := os.Getenv("FLOW_TEST_STARTUP_HISTORY_CPUPROFILE"); path != "" && bounded {
+	if path := os.Getenv("FLOW_TEST_STARTUP_HISTORY_CPUPROFILE"); path != "" {
 		file, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)
@@ -75,66 +61,73 @@ func timeStartupHistoryOpen(t *testing.T, bounded bool, open func() *SQLiteStore
 	}
 	started := time.Now()
 	repo := open()
+	defer repo.Close()
 	elapsed := time.Since(started)
-	enabled, capture := repo.BoundedMetadataEnabled(), repo.RecordJournalCapture()
-	if err := repo.Close(); err != nil {
+	t.Logf("history-heavy startup projects=%d points=%d duration=%s capture=%q", projects, points, elapsed.Round(time.Millisecond), repo.RecordJournalCapture())
+	limit := 12 * time.Second
+	if raceDetector {
+		// The race detector instruments every spool write.
+		limit = 3 * time.Minute
+	}
+	limit *= time.Duration(max(1, (projects*points+startupHistoryProjects*startupHistoryPoints-1)/(startupHistoryProjects*startupHistoryPoints)))
+	if elapsed > limit {
+		t.Errorf("startup took %s, limit %s", elapsed, limit)
+	}
+	if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() || repo.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("startup did not admit the workspace from bounded records")
+	}
+	if got := scaleHeadOf(t, repo, workspaceID); got != head {
+		t.Errorf("restart changed journal head from %q to %q", head, got)
+	}
+	workspace := "test-workspace"
+	rows, err := repo.db.QueryContext(t.Context(), `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order, record_key`, workspace)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if enabled != bounded {
-		t.Fatalf("bounded=%t start opened with bounded metadata %t", bounded, enabled)
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil || id != fmt.Sprintf("startup-project-%05d", count) {
+			t.Fatalf("project at position %d = %q, %v", count, id, err)
+		}
+		count++
 	}
-	t.Logf("bounded=%t open=%s capture=%q", bounded, elapsed.Round(time.Millisecond), capture)
-	return elapsed
-}
-
-func checkStartupHistoryBound(t *testing.T, projects, points int, legacy, bounded time.Duration) {
-	t.Helper()
-	t.Logf("history-heavy startup projects=%d points=%d flags_off=%s flags_on=%s", projects, points, legacy.Round(time.Millisecond), bounded.Round(time.Millisecond))
-	limit := legacy*10 + 10*time.Second
-	if raceDetector {
-		// The race detector instruments every spool write (~45x slower here than a
-		// normal build: 1m21s on CI for 400 x 40). The quadratic frame-memo drop
-		// this guards against took 35 s in a normal build, far past this bound
-		// under race too.
-		limit = legacy*100 + 3*time.Minute
+	if err := rows.Err(); err != nil || count != projects {
+		t.Fatalf("persisted projects = %d, %v", count, err)
 	}
-	if bounded > limit {
-		t.Fatalf("bounded startup took %s against flags-off %s", bounded.Round(time.Millisecond), legacy.Round(time.Millisecond))
+	last := RecordKey{"projects", fmt.Sprintf("startup-project-%05d", projects-1)}
+	data, ok, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Read: []RecordKey{last}})
+	if err != nil || !ok || len(data.Projects) != 1 || len(data.Projects[0].ProgressHistory) != points || data.Projects[0].ProgressHistory[points-1].Value != float64(points+3) {
+		t.Fatalf("final project's history was not recovered: %v", err)
 	}
 }
 
 func TestBoundedMetadataStartupHistoryHeavy(t *testing.T) {
 	projects, points := startupHistoryScale(t)
-	startupHistoryFlags(t, "off")
 	dir := t.TempDir()
 	seedPath := filepath.Join(dir, "seed.db")
 	repo, err := OpenSQLiteTestFixture(seedPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedStartupHistory(t, repo, projects, points)
+	id := seedStartupHistory(t, repo, projects, points)
 	prepared, err := repo.PrepareBoundedMetadata(t.Context())
 	if err != nil || !prepared.Ready {
 		repo.Close()
 		t.Fatalf("prepare bounded metadata: %+v %v", prepared, err)
 	}
+	head := scaleHeadOf(t, repo, id)
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opener := func(name string) func() *SQLiteStore {
-		path := filepath.Join(dir, name)
-		copyDatabase(t, seedPath, path)
-		return func() *SQLiteStore {
-			repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return repo
+	checkStartupHistory(t, projects, points, id, head, func() *SQLiteStore {
+		repo, err := OpenSQLiteTestFixture(seedPath)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	legacy := timeStartupHistoryOpen(t, false, opener("legacy.db"))
-	bounded := timeStartupHistoryOpen(t, true, opener("bounded.db"))
-	checkStartupHistoryBound(t, projects, points, legacy, bounded)
+		return repo
+	})
 }
 
 // The MySQL start uses application journal capture, as a database account
@@ -144,7 +137,6 @@ func TestBoundedMetadataStartupHistoryHeavyMySQL(t *testing.T) {
 		t.Skip("requires FLOW_TEST_DATABASE_DRIVER=mysql and a throwaway MySQL database")
 	}
 	projects, points := startupHistoryScale(t)
-	startupHistoryFlags(t, "off")
 	openBase := func() *SQLiteStore {
 		repo, err := OpenDatabase(DatabaseConfig{Driver: "mysql", URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 4, MaxIdleConns: 2})
 		if err != nil {
@@ -156,23 +148,22 @@ func TestBoundedMetadataStartupHistoryHeavyMySQL(t *testing.T) {
 		config.RecordJournalCapture = RecordJournalCaptureApplication
 	})
 	repo := open()
-	seedStartupHistory(t, repo, projects, points)
+	id := seedStartupHistory(t, repo, projects, points)
 	prepared, err := repo.PrepareBoundedMetadata(t.Context())
 	if err != nil || !prepared.Ready {
 		repo.Close()
 		t.Fatalf("prepare bounded metadata: %+v %v", prepared, err)
 	}
+	head := scaleHeadOf(t, repo, id)
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	legacy := timeStartupHistoryOpen(t, false, open)
-	bounded := timeStartupHistoryOpen(t, true, open)
-	checkStartupHistoryBound(t, projects, points, legacy, bounded)
+	checkStartupHistory(t, projects, points, id, head, open)
 }
 
 // seedStartupHistory gives the test workspace projects whose five progress
 // history series hold points dated points each.
-func seedStartupHistory(t *testing.T, repo *SQLiteStore, projects, points int) {
+func seedStartupHistory(t *testing.T, repo *SQLiteStore, projects, points int) string {
 	t.Helper()
 	workspace := "test-workspace"
 	data, ok := repo.storedWorkspace(workspace)
@@ -191,7 +182,8 @@ func seedStartupHistory(t *testing.T, repo *SQLiteStore, projects, points int) {
 		}
 		return history
 	}
-	if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "startup.history_heavy", "", nil, func(data *domain.Bootstrap) error {
+	ctx := WithMetadataFields(WithColdWork(t.Context(), "startup history fixture"), "projects")
+	if err := repo.MutateWorkspace(ctx, workspace, "startup.history_heavy", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = make([]domain.Project, projects)
 		for i := range data.Projects {
 			data.Projects[i] = domain.Project{
@@ -211,4 +203,5 @@ func seedStartupHistory(t *testing.T, repo *SQLiteStore, projects, points int) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return data.Workspace.ID
 }

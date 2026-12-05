@@ -64,7 +64,8 @@ func seedRecordWork(t *testing.T, repo *SQLiteStore, textBytes int) {
 	t.Helper()
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	text := strings.Repeat("large document text ", textBytes/20+1)[:textBytes]
-	if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), "test-workspace", "startup.large_document", "", nil, func(data *domain.Bootstrap) error {
+	ctx := WithColdWork(t.Context(), "seed large startup records")
+	if err := repo.MutateWorkspace(WithMetadataFields(ctx, "documents"), "test-workspace", "startup.large_document", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{
 			ID: "record-work-document", SlugID: "record-work-document", Title: "Large document", Content: text,
 			Creator: data.Viewer, ProjectIDs: []string{}, TeamIDs: []string{data.Teams[0].ID}, SubscriberIDs: []string{},
@@ -74,7 +75,7 @@ func seedRecordWork(t *testing.T, repo *SQLiteStore, textBytes int) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), "test-workspace", "startup.large_project", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithMetadataFields(ctx, "projects"), "test-workspace", "startup.large_project", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{
 			ID: "record-work-project", Name: "Large project", Description: text[:textBytes*3/4],
 			TeamIDs: []string{data.Teams[0].ID}, CreatedAt: now, UpdatedAt: now,
@@ -85,10 +86,15 @@ func seedRecordWork(t *testing.T, repo *SQLiteStore, textBytes int) {
 	}
 }
 
-func testStartupRecordWork(t *testing.T, open func(name string) func() *SQLiteStore) {
+func testStartupRecordWork(t *testing.T, config DatabaseConfig) {
+	t.Helper()
 	textBytes, budget := recordWorkScale(t)
-	startupHistoryFlags(t, "off")
-	repo := open("seed")()
+	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(budget, 10))
+	config.MaxTransactionBytes, config.MaxStateBytes = recordWorkWriteBytes, recordWorkWriteBytes
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seedRecordWork(t, repo, int(textBytes))
 	prepared, err := repo.PrepareBoundedMetadata(t.Context())
 	if err != nil || !prepared.Ready {
@@ -105,9 +111,10 @@ func testStartupRecordWork(t *testing.T, open func(name string) func() *SQLiteSt
 	factor := int64(metadataRecordWorkFactor())
 	refusedBudget := 14 * textBytes * factor / 8
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(refusedBudget, 10))
-	refused := openCapacityStartup(t, open("refused"), metadataLogicalFileAddressBytes, disk, "", nil)
-	if refused.bounded {
-		t.Fatal("records over the per-record work limit were admitted; raise FLOW_TEST_RECORD_WORK_BYTES")
+	refused := openCapacityStartup(t, config, metadataLogicalFileAddressBytes, disk, "", nil)
+	var workLimitError *metadataRecordWorkError
+	if refused.bounded || !errors.As(refused.err, &workLimitError) || !errors.Is(refused.err, ErrMetadataWorkBudget) {
+		t.Fatalf("large record startup with insufficient work returned %v", refused.err)
 	}
 	warning := capacityWarning(t, refused, metadataRecordWorkLimitReason)
 	cost, costLimit := warning["record_cost_bytes"].(float64), warning["record_cost_limit_bytes"].(float64)
@@ -135,9 +142,9 @@ func testStartupRecordWork(t *testing.T, open func(name string) func() *SQLiteSt
 	if float64(budget) < work {
 		t.Fatalf("FLOW_TEST_RECORD_WORK_BUDGET=%d is below the record's work %v", budget, work)
 	}
-	admitted := openCapacityStartup(t, open("admitted"), metadataLogicalFileAddressBytes, disk, "", nil)
+	admitted := openCapacityStartup(t, config, metadataLogicalFileAddressBytes, disk, "", nil)
 	if !admitted.bounded {
-		t.Fatalf("records within the work budget fell back: %v", admitted.warnings)
+		t.Fatalf("records within the work budget were refused: %v", admitted.err)
 	}
 	for _, record := range admitted.warnings {
 		if strings.Contains(record["msg"].(string), "legacy reads") {
@@ -147,7 +154,10 @@ func testStartupRecordWork(t *testing.T, open func(name string) func() *SQLiteSt
 	t.Logf("record_text_bytes=%d work_factor=%d record_cost_bytes=%v record_work_bytes=%v work_budget=%d peak_live_heap=%d peak_heap_inuse=%d",
 		textBytes, factor, cost, work, budget, admitted.peakLive, admitted.peakHeap)
 
-	reopened := open("admitted")()
+	reopened, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer reopened.Close()
 	if !reopened.BoundedMetadataEnabled() {
 		t.Fatal("reopened store is not bounded")
@@ -181,50 +191,12 @@ func testStartupRecordWork(t *testing.T, open func(name string) func() *SQLiteSt
 }
 
 func TestBoundedMetadataStartupLargeRecordWork(t *testing.T) {
-	dir := t.TempDir()
-	seedPath := filepath.Join(dir, "seed.db")
-	testStartupRecordWork(t, func(name string) func() *SQLiteStore {
-		if name == "seed" {
-			return func() *SQLiteStore {
-				repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: seedPath, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 1,
-					MaxTransactionBytes: recordWorkWriteBytes, MaxStateBytes: recordWorkWriteBytes})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return repo
-			}
-		}
-		path := filepath.Join(dir, name+".db")
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			copyDatabase(t, seedPath, path)
-		}
-		return func() *SQLiteStore {
-			repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return repo
-		}
-	})
+	testStartupRecordWork(t, DatabaseConfig{Path: filepath.Join(t.TempDir(), "seed.db"), FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 1})
 }
 
 // The MySQL start uses application journal capture, as in #264.
 func TestBoundedMetadataStartupLargeRecordWorkMySQL(t *testing.T) {
-	if strings.ToLower(os.Getenv("FLOW_TEST_DATABASE_DRIVER")) != "mysql" {
-		t.Skip("requires FLOW_TEST_DATABASE_DRIVER=mysql and a throwaway MySQL database")
-	}
-	startupHistoryFlags(t, "off")
-	open := scratchMySQLDatabaseWith(t, func() *SQLiteStore {
-		repo, err := OpenDatabase(DatabaseConfig{Driver: "mysql", URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 4, MaxIdleConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return repo
-	}, func(config *DatabaseConfig) {
-		config.RecordJournalCapture = RecordJournalCaptureApplication
-		config.MaxTransactionBytes, config.MaxStateBytes = recordWorkWriteBytes, recordWorkWriteBytes
-	})
-	testStartupRecordWork(t, func(string) func() *SQLiteStore { return open })
+	testStartupRecordWork(t, startupCapacityMySQLConfig(t))
 }
 
 // The per-record guard compares the record's work with the limit before it

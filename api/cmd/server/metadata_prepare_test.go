@@ -60,7 +60,7 @@ func metadataPrepareDatabase(t *testing.T) store.DatabaseConfig {
 	return store.DatabaseConfig{Driver: driver, URL: parsed.String(), MaxOpenConns: 4, MaxIdleConns: 2}
 }
 
-func metadataPrepareWorkspaces(t *testing.T, repo *store.SQLiteStore, count int) {
+func metadataPrepareWorkspaces(t *testing.T, repo *store.SQLiteStore, count int) []string {
 	t.Helper()
 	user, token, err := repo.Register(t.Context(), "Prepare owner", idgen.New("prepare-")+"@example.test", "prepare-fixture-password")
 	if err != nil {
@@ -70,62 +70,54 @@ func metadataPrepareWorkspaces(t *testing.T, repo *store.SQLiteStore, count int)
 		t.Fatal(err)
 	}
 	user.EmailVerified = true
+	keys := make([]string, 0, count)
 	for i := range count {
-		if _, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), user), fmt.Sprintf("Prepare %d", i), idgen.New("prepare-"), "us"); err != nil {
+		data, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), user), fmt.Sprintf("Prepare %d", i), idgen.New("prepare-"), "us")
+		if err != nil {
 			t.Fatal(err)
 		}
+		keys = append(keys, data.Workspace.URLKey)
 	}
+	return keys
 }
 
-// `server metadata-prepare` takes a database whose workspaces predate the
-// record journal (every one lacks writer coverage, as on the 2520-workspace
-// copy) and workspaces created with the journal on, as a database created
-// through the app has, to a state a bounded start accepts: it repairs the
-// journal, completes the catalog of every collection (the app's teams and
-// teamSettings among them, which a case-insensitive MySQL collation sorts
-// differently from bytes), reports ready and exits 0; run again it has
-// nothing to repair. It runs on SQLite and on the database
-// FLOW_TEST_DATABASE_DRIVER/URL names.
+// Three workspaces have an older writer's repair markers alongside two current
+// workspaces. The command repairs and completes their catalog even when the
+// process cannot admit a serving image. A second run has no journal work.
 func TestMetadataPrepareCommandReadiesBoundedStart(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	config := metadataPrepareDatabase(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadataPrepareWorkspaces(t, repo, 3)
+	t.Cleanup(func() { _ = repo.Close() })
+	keys := metadataPrepareWorkspaces(t, repo, 5)
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	if repo, err = store.OpenDatabase(config); err != nil {
-		t.Fatal(err)
+	db := rtSQL(t, config)
+	defer db.Close()
+	parameter := "?"
+	if config.Driver == "postgres" {
+		parameter = "$1"
 	}
-	metadataPrepareWorkspaces(t, repo, 2)
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
+	for _, key := range keys[:3] {
+		for _, statement := range []string{
+			`INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(` + parameter + `,0,'','')`,
+			`UPDATE metadata_catalog_collections SET last_record_key='',started=0,phase=0,omissions=0,digest='',revision='' WHERE workspace_key=` + parameter,
+		} {
+			if _, err := db.ExecContext(t.Context(), statement, key); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	t.Setenv("FLOW_DATABASE_DRIVER", config.Driver)
 	t.Setenv("FLOW_DATABASE_PATH", config.Path)
 	t.Setenv("FLOW_DATABASE_URL", config.URL)
 
-	var stdout, stderr bytes.Buffer
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	if code := metadataPrepare(nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "FLOW_RECORD_JOURNAL=on") {
-		t.Fatalf("journal off: exit %d, stderr %s", code, stderr.String())
-	}
-
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	// An explicit bounded start with automatic preparation disabled still
-	// refuses incomplete coverage.
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	if bounded, err := store.OpenDatabase(config); err == nil {
-		_ = bounded.Close()
-		t.Fatal("bounded start accepted workspaces without journal coverage")
-	}
+	var stdout bytes.Buffer
+	stderr := &lockedBuffer{}
+	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "1")
 	inspection, err := store.OpenDatabaseForInspection(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -137,13 +129,10 @@ func TestMetadataPrepareCommandReadiesBoundedStart(t *testing.T) {
 	if statusErr != nil || !status.Enabled || status.UncoveredWorkspaces != 3 {
 		t.Fatalf("inspection before repair = %+v, %v", status, statusErr)
 	}
-	// Repair can run on a host whose source budget cannot admit the image.
-	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "1")
 	for run := range 2 {
 		stdout.Reset()
-		stderr.Reset()
 		done := make(chan int, 1)
-		go func() { done <- metadataPrepare(nil, &stdout, &stderr) }()
+		go func() { done <- metadataPrepare(nil, &stdout, stderr) }()
 		var code int
 		select {
 		case code = <-done:
@@ -160,17 +149,19 @@ func TestMetadataPrepareCommandReadiesBoundedStart(t *testing.T) {
 		if !report.Ready || report.Catalog.Collections == 0 || report.Catalog.Completed != report.Catalog.Collections || len(report.Catalog.Skipped) != 0 || len(report.Uncovered) != 0 {
 			t.Fatalf("run %d report %+v", run, report)
 		}
-		if run == 0 && report.Journal.Repaired < 3 || run == 1 && report.Journal.Workspaces != 0 {
+		if run == 0 && report.Journal.Repaired != 3 || run == 1 && report.Journal.Workspaces != 0 {
 			t.Fatalf("run %d journal %+v", run, report.Journal)
 		}
 	}
 	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "")
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	bounded, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatalf("bounded start after metadata-prepare: %v", err)
 	}
-	if err := bounded.Close(); err != nil {
-		t.Fatal(err)
+	defer bounded.Close()
+	for _, key := range keys {
+		if _, err := bounded.WorkspaceIDForKey(t.Context(), key); err != nil {
+			t.Fatalf("repaired workspace unavailable: %v", err)
+		}
 	}
 }

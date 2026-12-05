@@ -45,7 +45,8 @@ func TestScaleColdStartMeasurement(t *testing.T) {
 		}
 		workspace := data.Workspace.URLKey
 		// Materialize the collection headers through the canonical writer.
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithColdWork(t.Context(), "seed the startup measurement")
+		if err := repo.MutateWorkspace(ctx, workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects, data.Documents, data.Trash = []domain.Project{}, []domain.Document{}, []domain.TrashEntry{}
 			data.Subscriptions = []domain.Subscription{}
 			return nil
@@ -149,6 +150,23 @@ func TestScaleRecoveryStartupGolden(t *testing.T) {
 	workspaces, decodes := len(repo.WorkspaceKeys()), repo.WorkspaceMetadataDecodes()
 	if workspaces != seededWorkspaces || decodes != 0 || repo.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("recovery startup workspaces=%d (want %d), full decodes=%d, work retained=%d", workspaces, seededWorkspaces, decodes, repo.MetadataWorkUsedForTesting())
+	}
+	if elapsed > 3*time.Minute || after.HeapAlloc-min(after.HeapAlloc, before.HeapAlloc) > 192<<20 {
+		t.Errorf("recovery startup exceeded its time or heap budget: elapsed=%s retained_heap=%d", elapsed, after.HeapAlloc-min(after.HeapAlloc, before.HeapAlloc))
+	}
+	for _, workspace := range repo.WorkspaceKeys() {
+		id, err := repo.WorkspaceIDForKey(ctx, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, err := repo.RecordJournalHead(ctx, id)
+		if err != nil || head == "" {
+			t.Fatalf("recovered workspace has no journal head: %v", err)
+		}
+		page, err := repo.ReadCommittedChanges(ctx, id, head, 1, 4096)
+		if err != nil || page.ResyncRequired || len(page.Transactions) != 0 {
+			t.Fatalf("recovered cursor was not current: %+v %v", page, err)
+		}
 	}
 	measurement := map[string]any{"elapsed_ms": elapsed.Milliseconds(), "allocated_bytes": after.TotalAlloc - before.TotalAlloc, "retained_heap_bytes": after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc), "heap_bytes": after.HeapAlloc, "full_metadata_decodes": decodes, "workspaces": workspaces}
 	encoded, _ := json.Marshal(measurement)

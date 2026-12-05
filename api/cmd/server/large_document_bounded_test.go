@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,8 +28,8 @@ import (
 //   - with a work budget that admits the document, it opens with its whole
 //     content, appears in the document list, history and subscribers, takes
 //     title and content edits and serves them back;
-//   - with a budget too small for it, the start falls back to legacy reads
-//     and every route still serves the document (no 500, no lost access);
+//   - with a budget too small for the existing document, the open fails;
+//     retrying with sufficient budget serves the same data;
 //   - with the budget held by other work, an edit answers the retryable 503
 //     and writes nothing;
 //   - a content edit sends the whole text in a body over the general JSON
@@ -42,8 +43,7 @@ import (
 // proportion, so admission decides as it would for the full document.
 // FLOW_TEST_LARGE_DOCUMENT_BYTES=24000000 runs the full document with the
 // production factor; FLOW_TEST_LARGE_DOCUMENT_BUDGET sets the admitting work
-// budget (default 2 GiB: the title edit made under legacy reads keeps the old
-// text as a revision, which triples the record's decode cost).
+// budget (default 2 GiB).
 func TestBoundedLargeDocumentRoutes(t *testing.T) {
 	const fullSize = 24_000_000
 	size, budget := int64(3_000_000), int64(2<<30)
@@ -59,9 +59,6 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 	if size < fullSize {
 		t.Cleanup(store.SetMetadataRecordWorkFactorForTesting(int(8 * fullSize / size)))
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxTransactionBytes, config.MaxStateBytes = 512<<20, 512<<20
 	if config.Driver == "mysql" {
@@ -70,14 +67,14 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 	const workspace = "large-document"
 	text := strings.Repeat("large document text ", int(size)/20+1)[:size]
 
-	open := func(bounded string, work int64) (*store.SQLiteStore, http.Handler) {
+	open := func(work int64) (*store.SQLiteStore, http.Handler) {
 		t.Helper()
-		t.Setenv("FLOW_BOUNDED_METADATA", bounded)
 		t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(work, 10))
-		repo, err := store.OpenDatabase(config)
+		repo, err := store.OpenDatabaseContext(t.Context(), config)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = repo.Close() })
 		return repo, newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
 	}
 	call := func(handler http.Handler, method, path string, input any, output any) int {
@@ -113,13 +110,13 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 		}
 	}
 
-	// Seed with bounded metadata off, as a database written before the
-	// document grew, and prepare the catalog.
-	repo, handler := open("off", budget)
+	// Seed a document that cannot be admitted under the reduced work budget.
+	repo, handler := open(budget)
 	expect(handler, http.MethodPost, "/api/workspaces", map[string]any{"name": "Large document", "urlKey": workspace, "region": "us"}, http.StatusCreated, nil)
 	id := "large-document-record"
 	now := time.Now().UTC()
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "documents"), workspace, "test.large_document", "", nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMetadataFields(store.WithColdWork(t.Context(), "seed large document"), "documents")
+	if err := repo.MutateWorkspace(ctx, workspace, "test.large_document", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{
 			ID: id, SlugID: id, Title: "Large document", Content: text, Creator: data.Viewer, Version: 1,
 			ProjectIDs: []string{}, TeamIDs: []string{data.Teams[0].ID}, SubscriberIDs: []string{data.Viewer.ID}, CreatedAt: now, UpdatedAt: now,
@@ -170,21 +167,16 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 		}
 	}
 
-	// A budget too small for the document: the start falls back and the
-	// document stays readable and editable.
-	repo, handler = open("on", 256<<20)
-	if repo.BoundedMetadataEnabled() {
-		t.Log("a 256 MiB budget admitted the document; the fallback case is not exercised at this size")
-	}
-	routes(handler, text)
-	edit(handler, map[string]any{"title": "Edited in fallback"}, "Edited in fallback", text)
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
+	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(256<<20, 10))
+	if refused, err := store.OpenDatabaseContext(t.Context(), config); refused != nil || !errors.Is(err, store.ErrMetadataWorkBudget) {
+		if refused != nil {
+			_ = refused.Close()
+		}
+		t.Fatalf("startup with an insufficient work budget returned %v", err)
 	}
 
 	// A budget that admits the document: bounded reads and edits.
-	repo, handler = open("on", budget)
-	defer repo.Close()
+	repo, handler = open(budget)
 	if !repo.BoundedMetadataEnabled() {
 		t.Fatal("the large document was not admitted")
 	}
@@ -280,4 +272,12 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 		t.Fatalf("a large body under a held budget answered %d %.200s, want a retryable 503", w.Code, w.Body.String())
 	}
 	routes(handler, content)
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, handler = open(budget)
+	expect(handler, http.MethodGet, "/api/documents/"+id, nil, http.StatusOK, &document)
+	if document.Title != "Edited bounded" || document.Content != content {
+		t.Fatal("reopened document lost the successful edits")
+	}
 }

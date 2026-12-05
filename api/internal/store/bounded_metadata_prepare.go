@@ -6,94 +6,54 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"strings"
 	"time"
 
 	"flow/api/internal/telemetry"
 )
 
-func metadataCatalogAutoEnabled(bounded bool) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_METADATA_CATALOG"))) {
-	case "on":
-		return true
-	case "shadow":
-		slog.Warn("FLOW_METADATA_CATALOG=shadow is retired; using default startup preparation", "command", "server metadata-prepare")
-		return bounded
-	case "":
-		return bounded
-	default:
-		return false
+func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
+	ready, err := s.prepareStartupMetadata(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-}
-
-func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare bool) error {
-	// The old singleton root and the test fixture still need the existing
-	// seeding path before the bounded loader can read workspace_states.
-	if bounded && prepare {
-		var populated, legacy int
-		if err := s.db.QueryRowContext(ctx, `SELECT
-			CASE WHEN EXISTS(SELECT 1 FROM workspace_states) THEN 1 ELSE 0 END,
-			CASE WHEN EXISTS(SELECT 1 FROM workspace_state WHERE id=1) THEN 1 ELSE 0 END`).Scan(&populated, &legacy); err != nil {
-			return err
-		}
-		if populated == 0 && (legacy != 0 || strings.EqualFold(s.fixtureProfile, "test")) {
-			if err := s.loadOrSeed(ctx); err != nil {
-				return err
-			}
-			s.workspaces = nil
-		}
-	}
-	if prepare {
-		ready, err := s.prepareStartupMetadata(ctx)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || !ready {
-			if bounded {
-				if err == nil {
-					err = ErrBoundedMetadataCoverage
-				}
-				boundedAdmissionFailure("startup metadata preparation failed", err)
-				return fmt.Errorf("startup metadata preparation: %w", err)
-			}
-			return err
-		}
-	}
-	if bounded {
-		if err := checkMetadataSpoolSpace(0); err != nil {
-			return err
-		}
-		// A legacy image may have been loaded for historical migrations.
-		// Admission must still account for every workspace and its viewer.
-		s.workspaces, s.copyRevisions = nil, nil
-		s.metadataResidency = newMetadataResidency()
-		budget := s.metadataResidency.work
-		if recorder := telemetry.FromContext(ctx); recorder != nil {
-			budget.recorder = recorder
-			recorder.SetSource(func(bool) telemetry.LocalStats {
-				return telemetry.LocalStats{Work: budget.telemetryStats()}
-			})
-		}
-		// One operation (and one record) may use the whole work budget.
-		setMetadataOperationWork(s.metadataResidency.work.limit)
-		err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
-			if err := s.loadOrSeed(ctx); err != nil {
-				return err
-			}
-			return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
-		})
+	if err != nil || !ready {
 		if err == nil {
-			applyMetadataMemoryPlan()
-			return nil
+			err = ErrBoundedMetadataCoverage
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
+		boundedAdmissionFailure("startup metadata preparation failed", err)
+		return fmt.Errorf("startup metadata preparation: %w", err)
+	}
+	if err := checkMetadataSpoolSpace(0); err != nil {
 		return err
 	}
-	return s.loadOrSeed(ctx)
+	// Discard any temporary image used for historical migrations before
+	// admitting the workspace from SQL.
+	s.workspaces, s.copyRevisions = nil, nil
+	s.metadataResidency = newMetadataResidency()
+	budget := s.metadataResidency.work
+	if recorder := telemetry.FromContext(ctx); recorder != nil {
+		budget.recorder = recorder
+		recorder.SetSource(func(bool) telemetry.LocalStats {
+			return telemetry.LocalStats{Work: budget.telemetryStats()}
+		})
+	}
+	// One operation (and one record) may use the whole work budget.
+	setMetadataOperationWork(budget.limit)
+	err = telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
+		if err := s.loadResidentWorkspaces(ctx); err != nil {
+			return err
+		}
+		return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+	})
+	if err == nil {
+		applyMetadataMemoryPlan()
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
+	return err
 }
 
 // Reload can encounter writes from a replica that was already serving when
