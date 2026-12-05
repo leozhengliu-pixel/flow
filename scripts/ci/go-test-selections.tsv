@@ -1176,7 +1176,7 @@ dialect	./internal/store	TestInlineRootScopedPages
 dialect	./internal/store	TestInlineRootWriterTwoCapturesDifferential
 dialect	./internal/store	TestInlineUpdateCancellationAndRelease
 dialect	./internal/store	TestInlineUpdateEligibilityAndTransitions
-dialect	./internal/store	TestInstalledAccessorsDifferential
+dialect	./internal/store	TestInstalledAccessorsSurviveReload
 dialect	./internal/store	TestInstalledMoveInputs
 dialect	./internal/store	TestInstalledPolicyMemoLargeAndQuota
 dialect	./internal/store	TestInstalledPolicyMemoPermissionMatrix
@@ -1313,7 +1313,6 @@ dialect	./internal/store	TestLegacyActorImageWarmReloadBodyBound
 dialect	./internal/store	TestLegacyActorWriteFailureRelease
 dialect	./internal/store	TestLegacyActorWriteLiteral
 dialect	./internal/store	TestLegacyActorWriteWarmReloadBodyBound
-dialect	./internal/store	TestLegacyAuditLogMigrationDifferential
 dialect	./internal/store	TestLegacyContentBeforeGuard
 dialect	./internal/store	TestLegacyContentImage
 dialect	./internal/store	TestLegacyCountWriteFailureRelease
@@ -2127,6 +2126,7 @@ dialect	./internal/store	TestSnapshotRetriesChangedAccessMetadata
 dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
+dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupMigrationInstalledSource
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
