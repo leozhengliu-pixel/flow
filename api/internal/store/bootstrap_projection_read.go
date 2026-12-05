@@ -33,7 +33,7 @@ type IssueBootstrapRead struct {
 	output    *issueBootstrapOutput
 	once      sync.Once
 	// resident: Data came from a shared image that matches the pinned
-	// source's projected fields (beginResident). It holds
+	// source's projected fields. It holds
 	// every value itself (no body tokens); the caller encodes it as flag-off
 	// does, and WriteJSON refuses it.
 	resident            bool
@@ -89,17 +89,16 @@ func residentBootstrapRequested(ctx context.Context) bool {
 // WriteJSON is not available.
 func (r *IssueBootstrapRead) Resident() bool { return r != nil && r.resident }
 
-// beginResident uses the pinned source to find and admit a resident view.
-// Without an image the read stays on the body projection.
-func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string) error {
+func (r *IssueBootstrapRead) findResidentImage(ctx context.Context, workspace string) (*coldDecodedImage, error) {
 	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap}
 	if r.principal != "" {
 		request.scope = residentImageAuthenticatedBootstrap
 	}
-	image, ok, err := r.owner.store.metadataResidency.readResidentImage(ctx, workspace, request)
-	if err != nil || !ok {
-		return err
-	}
+	image, _, err := r.owner.store.metadataResidency.readResidentImage(ctx, workspace, request)
+	return image, err
+}
+
+func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDecodedImage) error {
 	view := residentBootstrapView(image)
 	if err := image.admitBootstrapView(ctx, r.owner, view); err != nil {
 		return err
@@ -108,7 +107,7 @@ func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string
 		// The team filter drops all suggestions when there are no inline
 		// issues. Preserve the pinned slice's nil/empty JSON shape.
 		index, _, _ := metadataLogicalField("issueSuggestions")
-		nilValue, err := request.source.fields[index].isNil(ctx)
+		nilValue, err := r.owner.source.fields[index].isNil(ctx)
 		if err != nil {
 			return err
 		}
@@ -124,48 +123,15 @@ func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string
 
 // bindSnapshotSource selects metadata at the revision of the policy snapshot.
 // The live policy check still runs before delivery.
-func (r *IssueBootstrapRead) bindSnapshotSource(ctx context.Context, tx *sqlTx, workspace string) (bool, error) {
+func (r *IssueBootstrapRead) bindSnapshotSource(ctx context.Context, tx *sqlTx, workspace string) error {
 	stamp, err := readMetadataStamp(ctx, tx, workspace)
 	if err != nil {
-		return false, err
+		return err
 	}
-	source := r.owner.source
-	if err := checkDirectorySource(source, stamp); !errors.Is(err, ErrResourceAccessChanged) {
-		return err == nil, accessChangedDuringRead(err)
+	if err := checkDirectorySource(r.owner.source, stamp); !errors.Is(err, ErrResourceAccessChanged) {
+		return accessChangedDuringRead(err)
 	}
-	s := r.owner.store
-	if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-		if current.Stamp() == stamp && !current.behind.Load() {
-			source.Release()
-			r.owner.source = current
-			return true, nil
-		}
-		current.Release()
-	}
-	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
-	if err != nil {
-		return false, err
-	}
-	defer release()
-	fields := make(map[string]bool, len(residentBootstrapFields))
-	for _, field := range residentBootstrapFields {
-		fields[field] = true
-	}
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, s.metadataResidency.requireCoverage, fields, nil, nil)
-	if err != nil {
-		return false, err
-	}
-	defer raw.Release()
-	if err := validateMetadataLogicalRootIdentity(parser, raw); err != nil {
-		return false, err
-	}
-	canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
-	if err != nil {
-		return false, err
-	}
-	source.Release()
-	r.owner.source = canonical
-	return false, nil
+	return r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
 }
 
 // issueBootstrapOutput is a prepared read's bound output and the stream's
@@ -326,8 +292,14 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
+	pinned := read.owner.source
+	var image *coldDecodedImage
+	var imageErr error
+	if !handed && residentBootstrapRequested(ctx) {
+		// Readers waiting for the same build must leave SQL connections free.
+		image, imageErr = read.findResidentImage(ctx, workspace)
+	}
 	tx := held.reader
-	installed := !handed
 	if userID != "" && !borrowed {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
@@ -335,15 +307,19 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		}
 		defer tx.Rollback()
 		if s.RecordJournalReady() {
-			installed, err = read.bindSnapshotSource(ctx, tx, workspace)
-			if err != nil {
+			if err = read.bindSnapshotSource(ctx, tx, workspace); err != nil {
 				return nil, err
 			}
 		}
 	}
-	if installed && residentBootstrapRequested(ctx) {
-		if err := read.beginResident(ctx, workspace); err != nil {
-			return nil, err
+	if read.owner.source == pinned {
+		if imageErr != nil {
+			return nil, imageErr
+		}
+		if image != nil {
+			if err := read.useResidentImage(ctx, image); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// The response's metadata from here on: the path that serves the read

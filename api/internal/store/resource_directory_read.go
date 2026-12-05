@@ -96,9 +96,9 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 	return release, err
 }
 
-// BeginResourceDirectoryRead preserves the public connections' installed,
-// caller-snapshot and already-projected handoff choices. It deliberately does
-// not replace an uncertified installed generation with canonical records.
+// BeginResourceDirectoryRead preserves the public connections' caller-snapshot
+// and already-projected handoffs. An owned read recovers mismatched installed
+// fields from its policy snapshot.
 func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap) (_ *ResourceDirectoryRead, err error) {
 	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, resourceDirectoryDefault)
 }
@@ -196,7 +196,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	if r.labelPage {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 		defer projection.End()
-		if err = checkDirectorySource(r.owner.source, r.stamp); err != nil {
+		if err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, labelDirectorySnapshotFields); err != nil {
 			return nil, err
 		}
 		r.Data.Workspace = domain.Workspace{ID: r.stamp.workspaceID, URLKey: r.workspace}
@@ -238,8 +238,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 		if snapshotLabelList {
 			err = r.bindLabelDirectorySource(snapshot, tx)
+		} else if kind == "labels" {
+			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, labelDirectorySnapshotFields)
 		} else {
-			err = checkDirectorySource(source, r.stamp)
+			fields := resourceDirectorySnapshotFields
+			if kind == "documents" {
+				fields = resourceDocumentDirectorySnapshotFields
+			}
+			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, fields)
 		}
 		if errors.Is(err, ErrResourceAccessChanged) {
 			projection.EndKind("installed_source_changed")
@@ -305,9 +311,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	return r, nil
 }
 
+var resourceDirectoryNativeFields = append([]string{"workspace", "viewer", "favorites", "initiativeRelations"}, documentReadPolicyFields...)
+var resourceDirectorySnapshotFields = slices.Concat(resourceDirectoryNativeFields,
+	[]string{"states", "projects", "initiatives", "labels", "labelGroups", "projectStatuses", "users"})
+var resourceDocumentDirectorySnapshotFields = append(slices.Clone(resourceDirectorySnapshotFields), "documents")
+
 func (r *ResourceDirectoryRead) nativePolicy(ctx context.Context) error {
 	document := &DocumentRead{owner: r.owner}
-	fields := append([]string{"workspace", "viewer", "favorites", "initiativeRelations"}, documentReadPolicyFields...)
+	fields := resourceDirectoryNativeFields
 	if r.kind == "labels" {
 		// Favorites and initiative relations only set favorite flags and
 		// initiative parents, neither of which reaches a label.

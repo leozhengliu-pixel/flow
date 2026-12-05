@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Remove `FLOW_RECORD_HYDRATION` from process environments, `server.env`, and Helm `config.env`. Scoped reads and writes always load their selected metadata records.
 - Remove `FLOW_METADATA_CATALOG` from process environments, `server.env`, and Helm `config.env`. Bounded startup always completes journal repair and the catalog before serving. Run `server metadata-prepare` on a restored backup to check readiness before upgrading.
 - A server that cannot prepare or admit bounded metadata exits with an error. Run `server metadata-prepare` to repair journal or catalog coverage before retrying. On MySQL, use `server.database.recordJournalCapture` with `auto` or `application` when the database account lacks trigger authority. Use `server record-journal-capture status` and `server audit-verify` to inspect the database directly.
+- Read directory pages from their SQL policy snapshot when a concurrent metadata write leaves the installed source behind.
+- Keep SQL connections available while paged bootstrap readers wait for a shared metadata image.
+- Exercise issue PATCH by a canonical identifier on SQLite, MySQL, and PostgreSQL.
 - Keep paged issue bootstrap available during concurrent workspace writes by reading current metadata under the same snapshot as its access policy.
 - Keep the phone sub-issue composer's body inside the form as it grows.
 - Keep member names and email addresses in the directory when a background document save follows a profile edit with authentication disabled.

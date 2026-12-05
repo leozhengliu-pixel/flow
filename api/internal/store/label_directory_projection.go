@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 )
 
 var labelDirectoryNativeFields = append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
+var labelDirectorySnapshotFields = slices.Concat(labelDirectoryNativeFields, []string{"projects", "initiatives", "labels", "labelGroups"})
 
 // The revision selects the source and the epoch protects delivery. Recover
 // the label fields from the grants' SQL snapshot if the installed generation
@@ -18,43 +20,7 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 	if source.Stamp() == r.stamp && !source.behind.Load() {
 		return nil
 	}
-	s := r.owner.store
-	// A local writer may already have installed the snapshot's generation.
-	if current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), r.workspace); err == nil {
-		if current.Stamp() == r.stamp && !current.behind.Load() {
-			source.Release()
-			r.owner.source = current
-			return nil
-		}
-		current.Release()
-	}
-	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
-	if err != nil {
-		return err
-	}
-	defer release()
-	fields := make(map[string]bool, len(labelDirectoryNativeFields)+len(resourceDirectoryLabelPolicy))
-	for _, field := range labelDirectoryNativeFields {
-		fields[field] = true
-	}
-	for field := range resourceDirectoryLabelPolicy {
-		fields[field] = true
-	}
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, r.workspace, s.metadataResidency.requireCoverage, fields, nil, nil)
-	if err != nil {
-		return err
-	}
-	defer raw.Release()
-	if err := validateMetadataLogicalRootIdentity(parser, raw); err != nil {
-		return err
-	}
-	canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
-	if err != nil {
-		return err
-	}
-	source.Release()
-	r.owner.source = canonical
-	return nil
+	return r.owner.recoverSnapshotSource(ctx, tx, r.workspace, r.stamp, labelDirectorySnapshotFields)
 }
 
 // LabelIssueAccess provides count policy from an owned label list snapshot.

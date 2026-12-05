@@ -57,9 +57,12 @@ func (r *DocumentDirectoryRead) Close() {
 	r.owner.Close()
 }
 
-// BeginDocumentDirectoryRead preserves the installed directory source and its
-// literal full-list fallback. An explicit caller snapshot wins only when the
-// old directory would fall back (an uncertified source or duplicate IDs).
+var documentDirectoryNativeFields = append([]string{"workspace", "viewer", "favorites"}, documentReadPolicyFields...)
+var documentDirectorySnapshotFields = append(slices.Clone(documentDirectoryNativeFields), "documents")
+
+// BeginDocumentDirectoryRead uses an installed generation or the SQL snapshot
+// that supplies its policy. An explicit caller snapshot still takes precedence
+// for an uncertified installed source or duplicate IDs.
 func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *DocumentDirectoryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
@@ -112,7 +115,7 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 			return nil, err
 		}
 	} else if r.epoch != "" && userID != "" {
-		if err = checkDirectorySource(source, r.stamp); err != nil {
+		if err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, documentDirectorySnapshotFields); err != nil {
 			return nil, err
 		}
 	}
@@ -129,7 +132,7 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		}
 	}
 	document := &DocumentRead{Data: r.Data, owner: r.owner}
-	for _, field := range append([]string{"workspace", "viewer", "favorites"}, documentReadPolicyFields...) {
+	for _, field := range documentDirectoryNativeFields {
 		if err = document.documentNativeField(snapshot, field, true); err != nil {
 			return nil, err
 		}

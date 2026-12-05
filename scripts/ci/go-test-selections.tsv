@@ -295,6 +295,7 @@ dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelRoutes
+dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
 dialect	./cmd/server	TestLargeIssueReleasesDescriptionAtMaxDifferential
 dialect	./cmd/server	TestLargeIssueReleasesDescriptionDifferential
 dialect	./cmd/server	TestLargeIssueReleasesDifferential
@@ -1090,6 +1091,7 @@ dialect	./internal/store	TestDeliveryRawFrameComparison
 dialect	./internal/store	TestDeliveryRawFrameReadCancellation
 dialect	./internal/store	TestDesktopAcknowledgementDifferential
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
+dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
 dialect	./internal/store	TestDiscussionInputsLiteralReferences

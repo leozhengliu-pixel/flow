@@ -138,14 +138,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
-		"bootstrap_projection_read.go":                        "6d462c344ebb54a55cadf7454a575b7446eb4143d74e12a48ccc26b52fda58e3",
+		"bootstrap_projection_read.go":                        "7e38ced477a80abd5d7b21187b1b846790d090c90877319c162998745900247f",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
 		"cycle_schedule_write.go":                             "58ef61a709cacb99082c225cb78475ef50aa3001723f07df5306db65efd2bd88",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
-		"document_directory_read.go":                          "c12117b9cfdcb3e48d4bffe6e8cddbc3894fc47e8255796487e00c0332680e49",
+		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
 		"document_read.go":                                    "c3bc46b1a1db500793aa644bb979d2092b335a0c65fd904db054a072bc4c56de",
 		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
@@ -167,18 +167,18 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go":     "892420280f9090b880e5e5f472404959fdfe92cbcbd68bd401df54074516dc1c",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
-		// A legacy label read can replace its installed source with owned
-		// frames from this read's SQL snapshot. No reader escapes the constructor.
-		"resource_directory_read.go": "22325dbbc83f479553b2dfad4b3e5b272ead318331f0b2a91cd9430d7bdf1258",
+		// A resource directory can replace its installed source with owned
+		// frames from its SQL snapshot and retain the caller's handoff rules.
+		"resource_directory_read.go": "cd99fdb7113d862f28089c1f4b03061b77fb7672a40ad4c84326b1aad21de701",
 		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
 		"resource_read.go":           "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
 		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":           "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":      "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
 		"team_member_request.go":     "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
-		// The directory owns the installed source and uses a matching SQL
-		// snapshot for grants and user page rows. Only owned output survives it.
-		"public_directory_read.go": "cfd83332dcc299b1a471997c7a0aba7dffc980fca80cc4c3d556634f7c1ba0d5",
+		// The directory uses a matching installed source or recovers owned
+		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
+		"public_directory_read.go": "39038e9d4598c0f12d0336367737e3cdb4d5d671996ca5d9904f82196bc50b65",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",
