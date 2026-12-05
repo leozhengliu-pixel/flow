@@ -13,8 +13,8 @@
     "installReloadedWorkspace": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Installs a legacy copy only after checking its stamp under the write lock and committing any progress-history repair. The bounded reload path installs its own resident image.",
-      "accessors": ["resident-state", "persistWorkspace"],
+      "reason": "Installs the decoded copy after checking its SQL stamp under the write lock. Startup migrations handle progress-history repair.",
+      "accessors": ["resident-state"],
       "callers": ["store/SQLiteStore.reloadWorkspaceCopyUnshared"]
     },
     "installWrittenWorkspaceLocked": {
@@ -88,7 +88,6 @@
         "store/SQLiteStore.backfillWorkspaceProjectProgress",
         "store/SQLiteStore.mutateProjectRecordSelection",
         "store/SQLiteStore.installWorkspace",
-        "store/SQLiteStore.installReloadedWorkspace",
         "store/SQLiteStore.loadMigrationWorkspaceImages",
         "store/SQLiteStore.createWorkspaceLocked",
         "store/SQLiteStore.updateWorkspace",

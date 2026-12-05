@@ -59,9 +59,6 @@ type DatabaseConfig struct {
 	// RecordJournalCapture is server.database.recordJournalCapture: auto
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
-	// Deprecated: Ignored. The sync activation fixture still initializes this
-	// field while its conversion lands independently.
-	LegacySmallWrites bool
 	// DocumentCheckpoints admits compact editor snapshots under the bounded
 	// record journal. Nil selects the database driver's default.
 	DocumentCheckpoints *bool

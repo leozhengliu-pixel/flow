@@ -863,7 +863,7 @@ dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkflowActionClosureGuard
-dialect	./cmd/server	TestWorkflowActionTriggerDifferential
+dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix

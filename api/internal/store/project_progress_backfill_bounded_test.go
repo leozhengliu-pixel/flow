@@ -216,12 +216,15 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 		t.Fatal(err)
 	}
 	repo = open()
+	if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
 	again, err := readMetadataStamp(ctx, repo.db, workspace)
 	if err != nil || stamp != again || repo.MetadataWorkUsedForTesting() != 0 {
-		t.Fatalf("restart changed the backfill: stamps %v and %v, error %v, work %d", stamp, again, err, repo.MetadataWorkUsedForTesting())
+		t.Fatalf("restart and reload changed the backfill: stamps %v and %v, error %v, work %d", stamp, again, err, repo.MetadataWorkUsedForTesting())
 	}
 	if after, err := repo.RecordJournalHead(ctx, created.Workspace.ID); err != nil || after != head {
-		t.Fatalf("restart moved journal head %q to %q: %v", head, after, err)
+		t.Fatalf("restart and reload moved journal head %q to %q: %v", head, after, err)
 	}
 	order, after := history()
 	if !slices.Equal(order, wantOrder) {

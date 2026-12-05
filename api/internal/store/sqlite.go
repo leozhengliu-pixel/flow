@@ -373,7 +373,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 		trace.LockedReload += time.Since(started)
 		return err
 	}
-	return s.reloadWorkspaceCopy(ctx, workspaceKey, true)
+	return s.reloadWorkspaceCopy(ctx, workspaceKey)
 }
 
 // ReloadAllWorkspaces reads and replaces all copies under writeMu so a local

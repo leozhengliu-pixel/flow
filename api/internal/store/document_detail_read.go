@@ -64,7 +64,7 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 
 func (s *SQLiteStore) refreshDocumentDetailCopy(ctx context.Context, workspace string, wanted copyStamp) error {
 	if !s.BoundedMetadataEnabled() {
-		return s.reloadWorkspaceCopy(ctx, workspace, false)
+		return s.reloadWorkspaceCopy(ctx, workspace)
 	}
 	current := func() bool {
 		r := s.metadataResidency

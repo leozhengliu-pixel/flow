@@ -680,7 +680,7 @@
     "TestWorkerDraftLoopGolden": 3.27,
     "TestWorkerReplyGolden": 1.35,
     "TestWorkflowActionClosureGuard": 0,
-    "TestWorkflowActionTriggerDifferential": 51,
+    "TestWorkflowActionTriggerOutcomes": 51,
     "TestWorkflowHeadersGolden": 2.87,
     "TestWorkflowPermissionAndOutputMatrix": 62.79,
     "TestWorkflowRunDifferential": 280.3,

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"flow/api/internal/domain"
 )
@@ -194,15 +193,11 @@ func (s *SQLiteStore) refreshConflictedMutationCopy(ctx context.Context, workspa
 		s.forgetCopyRevisionLocked(workspace)
 		s.mu.Unlock()
 		s.writeMu.Unlock()
-		return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace, false))
+		return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace))
 	}
 }
 
-func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string, repairHistory bool) error {
-	key := workspace
-	if repairHistory {
-		key = "\x00" + workspace
-	}
+func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string) error {
 	// Coalesce concurrent refreshes without making a cancelled caller wait
 	// for another request's decode.
 	for range fullMutationAttempts {
@@ -214,8 +209,8 @@ func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string,
 		if ok && wanted == (copyStamp{known.workspaceID, known.revision}) {
 			return nil
 		}
-		shared, err := s.awaitWorkspaceReload(ctx, key, func() error {
-			return s.reloadWorkspaceCopyUnshared(ctx, workspace, repairHistory)
+		shared, err := s.awaitWorkspaceReload(ctx, workspace, func() error {
+			return s.reloadWorkspaceCopyUnshared(ctx, workspace)
 		})
 		if shared && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			continue
@@ -251,7 +246,7 @@ func (s *SQLiteStore) awaitWorkspaceReload(ctx context.Context, key string, relo
 	}
 }
 
-func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace string, repairHistory bool) error {
+func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace string) error {
 	for range fullMutationAttempts {
 		known, ok := s.copyRevisionOf(workspace)
 		if s.copyIsCurrent(ctx, workspace, known, ok) {
@@ -261,17 +256,14 @@ func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace
 		if err != nil {
 			return err
 		}
-		// Record-backed snapshots carry no issues. Their history is maintained
-		// by the issue writers.
-		historyChanged := repairHistory && data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC(), s.db.projectProgressCompaction)
-		if err := s.installReloadedWorkspace(ctx, workspace, data, stamp, historyChanged); !errors.Is(err, errMutationCopyStale) {
+		if err := s.installReloadedWorkspace(ctx, workspace, data, stamp); !errors.Is(err, errMutationCopyStale) {
 			return err
 		}
 	}
 	return errMutationCopyStale
 }
 
-func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace string, data domain.Bootstrap, stamp copyStamp, historyChanged bool) error {
+func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace string, data domain.Bootstrap, stamp copyStamp) error {
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return err
 	}
@@ -286,19 +278,10 @@ func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace st
 	if known, ok := s.copyRevisionOf(workspace); ok && stamp == (copyStamp{known.workspaceID, known.revision}) {
 		return nil
 	}
-	if historyChanged {
-		if err := s.persistWorkspace(ctx, workspace, data, nil); err != nil {
-			return err
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if historyChanged {
-		s.setWorkspaceLocked(workspace, data)
-	} else {
-		s.workspaces[workspace] = data
-		s.setCopyRevisionLocked(workspace, stamp)
-	}
+	s.workspaces[workspace] = data
+	s.setCopyRevisionLocked(workspace, stamp)
 	return nil
 }
 

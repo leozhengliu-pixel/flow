@@ -118,8 +118,7 @@ func workflowPointInstalled(t *testing.T, env *workflowCloseEnv, source *store.S
 
 // TestWorkflowPointWriterBounded: the bounded workflow-run
 // writer's SQL work does not grow with the workspace's issues and content,
-// and it never falls back to the full-image writer for ordinary runs, while
-// the result stays the literal writer's (workflow close compares every row).
+// and it never falls back to the full-image writer for ordinary runs.
 func TestWorkflowPointWriterBounded(t *testing.T) {
 	env := workflowCloseSetup(t)
 	cases := []workflowCloseCase{
@@ -169,7 +168,7 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 					}
 				}
 				env.reset(t, test, nil)
-				source := env.source(t, "bounded-warm")
+				source := env.repo
 				resourceType, resourceID := "", ""
 				if test.issue {
 					resourceType, resourceID = "issue", env.issue.ID
@@ -183,9 +182,13 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 				if result.err != nil || result.run.Status != "succeeded" || result.events != 1 {
 					t.Fatal("bounded workflow run failed", size, result.err, result.run.Status, result.run.Error, result.events)
 				}
+				if len(result.newRuns) != 1 || !reflect.DeepEqual(result.newRuns[0], result.run) {
+					t.Fatalf("workflow run was not stored in history for %d unrelated issues", size)
+				}
 				if store.WorkflowRunFullImageAttemptsForTesting() != fallbacks {
 					t.Fatal("ordinary workflow run fell back to the full-image writer", size)
 				}
+				workflowPointInstalled(t, env, source)
 				statements[size] = result.statements
 				t.Logf("workflow point case=%s extra issues=%d SQL=%d", test.name, size, result.statements)
 			}
@@ -205,7 +208,7 @@ func workflowPointEqual(want, got map[string][]string) string {
 		if !reflect.DeepEqual(want[table], got[table]) {
 			a, _ := json.Marshal(want[table])
 			b, _ := json.Marshal(got[table])
-			return fmt.Sprintf("%s\nlegacy:  %.3000s\nbounded: %.3000s", table,
+			return fmt.Sprintf("%s\nwarm:     %.3000s\nreloaded: %.3000s", table,
 				workflowCloseFirstDifference(a, b), workflowCloseFirstDifference(b, a))
 		}
 	}

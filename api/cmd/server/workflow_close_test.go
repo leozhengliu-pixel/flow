@@ -16,12 +16,10 @@ import (
 	"flow/api/internal/store"
 )
 
-// env is one owned workspace shared by the workflow close-out
-// differentials: legacy MutateWorkspace against the bounded MutateWorkflowRun
-// writer on warm and SQL-reloaded sources, with a peer replica for conflicts.
+// workflowCloseEnv owns the workspace and a peer for commit races.
 type workflowCloseEnv struct {
 	database                       *scaleDatabase
-	repo, peer, probe              *store.SQLiteStore
+	repo, peer                     *store.SQLiteStore
 	workspace, prefix, workflowID  string
 	issue                          domain.Issue
 	baseline                       domain.Bootstrap
@@ -37,7 +35,6 @@ type workflowCloseEnv struct {
 
 func workflowCloseSetup(t *testing.T) *workflowCloseEnv {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	_, database, issue := chatFixture(t)
 	env := &workflowCloseEnv{database: database, repo: database.repo, workspace: database.key, issue: issue}
 	baseline, found := env.repo.BootstrapFor(env.workspace)
@@ -80,23 +77,16 @@ func workflowCloseSetup(t *testing.T) *workflowCloseEnv {
 	env.futureTime = time.Now().UTC().Add(24 * time.Hour)
 	env.sql = notificationsFixture{reader: database}
 	env.sql.data.Workspace.URLKey = env.workspace
-	peer, err := store.OpenDatabase(database.config)
+	peer, err := store.OpenDatabaseContext(t.Context(), database.config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = peer.Close() })
 	env.peer = peer
-	// One bounded view refreshed per mode: fresh views per case would retain
-	// their logical sources and exhaust the process work budget.
-	probe, err := env.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), env.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.probe = probe
 	return env
 }
 
-var workflowCloseModes = []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"}
+var workflowClosePhases = []string{"warm", "sql-reloaded"}
 
 type workflowCloseCase struct {
 	name                     string
@@ -112,8 +102,7 @@ type workflowCloseCase struct {
 	peer                     func(env *workflowCloseEnv, data *domain.Bootstrap)
 	former                   func(env *workflowCloseEnv) string
 	want                     string
-	// pinned: the bounded writer refuses atomically where the literal writer
-	// succeeds (shared aggregate-envelope admission); not certified behavior.
+	// pinned requires an atomic refusal when the aggregate exceeds admission.
 	pinned bool
 	// full: the bounded point writer hands this run to the full-image
 	// writer (errWorkflowRunFullImage); every other run must stay point.
@@ -142,10 +131,6 @@ type workflowCloseCall struct {
 	// production ticker does (it opens one per due item).
 	unowned bool
 	// peer: another server committed after the writer's image was installed.
-	// The literal writer keeps its stale copy at an unknown revision (the
-	// next check reloads it), while the bounded writer reloads its image
-	// from SQL after the commit: the installed fields are compared with the
-	// SQL reload (workflowPointInstalled) instead of with the literal copy.
 	peer    bool
 	wrap    func(context.Context) context.Context
 	observe func()
@@ -187,13 +172,12 @@ func (env *workflowCloseEnv) labels(data *domain.Bootstrap) {
 		domain.LabelGroup{ID: env.archivedGroupID, Name: "Archived group", Color: "#654321", ResourceType: "issue", CreatedAt: env.fixtureClock, ArchivedAt: &archivedAt})
 }
 
-// reset installs the literal fixture plus the case's definition through an
-// ordinary full write, so every mode starts from identical SQL rows.
+// reset restores the original fixture before each case or reload phase.
 func (env *workflowCloseEnv) reset(t *testing.T, test workflowCloseCase, seed func(*domain.Bootstrap)) {
 	t.Helper()
 	env.repo.SetWebhookSink(nil)
 	env.repo.SetRealtimeSink(nil)
-	err := env.repo.MutateWorkspace(t.Context(), env.workspace, "scale_p21.sw500_fixture", "", nil, func(data *domain.Bootstrap) error {
+	err := env.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), env.workspace, "scale_p21.sw500_fixture", "", nil, func(data *domain.Bootstrap) error {
 		var original domain.Bootstrap
 		if err := json.Unmarshal(env.saved, &original); err != nil {
 			return err
@@ -252,25 +236,12 @@ func (env *workflowCloseEnv) reset(t *testing.T, test workflowCloseCase, seed fu
 	}
 }
 
-// source returns the mode's writer. Reloaded modes advance the metadata
-// revision so the writer installs its image through its actual SQL loader;
-// each bounded result is compared with the literal writer in the same state.
-func (env *workflowCloseEnv) source(t *testing.T, mode string) *store.SQLiteStore {
+func (env *workflowCloseEnv) source(t *testing.T, phase string) *store.SQLiteStore {
 	t.Helper()
-	reloaded := strings.HasSuffix(mode, "reloaded")
-	if reloaded {
+	if phase == "sql-reloaded" {
 		metadataReloadSourceReloadSource(t, env.database, env.repo)
 	}
-	if strings.HasPrefix(mode, "legacy") {
-		return env.repo
-	}
-	if err := env.probe.RefreshInstalledMetadataViewForTesting(t.Context(), env.repo, env.workspace); err != nil {
-		t.Fatal(err)
-	}
-	if reloaded {
-		metadataReloadSourceReloadSource(t, env.database, env.probe)
-	}
-	return env.probe
+	return env.repo
 }
 
 // peerWrite is another server's ordinary write after both sources installed
@@ -283,7 +254,7 @@ func (env *workflowCloseEnv) peerWrite(t *testing.T, edit func(*workflowCloseEnv
 	if err := env.peer.ReloadWorkspace(t.Context(), env.workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.peer.MutateWorkspace(t.Context(), env.workspace, "scale_p21.sw500_peer", "", nil, func(data *domain.Bootstrap) error {
+	if err := env.peer.MutateWorkspace(workspaceFixtureContext(t.Context()), env.workspace, "scale_p21.sw500_peer", "", nil, func(data *domain.Bootstrap) error {
 		edit(env, data)
 		return nil
 	}); err != nil {
@@ -293,7 +264,22 @@ func (env *workflowCloseEnv) peerWrite(t *testing.T, edit func(*workflowCloseEnv
 
 func (env *workflowCloseEnv) setMembership(t *testing.T, user, status string) {
 	t.Helper()
-	metadataReloadSourceExec(t, env.database, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=?`, status, env.database.workspaceID, user)
+	ctx, workspaceID := t.Context(), env.database.workspaceID
+	epoch, err := env.repo.AuthzEpoch(ctx, workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status == "suspended" {
+		err = env.repo.SuspendMember(ctx, workspaceID, user)
+	} else {
+		err = env.repo.ResumeMember(ctx, workspaceID, user)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, err := env.repo.AuthzEpoch(ctx, workspaceID); err != nil || after == epoch {
+		t.Fatalf("member %s did not change the authorization epoch: %v", status, err)
+	}
 }
 
 // nextRuns maps a recomputed schedule to its rule: the writer
@@ -384,17 +370,18 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 		}
 	}
 	got := discussionWriteOutcome{Header: make(http.Header)}
+	beforeHead, err := source.RecordJournalHead(t.Context(), env.database.workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 		got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
 	})
-	captureRealtime := func(_ string, event domain.RealtimeEvent) {
+	source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 		got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
-	}
-	source.SetRealtimeSink(captureRealtime)
-	if source != env.repo {
-		env.repo.SetRealtimeSink(captureRealtime)
-	}
+	})
 	result := workflowCloseResult{}
+	decodes := source.WorkspaceMetadataDecodes()
 	fallbacks := store.WorkflowRunFullImageAttemptsForTesting()
 	started := time.Now().UTC()
 	func() {
@@ -420,8 +407,7 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 	result.tables = workflowPointRows(t, env.database, started, finished)
 	source.SetWebhookSink(nil)
 	source.SetRealtimeSink(nil)
-	env.repo.SetRealtimeSink(nil)
-	if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+	if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes {
 		t.Fatal("workflow writer leaked work or hydrated full metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
 	}
 	got.Rows = discussionWriteSql(t, env.sql)
@@ -437,6 +423,9 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 		}
 	}
 	result.events = len(got.Events)
+	if head, err := source.RecordJournalHead(t.Context(), env.database.workspaceID); err != nil || (head != beforeHead) != (result.events > 0) {
+		t.Fatalf("workflow journal head %q -> %q with %d events: %v", beforeHead, head, result.events, err)
+	}
 	result.published = len(got.Webhooks) + len(got.Realtime)
 	metadata := workflowWriteMetadata(t, env.database)
 	afterMetadata, err := json.Marshal(metadata)
@@ -460,8 +449,6 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 		normalized := workflowWriteNormalize(t, discussionWriteNormalized(t, value, before, started, finished), result.run.ID, started, finished)
 		return workflowCloseReplace(nextRuns(normalized, call.schedules, started, finished), ids)
 	}
-	// The installed workflow fields: the literal writer's snapshot, the
-	// bounded writer's installed image.
 	var installed any
 	if !call.peer {
 		if err := json.Unmarshal(scaleWriterInstalled(t, env.workspace, source, []string{"workflowDefinitions", "workflowRuns"}), &installed); err != nil {
@@ -475,17 +462,16 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 
 func (env *workflowCloseEnv) runCase(t *testing.T, test workflowCloseCase) {
 	t.Helper()
-	expected := map[string]any{}
-	tables := map[string]map[string][]string{}
-	for _, mode := range workflowCloseModes {
-		t.Run(mode, func(t *testing.T) {
+	var warm workflowCloseResult
+	for _, phase := range workflowClosePhases {
+		t.Run(phase, func(t *testing.T) {
 			env.reset(t, test, nil)
 			if test.former != nil {
 				user := test.former(env)
 				env.setMembership(t, user, "suspended")
 				defer env.setMembership(t, user, "active")
 			}
-			source := env.source(t, mode)
+			source := env.source(t, phase)
 			if test.peer != nil {
 				env.peerWrite(t, test.peer)
 			}
@@ -502,45 +488,37 @@ func (env *workflowCloseEnv) runCase(t *testing.T, test workflowCloseCase) {
 			if class == "succeeded" && result.run.Status != "succeeded" {
 				class = result.run.Status
 			}
-			if test.pinned && strings.HasPrefix(mode, "bounded") {
+			if test.pinned {
 				if !errors.Is(result.err, store.ErrMetadataWorkBudget) || !result.unchanged || result.published != 0 {
-					t.Fatal("pinned aggregate-envelope refusal is no longer atomic", mode, result.err, result.unchanged, result.published)
+					t.Fatal("aggregate work refusal changed persisted state", result.err, result.unchanged, result.published)
 				}
-				t.Logf("workflow case=%s mode=%s pinned refusal=%v SQL=%d", test.name, mode, result.err, result.statements)
 				return
 			}
 			if test.want != "" && class != test.want {
-				t.Fatalf("workflow case %s/%s: got %s (run error %q), want %s", test.name, mode, class, result.run.Error, test.want)
+				t.Fatalf("workflow result = %s (run error %q), want %s", class, result.run.Error, test.want)
 			}
 			if result.err == nil && result.events != 1 || result.err != nil && result.events != 0 {
 				t.Fatal("workflow lost its atomic committed event", result.err, result.events)
 			}
-			state := strings.TrimPrefix(strings.TrimPrefix(mode, "legacy-"), "bounded-")
-			if strings.HasPrefix(mode, "legacy") {
-				expected[state] = result.normalized
-				tables[state] = result.tables
-			} else {
-				if !reflect.DeepEqual(expected[state], result.normalized) {
-					want, _ := json.Marshal(expected[state])
+			if full := result.full != 0; full != test.full {
+				t.Fatalf("full-image attempts = %d, want full=%v", result.full, test.full)
+			}
+			if result.err == nil || test.peer != nil {
+				workflowPointInstalled(t, env, source)
+			}
+			if phase == "warm" {
+				warm = result
+			} else if warm.normalized != nil {
+				if !reflect.DeepEqual(warm.normalized, result.normalized) {
+					want, _ := json.Marshal(warm.normalized)
 					got, _ := json.Marshal(result.normalized)
-					t.Fatalf("workflow response/rows/events/publication differ from literal (%s/%s)\nlegacy:  %.4000s\nbounded: %.4000s", test.name, mode, workflowCloseFirstDifference(want, got), workflowCloseFirstDifference(got, want))
+					t.Fatalf("workflow outcomes changed after reload\nwarm:     %.2000s\nreloaded: %.2000s", workflowCloseFirstDifference(want, got), workflowCloseFirstDifference(got, want))
 				}
-				if difference := workflowPointEqual(tables[state], result.tables); difference != "" {
-					t.Fatalf("workflow issue side tables differ from literal (%s/%s): %s", test.name, mode, difference)
-				}
-				wantFull := test.full
-				if full := result.full != 0; full != wantFull {
-					t.Fatalf("workflow case %s/%s: full-image attempts %d, want full=%v", test.name, mode, result.full, wantFull)
-				}
-				// A write that lost a race to a peer leaves an installed
-				// image equal to the SQL reload too. A retry refused after
-				// its conflict refresh (not due) installs only that refresh,
-				// which these peers' edits are confined to.
-				if result.err == nil || test.peer != nil {
-					workflowPointInstalled(t, env, source)
+				if difference := workflowPointEqual(warm.tables, result.tables); difference != "" {
+					t.Fatalf("workflow persisted issue rows changed after reload: %s", difference)
 				}
 			}
-			t.Logf("workflow case=%s mode=%s result=%s SQL=%d full=%d", test.name, mode, class, result.statements, result.full)
+			t.Logf("workflow result=%s SQL=%d full=%d", class, result.statements, result.full)
 		})
 	}
 }
@@ -951,7 +929,7 @@ func workflowCloseCases() []workflowCloseCase {
 	return cases
 }
 
-func TestWorkflowActionTriggerDifferential(t *testing.T) {
+func TestWorkflowActionTriggerOutcomes(t *testing.T) {
 	env := workflowCloseSetup(t)
 	for _, test := range workflowCloseCases() {
 		t.Run(test.name, func(t *testing.T) { env.runCase(t, test) })
