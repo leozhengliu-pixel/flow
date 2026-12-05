@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep Projects and Initiatives available in workspaces with many milestones by removing redundant snapshot copies from their read budget.
 - Read directory pages from their SQL policy snapshot when a concurrent metadata write leaves the installed source behind.
 - Keep SQL connections available while paged bootstrap readers wait for a shared metadata image.
 - Exercise issue PATCH by a canonical identifier on SQLite, MySQL, and PostgreSQL.
