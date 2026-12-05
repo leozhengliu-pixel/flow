@@ -15,7 +15,6 @@ import (
 
 func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	type row struct {
@@ -76,6 +75,9 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
+			if spec.mixedTypes {
+				dropHistoricalSQLiteMetadataTriggers(t, tx)
+			}
 			if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='teams'`, workspace); err != nil {
 				t.Fatal(err)
 			}

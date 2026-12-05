@@ -16,7 +16,6 @@ import (
 
 func TestLegacyContentImage(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw74-content-")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

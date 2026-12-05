@@ -142,7 +142,6 @@ func TestLegacyProgressImageDifferential(t *testing.T) {
 
 func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{

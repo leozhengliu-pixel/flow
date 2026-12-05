@@ -14,7 +14,6 @@ import (
 func inlineResidentInlineProjects(t *testing.T) (scaleFixture, *SQLiteStore, []byte) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "teams", "teamSettings"), f.data.Workspace.URLKey, "scale_p21_sw188.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{

@@ -149,7 +149,6 @@ func (f scaleTeamCreateFixture) coldWritersDifferential(t *testing.T, name strin
 
 func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	repo, workspace, user := f.repository, f.data.Workspace.URLKey, f.data.Viewer
 	if len(f.data.Teams) == 0 {
@@ -244,7 +243,6 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 
 func TestScaleColdWritersLoopContractStore(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	// Stored contracts carry UTC times, as the server writes them.
 	scaleColdWritersLoopContractStore(t, scaleTeamCreateSetup(t), time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC))
 }
@@ -254,7 +252,6 @@ func TestScaleColdWritersLoopContractStore(t *testing.T) {
 // decode reads it: the contract store reads the person contract's time.
 func TestScaleColdWritersLoopContractStoreOffsetTimes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	for _, offset := range []int{0, 8 * 3600, -(3*3600 + 30*60), 5*3600 + 45*60} {
 		t.Run(strconv.Itoa(offset), func(t *testing.T) {

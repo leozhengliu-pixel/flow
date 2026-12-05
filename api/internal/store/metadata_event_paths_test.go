@@ -158,7 +158,6 @@ func TestAuditedMetadataEventsAvoidIssueHydration(t *testing.T) {
 
 func TestAuditedMetadataEventsGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off") // The metadata-only dispatcher is the writer under test.
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	seed, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "seed.db"))
 	if err != nil {
 		t.Fatal(err)

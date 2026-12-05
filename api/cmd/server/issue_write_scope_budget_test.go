@@ -77,7 +77,6 @@ func issueWriteScopeBudgetSend(handler http.Handler, workspace string, cookies [
 
 func TestIssueWriteAllocations(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw244.db")
 	if err != nil {

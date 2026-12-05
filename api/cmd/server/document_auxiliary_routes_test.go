@@ -54,7 +54,6 @@ func documentAuxiliaryRoutesKey(prefix string, user domain.User, key *domain.API
 
 func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw130-")

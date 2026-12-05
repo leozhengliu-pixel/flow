@@ -13,7 +13,6 @@ import (
 // differ from the physical SQL row key after the public typed importer.
 func TestAttachmentImportedIdentitySourceHold(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite preserves a NUL identity column while canonical JSON is sanitized")

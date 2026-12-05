@@ -11,7 +11,6 @@ import (
 
 func TestScaleJournalSurvivesLoadProbePoolReplacement(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	probe, err := f.EnableScaleProbe(DatabaseConfig{Driver: os.Getenv("FLOW_TEST_DATABASE_DRIVER"), URL: os.Getenv("FLOW_TEST_DATABASE_URL")})
 	if err != nil {

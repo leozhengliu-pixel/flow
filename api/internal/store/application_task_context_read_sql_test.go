@@ -105,7 +105,6 @@ func checkTaskContentProducer[T any](t *testing.T, f scaleFixture, view *SQLiteS
 
 func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-batches-")
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.task_batches", "", nil, func(data *domain.Bootstrap) error {
@@ -182,7 +181,6 @@ func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
 
 func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite storage-class identity")
@@ -205,7 +203,6 @@ func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 	f.db.SetMaxOpenConns(1)
 	// Keep the old/raw SQLite writer's BLOB keys and journal context entirely
 	// inside a rolled-back transaction; the inline JSON journal rejects them.
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +259,6 @@ func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 
 func TestScaleApplicationTaskContextReadSQLDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-count-hold-")
 	at := time.Now().UTC()

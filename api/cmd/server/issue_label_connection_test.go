@@ -116,7 +116,6 @@ func seedIssueLabelDirectory(t *testing.T, f policyDifferentialFixture, size iss
 func issueLabelDirectoryEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 }
 

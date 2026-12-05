@@ -53,7 +53,6 @@ func scaleCompleteWorkspaceCatalog(t *testing.T, f scaleFixture, workspace strin
 // summaries when it publishes the first checkpoint.
 func TestRecordJournalMySQLCheckpointUsesCurrentOmissions(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := captureMySQLFixture(t)
 	workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 	ctx := t.Context()
@@ -95,7 +94,6 @@ func TestRecordJournalMySQLBackfillLockOrder(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := captureMySQLFixture(t)
 			workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -184,7 +182,6 @@ func scaleCatalogCheckpoint(t *testing.T, f scaleFixture, workspace, field strin
 // copy stayed stale.
 func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "catalog-first-" + f.data.Workspace.ID
@@ -311,7 +308,6 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 // to the backfill.
 func TestScaleCatalogNewCollectionCheckpointBounds(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scaleCompleteWorkspaceCatalog(t, f, workspace)

@@ -18,7 +18,6 @@ import (
 
 func TestImplicitActorDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	beforeUserID, afterUserID := idgen.New("usr_sw1_before_"), idgen.New("usr_sw1_after_")

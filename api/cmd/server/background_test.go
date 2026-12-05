@@ -82,7 +82,6 @@ func remainingWorkers(frames []string) []string {
 }
 
 func TestBackgroundWorkersStopAfterCleanup(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Run("store", func(t *testing.T) {
 		repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "workers.db"))

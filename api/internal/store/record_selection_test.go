@@ -116,7 +116,6 @@ func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 
 func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey

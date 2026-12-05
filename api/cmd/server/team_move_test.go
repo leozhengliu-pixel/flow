@@ -404,7 +404,6 @@ func scaleTeamMoveLabelIDs(issue domain.Issue) []string {
 
 func TestScaleTeamMoveAcceptDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamMoveSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -506,7 +505,6 @@ func TestScaleTeamMoveAcceptDifferential(t *testing.T) {
 // bounded result equals one legacy order, with distinct numbers.
 func TestScaleTeamMoveConcurrentSameTeam(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamMoveSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleTeamMoveOptions{project: "tm-p-cross"})
 	owner := f.data.Viewer
@@ -569,7 +567,6 @@ func TestScaleTeamMoveConcurrentSameTeam(t *testing.T) {
 // through the same closure, the candidates' teams declared.
 func TestScaleTeamMoveAutoApplyDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamMoveSetup(t)
 	workspace := f.data.Workspace.URLKey
 	generate := func(ids ...string) func(*server) *httptest.ResponseRecorder {
@@ -638,7 +635,6 @@ func TestScaleTeamMoveAutoApplyDifferential(t *testing.T) {
 // The kernel refuses a callback that leaves its closure before any write.
 func TestScaleTeamMoveKernelRefusals(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamMoveSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleTeamMoveOptions{})
 	for _, test := range []struct {

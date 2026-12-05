@@ -67,7 +67,6 @@ func resourceDirectoryValue(v *ResourceDirectoryValue, kind string) any {
 
 func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("resource-directory-")
 	at := time.Date(2025, 2, 3, 4, 5, 6, 7, time.FixedZone("native-directory", 3600))
@@ -171,7 +170,6 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 
 func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	held := 0
@@ -237,7 +235,6 @@ func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
 
 func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("directory-snapshot-")
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
@@ -320,7 +317,6 @@ func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 
 func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_search", "", nil, func(data *domain.Bootstrap) error {
@@ -378,7 +374,6 @@ func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
 
 func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_handoff", "", nil, func(data *domain.Bootstrap) error {
@@ -418,7 +413,6 @@ func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
 
 func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_trusted", "", nil, func(data *domain.Bootstrap) error {
@@ -457,7 +451,6 @@ func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 
 func TestScaleResourceDirectoryMemoSourcePrecedence(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -549,7 +542,6 @@ func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 	for _, changed := range []string{"credential-scope", "credential-revocation", "principal-status", "epoch"} {
 		t.Run(changed, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			key := &domain.APIKey{ID: "memo-credential", CreatorID: f.data.Viewer.ID, TeamRestriction: "selected", TeamIDs: []string{f.data.Teams[0].ID}, Scopes: []string{"read"}}

@@ -17,7 +17,6 @@ import (
 
 func TestScaleResourceRelationListDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-list-")
@@ -182,7 +181,6 @@ func TestScaleResourceRelationListDifferential(t *testing.T) {
 
 func TestScaleResourceRelationListBorrowedSQLPoolOne(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	repo, err := store.OpenDatabase(config)

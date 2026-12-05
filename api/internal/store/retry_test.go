@@ -38,7 +38,6 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			stamp := time.Date(2026, 11, 13, 10, 20, 30, 0, time.UTC)

@@ -71,7 +71,6 @@ func scalePulseLegacyWrite(ctx context.Context, repo *store.SQLiteStore, workspa
 
 func TestScalePulseSummaryWriterServerPolicyDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	previousDefaults := domain.CurrentCreationDefaults()
 	defer domain.SetCreationDefaults(previousDefaults)
 	email, desktop, format := false, true, "immediate"
@@ -222,7 +221,6 @@ func TestScalePulseSummaryWriterServerPolicyDifferential(t *testing.T) {
 
 func TestScalePulseSummaryWriterSchedulerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

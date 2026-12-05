@@ -81,7 +81,7 @@ func (s *SQLiteStore) persistRecordJournalCapture(ctx context.Context, mode stri
 // enabled journal, those writes are captured (as untracked writers, like
 // the triggers capture them) instead of being missed until repair.
 func (s *SQLiteStore) detectRecordJournalCapture(ctx context.Context) error {
-	if s.dialect != "mysql" || recordJournalMode(s.dialect) == "off" {
+	if s.dialect != "mysql" {
 		return nil
 	}
 	var mode string
@@ -101,7 +101,7 @@ func (s *SQLiteStore) detectRecordJournalCapture(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) checkRecordJournalCaptureAuthority(ctx context.Context) error {
-	if s.dialect != "mysql" || s.recordJournalCapture != RecordJournalCaptureTriggers || recordJournalMode(s.dialect) == "off" {
+	if s.dialect != "mysql" || s.recordJournalCapture != RecordJournalCaptureTriggers {
 		return nil
 	}
 	denied, err := s.mysqlTriggerAuthorityDenied(ctx)

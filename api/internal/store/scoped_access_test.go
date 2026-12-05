@@ -44,7 +44,6 @@ func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
 
 func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scope := MetadataRecordScope{Write: []RecordKey{{"settings", "p21-target"}}}
@@ -139,7 +138,6 @@ func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 
 func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {

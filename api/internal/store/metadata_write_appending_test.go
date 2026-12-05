@@ -12,7 +12,6 @@ import (
 
 func TestAppendingAggregateUsesCreatedRecords(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	firstID, secondID := idgen.New("conversation_sw28_first_"), idgen.New("conversation_sw28_second_")

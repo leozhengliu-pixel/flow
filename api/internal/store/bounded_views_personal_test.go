@@ -12,7 +12,6 @@ import (
 
 func TestBoundedSavedViewScopedCascade(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	const target, keep = "p3-cascade", "p3-keep"
@@ -159,7 +158,6 @@ func TestBoundedSavedViewScopedCascade(t *testing.T) {
 
 func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	actor := f.data.Viewer
@@ -216,7 +214,6 @@ func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
 
 func TestBoundedSavedViewSQLiteCredentialChurn(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite policy epoch")
@@ -280,7 +277,6 @@ func TestBoundedSavedViewSQLiteCredentialChurn(t *testing.T) {
 // decision that no longer allows it refuses the write without running it.
 func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	actor := f.data.Viewer
@@ -339,7 +335,6 @@ func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
 
 func TestBoundedSavedViewTypedShareHeaders(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "view.created", "p3-typed-view", nil, func(data *domain.Bootstrap) error {

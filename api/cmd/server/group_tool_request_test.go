@@ -19,7 +19,6 @@ import (
 // bounded, the header contract owns the read. Compare every durable effect.
 func TestGroupToolRequestDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key

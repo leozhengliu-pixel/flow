@@ -34,7 +34,6 @@ func codingActorModes(t *testing.T, run func(t *testing.T, f *codingActorFixture
 		}
 		t.Run(name, func(t *testing.T) {
 			if bounded {
-				t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			}
 			run(t, newCodingActorFixture(t, bounded))
 		})

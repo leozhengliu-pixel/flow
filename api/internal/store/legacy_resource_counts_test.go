@@ -14,7 +14,6 @@ import (
 
 func TestLegacyResourceCounts(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw71-counts-")
 	at := time.Date(2026, 11, 14, 1, 2, 3, 456, time.UTC)

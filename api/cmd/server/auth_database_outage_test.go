@@ -70,7 +70,6 @@ func assertRetryableOutage(t *testing.T, w *httptest.ResponseRecorder) {
 func openOutageStore(t *testing.T, config store.DatabaseConfig, bounded bool) *store.SQLiteStore {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config.FixtureProfile, config.FixturePassword = "test", "test-password"
 	repo, err := store.OpenDatabase(config)

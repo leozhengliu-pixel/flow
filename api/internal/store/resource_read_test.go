@@ -16,7 +16,6 @@ import (
 
 func TestScaleResourceReadDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("hot-resource-")
@@ -141,7 +140,6 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-large-")
@@ -215,14 +213,7 @@ func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 }
 
 func TestScaleResourceReadInheritedSnapshotPoolOne(t *testing.T) {
-	for _, journal := range []string{"off", "on"} {
-		t.Run(journal, func(t *testing.T) { scaleResourceReadInheritedSnapshot(t, journal) })
-	}
-}
-
-func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", journal)
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-snapshot-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_snapshot", "", nil, func(data *domain.Bootstrap) error {
@@ -254,17 +245,10 @@ func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, allowed, wantErr := f.ResourceReadMetadata(ctx, literalAccess, "projects", target)
+	_, _, wantErr := f.ResourceReadMetadata(ctx, literalAccess, "projects", target)
 	read, err := view.BeginResourceRead(ctx, access, "projects", target)
-	if journal == "on" {
-		if !errors.Is(wantErr, ErrRecordJournalUnavailable) || !errors.Is(err, wantErr) || read != nil {
-			t.Fatal("pool-one live authority boundary changed", err, wantErr)
-		}
-	} else {
-		if err != nil || wantErr != nil || read.Allowed != allowed || !reflect.DeepEqual(read.Data, want) {
-			t.Fatal("borrowed read snapshot failed", err, wantErr)
-		}
-		read.Close()
+	if !errors.Is(wantErr, ErrRecordJournalUnavailable) || !errors.Is(err, wantErr) || read != nil {
+		t.Fatal("pool-one live authority boundary changed", err, wantErr)
 	}
 	var alive int
 	if err := tx.QueryRowContext(t.Context(), "SELECT 1").Scan(&alive); err != nil || alive != 1 {
@@ -273,6 +257,14 @@ func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	if view.metadataResidency.work.used != 0 {
 		t.Fatal("borrowed snapshot leaked output admission")
 	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	read, err = view.BeginResourceRead(t.Context(), access, "projects", target)
+	if err != nil || !read.Allowed || len(read.Data.Projects) != 1 || read.Data.Projects[0].Name != "Caller snapshot" {
+		t.Fatalf("detail after snapshot release: %+v, %v", read, err)
+	}
+	read.Close()
 }
 
 func TestScaleResourceReadNativeWireTarget(t *testing.T) {
@@ -319,7 +311,6 @@ func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 
 func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-revoke-")
@@ -361,7 +352,6 @@ func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 
 func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, "target--00000001"
 	alias := "old-small-target"
@@ -464,7 +454,6 @@ func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 
 func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

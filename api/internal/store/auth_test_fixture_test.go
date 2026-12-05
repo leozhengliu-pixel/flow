@@ -73,7 +73,6 @@ func authTestFixtureClear(t *testing.T, repo *SQLiteStore) {
 // the missing-password refusal. The bounded seed decodes no workspace.
 func TestAuthTestFixtureDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, inline := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inline=%t", inline), func(t *testing.T) {
 			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))

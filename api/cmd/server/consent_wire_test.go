@@ -66,7 +66,6 @@ func consentWireCompareWith(t *testing.T, oracle, service *server, request *http
 
 func TestConsentWireMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw24-consent-wire-")
@@ -132,7 +131,6 @@ func TestConsentWireMatrix(t *testing.T) {
 
 func TestConsentWireTimestampErrors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw24-consent-time-")
@@ -215,7 +213,6 @@ func TestConsentWireTimestampErrors(t *testing.T) {
 
 func TestConsentWireShapes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

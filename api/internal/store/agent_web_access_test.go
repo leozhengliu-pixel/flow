@@ -84,7 +84,6 @@ func migrationSettings(settings domain.WorkspaceSettings) domain.WorkspaceSettin
 
 func TestAgentWebAccessMigrationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	enabledAt := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
@@ -224,7 +223,6 @@ func TestAgentWebAccessMigrationDifferential(t *testing.T) {
 
 func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func() {
@@ -287,7 +285,6 @@ func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 
 func TestAgentWebAccessMigrationRollback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.web_failure", "", nil, func(data *domain.Bootstrap) error {

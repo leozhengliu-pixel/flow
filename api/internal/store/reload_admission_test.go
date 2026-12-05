@@ -171,7 +171,6 @@ func TestReloadActualPolicyWarmStaleCancellation(t *testing.T) {
 
 func TestReloadLargePolicyRefusesBeforeDecode(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	view, err := fixture.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

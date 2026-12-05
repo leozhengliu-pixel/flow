@@ -15,7 +15,6 @@ import (
 
 func TestChatHealthMutationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, target := f.data.Workspace.URLKey, idgen.New("sw46-chat-health-")

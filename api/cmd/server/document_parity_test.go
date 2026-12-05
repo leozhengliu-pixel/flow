@@ -17,7 +17,6 @@ import (
 
 func TestScaleDocumentPageLastEditor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := newCheckpointHTTPFixture(t)
 	owner, member := f.db.users[0], f.db.users[1]
 	doc := f.create(t, "Editor attribution")

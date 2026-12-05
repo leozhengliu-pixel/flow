@@ -69,7 +69,6 @@ func TestLoopNextRunReloadedDifferential(t *testing.T) {
 func loopNextRun(t *testing.T, reload bool) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {

@@ -461,7 +461,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 // Keep each operation independently selectable by the CI shards.
 func agentSessionLifecycleGolden(t *testing.T, operation string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, shape := range []string{
 		"native", "first-missing-message", "first-finished-message", "duplicate-message", "deleted-first",
@@ -509,7 +508,6 @@ func TestAgentSessionLifecycleGoldenSweep(t *testing.T) {
 
 func agentSessionLifecycleMatrix(t *testing.T, operation string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 		t.Run(operation, func(t *testing.T) {
@@ -538,7 +536,6 @@ func TestAgentSessionLifecycleMatrixSweep(t *testing.T) {
 // consumers pending until the complete native/row ownership plan passes.
 func TestLargeSessionLifecycleGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, operation := range []string{"marker", "worker", "terminal", "sweep"} {
 		for _, shape := range []string{"large-user-message", "large-user-message-duplicate-id"} {
@@ -551,7 +548,6 @@ func TestLargeSessionLifecycleGolden(t *testing.T) {
 
 func TestSessionLifecycleConcurrentCAS(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	t.Run("warm-source", func(t *testing.T) {
 		concurrentCAS(t, f, false, false)
@@ -674,7 +670,6 @@ func concurrentCAS(t *testing.T, f scaleIssueUpdateFixture, reload, advanceRevis
 
 func TestSessionLifecycleRevokedMembership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
 	f.exec(t, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, member.ID)

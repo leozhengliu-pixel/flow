@@ -113,7 +113,6 @@ func issueRelationRoutesSetup(t *testing.T) (scaleTriageWriterFixture, string) {
 
 func TestIssueRelationRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	// Reloaded oracle views live until their owning fixture closes. Keep each
 	// scenario group's cleanup ahead of the next group's source allocations.

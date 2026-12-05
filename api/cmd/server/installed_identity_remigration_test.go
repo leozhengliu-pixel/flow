@@ -31,7 +31,6 @@ func installedIdentityOutcome(w *httptest.ResponseRecorder) any {
 
 func TestInstalledDefaultTaskSourceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -107,7 +106,6 @@ func TestInstalledDefaultTaskSourceDifferential(t *testing.T) {
 
 func TestInstalledExportNamespaceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -163,7 +161,6 @@ func TestInstalledExportNamespaceDifferential(t *testing.T) {
 
 func TestInstalledExportIdentityLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		probe, err := repo.BoundedMetadataViewForTesting(t.Context())
@@ -193,7 +190,6 @@ func TestInstalledExportIdentityLifetime(t *testing.T) {
 
 func TestExportCompletionSourceHold(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {

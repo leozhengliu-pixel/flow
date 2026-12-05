@@ -260,7 +260,6 @@ func TestRecurringSweepRunsWithoutReads(t *testing.T) {
 func deliveryMaintenanceStore(t *testing.T, bounded bool, seed func(*store.SQLiteStore)) *store.SQLiteStore {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "delivery.db")
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {

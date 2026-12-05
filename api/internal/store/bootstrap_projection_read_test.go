@@ -21,7 +21,6 @@ import (
 func bootstrapProjectionReadSetup(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 }
 
 func bootstrapProjectionReadEncode(t *testing.T, data domain.Bootstrap) []byte {

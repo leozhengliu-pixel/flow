@@ -16,7 +16,6 @@ import (
 
 func TestScaleDocumentDirectoryHTTPTable(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-directory-http-")
@@ -104,7 +103,6 @@ func TestScaleDocumentDirectoryHTTPTable(t *testing.T) {
 
 func TestScaleDocumentDirectoryEncodingLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.directory_encoder", "", nil, func(data *domain.Bootstrap) error {
@@ -171,7 +169,6 @@ func TestScaleDocumentDirectoryEncodingLifetime(t *testing.T) {
 
 func TestScaleDocumentDirectoryUnknownDevelopmentWorkspace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		r := f.literalRequest(f.data.Viewer, nil, nil)

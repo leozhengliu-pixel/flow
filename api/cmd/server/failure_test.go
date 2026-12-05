@@ -20,7 +20,6 @@ import (
 
 func TestScaleCommitBeforePublishKill(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestScaleCommitChild$")
 	databaseURL := f.config.URL
@@ -71,7 +70,6 @@ func TestScaleCommitBeforePublishKill(t *testing.T) {
 
 func TestScaleAtomicPageAndStaleVersionFallback(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 2)
 	c := f.service.remoteEvents.consumer(f.workspace)
 	before := scaleName(t, f)
@@ -103,7 +101,6 @@ func TestScaleAtomicPageAndStaleVersionFallback(t *testing.T) {
 
 func TestScaleConcurrentFreshnessUsesOneConsumer(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	scaleRename(t, f, "concurrent requests")
 	start := make(chan struct{})
@@ -134,7 +131,6 @@ func TestScaleCommitChild(t *testing.T) {
 	if os.Getenv("FLOW_P11_COMMIT_CHILD") != "1" {
 		t.Skip("subprocess commit barrier")
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := store.DatabaseConfig{Driver: os.Getenv("FLOW_TEST_DATABASE_DRIVER"), URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 2}
 	if config.Driver == "sqlite" {
 		config.Path = config.URL
@@ -157,7 +153,6 @@ func TestScaleCommitChild(t *testing.T) {
 
 func TestScaleFailedApplyKeepsCursorAndPublishesNothing(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	c := f.service.remoteEvents.consumer(f.workspace)
 	before := c.cursor
@@ -192,7 +187,6 @@ func TestScaleFailedApplyKeepsCursorAndPublishesNothing(t *testing.T) {
 
 func TestScaleAuthorizationStopsOnFreshnessError(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 0)
 	if err := f.peer.Close(); err != nil {
 		t.Fatal(err)

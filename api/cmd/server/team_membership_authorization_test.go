@@ -22,7 +22,6 @@ import (
 
 func TestTeamMembershipAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Run("four-family-boundary-and-literal-resolver", func(t *testing.T) {
 		for _, row := range []struct{ method, path string }{

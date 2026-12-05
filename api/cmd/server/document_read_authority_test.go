@@ -29,7 +29,6 @@ import (
 func documentReadAuthorityEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 	t.Cleanup(func() {
 		documentListEncodedHook, documentReadPreparedHook = nil, nil

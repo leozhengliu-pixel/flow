@@ -17,7 +17,6 @@ import (
 
 func TestIssueRowOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("sw347-row-")
 	at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("stored", 5400))

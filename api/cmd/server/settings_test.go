@@ -52,7 +52,6 @@ func callPointSettingsHandler(s *server, w http.ResponseWriter, r *http.Request,
 // This reports allocation cost, not a production capacity or latency claim.
 func TestScaleGuidanceMeasurement(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -168,7 +167,6 @@ func pointSettingsCredentialCases() []struct {
 // independently registered and must be migrated before enabling the flag.
 func TestScaleGuidanceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -797,7 +797,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
-	if (d.journalReady.Load() && recordJournalMode(d.dialect) != "off" || d.appCapture.Load()) && journalWriteStatement(query) {
+	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
 		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err

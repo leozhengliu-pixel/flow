@@ -30,7 +30,6 @@ func (w *scalePublicResourceRecordWriter) Write(raw []byte) (int, error) {
 
 func TestScalePublicResourceRecordHandlerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-public-point-")
@@ -230,7 +229,6 @@ func TestScalePublicResourceRecordNULIdentityDifferential(t *testing.T) {
 		t.Skip("PostgreSQL text parameters cannot retain the NUL record key")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-point-nul-")

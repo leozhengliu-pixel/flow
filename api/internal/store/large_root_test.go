@@ -15,7 +15,6 @@ import (
 func largeRoot(t *testing.T) (scaleFixture, *SQLiteStore, int) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21_sw33.large_inline", "", nil, func(data *domain.Bootstrap) error {

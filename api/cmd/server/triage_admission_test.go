@@ -17,7 +17,6 @@ import (
 
 func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var seed domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &seed); err != nil {
@@ -88,7 +87,6 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 
 func TestTriageScoringProjection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var data domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &data); err != nil {
@@ -161,7 +159,6 @@ func TestTriageThousandGenerationDifferential(t *testing.T) {
 
 func largeGeneration(t *testing.T, sizes ...int) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
 	for _, count := range sizes {

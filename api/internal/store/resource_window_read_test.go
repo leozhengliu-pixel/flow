@@ -190,7 +190,6 @@ func resourceWindowReadCompare(t *testing.T, want domain.Bootstrap, revision str
 
 func TestWindowNativeSourceAndPayload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-native-")
 	resourceWindowReadSeed(t, f, prefix, strings.Repeat("Excluded payload and body. ", 1000))
@@ -309,7 +308,6 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 
 func TestWindowBodyBoundAndCanonical(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	held := map[string]int{}
 	auxiliary := map[string]uint64{}
 	for _, size := range []int{1000, 10000} {
@@ -381,7 +379,6 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 
 func TestWindowPermissionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw121-policy-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
@@ -567,7 +564,6 @@ func TestWindowPermissionDifferential(t *testing.T) {
 
 func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-budget-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
@@ -657,7 +653,6 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 
 func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("PostgreSQL/MySQL enforce the 191-character/byte key schema before this oversized-key witness")

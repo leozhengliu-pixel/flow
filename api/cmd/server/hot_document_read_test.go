@@ -15,7 +15,6 @@ import (
 
 func TestScaleHotDocumentReadHTTPMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -149,7 +148,6 @@ func TestScaleHotDocumentReadHTTPMatrix(t *testing.T) {
 
 func TestScaleHotDocumentReadEncodingLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -247,7 +245,6 @@ func TestScaleHotDocumentReadEncodingLifetime(t *testing.T) {
 
 func TestScaleHotDocumentReadBatch50(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := idgen.New("p21-document-batch-")

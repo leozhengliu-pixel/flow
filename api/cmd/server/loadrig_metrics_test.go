@@ -17,7 +17,6 @@ import (
 
 func TestLoadRigMetricsDuringStartup(t *testing.T) {
 	t.Setenv("FLOW_LOADRIG_METRICS_ADDR", "127.0.0.1:0")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	if diagnoseWorkspaceReload == nil || diagnoseWorkspaceRefusal == nil {
 		t.Fatal("freshness hooks were not installed during package init")

@@ -229,7 +229,6 @@ func (f scaleTeamCreateFixture) workspaceAccountSettingsDifferential(t *testing.
 
 func TestAccountSettings(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})

@@ -77,9 +77,6 @@ type documentPatchBudgetWorkspace struct {
 // decode, then wrote through the scoped writer (about 10 s with a few
 // thousand projects in production, #284).
 func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
-	for _, name := range []string{"FLOW_RECORD_JOURNAL"} {
-		t.Setenv(name, "on")
-	}
 	// The budget measures the production path, not the reference run the
 	// tests otherwise make of every resident write.
 

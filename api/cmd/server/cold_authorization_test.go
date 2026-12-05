@@ -81,7 +81,6 @@ func TestColdAuthorizationUsesActualMuxWinner(t *testing.T) {
 
 func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -150,7 +149,6 @@ func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 
 func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -212,7 +210,6 @@ func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
 
 func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -334,7 +331,6 @@ func TestColdAuthorizationEarlyRefusalIsLazy(t *testing.T) {
 
 func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -413,7 +409,6 @@ func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 
 func TestColdQueryCacheAndDraftFreshAccessors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -817,7 +812,6 @@ func authMatrixServe(t *testing.T, f authMatrixFixture, source *store.SQLiteStor
 
 func TestColdAuthenticationPermissionMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {

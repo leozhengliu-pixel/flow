@@ -213,7 +213,7 @@ func (r *teamPolicyReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 // changes. Verify trigger dirty keys and canonical/sidecar coverage together
 // in the caller's snapshot before accepting residency.
 func (s *SQLiteStore) validateResidentBackfill(ctx context.Context, tx *sqlTx, workspace string) error {
-	if !s.db.journalReady.Load() || !s.RecordJournalEnabled() {
+	if !s.RecordJournalReady() {
 		return fmt.Errorf("%w: record journal is not authoritative", ErrBoundedMetadataCoverage)
 	}
 	if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {

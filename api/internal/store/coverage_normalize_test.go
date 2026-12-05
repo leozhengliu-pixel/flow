@@ -20,7 +20,6 @@ func canonicalMetadataWitness(ctx context.Context, s *SQLiteStore, workspace str
 
 func TestLogicalReloadLifecycle(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("sw30_emoji_")
@@ -71,7 +70,6 @@ func TestLogicalReloadLifecycle(t *testing.T) {
 
 func TestLogicalNormalizerErrorCleansUp(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	source, err := captureMetadataLogicalSource(t.Context(), domain.Bootstrap{
 		Workspace: f.data.Workspace,
@@ -106,7 +104,6 @@ func TestLogicalNormalizerErrorCleansUp(t *testing.T) {
 
 func TestLogicalWriterDefaultWorkspace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, policy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "record", true: "policy"}[policy], func(t *testing.T) {
 			f := journalScaleDatabase(t)

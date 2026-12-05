@@ -134,13 +134,7 @@ var metadataResidencyFields = sync.OnceValue(func() map[string]string {
 })
 
 func boundedMetadataRequested(driver string) bool {
-	const setting = "FLOW_BOUNDED_METADATA"
-	if !metadataFeatureEnabled(setting, driver) {
-		return false
-	}
-	// A manual opt-in still goes through the startup guard. Implicit
-	// activation respects disabled dependencies.
-	return strings.TrimSpace(os.Getenv(setting)) != "" || recordJournalMode(driver) == "on"
+	return metadataFeatureEnabled("FLOW_BOUNDED_METADATA", driver)
 }
 
 func validateBoundedMetadataCoverage(driver string) error {
@@ -166,9 +160,6 @@ func validateBoundedMetadataCoverage(driver string) error {
 	}
 	if err := boundedcrdt.CheckRuntime(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)
-	}
-	if recordJournalMode(driver) != "on" {
-		return fmt.Errorf("%w: the record journal must be on", ErrBoundedMetadataCoverage)
 	}
 	return nil
 }

@@ -13,7 +13,6 @@ import (
 
 func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, fieldScoped := range []bool{false, true} {
 		name := "full-metadata-only"
 		if fieldScoped {

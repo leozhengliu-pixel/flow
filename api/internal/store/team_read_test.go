@@ -43,7 +43,6 @@ func TestTeamReferenceOrder(t *testing.T) {
 
 func TestTeamNativeReads(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

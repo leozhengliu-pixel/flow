@@ -13,7 +13,6 @@ import (
 
 func TestSQLiteSnapshotPoolOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "pool.db")

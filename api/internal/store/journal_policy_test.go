@@ -8,7 +8,6 @@ import (
 )
 
 func TestWorkspaceAuthorizationEpochScope(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	checkWorkspaceAuthorizationEpochScope(t, f.SQLiteStore, f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer, "p09-fixture-password")
 	if f.dialect == "mysql" {
@@ -27,7 +26,6 @@ func TestWorkspaceAuthorizationEpochScope(t *testing.T) {
 }
 
 func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{RecordJournalCaptureTriggers, RecordJournalCaptureApplication} {
 		t.Run(mode, func(t *testing.T) {

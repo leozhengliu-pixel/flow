@@ -107,7 +107,6 @@ func scaleBootstrapHistoryServeWith(t *testing.T, f issueBootstrapRoutesFixture,
 // instead of refusing, and releases all of its work.
 func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := scaleBootstrapHistorySeed(t, repo)
@@ -197,7 +196,6 @@ func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 // under every read is a retryable 503, never a 403.
 func TestScaleIssueBootstrapAccessChangedDuringRead(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := issueBootstrapRoutesSeed(t, repo)

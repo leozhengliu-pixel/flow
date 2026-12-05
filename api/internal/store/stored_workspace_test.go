@@ -11,7 +11,6 @@ import (
 
 func TestStoredWorkspaceResidentBoundary(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {

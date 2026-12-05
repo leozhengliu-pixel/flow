@@ -20,7 +20,6 @@ import (
 
 func TestScaleIntegrationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -98,7 +97,6 @@ func TestScaleIntegrationDifferential(t *testing.T) {
 
 func TestScaleConnectorDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	var calls, tools atomic.Int32
 	tools.Store(2)
@@ -169,7 +167,6 @@ func TestScaleConnectorDifferential(t *testing.T) {
 
 func TestScaleAgentWebhookScanDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

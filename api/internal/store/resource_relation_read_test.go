@@ -175,7 +175,6 @@ func TestScaleResourceRelationCaptureQuotaAndConcurrent(t *testing.T) {
 
 func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-reader-")
 	at := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)
@@ -252,7 +251,6 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 
 func TestScaleResourceRelationBorrowedSQLPoolOne(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-snapshot-")
 	private := prefix + "private"

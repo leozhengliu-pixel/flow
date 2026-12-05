@@ -233,7 +233,6 @@ func attachmentVisibilityServe(t *testing.T, f attachmentVisibilityFixture, sour
 
 func TestAttachmentVisibilityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -17,28 +17,19 @@ import (
 func TestScaleOffPreservesLegacyCoordination(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, test := range []struct {
-		name, peerMode, journalAtOpen, journalMode string
+		name, peerMode string
 	}{
-		{"unset-journal-unset", "", "", ""},
-		{"unset", "", "on", "on"},
-		{"unknown", "unknown", "on", "on"},
-		{"off", "off", "on", "on"},
-		{"on-journal-disabled-at-open", "on", "off", ""},
-		{"on-journal-off", "on", "off", "off"},
-		{"on-journal-not-ready", "on", "off", "on"},
-		{"on-journal-disabled", "on", "on", "off"},
+		{"unset", ""},
+		{"unknown", "unknown"},
+		{"off", "off"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", test.journalAtOpen)
 			f := scaleNewFixture(t, 1)
-			t.Setenv("FLOW_RECORD_JOURNAL", test.journalMode)
 			t.Setenv("FLOW_RECORD_PEER_SYNC", test.peerMode)
-			for key, value := range map[string]string{"FLOW_RECORD_PEER_SYNC": test.peerMode, "FLOW_RECORD_JOURNAL": test.journalMode} {
-				if value == "" {
-					if err := os.Unsetenv(key); err != nil {
-						t.Fatal(err)
-					}
+			if test.peerMode == "" {
+				if err := os.Unsetenv("FLOW_RECORD_PEER_SYNC"); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if mode := f.service.recordPeerSyncMode(); mode != "off" {
@@ -104,7 +95,6 @@ func TestScaleOffPreservesLegacyCoordination(t *testing.T) {
 func TestScaleLegacyFreshnessChecksSQLBeforeReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Run("current installed copy", func(t *testing.T) {
 		f := scaleNewFixture(t, 1)
@@ -183,7 +173,6 @@ func TestScaleOffKeepsLegacyQueue(t *testing.T) {
 
 func TestScaleOffFreshnessDuringRedisOutage(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := scaleNewFixture(t, 1)
 	f.redis.Close()
 	queries := 0

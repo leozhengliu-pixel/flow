@@ -378,7 +378,6 @@ func recurringOccurrenceDifferential(t *testing.T, f automationCycleScheduleFixt
 
 func TestRecurringOccurrenceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -670,7 +669,6 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 // the instance numbered from every issue.
 func TestRecurringOccurrenceFullFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)

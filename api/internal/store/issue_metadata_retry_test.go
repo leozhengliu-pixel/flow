@@ -113,7 +113,6 @@ func issueMetadataRetryNormalized(t *testing.T, value any, replacements map[stri
 
 func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {
 			peer, owner := pair[0], pair[1]

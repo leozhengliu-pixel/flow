@@ -13,7 +13,6 @@ import (
 
 func TestDocumentPointFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -190,7 +189,6 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 
 func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -220,7 +218,6 @@ func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
 
 func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -282,7 +279,6 @@ func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
 
 func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -382,7 +378,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 
 func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -418,7 +413,6 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 
 func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -444,7 +438,6 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 
 func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	member, _, err := f.Register(t.Context(), "Editor", workspace+"-point-editor@example.test", "fixture-password")

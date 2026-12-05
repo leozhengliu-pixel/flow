@@ -276,7 +276,6 @@ func TestDocumentBodyPatchMergesLiveGenerationBySlug(t *testing.T) {
 
 func TestDocumentBodyFoldAfterCheckpoint(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	f := newCheckpointHTTPFixture(t)
 	doc := f.grant(t, f.create(t, "Checkpoint and body deltas"), "editor")

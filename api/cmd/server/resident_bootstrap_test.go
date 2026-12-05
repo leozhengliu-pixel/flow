@@ -24,7 +24,6 @@ func (w *bootstrapBudgetWriter) WriteHeader(status int) { w.status = status }
 
 func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "bootstrap.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +109,6 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 // generation is served at once (the image follows it).
 func TestScaleResidentBootstrapImage(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := scaleBootstrapHistorySeed(t, repo)

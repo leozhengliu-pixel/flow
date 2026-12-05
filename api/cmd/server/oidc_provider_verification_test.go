@@ -195,7 +195,6 @@ func oidcProviderVerificationReset(t *testing.T, repo *store.SQLiteStore, worksp
 
 func TestEnterpriseOIDCClientDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_IDP_SW9_FIXTURE", "sw9-fake-client-secret")
 	t.Setenv("FLOW_IDP_SW9_MISSING", "")
 	upstream := oidcProviderVerificationOutbound(t)
@@ -323,7 +322,6 @@ func TestEnterpriseOIDCClientDifferential(t *testing.T) {
 
 func TestProviderVerificationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	upstream := oidcProviderVerificationOutbound(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -419,7 +417,6 @@ func TestProviderVerificationDifferential(t *testing.T) {
 
 func TestProviderVerificationRacesAndBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	upstream := oidcProviderVerificationOutbound(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

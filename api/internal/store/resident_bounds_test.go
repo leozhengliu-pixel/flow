@@ -15,7 +15,6 @@ import (
 func residentBoundsFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off") // Raw SQLite BLOB identifiers predate journal capture.
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	options := *metadataReadOptions(f.dialect)
@@ -25,12 +24,29 @@ func residentBoundsFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
 	if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='teams'`, f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency(), workspaces: map[string]domain.Bootstrap{}}
 	view.metadataResidency.requireCoverage = false
 	return f, view, tx
+}
+
+// Mixed TEXT/BLOB keys predate the journal's JSON key format. Use this only
+// inside a rolled back transaction or on a private SQLite database.
+func dropHistoricalSQLiteMetadataTriggers(t *testing.T, tx *sqlTx) {
+	t.Helper()
+	if tx.dialect != "sqlite" {
+		return
+	}
+	for _, spec := range recordJournalTriggerSpecs("sqlite") {
+		if spec.table == "workspace_metadata_records" {
+			if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER IF EXISTS `+spec.name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func TestResidentBoundsOversizedKeyNoTransfer(t *testing.T) {

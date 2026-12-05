@@ -18,7 +18,6 @@ import (
 // PostgreSQL database when the external test configuration is present.
 func TestStoredTimestampMigrationAndOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := preparationDatabase(t)
 	ctx := t.Context()
 	open := func() *SQLiteStore {

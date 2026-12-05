@@ -19,7 +19,6 @@ import (
 
 func TestTeamResourceRouteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -240,7 +239,6 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 
 func TestAuthorizationCancellationAndBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		cancelled, cancel := context.WithCancel(t.Context())

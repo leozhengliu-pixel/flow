@@ -113,7 +113,6 @@ func sqlStageAccountingWrite(t *testing.T, fixture scaleFixture, raw []byte, lim
 
 func TestSQLStageLegacyBudgetBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture := journalScaleDatabase(t)
 	for _, size := range []int{32, 3*metadataRecordChunkBytes + 11} {
 		project := domain.Project{
@@ -149,7 +148,6 @@ func TestSQLStageLegacyBudgetBoundaries(t *testing.T) {
 
 func TestSQLStageRejectsAccountingForgery(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture := journalScaleDatabase(t)
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -232,7 +230,6 @@ func TestSQLStageRejectsAccountingForgery(t *testing.T) {
 
 func TestSQLStageLargeDeclaredBytesUseTransactionBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture := journalScaleDatabase(t)
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -255,7 +252,6 @@ func TestSQLStageLargeDeclaredBytesUseTransactionBudget(t *testing.T) {
 
 func TestSQLStageCanonicalChargeMatchesLiteral(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture := journalScaleDatabase(t)
 	project := domain.Project{ID: "sw200-" + fixture.data.Workspace.ID, Name: "SQL charge"}
 	raw, _ := json.Marshal(project)
@@ -336,7 +332,6 @@ func rootWrite(t *testing.T, fixture scaleFixture, raw []byte, updated string, l
 
 func TestSQLStageRootBudgetBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture := journalScaleDatabase(t)
 	for _, size := range []int{32, 3*metadataRecordChunkBytes + 11} {
 		raw, err := json.Marshal(map[string]any{

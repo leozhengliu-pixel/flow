@@ -14,7 +14,6 @@ import (
 
 func TestLoopRecordExists(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	loops := []domain.Loop{{ID: "sw23-target", SlugID: "sw23-old-slug", Description: strings.Repeat("legal large loop ", 22000)}}

@@ -22,7 +22,6 @@ func scaleCallWithOutputOwner(s *server, w http.ResponseWriter, r *http.Request,
 
 func TestScaleRequestStoreOutputOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, project := f.data.Workspace.URLKey, idgen.New("request-output-")

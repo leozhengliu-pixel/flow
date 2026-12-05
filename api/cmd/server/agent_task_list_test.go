@@ -64,7 +64,6 @@ func agentTaskPollRequest(method, workspace, query, bearer, session string) *htt
 
 func TestAgentTaskListAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo := pulseTestRepo(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey

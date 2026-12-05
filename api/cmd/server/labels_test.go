@@ -99,7 +99,6 @@ func labelsCanonical(t *testing.T, repo *store.SQLiteStore, workspace string, ke
 
 func TestLabelCreationMeasurement(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		sources := []*store.SQLiteStore{repo, f.probe}
@@ -130,7 +129,6 @@ func TestLabelCreationMeasurement(t *testing.T) {
 
 func TestTeamLabelCreationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -260,7 +258,6 @@ func TestTeamLabelCreationDifferential(t *testing.T) {
 
 func TestTeamLabelCreationBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		workspace := f.data.Workspace.URLKey

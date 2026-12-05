@@ -188,7 +188,6 @@ func TestIssueFrameScanOracleAndPhysicalOrder(t *testing.T) {
 
 func TestIssueImageUsesStreamedRawReceipts(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	records := []issueFrameScanRow{
 		{physical: "physical-first", raw: []byte(` {"id":"embedded-other","description":"first","labels":null} `), order: 0},

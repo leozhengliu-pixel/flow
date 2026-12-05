@@ -18,7 +18,6 @@ import (
 )
 
 func TestScaleEpochContextsReuseAcrossEvents(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		principal := f.principals[4]
@@ -65,7 +64,6 @@ func TestScaleEpochContextsReuseAcrossEvents(t *testing.T) {
 }
 
 func TestScaleEpochAuthorityMatchesSeparateReads(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -98,7 +96,6 @@ func TestScaleEpochAuthorityMatchesSeparateReads(t *testing.T) {
 }
 
 func TestScaleStaleSourceBuildSkipsProjection(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, bounded := range []string{"off", "on"} {
 		t.Run(bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
@@ -135,7 +132,6 @@ func TestScaleStaleSourceBuildSkipsProjection(t *testing.T) {
 }
 
 func TestScaleEpochReadSealsBeforeReadingAuthority(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -194,7 +190,6 @@ func TestScaleEpochReadSealsBeforeReadingAuthority(t *testing.T) {
 }
 
 func TestScaleEpochCacheStillRejectsQueuedTeamMoves(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		request := f.principals[2].request(f.data.Workspace.URLKey)
@@ -214,7 +209,6 @@ func TestScaleEpochCacheStillRejectsQueuedTeamMoves(t *testing.T) {
 }
 
 func TestScaleEpochCacheRetainsKeyExpiry(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		principal := f.principals[5]
@@ -258,7 +252,6 @@ func TestScaleEpochCacheRetainsKeyExpiry(t *testing.T) {
 }
 
 func TestScaleEpochLiveCohortDoesNotReadAuthorityPerViewer(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		principal := f.principals[2]
@@ -311,7 +304,6 @@ func TestScaleEpochLiveCohortDoesNotReadAuthorityPerViewer(t *testing.T) {
 }
 
 func TestScaleEpochCacheRejectsPeerRevocationWithoutAnInvalidation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	writer, err := store.OpenDatabase(config)
 	if err != nil {
@@ -347,7 +339,6 @@ func TestScaleEpochCacheRejectsPeerRevocationWithoutAnInvalidation(t *testing.T)
 }
 
 func TestScaleEpochCacheRejectsCredentialScopeEdits(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		principal := f.principals[5]
@@ -384,7 +375,6 @@ func TestScaleEpochCacheRejectsCredentialScopeEdits(t *testing.T) {
 }
 
 func TestScaleEpochDeliveryIgnoresAnOlderPageSnapshot(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		request := f.principals[4].request(f.data.Workspace.URLKey)

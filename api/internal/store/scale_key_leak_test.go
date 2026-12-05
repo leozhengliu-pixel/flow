@@ -8,8 +8,6 @@ import (
 )
 
 func TestScaleCredentialReadDetectsMetadataDrift(t *testing.T) {
-	// Without a journal, the legacy metadata stamp is the authority.
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, repo := range resourceAccessScaleStores(t) {
 		t.Run(name, func(t *testing.T) {

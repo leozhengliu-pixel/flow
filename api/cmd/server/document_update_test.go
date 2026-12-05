@@ -290,7 +290,6 @@ func TestDocumentUpdatePermissionDifferential(t *testing.T) {
 func documentUpdate(t *testing.T, group string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)

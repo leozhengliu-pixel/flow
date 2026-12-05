@@ -91,7 +91,6 @@ func commentActionReadParent(t *testing.T, repo *SQLiteStore, workspace string) 
 
 func TestCommentActionsWarmReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw152-")
 	fixture := commentActionReadData(prefix, strings.Repeat("excluded body ", 1000))

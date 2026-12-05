@@ -59,7 +59,6 @@ func statusClock(value any, started, finished time.Time) {
 
 func TestChatMutationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	defaultTransport := http.DefaultTransport
 	f, database, issue := chatFixture(t)

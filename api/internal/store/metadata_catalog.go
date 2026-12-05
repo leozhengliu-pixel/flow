@@ -400,7 +400,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 	defer tx.Rollback()
 	var phase int
 	var omissions int64
-	journal := s.RecordJournalEnabled() && s.db.journalReady.Load()
+	journal := s.RecordJournalReady()
 	if journal {
 		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 			return page, err

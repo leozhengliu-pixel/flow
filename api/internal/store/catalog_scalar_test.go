@@ -12,15 +12,15 @@ import (
 	"flow/api/internal/domain"
 )
 
-func catalogScalar(t *testing.T, f scaleFixture, raw string) (metadataCatalogRow, int, error) {
+func catalogScalar(t *testing.T, s *SQLiteStore, workspace, raw string) (metadataCatalogRow, int, error) {
 	t.Helper()
-	tx, err := f.db.BeginTx(t.Context(), nil)
+	tx, err := s.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
 	key := RecordKey{Kind: "settings", ID: "sw31-scalar"}
-	if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`, f.data.Workspace.URLKey, key.Kind, key.ID, []byte(raw)); err != nil {
+	if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`, workspace, key.Kind, key.ID, []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
 	queries := 0
@@ -29,14 +29,12 @@ func catalogScalar(t *testing.T, f scaleFixture, raw string) (metadataCatalogRow
 			queries++
 		}
 	})
-	row, err := f.projectCanonicalMetadata(ctx, tx, f.data.Workspace.URLKey, key, int64(len(raw)))
+	row, err := s.projectCanonicalMetadata(ctx, tx, workspace, key, int64(len(raw)))
 	return row, queries, err
 }
 
 func TestCatalogScalarEOF(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
+	s, workspace := catalogScaleDatabase(t)
 	values := []string{"0", "-0", "1", "-1", "12", "0.0", "-0.125", "1e0", "1E+2", "1e-2", "-12.5E-7", "1e309", "1e-1000", " 1", "\n-0.125", "1 \t\r\n"}
 	for _, size := range []int{4095, 4096, 4097, metadataRecordChunkBytes - 1, metadataRecordChunkBytes, metadataRecordChunkBytes + 1} {
 		values = append(values, "0."+strings.Repeat("0", size-3)+"1")
@@ -46,7 +44,7 @@ func TestCatalogScalarEOF(t *testing.T) {
 			if !json.Valid([]byte(raw)) {
 				t.Fatal("invalid oracle case")
 			}
-			row, queries, err := catalogScalar(t, f, raw)
+			row, queries, err := catalogScalar(t, s, workspace, raw)
 			if err != nil {
 				t.Fatalf("legal scalar number bytes=%d: %v", len(raw), err)
 			}
@@ -61,15 +59,13 @@ func TestCatalogScalarEOF(t *testing.T) {
 }
 
 func TestCatalogScalarInvalidEOF(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
+	s, workspace := catalogScaleDatabase(t)
 	for index, raw := range []string{"", " ", "-", "+", ".", "1.", "1e", "1E", "1e+", "1e-", "--1", "01", "-01", "+1", ".1", "00", "-00", "1.e1", "1e1e1", "1..0", "NaN", "Infinity", "-Infinity", "1+2", "1e+e", "[1", "{", "tru", "nul", "]", "0." + strings.Repeat("0", 4094) + "e"} {
 		t.Run(fmt.Sprint(index), func(t *testing.T) {
 			if json.Valid([]byte(raw)) {
 				t.Fatal("valid oracle in malformed corpus")
 			}
-			if _, _, err := catalogScalar(t, f, raw); err == nil {
+			if _, _, err := catalogScalar(t, s, workspace, raw); err == nil {
 				t.Fatalf("malformed EOF scalar accepted: %q", raw)
 			}
 		})
@@ -77,33 +73,31 @@ func TestCatalogScalarInvalidEOF(t *testing.T) {
 }
 
 func TestCatalogScalarOtherBranches(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
+	s, workspace := catalogScaleDatabase(t)
 	for _, raw := range []string{`null`, `true`, `false`, `"scalar"`, `[]`, `[1,2]`, `{}`, `{"id":"source-id","name":"Name","description":"Private body"}`} {
-		row, _, err := catalogScalar(t, f, raw)
+		row, _, err := catalogScalar(t, s, workspace, raw)
 		if err != nil || row.version != metadataFingerprint([]byte(raw)) {
 			t.Fatal("unrelated projector branch changed", raw, err)
 		}
 	}
 	// Existing trailing-data behavior is outside this exact-EOF correction.
 	for _, raw := range []string{"1 2", "1,2", "1}garbage", "0x1", "1_0", "1\x00", "1\xff", "1\\"} {
-		if _, _, err := catalogScalar(t, f, raw); err != nil {
+		if _, _, err := catalogScalar(t, s, workspace, raw); err != nil {
 			t.Fatal("scalar fix expanded preexisting non-EOF parsing behavior", raw, err)
 		}
 	}
-	tx, err := f.db.BeginTx(t.Context(), nil)
+	tx, err := s.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = f.projectCanonicalMetadata(ctx, tx, f.data.Workspace.URLKey, RecordKey{Kind: "settings", ID: "cancelled"}, 1)
+	_, err = s.projectCanonicalMetadata(ctx, tx, workspace, RecordKey{Kind: "settings", ID: "cancelled"}, 1)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal("scalar EOF allowance suppressed cancellation", err)
 	}
-	_, err = f.projectCanonicalMetadata(t.Context(), tx, f.data.Workspace.URLKey, RecordKey{Kind: "settings", ID: "missing"}, 1)
+	_, err = s.projectCanonicalMetadata(t.Context(), tx, workspace, RecordKey{Kind: "settings", ID: "missing"}, 1)
 	if err == nil {
 		t.Fatal("scalar EOF allowance suppressed a SQL read error")
 	}
@@ -111,7 +105,6 @@ func TestCatalogScalarOtherBranches(t *testing.T) {
 
 func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)

@@ -71,7 +71,6 @@ func roleInputs(data domain.Bootstrap, document domain.Document) domain.Bootstra
 
 func TestCollaborationBorrowedSnapshotDropsTransientTeams(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw181-")

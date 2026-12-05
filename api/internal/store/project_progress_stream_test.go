@@ -369,7 +369,6 @@ func projectProgressStreamRun(t *testing.T, fixture scaleFixture, bounded *SQLit
 
 func TestProjectProgressLegacyDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -416,7 +415,6 @@ func TestProjectProgressLegacyDifferential(t *testing.T) {
 
 func TestProjectProgressBodyWorkBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

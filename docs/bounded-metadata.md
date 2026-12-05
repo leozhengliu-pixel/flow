@@ -34,8 +34,7 @@ table runs COLD.
 
 | Variable | Needed for the flag | Notes |
 | --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when the journal is on. |
-| `FLOW_RECORD_JOURNAL` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. The explicit modes are `off`, `shadow` and `on`. |
+| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL. |
 | `FLOW_RECORD_PEER_SYNC` | optional | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | optional | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
 
@@ -50,7 +49,7 @@ table runs COLD.
 
 Compact peer sync needs a locally ready journal and falls back to `off`
 when the journal is unavailable. Coordination must be configured to start the
-poller. Bounded startup requires journal mode `on`. Remove the retired peer
+poller. Remove the retired peer
 `shadow` override and keep classic envelopes during a rolling upgrade. The
 peer tests cover duplicate and stale hints, pruned replay, event order and
 permission changes.
@@ -79,7 +78,7 @@ fleet cutover and rollback.
    build that still has unreviewed consumers refuses the flag (see
    [Startup refusals](#startup-refusals)).
 
-Enabling the record journal on a database that had it `off` marks each
+Upgrading a database that had journal capture disabled marks each
 existing workspace as needing journal repair. Startup and `server
 metadata-prepare` run that repair in bounded, resumable steps. Bounded
 admission checks the resulting coverage. Repair publishes workspace
@@ -90,8 +89,7 @@ invalidations to clients.
 `server metadata-prepare` runs the journal repair over every workspace that
 needs it, then the catalog over every collection, once and at full speed, and
 exits. Give it the same configuration as the server (environment or
-`--config`). The command needs the journal in `on` or `shadow` mode. All
-supported databases can use the unset journal default. The command runs
+`--config`). The command initializes required journal capture and runs
 database migrations and bounded, checkpointed transactions without admitting
 a resident image. Interrupt it with `Ctrl-C` or `SIGTERM` and rerun it to resume.
 A second run repeats the catalog scan and checks for remaining journal gaps.
@@ -192,7 +190,6 @@ startup with `bounded metadata coverage is incomplete` followed by one of:
 | `N registered full-workspace consumers (owners); keep FLOW_BOUNDED_METADATA off` | This build still has HOT consumers that are not migrated. | Not an operator fix. Keep the flag off or use a build that has them migrated. |
 | a coverage review error | The consumer inventory in this build is inconsistent. | Report it; keep the flag off. |
 | a collaboration-engine runtime error | The pinned collaboration engine cannot be admitted in this process. | Report it with the error text; keep the flag off. |
-| `the record journal must be on` | `FLOW_RECORD_JOURNAL` is set to `off` or `shadow`. | Remove the override and let the journal repair finish. |
 
 Once the database is open, a workspace is admitted only if its data is
 covered. These errors use the same `bounded metadata coverage is incomplete`
@@ -249,8 +246,7 @@ when their first records are written.
    memory and disk limits. Check [Tuning](#tuning) for budget overrides.
 3. Keep `FLOW_RECORD_PEER_SYNC=off` and stop any catalog shadow workers still
    running on older replicas before preparing or activating bounded metadata.
-   Use the same journal setting across replicas because capture triggers
-   are shared. Coordinate upgrades of installations that explicitly
+   Capture triggers are shared. Coordinate upgrades of installations that explicitly
    disabled the journal to avoid old writers removing those triggers.
 4. Start the new release with the default flags. Check the aggregate
    preparation and admission logs before sending traffic to each replica.
@@ -380,9 +376,6 @@ something changed since the previous line:
 ## Rollback
 
 1. Set `FLOW_BOUNDED_METADATA=off` on every replica and restart them.
-2. Keep `FLOW_RECORD_JOURNAL=on` unless you also need to disable it.
-   Setting the journal to `off` removes the
-   canonical row triggers; turning it back on needs the bounded repair again.
 
 The flag changes how a replica holds and routes workspace data. It does not
 change the table layout: both modes read and write the same canonical record

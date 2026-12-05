@@ -29,7 +29,6 @@ func BenchmarkSemanticSearchTextScore(b *testing.B) {
 
 func TestMetadataSearchHTTPDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)

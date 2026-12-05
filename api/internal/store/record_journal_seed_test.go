@@ -14,7 +14,6 @@ func TestRecordJournalSeedResumesPrimaryKeyPage(t *testing.T) {
 		t.Skip("external databases use a primary key cursor")
 	}
 	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	repo := openPreparationDatabase(t, config)
 	defer func() { _ = repo.Close() }()
 	workspace := rolloutWorkspaces(t, repo, 1)[0]
@@ -41,12 +40,11 @@ func TestRecordJournalSeedResumesPrimaryKeyPage(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	seedJournalVersionWalk(t, repo, workspace)
 	// Simulate a stop after adding the column but before recording the migration.
 	if _, err := repo.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, recordJournalSeedCursorVersion); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	repo.db.boundedCatalog.Store(true)
 	if err := repo.ensureRecordJournal(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +95,10 @@ func TestRecordJournalSeedResumesPrimaryKeyPage(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo = openPreparationDatabase(t, config)
+	repo, err = openDatabase(t.Context(), config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := checkpoint(); got != committed {
 		t.Fatalf("reopening changed the committed checkpoint: %s -> %s", committed, got)
 	}
@@ -157,5 +158,19 @@ func TestRecordJournalSeedResumesPrimaryKeyPage(t *testing.T) {
 	}
 	if pending, err := repo.recordJournalStartupPending(ctx); err != nil || pending {
 		t.Fatalf("completed walk left repair markers: pending=%t, err=%v", pending, err)
+	}
+}
+
+// A pre-journal workspace has canonical records without versions. Stage the
+// first page of its one-time version walk without changing capture globally.
+func seedJournalVersionWalk(t *testing.T, repo *SQLiteStore, workspace string) {
+	t.Helper()
+	for _, query := range []string{
+		`DELETE FROM record_versions WHERE workspace_key=?`,
+		`INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(?,` + fmt.Sprint(journalActivationSeed) + `,'','')`,
+	} {
+		if _, err := repo.db.ExecContext(t.Context(), query, workspace); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

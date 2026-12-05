@@ -73,7 +73,6 @@ func scaleResidentStats() (made int64, fallbacks map[string]int64) {
 
 func TestScaleResidentDocumentWriteReceipts(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
@@ -193,7 +192,6 @@ func TestScaleResidentDocumentWriteReceipts(t *testing.T) {
 // makes it on the current state: both writes are kept.
 func TestScaleResidentDocumentWriteStale(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
@@ -265,7 +263,6 @@ func TestScaleResidentDocumentWriteStale(t *testing.T) {
 // a fresh decode. Run with -race.
 func TestScaleResidentDocumentWriteConcurrent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)

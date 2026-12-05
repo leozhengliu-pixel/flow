@@ -29,7 +29,6 @@ import (
 // order, store the same credentials and leave the same connection configs
 // (rotation times masked).
 func TestGitLabRotationDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	// Servers below disable auth, which lets them reach the loopback fake.

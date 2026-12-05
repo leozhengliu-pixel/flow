@@ -135,7 +135,6 @@ func TestFilesFollowTheirWorkspaceAuthenticationPolicy(t *testing.T) {
 // the session does not satisfy, and read the others as before.
 func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -175,7 +174,6 @@ func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
 
 func TestSessionPolicyAnswersMatchOnBoundedMetadata(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -291,7 +289,6 @@ func TestEnforcedSSOCrossWorkspaceHeaderSpoofingAndPolicyChanges(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded="+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := newPolicyScopeFixture(t)
 			// Create a second workspace without forced SSO.
 			plain := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Plain", "urlKey": "plain-sso-test"}, "", http.StatusCreated)

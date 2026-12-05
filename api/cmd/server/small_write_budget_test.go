@@ -48,7 +48,6 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 		samples, projects = 0, 12
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)

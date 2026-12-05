@@ -40,7 +40,6 @@ func resourceOutput(data domain.Bootstrap, team string) domain.Bootstrap {
 
 func TestOwnedNativeInlineResources(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, userID, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("sw307-store-")

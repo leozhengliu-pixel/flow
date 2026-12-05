@@ -22,7 +22,6 @@ import (
 // workspace from SQL (reloaded). Every accessor must encode the same answer.
 func TestInstalledAccessorsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace := f.data.Workspace.URLKey
@@ -128,7 +127,6 @@ func TestInstalledAccessorsDifferential(t *testing.T) {
 // two such entries is copied; the copies opened flag off and flag on (the
 // production bounded store) must move the same entries and leave none.
 func TestLegacyAuditLogMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	ctx := t.Context()
 	dir := t.TempDir()

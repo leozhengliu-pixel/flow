@@ -148,7 +148,6 @@ func collaborationDocumentReadPair(t *testing.T, f policyDifferentialFixture, ct
 func collaborationDocumentReadSetup(t *testing.T) (notificationsFixture, string, []string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)

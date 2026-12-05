@@ -298,7 +298,6 @@ func generalBootstrapMembers(t *testing.T, repo, view *store.SQLiteStore, worksp
 
 func TestGeneralBootstrapHTTP(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw164-fixed-signing-fixture")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)

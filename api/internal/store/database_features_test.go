@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
+func TestBoundedMetadataDefaultsByDatabaseDriver(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
 	// In-process callers can select a driver independent of the environment.
 	t.Setenv("FLOW_DATABASE_DRIVER", "sqlite")
@@ -22,39 +22,17 @@ func TestMetadataFeatureDefaultsByDatabaseDriver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []string{"unset", "", "on", "off"} {
-				for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_JOURNAL"} {
-					t.Setenv(flag, mode)
-					if mode == "unset" {
-						if err := os.Unsetenv(flag); err != nil {
-							t.Fatal(err)
-						}
+				t.Setenv("FLOW_BOUNDED_METADATA", mode)
+				if mode == "unset" {
+					if err := os.Unsetenv("FLOW_BOUNDED_METADATA"); err != nil {
+						t.Fatal(err)
 					}
 				}
 				want := mode == "on" || (mode == "" || mode == "unset") && tc.defaultOn
-				repo := &SQLiteStore{dialect: normalizeDatabaseDriver(tc.driver)}
-				bounded := boundedMetadataRequested(tc.driver)
-				for flag, got := range map[string]bool{
-					"FLOW_BOUNDED_METADATA": bounded,
-					"FLOW_RECORD_JOURNAL":   repo.RecordJournalEnabled(),
-				} {
-					if got != want {
-						t.Errorf("%s with setting %q = %t, want %t", flag, mode, got, want)
-					}
+				if got := boundedMetadataRequested(tc.driver); got != want {
+					t.Errorf("bounded startup with setting %q = %t, want %t", mode, got, want)
 				}
 			}
 		})
-	}
-}
-
-func TestImplicitBoundedMetadataRespectsDisabledDependencies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	if !boundedMetadataRequested("sqlite") {
-		t.Fatal("enabling dependencies alone did not enable bounded metadata on SQLite")
-	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	if boundedMetadataRequested("mysql") || boundedMetadataRequested("postgres") {
-		t.Fatal("implicit bounded metadata ignored an explicit dependency setting")
 	}
 }

@@ -13,7 +13,6 @@ import (
 
 func TestWorkspacePurgeIdentityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		other, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "SW22 purge sibling", idgen.New("sw22-purge-sibling-"), "us")

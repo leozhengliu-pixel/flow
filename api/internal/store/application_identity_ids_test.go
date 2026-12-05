@@ -212,7 +212,6 @@ func TestApplicationIdentityIDsAllocations(t *testing.T) {
 
 func TestApplicationIdentityIDsProducer(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, client, appID := f.data.Workspace.URLKey, idgen.New("sw24-client-"), idgen.New("sw24-application-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw24.identity_seed", "", nil, func(data *domain.Bootstrap) error {

@@ -19,7 +19,6 @@ import (
 
 func TestIntegrationHotspotSQL(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"legacy", "bounded"} {
 		t.Run(mode, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)

@@ -141,7 +141,6 @@ func scaleDatabaseState(t *testing.T, db *scaleDatabase) map[string]string {
 }
 
 func TestScalePortfolioCascadesGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	db := newScaleDatabase(t)
 	project, initiative, team := scaleCascadeFixture(t, db)
 	handler := db.handler(t, true)

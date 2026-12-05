@@ -459,7 +459,6 @@ func TestAttributeMigrationMeasurement(t *testing.T) {
 func attributeMigrationFixture(t *testing.T) (scaleFixture, *SQLiteStore) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	// Other packages open this same persistent database in CI. Their startup
 	// migrations must not advance the owned checkpoints being compared here.

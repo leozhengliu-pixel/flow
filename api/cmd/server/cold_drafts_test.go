@@ -88,7 +88,6 @@ func draftSetup(t *testing.T, repo *store.SQLiteStore) draftFixture {
 
 func TestColdDraftValidatorDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := draftSetup(t, repo)
 		cases := []domain.Draft{
@@ -191,7 +190,6 @@ func normalizeDraft(t *testing.T, raw []byte, generatedID string, started, finis
 
 func TestColdDraftRoutesAndCaptureTiming(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := draftSetup(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -75,7 +75,6 @@ func TestOwnedAuthorityRecreatedKey(t *testing.T) {
 
 func TestOwnedAuthorityPostgresNativeIdentity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "postgres" {
 		t.Skip("Postgres removes NUL in SQL text arguments; SQLite retains it")

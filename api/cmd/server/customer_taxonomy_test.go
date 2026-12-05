@@ -20,7 +20,6 @@ import (
 // the customer taxonomy consumers can leave the activation guard.
 func TestCustomerTaxonomySourceHold(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, itemID := f.data.Workspace.URLKey, idgen.New("sw22-status-")
@@ -122,7 +121,6 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 
 func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

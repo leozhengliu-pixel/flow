@@ -108,7 +108,6 @@ func projectLinkDelete(repo *SQLiteStore, workspace, id string, at time.Time) fu
 // projects on MySQL).
 func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() { metadataLogicalSpoolCounting.Store(false) })
 	type costs struct {
@@ -182,7 +181,6 @@ func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
 // installed images, stored rows, domain events and realtime events agree.
 func TestProjectLinkedDocumentPointWriteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Cleanup(func() {
 		legacyMetadataPointPlansOff.Store(false)
 		legacyMetadataPointRefusedForTesting.Store(false)

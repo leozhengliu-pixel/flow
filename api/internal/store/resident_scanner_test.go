@@ -31,7 +31,6 @@ func (r *residentScannerReader) QueryContext(ctx context.Context, query string, 
 func residentScannerFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	options := *metadataReadOptions(f.dialect)
@@ -41,6 +40,7 @@ func residentScannerFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
 	if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='teams'`, f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}

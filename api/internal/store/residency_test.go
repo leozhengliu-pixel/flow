@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,20 +15,40 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestScaleBoundedActivationFailsBeforeOpeningDatabase(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	for _, flag := range []string{"on", "true", "1"} {
-		t.Run(flag, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", flag)
-			path := filepath.Join(t.TempDir(), "must-not-create.db")
-			repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-			if repo != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
-				t.Fatalf("incomplete coverage enabled bounded residency: %v", err)
-			}
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("activation failure modified database: %v", err)
-			}
-		})
+func TestRequiredStartupRetriesAbortedJournalRepair(t *testing.T) {
+	config := DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "aborted-repair.db")}
+	f := openJournalScaleDatabase(t, config)
+	workspace, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+	after := scaleHead(t, f)
+	if count, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+		t.Fatalf("schedule repair: count=%d err=%v", count, err)
+	}
+	epoch, err := f.AuthzEpoch(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `CREATE TRIGGER abort_startup_repair BEFORE INSERT ON record_journal BEGIN SELECT RAISE(ABORT,'repair interrupted'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if repo, err := OpenDatabaseContext(t.Context(), config); repo != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
+		if repo != nil {
+			_ = repo.Close()
+		}
+		t.Fatalf("startup with interrupted repair: %v", err)
+	}
+	if page, err := f.ReadCommittedChanges(t.Context(), id, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) || page.Head != after || page.AuthzEpoch != epoch {
+		t.Fatalf("aborted repair changed the journal head or epoch: %+v, %v", page, err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `DROP TRIGGER abort_startup_repair`); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if page, err := repo.ReadCommittedChanges(t.Context(), id, after, 100, 4096); err != nil || len(page.Transactions) != 1 || page.ResyncRequired || page.Next == after || page.AuthzEpoch != epoch {
+		t.Fatalf("retry did not publish the workspace invalidation: %+v, %v", page, err)
 	}
 }
 
@@ -193,7 +212,6 @@ func TestScalePolicyBudgetIsSharedAcrossWorkspaces(t *testing.T) {
 
 func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -220,7 +238,6 @@ func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
 
 func TestScaleRecoveryRejectsUnknownPolicySetting(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -303,7 +320,6 @@ func TestScaleInternalWorkAdmissionCancelsAndDoesNotLeak(t *testing.T) {
 
 func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	// Limit this owned fixture to policy collections. Scalar catalog parsing
@@ -390,11 +406,14 @@ func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
 			t.Fatalf("pending journal repair was accepted: %v", err)
 		}
 	})
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET collection_order=collection_order+1 WHERE workspace_key=? AND field=?`, workspace, fields[0]); err != nil {
+	if _, err := f.db.DB.ExecContext(t.Context(), rewriteSQL(`UPDATE workspace_metadata_records SET collection_order=collection_order+1 WHERE workspace_key=? AND field=?`, f.dialect), workspace, fields[0]); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	if f.RecordJournalCapture() == RecordJournalCaptureApplication {
+		if _, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := check(); !errors.Is(err, ErrBoundedMetadataCoverage) {
 		t.Fatalf("old-writer gap was accepted: %v", err)
 	}

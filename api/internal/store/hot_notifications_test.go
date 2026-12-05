@@ -15,7 +15,6 @@ import (
 
 func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -151,7 +150,6 @@ func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
 
 func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	team := f.data.Teams[0].ID
@@ -242,7 +240,6 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 
 func TestScaleHotNotificationsUnrelatedCountBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	key := &domain.APIKey{ID: "hot-notification-count-key", TeamRestriction: "selected", TeamIDs: []string{f.data.Teams[0].ID}, Scopes: []string{"read"}}

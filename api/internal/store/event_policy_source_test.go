@@ -16,7 +16,6 @@ import (
 
 func TestEventPolicySourceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	credentials := []struct {
@@ -403,7 +402,6 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 
 func TestEventPolicySourceSupportsLargeOrganizationDirectory(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const totalExtraTeams = 500

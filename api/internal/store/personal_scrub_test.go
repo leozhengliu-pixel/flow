@@ -34,7 +34,6 @@ type scrubFixture struct {
 func scrubSeed(t *testing.T) scrubFixture {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	result := scrubFixture{scaleFixture: f, person: idgen.New("sw21-%_!-person-")}
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -407,7 +406,6 @@ func TestPersonalScrubCodec(t *testing.T) {
 
 func TestPersonalScrubNestedLease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, person, key := f.data.Workspace.URLKey, idgen.New("sw21-nested-person-"), idgen.New("sw21-nested-record-")
 	quoted, _ := json.Marshal(person)

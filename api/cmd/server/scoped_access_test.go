@@ -21,7 +21,6 @@ import (
 // blocker; this fixture must not bypass the production activation guard.
 func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)

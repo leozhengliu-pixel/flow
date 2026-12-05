@@ -226,7 +226,6 @@ func TestAccountCollectionAdmission(t *testing.T) {
 
 func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("sw122-")

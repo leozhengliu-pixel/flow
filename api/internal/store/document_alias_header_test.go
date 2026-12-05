@@ -24,7 +24,6 @@ func aliasValue(document domain.Document) documentAliasHeaderAliases {
 
 func TestDocumentAliasHeaderDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw168-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
@@ -141,7 +140,6 @@ func TestDocumentAliasHeaderDifferential(t *testing.T) {
 
 func TestDocumentAliasHeaderAdmissionAndRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("sw168-large-")
 	aliases := make([]string, 4096)

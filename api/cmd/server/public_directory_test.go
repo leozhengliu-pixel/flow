@@ -334,7 +334,6 @@ func TestScalePublicDirectoryPageWalk(t *testing.T) {
 // cancellation, development mode and a reloaded source.
 func TestScalePublicDirectoryDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-")
@@ -489,7 +488,6 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 // so the bounded reader must not answer 503 where the legacy one answers.
 func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-batch-")
@@ -558,7 +556,6 @@ func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
 // work, and their SQL statement count does not grow with the workspace.
 func TestScalePublicDirectoriesIgnoreLegacyViewLane(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-lane-")

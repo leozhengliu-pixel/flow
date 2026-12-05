@@ -21,7 +21,6 @@ import (
 // recipients, document access, a missing anchor and an inactive agent.
 func TestScaleAgentReplyNotificationsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)

@@ -61,12 +61,10 @@ from before the upgrade.
    backup before returning traffic. Use the pre-upgrade binary with its
    matching backup when rolling back an upgrade.
 
-Remove old overrides for the settings you want to inherit. Explicit `on`
-and `off` values take precedence on every database.
-
-Remove `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_VERIFY`, and
-`FLOW_METADATA_CATALOG` from the deployment environment. Use
-`server metadata-prepare` for a readiness report before activation.
+Remove `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
+`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, and
+`FLOW_NARROW_MUTATION_VERIFY` from the deployment environment. Use
+`server metadata-prepare` for a readiness report before serving traffic.
 
 Startup uses the database's existing startup lock to serialize journal
 installation and catalog preparation across replicas.
@@ -297,7 +295,6 @@ recovery on the restarted replica before restoring traffic.
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
-| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync and any explicit startup preparation off first. Journal `off` removes the capture triggers, and clients reconnect with compatibility cursors. Re-enabling it requires another coverage repair. |
 | `FLOW_RECORD_HYDRATION` | Remove the setting. Scoped reads and writes hydrate their selected records. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
 

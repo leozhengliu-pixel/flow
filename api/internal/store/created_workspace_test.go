@@ -14,7 +14,6 @@ import (
 // creation returns, a peer store sharing the database installs it on its
 // reload, and a flag-on restart's coverage check accepts it.
 func TestCreatedWorkspaceIsInstalled(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "sw602.db")
 	open := func(bounded bool) *SQLiteStore {

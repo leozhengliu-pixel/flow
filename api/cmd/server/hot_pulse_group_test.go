@@ -17,7 +17,6 @@ import (
 
 func TestScaleHotPulseGroupHandlerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, project, initiative := f.data.Workspace.URLKey, idgen.New("pulse-group-project-"), idgen.New("pulse-group-initiative-")

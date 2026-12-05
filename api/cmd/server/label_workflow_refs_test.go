@@ -28,7 +28,6 @@ type labelWorkflowFixture struct {
 func newLabelWorkflowFixture(t *testing.T, bounded bool, seed func(*domain.Bootstrap)) labelWorkflowFixture {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "labels.db")
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -435,7 +434,6 @@ func TestExternalLabelWorkflowReferences(t *testing.T) {
 		t.Skip("set FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL for a disposable database")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := store.DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4}
 	repo, err := store.OpenDatabase(config)
 	if err != nil {

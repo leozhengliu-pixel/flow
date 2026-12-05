@@ -16,7 +16,6 @@ func TestReleaseCIOutOfScopeIssuesAreUnknown(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded_"+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			for _, repo := range scaleServerTestStores(t) {
 				f := resourceAccessScaleFixture(t, repo)
 				workspace := f.data.Workspace.URLKey
@@ -73,7 +72,6 @@ func TestReleaseCIAutomationsAndOutputsIsolatePrivateIssues(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded_"+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			for _, repo := range scaleServerTestStores(t) {
 				f := resourceAccessScaleFixture(t, repo)
 				workspace := f.data.Workspace.URLKey

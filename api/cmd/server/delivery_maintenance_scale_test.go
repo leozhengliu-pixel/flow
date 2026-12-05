@@ -21,7 +21,6 @@ func TestDeliverySweep40kIssues(t *testing.T) {
 	for _, bounded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			path := filepath.Join(t.TempDir(), "sweep.db")
 			fixture, err := store.OpenSQLiteTestFixture(path)
 			if err != nil {

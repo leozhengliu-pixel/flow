@@ -168,7 +168,6 @@ func (c scaleCommentActionSetup) race(t *testing.T, service *server, change func
 
 func TestScaleCommentActionGenerationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
@@ -305,7 +304,6 @@ func scaleCommentActionGeneration(t *testing.T) {
 // generation read and the claim transaction.
 func TestScaleCommentActionClaimRaceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
@@ -398,7 +396,6 @@ func (c scaleCommentActionSetup) resolveRequest(service *server, user domain.Use
 
 func TestScaleCommentActionResolutionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, narrow := range []string{"off", "on"} {
 		t.Run("narrow-"+narrow, func(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)

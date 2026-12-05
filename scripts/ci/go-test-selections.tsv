@@ -408,7 +408,7 @@ dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeReferencesAndCounts
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeWebhookReads
-dialect	./cmd/server	TestScaleActivateB1CredentialTelemetryWithUnreadyJournal
+dialect	./cmd/server	TestCredentialTelemetryIsFilteredBeforeProjectionAndOldReplay
 dialect	./cmd/server	TestScaleActivateB1JournalMixedBinaryRollback
 dialect	./cmd/server	TestScaleActivateB1MixedBinaryRollback
 dialect	./cmd/server	TestScaleActivationConcurrentCatalogMutations
@@ -605,7 +605,7 @@ dialect	./cmd/server	TestScaleIssueUpdateTeamMoveDifferential
 dialect	./cmd/server	TestScaleIssueUpdateWithoutAuthDifferential
 dialect	./cmd/server	TestScaleJSONByteDifferential
 dialect	./cmd/server	TestScaleJiraLinkDifferential
-dialect	./cmd/server	TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions
+dialect	./cmd/server	TestScaleJournalGapPreservesLiveRevocation
 dialect	./cmd/server	TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounded
 dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
@@ -788,7 +788,7 @@ dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
-dialect	./cmd/server	TestSyncWireFallbackWithoutJournal
+dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -1655,7 +1655,7 @@ dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
 dialect	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget
 dialect	./internal/store	TestScaleActivateB1PointCommitMatchesGeneric
 dialect	./internal/store	TestScaleActivateB1PointCommitUsesIndexes
-dialect	./internal/store	TestScaleActivateB1UnreadyEpochsFallBack
+dialect	./internal/store	TestScaleUninitializedStoreDoesNotReuseEpochs
 dialect	./internal/store	TestScaleActivationGuardAcceptsColdConsumers
 dialect	./internal/store	TestScaleActivationGuardRefusesUnreviewedCold
 dialect	./internal/store	TestScaleActivationRepairMakesProgressWithinWriteBudget
@@ -1695,7 +1695,7 @@ dialect	./internal/store	TestScaleBSpoolChargesPartialOSWrites
 dialect	./internal/store	TestScaleBSpoolConfigurationAndAccounting
 dialect	./internal/store	TestScaleBaselineUnreadQuery
 dialect	./internal/store	TestScaleBatchReservesEveryKeyAndOwnsItsResults
-dialect	./internal/store	TestScaleBoundedActivationFailsBeforeOpeningDatabase
+dialect	./internal/store	TestRequiredStartupRetriesAbortedJournalRepair
 dialect	./internal/store	TestScaleBoundedTransactions
 dialect	./internal/store	TestScaleCallbacksOwnSnapshots
 dialect	./internal/store	TestScaleCanonicalBatchesAndLargeRecords
@@ -1902,7 +1902,7 @@ dialect	./internal/store	TestScaleJournalResyncRepairsTombstonesAndRevokes
 dialect	./internal/store	TestScaleLatePublishAndBoundedChanges
 dialect	./internal/store	TestScaleLegacySequencesRemainGapFree
 dialect	./internal/store	TestScaleLiveEventContextRejectsTheSoleHeldConnection
-dialect	./internal/store	TestScaleLiveEventContextWithoutJournalKeepsLegacySnapshot
+dialect	./internal/store	TestScaleLiveEventContextBeforeJournalInitialization
 dialect	./internal/store	TestScaleLockedOrderIsReusedAndInvalidatedByWrites
 dialect	./internal/store	TestScaleLogicalBorrowedRangesLenderLimit
 dialect	./internal/store	TestScaleLogicalBorrowedRangesMatchCopies
@@ -1929,8 +1929,8 @@ dialect	./internal/store	TestScaleMigrateResidentPolicyReaders
 dialect	./internal/store	TestScaleMixedReplicaWrites
 dialect	./internal/store	TestScaleMySQLStaleSessionToken
 dialect	./internal/store	TestScaleNotificationCredentialBinding
-dialect	./internal/store	TestScaleOffPreservesNoopCacheRevision
-dialect	./internal/store	TestScaleOffRestoresLegacyWrites
+dialect	./internal/store	TestScaleNoopKeepsCacheRevisionAndCursor
+dialect	./internal/store	TestScaleJournalPersistsPolicyWriteAndCursor
 dialect	./internal/store	TestScaleOffloadedBodyStreamAndFailures
 dialect	./internal/store	TestScaleOffsetTimestampsDecodeAsLegacy
 dialect	./internal/store	TestScaleOldAndScopedWritersKeepBothChanges
@@ -2249,8 +2249,8 @@ mysql-capture	./internal/store	TestScaleJournalResyncRepairsTombstonesAndRevokes
 mysql-capture	./internal/store	TestScaleLegacySequencesRemainGapFree
 mysql-capture	./internal/store	TestScaleLockedOrderIsReusedAndInvalidatedByWrites
 mysql-capture	./internal/store	TestScaleMySQLStaleSessionToken
-mysql-capture	./internal/store	TestScaleOffPreservesNoopCacheRevision
-mysql-capture	./internal/store	TestScaleOffRestoresLegacyWrites
+mysql-capture	./internal/store	TestScaleNoopKeepsCacheRevisionAndCursor
+mysql-capture	./internal/store	TestScaleJournalPersistsPolicyWriteAndCursor
 mysql-capture	./internal/store	TestScaleOldWritersFailCoverageAndRevokeAccess
 mysql-capture	./internal/store	TestScaleOrderedPagesAndRetention
 mysql-capture	./internal/store	TestScalePulseCursorKeepsAuthorization

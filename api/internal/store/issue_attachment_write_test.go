@@ -38,7 +38,6 @@ type issueAttachmentWriteOutcome struct {
 func issueAttachmentWriteSetup(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	if fullMutationsForced.Load() {
 		t.Fatal("attachment differential requires ordinary literal dispatch")

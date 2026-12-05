@@ -116,7 +116,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "a104b6fbe41339b7e4c7d41a629920b1968032e9f5ce7417a9206524bb263b43",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "d85d6a9bdf88a3747500325c316f9eb1aef2545134672bfd3fa75e837f55062f",
+		"database.go":                                         "6462ccc478a3fff2a076b269b7c13d88a2c84ca3072cd19af2b4b927e3f40b3d",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -190,7 +190,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_read_source.go":          "434b6412f3e6546786feba97a97e5dd5c9c1a726f579949b03bf9d78bf0f9286",
 		// Search binds its local SQL reader for bounded candidates and catalog coverage.
 		// Batched visibility uses that reader and retains only selected results.
-		"search_metadata.go": "8facd9e1aa9a5c21ab716fd9797f126ab74288063651b66638a6152a279912f6",
+		"search_metadata.go": "2ae8bde5bc308f914721c64aca0f9285c0c17e4874c7e0c2ecb7e749d52c9bd2",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

@@ -218,7 +218,6 @@ func TestDeliveryProfileLargeRawPayload(t *testing.T) {
 
 func TestActualDeliveryWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		for _, shadow := range []bool{false, true} {
 			t.Run(fmt.Sprintf("reload=%t/shadow=%t", reload, shadow), func(t *testing.T) {

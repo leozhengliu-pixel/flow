@@ -21,7 +21,7 @@ const (
 )
 
 func (s *server) syncV2RealtimeEnabled() bool {
-	return s.store.RecordJournalEnabled() && s.store.RealtimeEpochsReady()
+	return s.store.RealtimeEpochsReady()
 }
 
 type committedChangeReader interface {
@@ -30,7 +30,7 @@ type committedChangeReader interface {
 
 func (s *server) syncV2Journal() (committedChangeReader, bool) {
 	journal, ok := any(s.store).(committedChangeReader)
-	return journal, ok && s.store.RecordJournalEnabled() && s.store.RecordJournalReady()
+	return journal, ok && s.store.RecordJournalReady()
 }
 
 func (s *server) negotiatedSummaryRequest(r *http.Request) bool {
@@ -752,7 +752,7 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 		if err != nil {
 			return tx, err
 		}
-		if s.store.RecordJournalEnabled() && s.store.RecordJournalReady() {
+		if s.store.RecordJournalReady() {
 			var deleted bool
 			version, deleted, err = s.store.RecordVersion(r.Context(), workspaceKey(r), record.Key)
 			if err != nil {

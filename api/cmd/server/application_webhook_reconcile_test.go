@@ -98,7 +98,6 @@ func (f scaleTeamCreateFixture) settle(t *testing.T, before string) {
 
 func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	// Queued deliveries stay queued: no background attempt races the state.
 	oldSlots := webhookDeliverySlots
@@ -281,7 +280,6 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 // last, missing client IDs absent, with the fields the reconcile reads.
 func TestApplicationWebhookClients(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	owner := f.data.Viewer
 	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)

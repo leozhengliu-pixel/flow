@@ -16,7 +16,6 @@ import (
 
 func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "idle.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,13 +125,9 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 }
 
 func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
-	for _, mode := range []string{"legacy", "flags-off", "bounded"} {
+	for _, mode := range []string{"legacy", "bounded"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			if mode == "flags-off" {
-				t.Setenv("FLOW_RECORD_JOURNAL", "off")
-			}
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			config.MaxOpenConns = 1
 			repo, err := store.OpenDatabase(config)

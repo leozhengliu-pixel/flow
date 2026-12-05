@@ -240,7 +240,6 @@ func TestScaleInstalledResourcePointReadWarmReloadBodyBound(t *testing.T) {
 
 func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -380,7 +379,6 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 
 func TestScaleInstalledResourcePointReadSQLIdentityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("PostgreSQL text parameters cannot retain the NUL record key")

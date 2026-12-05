@@ -27,7 +27,6 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 	// Arbitrary rows in every keyed table include deliberately invalid
 	// journal checkpoints and catalog records. This tests table ownership.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	ctx := context.Background()
 	repo, err := OpenDatabase(DatabaseConfig{Driver: driver, URL: url, MaxOpenConns: 4, MaxIdleConns: 2})
 	if err != nil {

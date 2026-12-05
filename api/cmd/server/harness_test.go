@@ -58,7 +58,6 @@ type harnessFixture struct {
 func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *harnessFixture {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	fx := &harnessFixture{f: f, repo: f.repository, workspace: f.data.Workspace.URLKey, prefix: idgen.New("sw491-"), public: f.public}
 	fx.foreign = resourceAccessScaleFixture(t, fx.repo)

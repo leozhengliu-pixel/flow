@@ -255,10 +255,8 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	// The 34 core schema entries include public team routing for webhooks (44).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
-	want := 58
-	if recordJournalMode("sqlite") != "off" {
-		want += 2 // Content-key and scoped policy migrations run with journal triggers.
-	}
+	// Content-key and scoped policy migrations run with journal triggers.
+	const want = 60
 	if count != want {
 		t.Fatalf("schema migration count = %d, want %d", count, want)
 	}

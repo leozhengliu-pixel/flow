@@ -71,7 +71,6 @@ func normalizePointOperationJSON(t *testing.T, value any) any {
 func checkPointOperationDifferential(t *testing.T, operations []pointDifferentialOperation) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -19,12 +19,7 @@ import (
 )
 
 func TestScalePortfolioMutationsGolden(t *testing.T) {
-	for _, journal := range []string{"off", "on"} {
-		t.Run(journal, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", journal)
-			scaleMutationScript(t)
-		})
-	}
+	scaleMutationScript(t)
 }
 
 func scaleMutationScript(t *testing.T) {

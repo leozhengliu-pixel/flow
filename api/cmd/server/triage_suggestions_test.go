@@ -177,7 +177,6 @@ func (f scaleTriageFixture) services(agent bool) []*server {
 
 func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -274,7 +273,6 @@ func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 // the paged projection's team rows and project filter for every principal.
 func TestScaleTriageSuggestionPrimitivesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -378,7 +376,6 @@ func scaleTriageJSON(t *testing.T, value any) string {
 // response built from it are byte-identical.
 func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey

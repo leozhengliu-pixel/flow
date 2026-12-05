@@ -15,7 +15,6 @@ import (
 
 func TestEscapedResourceAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Run("shared-shape-and-literal-ref", func(t *testing.T) {
 		for _, row := range []struct {
 			path, pattern, ref string

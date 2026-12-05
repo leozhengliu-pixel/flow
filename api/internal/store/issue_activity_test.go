@@ -110,7 +110,6 @@ func TestIssueActivityRulesPersistAcrossStores(t *testing.T) {
 			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
 			if mode == "records" {
 				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-				t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			}
 			testIssueActivityRulesPersistAcrossStores(t)
 		})

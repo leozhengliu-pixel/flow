@@ -20,7 +20,6 @@ import (
 
 func TestIssueReleasesRetry(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "releases.db")
 	repo, err := store.OpenSQLite(path)
 	if err != nil {
@@ -244,7 +243,6 @@ func issueReleasesSetup(t *testing.T) (scaleTriageWriterFixture, issueReleasesSe
 // scenario group runs on its own fixture.
 func TestIssueReleasesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, group := range []string{"records", "ordinary-development", "misc"} {
 		t.Run(group, func(t *testing.T) { issueReleasesGroup(t, group, -1) })
@@ -435,7 +433,6 @@ func issueReleasesGroup(t *testing.T, group string, principal int) {
 // one of the legacy sequential orders.
 func TestIssueReleasesConcurrent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, seed := issueReleasesSetup(t)
 	owner := f.principals[0].user
 	first := func(service *server) *httptest.ResponseRecorder {

@@ -15,7 +15,6 @@ import (
 // the event. It must not refuse with ErrMetadataFieldInline.
 func TestAppendToInlineCollection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	type outcome struct {
 		Err      string
 		Physical scaleIssuePhysicalField

@@ -45,7 +45,6 @@ func readProjection(read *SharedIssueRead) any {
 
 func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, native := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			t.Run(fmt.Sprintf("native=%t/reload=%t", native, reload), func(t *testing.T) {

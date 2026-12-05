@@ -184,7 +184,6 @@ func documentAuthRoutesCredentials(f policyDifferentialFixture, visit func(name 
 
 func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		_, sessions := documentAuthRoutesSeed(t, f, repo)
@@ -256,7 +255,6 @@ func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
 
 func TestTrashRestoreAuthorizationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		_, sessions := documentAuthRoutesSeed(t, f, repo)

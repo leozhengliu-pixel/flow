@@ -16,7 +16,6 @@ import (
 
 func TestInlineMembersRefreshDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, fieldScoped := range []bool{false, true} {
 		for _, large := range []bool{false, true} {
 			name := "full"
@@ -149,7 +148,6 @@ func TestInlineMembersRefreshDifferential(t *testing.T) {
 
 func TestInlineMembersBudgetAndCancellation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())

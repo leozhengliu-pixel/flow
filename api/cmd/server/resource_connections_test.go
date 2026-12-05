@@ -33,7 +33,6 @@ func resourceConnectionHandler(service *server, kind string) http.HandlerFunc {
 
 func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -135,7 +134,6 @@ func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 
 func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("resource-connection-")
@@ -303,7 +301,6 @@ func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 
 func TestScaleResourceConnectionsEncodingLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.connection_encoder", "", nil, func(data *domain.Bootstrap) error {
@@ -365,7 +362,6 @@ func TestScaleResourceConnectionsEncodingLifetime(t *testing.T) {
 
 func TestScaleResourceConnectionsSigningFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "resource-connection-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -415,7 +411,6 @@ func TestScaleResourceConnectionsSigningFallback(t *testing.T) {
 
 func TestScaleResourceConnectionsSQLAndDevelopmentContext(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.connection_sql", "", nil, func(data *domain.Bootstrap) error {

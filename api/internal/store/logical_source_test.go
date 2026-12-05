@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -21,7 +23,6 @@ import (
 func warmLogicalFixture(t *testing.T) (scaleFixture, domain.Bootstrap, copyStamp) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 11, 13, 12, 34, 56, 789, time.UTC)
@@ -710,17 +711,22 @@ func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
 
 func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
-	if f.dialect != "sqlite" {
+	if driver := normalizeDatabaseDriver(os.Getenv("FLOW_TEST_DATABASE_DRIVER")); driver != "sqlite" {
 		t.Skip("mixed TEXT/BLOB physical record identities are a SQLite storage case")
 	}
+	f := openJournalScaleDatabase(t, DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "physical-order.db")})
 	workspace := f.data.Workspace.URLKey
-	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
+	if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
 		t.Fatal(err)
 	}
 	root := []byte(`{"_flowCollections":{"users":"array"}}`)
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, root, workspace); err != nil {
+	if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, root, workspace); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -737,9 +743,12 @@ func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'users',?,0,?)`, workspace, row.key, raw); err != nil {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'users',?,0,?)`, workspace, row.key, raw); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	compareRawLogicalRecovery(t, f)
 }

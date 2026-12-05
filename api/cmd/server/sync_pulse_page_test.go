@@ -25,7 +25,6 @@ import (
 // after this replica applies it.
 func TestSyncChangesPulsePagesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -261,7 +260,6 @@ func TestSyncChangesPulsePagesDifferential(t *testing.T) {
 // alike; an authorization change still fails it without a retry.
 func TestSyncChangesReprojectsAPageRacedByAWrite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID

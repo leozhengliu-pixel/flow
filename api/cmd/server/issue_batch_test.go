@@ -119,7 +119,6 @@ func (f scaleIssueUpdateFixture) runBatchCases(t *testing.T, cases []scaleIssueB
 
 func TestScaleIssueBatchDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -230,7 +229,6 @@ func TestScaleIssueBatchDifferential(t *testing.T) {
 
 func TestScaleIssueBatchContentStateDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	state := mentioningCollaborationState(f.principals[2].user.ID)
 	f.runBatchCases(t, []scaleIssueBatchCase{
@@ -242,7 +240,6 @@ func TestScaleIssueBatchContentStateDifferential(t *testing.T) {
 // outcome equals one sequential legacy order.
 func TestScaleIssueBatchConcurrent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member := f.data.Viewer, f.principals[1].user, f.principals[2].user
 	triageOff := func(t *testing.T) {
@@ -307,7 +304,6 @@ func TestScaleIssueBatchConcurrent(t *testing.T) {
 // by first match and rescopes every attached copy.
 func TestScaleIssueBatchInlineCollections(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner := f.data.Viewer
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -397,7 +393,6 @@ func scaleIssueBatchArchive(f scaleIssueUpdateFixture, id string) func(*testing.
 // back, byte for byte like the legacy writer.
 func TestScaleIssueBatchLarge(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := scaleIssueBatchBulk(t, f, 500)
 	f.runBatchCases(t, []scaleIssueBatchCase{
@@ -409,7 +404,6 @@ func TestScaleIssueBatchLarge(t *testing.T) {
 // A full 1000-issue request preserves legacy commit and rollback behavior.
 func TestScaleIssueBatchThousandAtomic(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := scaleIssueBatchBulk(t, f, 1000)
 	f.runBatchCases(t, []scaleIssueBatchCase{

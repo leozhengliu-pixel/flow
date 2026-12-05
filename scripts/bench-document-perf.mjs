@@ -174,7 +174,7 @@ async function run(size) {
         env: {
           ...process.env, GOMAXPROCS: '2', FLOW_AUTH_DISABLED: 'true',
           FLOW_DATABASE_DRIVER: 'sqlite', FLOW_DATABASE_PATH: db, FLOW_HTTP_ADDR: `127.0.0.1:${port}`,
-          FLOW_CONFIG_FILE: file, FLOW_RECORD_JOURNAL: 'on',
+          FLOW_CONFIG_FILE: file,
           FLOW_BOUNDED_METADATA: 'on',
           FLOW_LOG_LEVEL: logLevel,
           FLOW_METADATA_WORK_BYTES: `${workMiB * 2 ** 20}`, FLOW_WORKSPACE_STATE_MAX_BYTES: `${512 << 20}`,

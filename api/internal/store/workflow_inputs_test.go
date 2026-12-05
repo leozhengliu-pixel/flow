@@ -376,7 +376,6 @@ func TestWorkflowDueRead(t *testing.T) {
 
 func TestWorkflowRunFailureBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "sw201-" + f.data.Workspace.ID
@@ -457,7 +456,6 @@ func TestWorkflowRunFailureBoundaries(t *testing.T) {
 
 func TestWorkflowCallbackNativeOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "sw201-native-" + f.data.Workspace.ID

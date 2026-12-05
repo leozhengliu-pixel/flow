@@ -26,7 +26,6 @@ var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permi
 // connection-local on external databases. SQLite has one writer, so its
 // token row is set with the first write and cleared before commit.
 func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
-	mode := recordJournalMode(s.dialect)
 	capture := normalizeRecordJournalCapture(s.recordJournalCapture)
 	if s.dialect != "mysql" {
 		capture = RecordJournalCaptureTriggers
@@ -47,7 +46,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 			return err
 		}
 	}
-	if capture == RecordJournalCaptureAuto && mode != "off" {
+	if capture == RecordJournalCaptureAuto {
 		application = persisted.mode == RecordJournalCaptureApplication
 		if !application {
 			var err error
@@ -133,32 +132,6 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	triggers := capturing != 0
 	if persisted.found {
 		triggers = persisted.triggers
-	}
-	// Off removes canonical-table triggers. Disable authority before DDL so
-	// enabled peers fail closed until the next bounded repair completes.
-	if mode == "off" {
-		s.db.appCapture.Store(false)
-		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {
-			return err
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_context SET tx_id='' WHERE id=1`); err != nil {
-			return err
-		}
-		if err := s.dropRecordJournalTriggers(ctx, triggers); err != nil {
-			return err
-		}
-		if persisted.found {
-			if err := s.persistRecordJournalCapture(ctx, persisted.mode, false); err != nil {
-				return err
-			}
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET capturing=0 WHERE id=1`); err != nil {
-			return err
-		}
-		if err := s.migrateSQLiteRecordJournalPolicyEpoch(ctx, false); err != nil {
-			return err
-		}
-		return s.recordJournalMigration(ctx)
 	}
 	if !applied || s.dialect == "mysql" && !scopedPolicy && triggers && !application {
 		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {

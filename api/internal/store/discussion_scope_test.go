@@ -16,7 +16,6 @@ import (
 
 func TestDiscussionOrdinalScopeGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		for _, shape := range []string{"empty-id", "overlong-id", "many-keys"} {
 			for _, mode := range []string{"changed", "rollback", "canceled"} {

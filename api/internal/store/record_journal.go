@@ -129,28 +129,10 @@ func (tx *sqlTx) resetRecordJournalParticipant() {
 	}
 }
 
-func recordJournalMode(driver string) string {
-	switch mode := metadataFeatureSetting("FLOW_RECORD_JOURNAL", driver); mode {
-	case "on", "shadow":
-		return mode
-	default:
-		return "off"
-	}
-}
-
-// RecordJournalMode reports the configured mode before any SQL initialization.
-func (c DatabaseConfig) RecordJournalMode() string { return recordJournalMode(c.Driver) }
-
-// RecordJournalEnabled excludes shadow mode, which captures changes without
-// making the journal authoritative for serving.
-func (s *SQLiteStore) RecordJournalEnabled() bool {
-	return recordJournalMode(s.databaseDriver()) == "on"
-}
-
 // RecordJournalReady reports local capture readiness without querying SQL.
 // Consumers still check each workspace's writer coverage before applying changes.
 func (s *SQLiteStore) RecordJournalReady() bool {
-	return s != nil && s.db != nil && recordJournalMode(s.dialect) != "off" && s.db.journalReady.Load()
+	return s != nil && s.db != nil && s.db.journalReady.Load()
 }
 
 func journalWriteStatement(query string) bool {
@@ -199,7 +181,7 @@ func journalWriteStatement(query string) bool {
 }
 
 func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {
-	if tx.journalToken != "" || tx.numbering || tx.database == nil || !tx.database.journalReady.Load() || recordJournalMode(tx.dialect) == "off" {
+	if tx.journalToken != "" || tx.numbering || tx.database == nil || !tx.database.journalReady.Load() {
 		return nil
 	}
 	prefix := "rjt"
@@ -925,7 +907,7 @@ func checkRecordJournalCoverage(ctx context.Context, reader metadataRowReader, w
 }
 
 func (s *SQLiteStore) committedMetadataRecordVersion(ctx context.Context, reader metadataRowReader, workspace string, item *MetadataRecord) error {
-	if recordJournalMode(s.dialect) != "on" || !s.db.journalReady.Load() {
+	if !s.RecordJournalReady() {
 		return nil
 	}
 	if err := checkRecordJournalCoverage(ctx, reader, workspace); err != nil {
@@ -955,7 +937,7 @@ func (s *SQLiteStore) committedMetadataRecordVersion(ctx context.Context, reader
 // one bounded invalidation. journal peer sync/recipient delivery must authorize/redact this trusted stream.
 func (s *SQLiteStore) ReadCommittedChanges(ctx context.Context, workspaceID, after string, limit, maxBytes int) (CommittedPage, error) {
 	page := CommittedPage{Next: after, Head: "0", Transactions: []CommittedChange{}}
-	if !s.db.journalReady.Load() || recordJournalMode(s.dialect) == "off" {
+	if !s.RecordJournalReady() {
 		return page, ErrRecordJournalUnavailable
 	}
 	since := int64(0)
@@ -1135,7 +1117,7 @@ func (s *SQLiteStore) PruneRecordJournal(ctx context.Context, workspaceID string
 }
 
 func (s *SQLiteStore) pruneRecordJournalRetention(ctx context.Context, before time.Time) error {
-	if !s.db.journalReady.Load() || recordJournalMode(s.dialect) == "off" {
+	if !s.RecordJournalReady() {
 		return nil
 	}
 	var workspaceID string

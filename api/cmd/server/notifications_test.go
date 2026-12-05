@@ -175,7 +175,6 @@ func writeRevocation(t *testing.T, f notificationsFixture, handler func(*server,
 
 func TestPreferencesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -371,7 +370,6 @@ func TestPreferencesDifferential(t *testing.T) {
 
 func TestTeamLabelDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	targetID, otherID := idgen.New("sw10-label-"), idgen.New("sw10-other-label-")
@@ -490,7 +488,6 @@ func TestTeamLabelDifferential(t *testing.T) {
 
 func TestIssueTemplateDeletionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	targetID, otherID := idgen.New("sw10-template-"), idgen.New("sw10-other-template-")

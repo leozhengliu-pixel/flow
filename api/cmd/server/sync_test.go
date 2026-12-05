@@ -18,11 +18,13 @@ import (
 
 func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 	scaleOptions(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
+			if count, err := repo.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+				t.Fatalf("schedule uncovered writer: count=%d err=%v", count, err)
+			}
 			response := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest", workspace)
 			var manifest syncManifestResponse
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &manifest) != nil {
@@ -36,7 +38,6 @@ func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 				t.Fatalf("uncovered query manifest: %d %.500s", response.Code, response.Body.String())
 			}
 			for path, want := range map[string]int{
-				"/api/sync/changes?after=0":        http.StatusNotFound,
 				"/api/sync/records?kind=projects":  http.StatusServiceUnavailable,
 				"/api/sync/records?kind=documents": http.StatusBadRequest,
 			} {

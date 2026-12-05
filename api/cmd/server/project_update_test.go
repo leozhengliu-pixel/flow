@@ -243,7 +243,6 @@ func scaleProjectUpdateRows(t *testing.T, reader *scaleDatabase, workspace strin
 // on, no edit takes the COLD slot or a legacy view.
 func TestScaleProjectUpdateDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	testStarted := time.Now().UTC()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)

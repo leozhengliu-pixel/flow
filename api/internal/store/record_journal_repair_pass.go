@@ -37,7 +37,7 @@ type RecordJournalRepairGap struct {
 const recordJournalRepairBatches = 1 << 14
 
 func (s *SQLiteStore) recordJournalRepairable() bool {
-	return s.db.journalReady.Load() && recordJournalMode(s.dialect) != "off"
+	return s.RecordJournalReady()
 }
 
 // RepairRecordJournalPass runs RepairRecordJournal over every workspace that
@@ -46,8 +46,8 @@ func (s *SQLiteStore) recordJournalRepairable() bool {
 // changed (record_journal_dirty), pending event markers, and journal rows
 // stranded without a sequencer entry. Each batch is RepairRecordJournal's own
 // bounded transaction with its cursor persisted, so the pass is idempotent
-// and resumable, and safe next to live writers on a flag-off fleet: the only
-// visible effect is the one workspace invalidation the repair publishes.
+// and resumable alongside live writers. Each repair publishes one workspace
+// invalidation.
 // A workspace that fails is logged and reported; the pass goes on.
 func (s *SQLiteStore) RepairRecordJournalPass(ctx context.Context) (report RecordJournalRepairReport, err error) {
 	report.Incomplete = []RecordJournalRepairGap{}

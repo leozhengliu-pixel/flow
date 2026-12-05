@@ -32,8 +32,7 @@ func headerLegacyUsers(t *testing.T, f scaleFixture) []domain.User {
 
 func TestMetadataHeaderByteOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
+	f := openJournalScaleDatabase(t, preparationDatabase(t))
 	workspace := f.data.Workspace.URLKey
 	prefix := idgen.New("sw0-header-order-")
 	suffixes := []string{"A", "a", "Z", "z", "E", "e", "É", "é", "Σ", "σ", "K", "k", "中", "文"}
@@ -42,6 +41,7 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
 	// More than two header pages share one ordinal, so ordering and seek
 	// must use the same byte comparator across both page boundaries.
 	for i := range 127 {
@@ -105,7 +105,6 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 
 func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite TEXT and BLOB have distinct LENGTH semantics")
@@ -185,7 +184,6 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 
 func TestMetadataHeaderCancellation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())

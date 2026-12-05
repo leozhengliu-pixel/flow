@@ -16,7 +16,6 @@ import (
 
 func TestResourceAuthorizationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw308-")
@@ -174,7 +173,6 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 
 func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -217,7 +215,6 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 
 func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -296,7 +293,6 @@ func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 
 func TestResourceAuthorizationReleaseAndAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("sw308-owned-")
@@ -364,60 +360,48 @@ func TestResourceAuthorizationReleaseAndAuthority(t *testing.T) {
 }
 
 func TestResourceAuthorizationBorrowedSnapshot(t *testing.T) {
-	for _, journal := range []string{"off", "on"} {
-		t.Run(journal, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_JOURNAL", journal)
-			f := journalScaleDatabase(t)
-			workspace, target := f.data.Workspace.URLKey, idgen.New("sw308-snapshot-")
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.sw308.snapshot", "", nil, func(data *domain.Bootstrap) error {
-				data.Projects = append(data.Projects, domain.Project{ID: target, TeamIDs: []string{data.Teams[0].ID}})
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer view.releaseMetadataLogicalSources()
-			f.db.SetMaxOpenConns(1)
-			tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-			access, err := view.ResolveAccess(ctx, workspace, f.data.Viewer.ID, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			literal, err := f.ResolveAccess(ctx, workspace, f.data.Viewer.ID, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, want, oldErr := f.ResourceReadMetadata(ctx, literal, "projects", target)
-			read, err := view.BeginResourceAuthorizationRead(ctx, access, "projects", target)
-			if journal == "on" {
-				if !errors.Is(oldErr, ErrRecordJournalUnavailable) || !errors.Is(err, oldErr) || read != nil {
-					t.Fatal("pool-one live authority boundary changed", err, oldErr)
-				}
-			} else {
-				if err != nil || oldErr != nil || read == nil || read.Allowed != want {
-					t.Fatal("borrowed canonical authorization changed", err, oldErr, want)
-				}
-				read.Close()
-			}
-			var alive int
-			if err := tx.QueryRowContext(t.Context(), "SELECT 1").Scan(&alive); err != nil || alive != 1 {
-				t.Fatal("authorization closed caller's transaction", err)
-			}
-			if view.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("borrowed authorization retained work")
-			}
-		})
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	f := journalScaleDatabase(t)
+	workspace, target := f.data.Workspace.URLKey, idgen.New("sw308-snapshot-")
+	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.sw308.snapshot", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: target, TeamIDs: []string{data.Teams[0].ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.forgetCopyRevisionLocked(workspace)
+	f.mu.Unlock()
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	f.db.SetMaxOpenConns(1)
+	tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
+	access, err := view.ResolveAccess(ctx, workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal, err := f.ResolveAccess(ctx, workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, oldErr := f.ResourceReadMetadata(ctx, literal, "projects", target)
+	read, err := view.BeginResourceAuthorizationRead(ctx, access, "projects", target)
+	if !errors.Is(oldErr, ErrRecordJournalUnavailable) || !errors.Is(err, oldErr) || read != nil {
+		t.Fatal("pool-one live authority boundary changed", err, oldErr)
+	}
+	var alive int
+	if err := tx.QueryRowContext(t.Context(), "SELECT 1").Scan(&alive); err != nil || alive != 1 {
+		t.Fatal("authorization closed caller's transaction", err)
+	}
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("borrowed authorization retained work")
 	}
 }

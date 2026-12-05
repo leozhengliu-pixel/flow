@@ -25,7 +25,6 @@ func TestProjectProgressStartupBackfillBoundedMatchesLegacy(t *testing.T) {
 
 func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 	t.Helper()
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	dir := t.TempDir()
 	seed := filepath.Join(dir, "seed.db")
