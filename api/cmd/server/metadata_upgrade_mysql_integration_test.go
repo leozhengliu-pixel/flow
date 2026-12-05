@@ -3,14 +3,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,7 +24,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func TestDefaultMetadataUpgradeWithRestrictedMySQL(t *testing.T) {
+func TestStartupUpgradeWithRestrictedMySQL(t *testing.T) {
 	raw := os.Getenv("FLOW_TEST_MYSQL_ADMIN_URL")
 	if raw == "" {
 		t.Skip("set FLOW_TEST_MYSQL_ADMIN_URL for a disposable MySQL 8.4 service")
@@ -111,7 +109,6 @@ func TestDefaultMetadataUpgradeWithRestrictedMySQL(t *testing.T) {
 
 func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged store.DatabaseConfig, probe, admin *sql.DB, schema string, triggerGrant, fresh bool) {
 	t.Helper()
-	const fallbackWarning = "MySQL record journal trigger permission denied. Using legacy metadata and sync"
 	var repo *store.SQLiteStore
 	var handler http.Handler
 	defer func() {
@@ -126,62 +123,21 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 		}
 		repo = nil
 	}
-	openStore := func(config store.DatabaseConfig, wantReady, wantFallback bool) {
+	openStore := func(config store.DatabaseConfig) {
 		t.Helper()
-		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		var err error
-		repo, err = store.OpenDatabase(config)
-		slog.SetDefault(previous)
+		repo, err = store.OpenDatabaseContext(t.Context(), config)
 		if err != nil {
-			t.Fatalf("MySQL startup failed (ready=%t, fallback=%t, database code %q)", wantReady, wantFallback, store.DatabaseErrorCode(err))
-		}
-		warnings := 0
-		for decoder := json.NewDecoder(&logs); ; {
-			var entry map[string]any
-			if err := decoder.Decode(&entry); err == io.EOF {
-				break
-			} else if err != nil {
-				t.Fatal("could not read startup warning")
-			}
-			message, _ := entry["msg"].(string)
-			if strings.Contains(message, "record journal") || strings.Contains(message, "startup metadata") {
-				warnings++
-				if message != fallbackWarning || len(entry) != 3 || entry["level"] != "WARN" {
-					t.Fatal("unexpected or unsanitized metadata startup warning")
-				}
-			}
-		}
-		if warnings > 1 || (warnings == 1) != wantFallback {
-			t.Fatalf("got %d fallback warnings (want fallback=%t)", warnings, wantFallback)
+			t.Fatalf("MySQL startup failed (database code %q)", store.DatabaseErrorCode(err))
 		}
 		s := metadataUpgradeServer(t, repo)
 		_, syncReady := s.syncV2Journal()
-		if repo.RecordJournalReady() != wantReady || repo.BoundedMetadataEnabled() != wantReady ||
-			syncReady != wantReady || s.syncV2RealtimeEnabled() != wantReady {
-			t.Fatalf("journal, bounded metadata and Sync V2 must all have readiness %t", wantReady)
+		if !repo.RecordJournalReady() || !repo.BoundedMetadataEnabled() || !syncReady || !s.syncV2RealtimeEnabled() {
+			t.Fatal("MySQL startup did not admit the workspace and journal")
 		}
 		handler = newHandler(s)
 	}
-	for _, flag := range metadataUpgradeFlags {
-		t.Setenv(flag, "off")
-	}
-	defaults := func() {
-		t.Helper()
-		for _, flag := range metadataUpgradeFlags {
-			if err := os.Unsetenv(flag); err != nil {
-				t.Fatal("clear metadata upgrade flag")
-			}
-		}
-	}
-	if fresh {
-		// A fresh install starts in real bounded mode on its first start.
-		defaults()
-		openStore(restricted, true, false)
-	} else {
-		openStore(restricted, false, false)
-	}
+	openStore(restricted)
 	_, session, err := repo.Login(t.Context(), "admin@example.test", restricted.FixturePassword)
 	if err != nil {
 		t.Fatal("log in to previous-default workspace")
@@ -259,7 +215,7 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 			}
 			request(http.MethodGet, route{path: "/api/issue-records/" + existingIssue}, "", "", http.StatusOK)
 			closeStore()
-			openStore(restricted, true, false)
+			openStore(restricted)
 		}
 		var journalDDL int
 		if err := admin.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME=? AND (DIGEST_TEXT LIKE 'CREATE TRIGGER%' OR DIGEST_TEXT LIKE 'DROP TRIGGER%')`, schema).Scan(&journalDDL); err != nil || journalDDL != 0 {
@@ -267,11 +223,6 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 		}
 		return
 	}
-	if status, err := repo.MetadataCatalogStatus(t.Context(), workspace, "projects"); err != nil || status.Complete {
-		t.Fatal("previous-default fixture already has catalog coverage")
-	}
-	closeStore()
-
 	// Prove the intended denial separately from the API's startup behavior.
 	_, err = probe.ExecContext(t.Context(), `CREATE TRIGGER flow_upgrade_probe AFTER INSERT ON auth_users FOR EACH ROW SET @flow_upgrade_probe=1`)
 	code := store.DatabaseErrorCode(err)
@@ -301,8 +252,7 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 				Status: w.Code,
 				Body:   routeSweepNormalize(canonicalJSON(w.Body.Bytes()), started),
 				Header: map[string]string{
-					"Content-Type":     w.Header().Get("Content-Type"),
-					changeCursorHeader: w.Header().Get(changeCursorHeader),
+					"Content-Type": w.Header().Get("Content-Type"),
 				},
 			})
 		}
@@ -312,23 +262,31 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 		t.Helper()
 		for i := range want {
 			if kind, _, _ := routeSweepDifferences(want[i], got[i]); kind != "" {
-				t.Errorf("read %d changed %s across startup modes", i, kind)
+				t.Errorf("read %d changed %s after opening the database", i, kind)
 			}
 		}
 	}
-	assertLegacySync := func() {
-		t.Helper()
-		request(http.MethodGet, route{path: "/api/sync/changes?after=0"}, "", "", http.StatusNotFound)
-	}
-	openStore(restricted, false, false)
 	before := snapshot(reads)
+	beforeSummary := snapshot([]route{{path: "/api/issue-records/bootstrap", sync: "summary"}})
 	closeStore()
+	seedStartupRepair(t, restricted)
+	if _, err := probe.ExecContext(t.Context(), `DELETE FROM record_journal_capture WHERE id=1`); err != nil {
+		t.Fatal("could not seed the database without a recorded capture method")
+	}
+	triggers := restricted
+	triggers.RecordJournalCapture = store.RecordJournalCaptureTriggers
+	failed, err := store.OpenDatabaseContext(t.Context(), triggers)
+	if failed != nil {
+		_ = failed.Close()
+	}
+	if failed != nil || !errors.Is(err, store.ErrRecordJournalTriggerPermission) {
+		t.Fatalf("explicit triggers did not refuse startup (database code %q)", store.DatabaseErrorCode(err))
+	}
 
 	// The previous-default database upgrades to real bounded mode on the
 	// restricted account: application capture, a complete catalog and
 	// Sync V2, with no trigger DDL.
-	defaults()
-	openStore(restricted, true, false)
+	openStore(restricted)
 	assertApplicationCapture := func() {
 		t.Helper()
 		if repo.RecordJournalCapture() != store.RecordJournalCaptureApplication {
@@ -346,7 +304,7 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 	}
 	assertApplicationCapture()
 	compare(before, snapshot(reads))
-	compare(before[1:2], snapshot([]route{{path: "/api/issue-records/bootstrap", sync: "summary"}}))
+	compare(beforeSummary, snapshot([]route{{path: "/api/issue-records/bootstrap", sync: "summary"}}))
 
 	// syncFrom drains /api/sync/changes from a cursor and checks the
 	// transactions arrive in strictly increasing cursor order.
@@ -542,7 +500,7 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 	closeStore()
 
 	// A restart keeps bounded mode and continues the same cursor.
-	openStore(restricted, true, false)
+	openStore(restricted)
 	assertApplicationCapture()
 	compare(after, snapshot(reads))
 	assertKey()
@@ -554,18 +512,22 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 	cursor = page.Next
 	closeStore()
 
-	// Back to the previous default (legacy reads) and forward again: the
-	// journal walks every workspace again, so the legacy write is not lost.
-	for _, flag := range metadataUpgradeFlags {
-		t.Setenv(flag, "off")
-	}
-	openStore(restricted, false, false)
-	assertLegacySync()
-	request(http.MethodPatch, route{path: "/api/issue-records/" + issue}, `{"title":"Legacy edit"}`, "", http.StatusOK)
+	// SQL writers outside application capture need an explicit resync.
+	// Seed a historical edit with the original title and no journal input.
 	issueTitle = "Legacy edit"
-	closeStore()
-	defaults()
-	openStore(restricted, true, false)
+	if _, err := probe.ExecContext(t.Context(), `UPDATE issue_records SET title=?,data=JSON_SET(CONVERT(data USING utf8mb4),'$.title',?),list_data=JSON_SET(CONVERT(list_data USING utf8mb4),'$.title',?) WHERE workspace_key=? AND id=?`, issueTitle, issueTitle, issueTitle, workspace, issue); err != nil {
+		t.Fatalf("seed historical edit (database code %q)", store.DatabaseErrorCode(err))
+	}
+	maintenance, err := store.OpenDatabaseForMaintenance(t.Context(), restricted)
+	if err != nil {
+		t.Fatalf("open MySQL repair command (database code %q)", store.DatabaseErrorCode(err))
+	}
+	count, err := maintenance.ResyncRecordJournal(t.Context())
+	closeErr := maintenance.Close()
+	if err != nil || closeErr != nil || count != 1 {
+		t.Fatalf("scheduled repair for %d workspaces (database code %q)", count, store.DatabaseErrorCode(err))
+	}
+	openStore(restricted)
 	assertApplicationCapture()
 	if !strings.Contains(request(http.MethodGet, route{path: "/api/issue-records/" + issue}, "", "", http.StatusOK).Body.String(), `"title":"Legacy edit"`) {
 		t.Fatal("the legacy write is missing after the journal returned")
@@ -581,7 +543,7 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 	closeStore()
 
 	// The privileged account keeps the database's application capture.
-	openStore(privileged, true, false)
+	openStore(privileged)
 	assertApplicationCapture()
 	assertWrites(snapshot(reads))
 	assertKey()

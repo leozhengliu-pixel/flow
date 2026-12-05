@@ -154,7 +154,6 @@ func chargeDatabase(t *testing.T) (store.DatabaseConfig, int) {
 		rtCopy(t, seed, path)
 		return rtConfig(path), 1
 	}
-	rtEnv(t)
 	return store.DatabaseConfig{Driver: "mysql", URL: scratchWorkspaceMySQLURL(t, "charge"), MaxOpenConns: 8, MaxIdleConns: 8}, 0
 }
 

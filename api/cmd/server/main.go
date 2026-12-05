@@ -271,7 +271,6 @@ func main() {
 	}
 	_, stopLoadRigMetrics := startLoadRigMetrics()
 	defer stopLoadRigMetrics()
-	applicationConfig.Database.RequireStartupCoverage = true
 	var repository *store.SQLiteStore
 	err = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupDatabase, func() error {
 		var err error

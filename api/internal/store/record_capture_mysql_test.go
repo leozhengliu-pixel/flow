@@ -421,6 +421,14 @@ func TestRecordCaptureRestrictedStartup(t *testing.T) {
 	for _, trigger := range []bool{false, true} {
 		t.Run(fmt.Sprintf("trigger-grant=%t", trigger), func(t *testing.T) {
 			schema := newCaptureSchema(t, trigger)
+			requiresTriggers := schema.restricted
+			requiresTriggers.RecordJournalCapture = RecordJournalCaptureTriggers
+			if repo, err := OpenDatabaseContext(t.Context(), requiresTriggers); repo != nil || !errors.Is(err, ErrRecordJournalTriggerPermission) {
+				if repo != nil {
+					_ = repo.Close()
+				}
+				t.Fatalf("explicit triggers must refuse startup without authority: %v", err)
+			}
 			for start := range 2 {
 				repo := openCaptureStore(t, schema.restricted, "")
 				if !repo.RecordJournalReady() || repo.RecordJournalCapture() != RecordJournalCaptureApplication {

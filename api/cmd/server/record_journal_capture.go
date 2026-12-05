@@ -19,8 +19,8 @@ import (
 // run against the same configuration as the server (MySQL journal capture,
 // docs/bounded-metadata-activation.md):
 //
-//	status         print the capture this configuration uses and the
-//	               database's recorded capture, triggers and gaps
+//	status         print the configured choice and the database's recorded
+//	               capture, triggers and gaps
 //	resync         schedule a journal repair of every workspace (after
 //	               canonical rows were changed with SQL outside Flow)
 //	drop-triggers  remove the journal triggers once every replica captures
@@ -53,34 +53,35 @@ func recordJournalCaptureCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if configuration.Database.RecordJournalMode() == "off" {
-		fmt.Fprintln(stderr, "record-journal-capture: the record journal is off in this configuration")
-		return 2
-	}
-	// Maintenance opens the database without bounded metadata or preparation.
-	_ = os.Setenv("FLOW_BOUNDED_METADATA", "off")
-	_ = os.Setenv("FLOW_METADATA_CATALOG", "off")
-	repository, err := store.OpenDatabase(configuration.Database)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	defer repository.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	report := map[string]any{"action": action}
-	switch action {
-	case "resync":
-		var count int
-		if count, err = repository.ScheduleRecordJournalResync(ctx); err == nil {
-			report["workspaces"] = count
+	var status store.RecordJournalCaptureStatus
+	if action == "status" {
+		var inspection *store.DatabaseInspection
+		if inspection, err = store.OpenDatabaseForInspection(ctx, configuration.Database); err == nil {
+			defer inspection.Close()
+			status, err = inspection.RecordJournalCaptureStatus(ctx)
 		}
-	case "drop-triggers":
-		err = repository.DropRecordJournalTriggers(ctx)
+	} else {
+		var maintenance *store.DatabaseMaintenance
+		if maintenance, err = store.OpenDatabaseForMaintenance(ctx, configuration.Database); err == nil {
+			defer maintenance.Close()
+			if action == "resync" {
+				var count int
+				count, err = maintenance.ResyncRecordJournal(ctx)
+				if err == nil {
+					report["workspaces"] = count
+				}
+			} else {
+				err = maintenance.DropRecordJournalTriggers(ctx)
+			}
+			if err == nil {
+				status, err = maintenance.RecordJournalCaptureStatus(ctx)
+			}
+		}
 	}
 	if err == nil {
-		var status store.RecordJournalCaptureStatus
-		status, err = repository.RecordJournalCaptureStatus(ctx)
 		report["status"] = status
 	}
 	encoder := json.NewEncoder(stdout)

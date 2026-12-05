@@ -126,7 +126,19 @@ func TestMetadataPrepareCommandReadiesBoundedStart(t *testing.T) {
 		_ = bounded.Close()
 		t.Fatal("bounded start accepted workspaces without journal coverage")
 	}
-	// The command prepares flag-off even when the environment says on.
+	inspection, err := store.OpenDatabaseForInspection(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, statusErr := inspection.RecordJournalCaptureStatus(t.Context())
+	if err := inspection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if statusErr != nil || !status.Enabled || status.UncoveredWorkspaces != 3 {
+		t.Fatalf("inspection before repair = %+v, %v", status, statusErr)
+	}
+	// Repair can run on a host whose source budget cannot admit the image.
+	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "1")
 	for run := range 2 {
 		stdout.Reset()
 		stderr.Reset()
@@ -152,6 +164,7 @@ func TestMetadataPrepareCommandReadiesBoundedStart(t *testing.T) {
 			t.Fatalf("run %d journal %+v", run, report.Journal)
 		}
 	}
+	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "")
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	bounded, err := store.OpenDatabase(config)
 	if err != nil {

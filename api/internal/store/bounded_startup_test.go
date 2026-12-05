@@ -3,11 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,43 +17,25 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// The startup work runs with bounded metadata on exactly as it does
-// with it off. A database seeded flag off (an OAuth application whose app
-// user and installation carry a stale name and logo, and whose icon has no
-// recorded owner) and then given a workspace created with bounded metadata
-// on is copied twice; one copy opens flag off, the other flag on (the
-// production bounded store: coverage required), and each runs the startup
-// syncs main runs (SyncAllApplicationIdentities, BackfillUploadOwners; flag
-// on under store.WithColdWork as main passes it). Before this change the
-// bounded identity sync and icon backfill found no application (the bounded
-// image does not hold the field) and did nothing. Both copies must end with
-// the same rows in every table (timestamps and generated ids masked), the
-// app user renamed and the icon owner recorded: the OpenDatabase startup
-// stages and both syncs write the same thing in both modes.
-func TestBoundedStartupMatchesLegacy(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	dir := t.TempDir()
-	seed := filepath.Join(dir, "seed.db")
-	open := func(path string, bounded bool) *SQLiteStore {
+// The seed has a stale installation identity and an icon without a recorded
+// owner. Startup repairs an incomplete catalog before the identity and upload
+// backfills run against the installed records.
+func TestStartupRepairsCatalogAndApplicationIdentity(t *testing.T) {
+	config := preparationDatabase(t)
+	open := func() *SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
-		repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+		repo, err := OpenDatabaseContext(t.Context(), config)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repo.BoundedMetadataEnabled() != bounded {
-			t.Fatalf("bounded=%v store opened with bounded=%v", bounded, repo.BoundedMetadataEnabled())
+		t.Cleanup(func() { _ = repo.Close() })
+		if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() {
+			t.Fatal("opened without metadata and journal readiness")
 		}
 		return repo
 	}
-	ctx := t.Context()
-	repo := open(seed, false)
+	ctx := WithColdWork(t.Context(), "startup fixture")
+	repo := open()
 	user, token, err := repo.Register(ctx, "SW557 owner", idgen.New("sw557-")+"@example.test", "sw557-fixture-password")
 	if err != nil {
 		t.Fatal(err)
@@ -84,59 +66,56 @@ func TestBoundedStartupMatchesLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A bounded store starts once the metadata catalog covers every record.
-	if err := completeCatalog(ctx, repo); err != nil {
+	workspace := created.Workspace.URLKey
+	if err := repo.ResetMetadataCatalogBackfill(ctx, workspace, "oauthApplications"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateWorkspace(ContextWithActor(ctx, user), "SW557 bounded", "sw557-bounded", "us"); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// A workspace created with bounded metadata on.
-	repo = open(seed, true)
-	if _, err := repo.CreateWorkspace(ContextWithActor(WithColdWork(ctx, "sw557"), user), "SW557 bounded", "sw557-bounded", "us"); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
-	}
-	dumps := map[bool]string{}
-	for _, bounded := range []bool{false, true} {
-		path := filepath.Join(dir, fmt.Sprintf("copy-%v.db", bounded))
-		copyDatabase(t, seed, path)
-		repo := open(path, bounded)
-		run := ctx
-		if bounded {
-			run = WithColdWork(ctx, "startup")
+	var head string
+	for _, wantRecorded := range []int{1, 0} {
+		repo := open()
+		if keys := repo.WorkspaceKeys(); !slices.Equal(keys, []string{"sw557-bounded", "sw557-legacy"}) {
+			t.Fatalf("installed workspace keys = %v", keys)
 		}
-		if err := repo.SyncAllApplicationIdentities(run); err != nil {
-			t.Fatalf("bounded=%v identity sync: %v", bounded, err)
+		var readiness BoundedMetadataPreparation
+		if err := repo.boundedMetadataReadiness(ctx, &readiness); err != nil || !readiness.Ready {
+			t.Fatalf("startup coverage = %+v, %v", readiness, err)
 		}
-		recorded, err := repo.BackfillUploadOwners(run)
-		if err != nil || recorded != 1 {
-			t.Fatalf("bounded=%v upload owner backfill recorded %d: %v", bounded, recorded, err)
+		if err := repo.SyncAllApplicationIdentities(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := repo.BackfillUploadOwners(ctx); err != nil || recorded != wantRecorded {
+			t.Fatalf("upload owners recorded = %d, want %d: %v", recorded, wantRecorded, err)
 		}
 		var name, avatar string
-		if err := repo.db.QueryRowContext(ctx, `SELECT name,avatar_url FROM auth_users WHERE id=?`, installed.UserID).Scan(&name, &avatar); err != nil || name != "Current identity" || avatar != "/uploads/"+icon {
-			t.Fatalf("bounded=%v app user not synced: %q %q %v", bounded, name, avatar, err)
+		if err := repo.db.QueryRowContext(ctx, `SELECT name,avatar_url FROM auth_users WHERE id=?`, installed.UserID).Scan(&name, &avatar); err != nil {
+			t.Fatal(err)
 		}
+		var raw []byte
+		if err := repo.db.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE id=?`, installed.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var installation domain.ApplicationInstallation
+		if err := json.Unmarshal(raw, &installation); err != nil || installation.Name != "Current identity" || installation.AvatarURL != "/uploads/"+icon || name != installation.Name || avatar != installation.AvatarURL {
+			t.Fatalf("startup identity mismatch: user=%q %q, installation=%q %q, %v", name, avatar, installation.Name, installation.AvatarURL, err)
+		}
+		var owners int
+		if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_uploads WHERE id=? AND workspace_key=? AND user_id=? AND purpose=?`, StoredUploadID(icon), workspace, user.ID, FileUploadPurposeOAuthAppIcon).Scan(&owners); err != nil || owners != 1 {
+			t.Fatalf("persisted icon owners = %d, %v", owners, err)
+		}
+		gotHead := scaleHeadOf(t, repo, created.Workspace.ID)
+		if head != "" && gotHead != head {
+			t.Fatalf("idempotent startup moved journal cursor: %s -> %s", head, gotHead)
+		}
+		head = gotHead
 		if err := repo.Close(); err != nil {
 			t.Fatal(err)
 		}
-		dumps[bounded] = boundedStartupDump(t, path)
-	}
-	if dumps[false] != dumps[true] {
-		legacy, bounded := strings.Split(dumps[false], "\n"), strings.Split(dumps[true], "\n")
-		for _, line := range legacy {
-			if !slices.Contains(bounded, line) {
-				t.Errorf("only flag off: %s", line)
-			}
-		}
-		for _, line := range bounded {
-			if !slices.Contains(legacy, line) {
-				t.Errorf("only flag on: %s", line)
-			}
-		}
-		t.Fatal("bounded startup wrote a different database than legacy startup")
 	}
 }
 

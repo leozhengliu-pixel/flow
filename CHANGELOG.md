@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A server that cannot prepare or admit bounded metadata exits with an error. Run `server metadata-prepare` to repair journal or catalog coverage before retrying. On MySQL, use `server.database.recordJournalCapture` with `auto` or `application` when the database account lacks trigger authority. Use `server record-journal-capture status` and `server audit-verify` to inspect the database directly.
 - Reread legacy label lists from a current snapshot after concurrent metadata writes and recheck authorization before returning them.
 - Measure browser journey feedback against the production build and give the workspace picker check a two-workspace fixture.
 - Give the private-team settings browser check time for all seven page loads on CI.

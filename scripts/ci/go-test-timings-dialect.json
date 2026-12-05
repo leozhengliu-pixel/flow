@@ -1717,7 +1717,7 @@
     "TestScaleRecordQueryBounds": 0.48,
     "TestScaleRecordReloadScopeIsolation": 0.36,
     "TestScaleRecordScopeNilEmptyAndIsolation": 0,
-    "TestScaleRecoveryPrimitiveMeasurement": 0,
+    "TestScaleRecoveryStartupGolden": 0,
     "TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest": 0.47,
     "TestScaleRecoveryRejectsUnknownPolicySetting": 0.44,
     "TestScaleRedisRecoveryRechecksPolicyWithoutFullDecode": 0.37,

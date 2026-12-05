@@ -27,7 +27,7 @@ func metadataCatalogAutoEnabled(bounded bool) bool {
 	}
 }
 
-func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare, requireCoverage bool) error {
+func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare bool) error {
 	// The old singleton root and the test fixture still need the existing
 	// seeding path before the bounded loader can read workspace_states.
 	if bounded && prepare {
@@ -50,14 +50,14 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare,
 			return ctx.Err()
 		}
 		if err != nil || !ready {
-			if bounded && requireCoverage {
+			if bounded {
 				if err == nil {
 					err = ErrBoundedMetadataCoverage
 				}
+				boundedAdmissionFailure("startup metadata preparation failed", err)
 				return fmt.Errorf("startup metadata preparation: %w", err)
 			}
-			boundedAdmissionFailure("startup metadata preparation incomplete; using legacy reads", err)
-			bounded = false
+			return err
 		}
 	}
 	if bounded {
@@ -90,17 +90,8 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if requireCoverage || !prepare && strings.TrimSpace(os.Getenv("FLOW_BOUNDED_METADATA")) != "" {
-			boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
-			return err
-		}
-		s.releaseMetadataLogicalSources()
-		s.metadataResidency = nil
-		if budget.recorder != nil {
-			budget.recorder.SetSource(nil)
-		}
-		setMetadataOperationWork(0)
-		boundedAdmissionFailure("startup metadata: bounded workspace admission failed; using legacy reads", err)
+		boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
+		return err
 	}
 	return s.loadOrSeed(ctx)
 }

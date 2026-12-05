@@ -802,8 +802,8 @@ func (a *residentImageAnalysis) reachable() map[*types.Func]bool {
 // openStage is the review of the startup data migrations.
 const openStage = "OpenDatabase stage or versioned data migration on context.Background() before the store serves (bounded startup review): " +
 	"a bounded open loads the resident image (loadResidentWorkspaces), which refuses a database whose split records or catalog are incomplete, " +
-	"so every legacy layout the pass migrates was migrated by the flag-off open that split it; TestBoundedStartupMatchesLegacy " +
-	"finds identical rows after both opens."
+	"so the catalog starts from split canonical rows; TestStartupRepairsCatalogAndApplicationIdentity " +
+	"checks the repaired rows and application identity across restart."
 
 // reviewed is every store function that, with bounded metadata
 // possibly on, reads a Bootstrap field the bounded image does not hold (or

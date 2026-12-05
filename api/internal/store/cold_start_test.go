@@ -111,45 +111,48 @@ func TestScaleColdStartMeasurement(t *testing.T) {
 	}
 }
 
-// This measures the loader only. It deliberately does not bypass the
-// OpenDatabase activation gate or certify the complete application startup.
-func TestScaleRecoveryPrimitiveMeasurement(t *testing.T) {
+// Run the required startup path against a copy of the recovery probe seed.
+func TestScaleRecoveryStartupGolden(t *testing.T) {
 	path := os.Getenv("FLOW_P21_RECOVERY_DATABASE")
 	if path == "" {
-		t.Skip("set FLOW_P21_RECOVERY_DATABASE for the loader measurement")
+		t.Skip("set FLOW_P21_RECOVERY_DATABASE to a quiescent recovery seed")
 	}
-	db, err := sql.Open("sqlite", sqliteDSN(filepath.Clean(path)))
+	copyPath := filepath.Join(t.TempDir(), "recovery.db")
+	copyDatabase(t, filepath.Clean(path), copyPath)
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", sqliteDSN(copyPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-	repo := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: "sqlite"}, dialect: "sqlite", maxStateBytes: 64 << 20, workspaces: map[string]domain.Bootstrap{}}
+	var seededWorkspaces int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states`).Scan(&seededWorkspaces)
+	_ = db.Close()
+	if err != nil || seededWorkspaces == 0 {
+		t.Fatalf("invalid recovery seed: %d workspaces, %v", seededWorkspaces, err)
+	}
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	began := time.Now()
-	mode := os.Getenv("FLOW_P21_RECOVERY_MODE")
-	if mode == "resident" {
-		repo.metadataResidency = newMetadataResidency()
-		// The isolated primitive comparison reads canonical policy directly;
-		// production additionally requires the full catalog/journal gate.
-		repo.metadataResidency.requireCoverage = false
-		err = repo.loadResidentWorkspaces(t.Context())
-	} else if mode == "legacy" {
-		err = repo.loadOrSeed(t.Context())
-	} else {
-		t.Fatal("FLOW_P21_RECOVERY_MODE must be legacy or resident")
-	}
+	repo, err := OpenDatabaseContext(ctx, DatabaseConfig{Path: copyPath})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer repo.Close()
 	elapsed := time.Since(began)
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	measurement := map[string]any{"mode": mode, "elapsed_ms": elapsed.Milliseconds(), "allocated_bytes": after.TotalAlloc - before.TotalAlloc, "retained_heap_bytes": after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc), "heap_bytes": after.HeapAlloc, "full_metadata_decodes": repo.WorkspaceMetadataDecodes(), "workspaces": len(repo.WorkspaceKeys())}
+	var readiness BoundedMetadataPreparation
+	if err := repo.boundedMetadataReadiness(ctx, &readiness); err != nil || !readiness.Ready || !repo.RecordJournalReady() {
+		t.Fatalf("recovery seed coverage = %+v, %v", readiness, err)
+	}
+	workspaces, decodes := len(repo.WorkspaceKeys()), repo.WorkspaceMetadataDecodes()
+	if workspaces != seededWorkspaces || decodes != 0 || repo.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("recovery startup workspaces=%d (want %d), full decodes=%d, work retained=%d", workspaces, seededWorkspaces, decodes, repo.MetadataWorkUsedForTesting())
+	}
+	measurement := map[string]any{"elapsed_ms": elapsed.Milliseconds(), "allocated_bytes": after.TotalAlloc - before.TotalAlloc, "retained_heap_bytes": after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc), "heap_bytes": after.HeapAlloc, "full_metadata_decodes": decodes, "workspaces": workspaces}
 	encoded, _ := json.Marshal(measurement)
-	t.Logf("P21_RECOVERY_PRIMITIVE %s", encoded)
+	t.Logf("P21_RECOVERY_STARTUP %s", encoded)
 	runtime.KeepAlive(repo)
 }
 

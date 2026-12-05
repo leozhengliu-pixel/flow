@@ -632,8 +632,8 @@ override them. The settings above keep their variables.
 behind bounded metadata and Sync V2. `auto` keeps database triggers where the
 database account may create them, and otherwise records the changes in the
 application, in the same transaction as each write, without any trigger DDL.
-`triggers` always uses triggers (without trigger authority a default start
-keeps legacy reads). `application` never creates triggers. PostgreSQL and
+`triggers` requires trigger authority and refuses startup when it is missing.
+`application` never creates triggers. PostgreSQL and
 SQLite always use triggers. With the Helm chart, set
 `database.recordJournalCapture`. See the
 [activation runbook](bounded-metadata-activation.md#mysql-without-trigger-authority)
@@ -820,7 +820,7 @@ automatically at startup for all three drivers.
 | --- | --- | --- |
 | `FLOW_BOUNDED_METADATA` | `on` on SQLite, MySQL, and PostgreSQL | Uses bounded metadata residency with hydration, journal coverage, and a complete catalog. Set `off` to use legacy reads and writes. |
 | `FLOW_RECORD_HYDRATION` | `on` on SQLite, MySQL, and PostgreSQL | Loads selected metadata records for scoped reads and writes. |
-| `FLOW_RECORD_JOURNAL` | `on` on SQLite, MySQL, and PostgreSQL | Captures record changes and authorization epochs. A MySQL start without trigger authority falls back to legacy metadata and sync until trigger creation succeeds. Set `off` consistently across replicas because it removes database triggers. |
+| `FLOW_RECORD_JOURNAL` | `on` on SQLite, MySQL, and PostgreSQL | Captures record changes and authorization epochs. On MySQL, set `server.database.recordJournalCapture` to `auto` or `application` if the database account cannot install triggers. Set `off` consistently across replicas because it removes database triggers. |
 | `FLOW_METADATA_CATALOG` | Automatic with bounded metadata | Completes journal repair and missing catalog checkpoints at startup. `on` requests preparation even with bounded metadata off. `off` skips startup preparation. The retired `shadow` value logs a warning and uses the default. |
 | `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |

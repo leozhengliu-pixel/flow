@@ -6,20 +6,14 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
 )
 
-func TestDefaultMetadataUpgradeUsesLegacyWhenAdmissionFails(t *testing.T) {
+func TestRequiredStartupRefusesAdmissionAndCanRetry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")
-	flags := []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG"}
-	for _, flag := range flags {
-		t.Setenv(flag, "off")
-	}
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
 	open := func() *SQLiteStore {
 		t.Helper()
 		repo, err := OpenSQLiteTestFixture(path)
@@ -29,43 +23,51 @@ func TestDefaultMetadataUpgradeUsesLegacyWhenAdmissionFails(t *testing.T) {
 		return repo
 	}
 	old := open()
+	t.Cleanup(func() { _ = old.Close() })
 	workspace := old.Bootstrap().Workspace.URLKey
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for _, flag := range flags[:3] {
-		t.Setenv(flag, "on")
-	}
-	t.Setenv("FLOW_METADATA_CATALOG", "")
-	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "1")
-	fallback := open()
-	t.Cleanup(func() { _ = fallback.Close() })
-	if fallback.BoundedMetadataEnabled() || !fallback.RecordJournalReady() {
-		t.Fatal("bounded admission failure should keep the journal and serve legacy reads")
-	}
-	data, ok := fallback.BootstrapFor(workspace)
-	if !ok || len(data.Issues) == 0 {
-		t.Fatal("legacy fallback lost the installed workspace")
-	}
 	const projectID = "upgrade-fallback-project"
-	if err := fallback.MutateWorkspace(t.Context(), workspace, "test.upgrade_fallback", projectID, nil, func(data *domain.Bootstrap) error {
-		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Written before admission", TeamIDs: []string{data.Teams[0].ID}})
+	ctx := WithColdWork(t.Context(), "startup fixture")
+	if err := old.MutateWorkspace(ctx, workspace, "test.upgrade_fallback", projectID, nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Committed before restart", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := fallback.Close(); err != nil {
+	workspaceID := old.Bootstrap().Workspace.ID
+	head := scaleHeadOf(t, old, workspaceID)
+	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "1")
+	if failed, err := OpenSQLiteTestFixture(path); failed != nil || !errors.Is(err, ErrMetadataWorkBudget) {
+		if failed != nil {
+			_ = failed.Close()
+		}
+		t.Fatalf("startup with exhausted source budget must fail: %v", err)
+	}
+	inspection, err := OpenDatabaseForInspection(ctx, DatabaseConfig{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, statusErr := inspection.RecordJournalCaptureStatus(ctx)
+	if err := inspection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if statusErr != nil || !status.Enabled || status.UncoveredWorkspaces != 0 {
+		t.Fatalf("inspection after failed admission = %+v, %v", status, statusErr)
+	}
+
 	t.Setenv("FLOW_METADATA_SOURCE_BYTES", "")
 	upgraded := open()
 	defer upgraded.Close()
-	if !upgraded.BoundedMetadataEnabled() {
+	if !upgraded.BoundedMetadataEnabled() || !upgraded.RecordJournalReady() {
 		t.Fatal("restart did not admit the prepared workspace")
 	}
-	data, ok = upgraded.BootstrapForContext(WithColdWork(t.Context(), "upgrade fixture"), workspace)
-	if !ok || !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == projectID }) {
-		t.Fatal("bounded restart lost a write committed during legacy fallback")
+	data, ok := upgraded.BootstrapForContext(ctx, workspace)
+	if !ok || !slices.ContainsFunc(data.Projects, func(project domain.Project) bool {
+		return project.ID == projectID && project.Name == "Committed before restart"
+	}) || scaleHeadOf(t, upgraded, workspaceID) != head {
+		t.Fatal("retry changed the committed project or journal cursor")
 	}
 }
 
@@ -135,15 +137,13 @@ func TestDefaultMetadataUpgradeReplacesSQLiteContentTriggers(t *testing.T) {
 	}
 }
 
-func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
-	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestStartupResumesJournalAndCatalogRepair(t *testing.T) {
 	config := preparationDatabase(t)
 	old := openPreparationDatabase(t, config)
 	t.Cleanup(func() { _ = old.Close() })
 	workspace := rolloutWorkspaces(t, old, 1)[0]
-	if err := old.MutateWorkspace(t.Context(), workspace, "test.upgrade_projects", "", nil, func(data *domain.Bootstrap) error {
+	ctx := WithColdWork(t.Context(), "upgrade fixture")
+	if err := old.MutateWorkspace(ctx, workspace, "test.upgrade_projects", "", nil, func(data *domain.Bootstrap) error {
 		for i := range MetadataCatalogBackfillBatch + 1 {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: fmt.Sprintf("upgrade-project-%03d", i), Name: "Before upgrade", TeamIDs: []string{data.Teams[0].ID},
@@ -153,22 +153,35 @@ func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	workspaceID, err := old.WorkspaceIDForKey(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := scaleHeadOf(t, old, workspaceID)
+	if err := old.ResetMetadataCatalogBackfill(ctx, workspace, "projects"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Stop preparation after committing one catalog page. The already
-	// running old replica still writes without a journal transaction token.
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	preparing := openPreparationDatabase(t, config)
-	t.Cleanup(func() { _ = preparing.Close() })
-	progress, err := preparing.BackfillMetadataCatalog(t.Context(), workspace, "projects")
+	// Stop preparation after one committed page. Write the old replica's
+	// canonical rows without a journal transaction token.
+	progress, err := old.BackfillMetadataCatalog(ctx, workspace, "projects")
 	if err != nil || progress.Complete || progress.Processed == 0 {
 		t.Fatalf("expected a resumable catalog page: processed=%d, complete=%t, err=%v", progress.Processed, progress.Complete, err)
 	}
-	if err := preparing.Close(); err != nil {
-		t.Fatal(err)
+	untracked := &sqlDatabase{DB: old.db.DB, dialect: old.dialect}
+	putProject := func(id, name string) {
+		t.Helper()
+		body, err := json.Marshal(domain.Project{ID: id, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := untracked.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?`, body, workspace, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const updatedID, removedID = "upgrade-project-000", "upgrade-project-001"
-	rolloutPutRaw(t, old, workspace, "projects", updatedID, []byte(`{"id":"upgrade-project-000","name":"Written during upgrade"}`))
-	if _, err := old.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, removedID); err != nil {
+	putProject(updatedID, "Written during upgrade")
+	if _, err := untracked.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, removedID); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkRecordJournalCoverage(t.Context(), old.db, workspace); !errors.Is(err, ErrRecordJournalCoverage) {
@@ -184,16 +197,6 @@ func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG"} {
-		t.Setenv(flag, "")
-	}
-	if normalizeDatabaseDriver(config.Driver) == "sqlite" {
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
-		t.Setenv("FLOW_RECORD_HYDRATION", "on")
-		t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	}
-	ceiling, _ := defaultMetadataMemory(1<<30, 16<<30, 0)
-	t.Setenv("FLOW_METADATA_MEMORY_BYTES", strconv.FormatInt(ceiling, 10))
 	upgraded := openPreparationDatabase(t, config)
 	t.Cleanup(func() { _ = upgraded.Close() })
 	if !upgraded.BoundedMetadataEnabled() {
@@ -202,6 +205,28 @@ func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
 	var report BoundedMetadataPreparation
 	if err := upgraded.boundedMetadataReadiness(t.Context(), &report); err != nil || !report.Ready {
 		t.Fatalf("incomplete journal or catalog after restart: %v", err)
+	}
+	assertRepair := func(previous string) string {
+		t.Helper()
+		changes, cursor := readAllChanges(t, upgraded, workspaceID, previous)
+		if cursor == previous || !slices.ContainsFunc(changes, func(change CommittedChange) bool {
+			return slices.Contains(change.Invalidations, "workspace")
+		}) {
+			t.Fatalf("expected a new cursor with workspace invalidation, got %q from %q (%d changes)", cursor, previous, len(changes))
+		}
+		return cursor
+	}
+	head = assertRepair(head)
+	keys, err := queryStrings(ctx, upgraded.db, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key LIKE 'upgrade-project-%' ORDER BY collection_order,record_key`, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKeys := []string{updatedID}
+	for i := 2; i <= MetadataCatalogBackfillBatch; i++ {
+		wantKeys = append(wantKeys, fmt.Sprintf("upgrade-project-%03d", i))
+	}
+	if !slices.Equal(keys, wantKeys) {
+		t.Fatalf("persisted order differs after repair (%d rows, want %d)", len(keys), len(wantKeys))
 	}
 	var searchContent, searchRules string
 	if err := upgraded.db.QueryRowContext(t.Context(), `SELECT d.content,r.rules FROM metadata_search_documents d
@@ -227,19 +252,7 @@ func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
 
 	// During a rolling upgrade an old replica can keep writing after the
 	// first bounded replica admits the workspace.
-	if err := old.ReloadWorkspace(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.MutateWorkspace(t.Context(), workspace, "test.upgrade_live_write", updatedID, nil, func(data *domain.Bootstrap) error {
-		for i := range data.Projects {
-			if data.Projects[i].ID == updatedID {
-				data.Projects[i].Name = "Written after admission"
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putProject(updatedID, "Written after admission")
 	if err := checkRecordJournalCoverage(t.Context(), upgraded.db, workspace); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("expected a journal gap from the running legacy writer: %v", err)
 	}
@@ -249,6 +262,7 @@ func TestDefaultMetadataUpgradeResumesLegacyWrites(t *testing.T) {
 	if err := checkRecordJournalCoverage(t.Context(), upgraded.db, workspace); err != nil {
 		t.Fatalf("reload left a journal coverage gap: %v", err)
 	}
+	assertRepair(head)
 	if err := upgraded.db.QueryRowContext(t.Context(), `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, updatedID).Scan(&summary); err != nil {
 		t.Fatal(err)
 	}

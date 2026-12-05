@@ -177,7 +177,7 @@ dialect	./cmd/server	TestConsentWireShapes
 dialect	./cmd/server	TestConsentWireTimestampErrors
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
-dialect	./cmd/server	TestCreatedWorkspaceMatchesLegacy
+dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
 dialect	./cmd/server	TestCreationProjectionScope
 dialect	./cmd/server	TestCreatorDifferential
@@ -718,8 +718,7 @@ dialect	./cmd/server	TestScaleResourceRequestLifetime
 dialect	./cmd/server	TestScaleResourceRequestOffContextAndHTTPParity
 dialect	./cmd/server	TestScaleReusedBootstrapPermissionDifferential
 dialect	./cmd/server	TestScaleRevokeWhileDeltaReadAndDurableReplay
-dialect	./cmd/server	TestScaleRollbackReopenWithoutCatalogCompletion
-dialect	./cmd/server	TestScaleRollbackRoundTrip
+dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestScaleRoutineCredentialEventsStaySilent
 dialect	./cmd/server	TestScaleSCIMProfileAndAudit
 dialect	./cmd/server	TestScaleScopedAccessorWorkedExamples
@@ -868,6 +867,7 @@ dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgeIdentityDifferential
 dialect	./cmd/server	TestWorkspaceRenameColdDifferential
+dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
 dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
@@ -990,7 +990,6 @@ dialect	./internal/store	TestBorrowedIssueSourceDiscriminator
 dialect	./internal/store	TestBorrowedSourceOriginGuard
 dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
-dialect	./internal/store	TestBoundedStartupMatchesLegacy
 dialect	./internal/store	TestCallbackRecipientAdmission
 dialect	./internal/store	TestCallbackRuleMultiplicityAdmission
 dialect	./internal/store	TestCandidateRowsDifferential
@@ -1970,7 +1969,7 @@ dialect	./internal/store	TestScaleRecordPermissionDifferential
 dialect	./internal/store	TestScaleRecordQueryBounds
 dialect	./internal/store	TestScaleRecordReloadScopeIsolation
 dialect	./internal/store	TestScaleRecordScopeNilEmptyAndIsolation
-dialect	./internal/store	TestScaleRecoveryPrimitiveMeasurement
+dialect	./internal/store	TestScaleRecoveryStartupGolden
 dialect	./internal/store	TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest
 dialect	./internal/store	TestScaleRecoveryRejectsUnknownPolicySetting
 dialect	./internal/store	TestScaleRedisRecoveryRechecksPolicyWithoutFullDecode
@@ -2126,6 +2125,7 @@ dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStartupMigrationInstalledSource
+dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary
 dialect	./internal/store	TestStreamCounterIsPayloadLength

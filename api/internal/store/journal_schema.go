@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -21,7 +20,7 @@ const sqliteRecordJournalPolicyEpochVersion = 35
 const recordJournalScopedPolicyVersion = 45
 const recordJournalSeedCursorVersion = 46
 
-var errRecordJournalTriggerPermission = errors.New("record journal trigger permission denied")
+var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
 // Triggers capture keys, never canonical bodies. The transaction token is
 // connection-local on external databases. SQLite has one writer, so its
@@ -32,7 +31,6 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if s.dialect != "mysql" {
 		capture = RecordJournalCaptureTriggers
 	}
-	legacyOnDenied := s.dialect == "mysql" && capture == RecordJournalCaptureTriggers && (mode == "shadow" || strings.TrimSpace(os.Getenv("FLOW_RECORD_JOURNAL")) == "")
 	// application: this start records journal inputs in the application
 	// (record_capture.go) and issues no trigger DDL. An automatic start
 	// keeps triggers unless the account cannot install them, or the
@@ -169,8 +167,8 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		enabled = 0
 		if !application {
 			if err := s.dropRecordJournalTriggers(ctx, triggers); err != nil {
-				if legacyOnDenied && isMySQLSearchPermissionError(err) {
-					return errRecordJournalTriggerPermission
+				if capture == RecordJournalCaptureTriggers && s.dialect == "mysql" && isMySQLSearchPermissionError(err) {
+					return ErrRecordJournalTriggerPermission
 				}
 				if capture != RecordJournalCaptureAuto || !isMySQLSearchPermissionError(err) {
 					return err
@@ -212,7 +210,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	for index, spec := range triggerSpecs {
 		if err := s.installRecordJournalTrigger(ctx, spec); err != nil {
 			denied := s.dialect == "mysql" && isMySQLSearchPermissionError(err)
-			if denied && (legacyOnDenied || capture == RecordJournalCaptureAuto) {
+			if denied {
 				if index == 0 && !triggers {
 					// Nothing was installed: record that no trigger fires.
 					if err := s.persistRecordJournalCapture(ctx, RecordJournalCaptureTriggers, false); err != nil {
@@ -221,21 +219,13 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 				} else {
 					triggers = true
 				}
-				if legacyOnDenied {
+				if capture == RecordJournalCaptureTriggers {
 					if capturing == 0 && index == 0 {
 						if _, resetErr := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET capturing=0 WHERE id=1`); resetErr != nil {
 							return resetErr
 						}
 					}
-					if !triggers {
-						// This replica writes without capture. A later
-						// capturing start must walk every workspace again
-						// (as after off); peers fail closed meanwhile.
-						if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {
-							return err
-						}
-					}
-					return errRecordJournalTriggerPermission
+					return ErrRecordJournalTriggerPermission
 				}
 				application = true
 				break
