@@ -29,8 +29,7 @@ func inlineRootPagesRoot(t *testing.T) string {
 
 func TestInlineRootScopedPages(t *testing.T) {
 	raw := inlineRootPagesRoot(t)
-	f, view := inlineRootSpoolFixture(t, raw)
-	t.Cleanup(view.releaseMetadataLogicalSources)
+	f, view, raw := inlineRootSpoolFixture(t, raw)
 	workspace := f.data.Workspace.URLKey
 	var fields map[string]metadataCollectionRange
 	for _, event := range []string{"", "integration_delivery.claimed", "integration_delivery.retry", "integration_delivery.other"} {
@@ -68,6 +67,10 @@ func TestInlineRootScopedPages(t *testing.T) {
 				t.Fatal("SQL page choice changed last-occurrence field ranges")
 			}
 			assertRootBytes(t, root, raw)
+			role, err := root.shortString(root.fields["viewerRole"])
+			if err != nil || role != "final" {
+				t.Fatal("SQL page choice changed the last duplicate value", role, err)
+			}
 			shapes, err := root.shapes()
 			if err != nil || !reflect.DeepEqual(shapes, map[string]string{"projects": "array", "integrationConnections": "array"}) {
 				t.Fatal("SQL page choice changed manifest", shapes, err)
@@ -118,8 +121,7 @@ func TestInlineRootScopedPages(t *testing.T) {
 
 func TestSnapshotReaderPageBoundaries(t *testing.T) {
 	raw := inlineRootPagesRoot(t)
-	f, view := inlineRootSpoolFixture(t, raw)
-	t.Cleanup(view.releaseMetadataLogicalSources)
+	f, view, raw := inlineRootSpoolFixture(t, raw)
 	workspace := f.data.Workspace.URLKey
 	tx, err := view.db.BeginTx(t.Context(), metadataReadOptions(view.dialect))
 	if err != nil {

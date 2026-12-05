@@ -1206,6 +1206,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Match initiative overview spacing, property pills, header controls and latest update cards on phones without changing desktop layout.
 
 ### Fixed
+- Exercise inline metadata, visibility keys, and cold team merge parity with fixtures that PostgreSQL can store.
 - Keep project and initiative timelines responsive in large workspaces by rendering the visible rows and dates. Planning pages also reuse progress totals and read issue details and activity only for the projects and favorites that need them.
 - Preserve the Today chip's rounded edges on compact project timelines.
 - Run the timeline performance gate against the production web build in CI.

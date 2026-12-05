@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func inlineResidentInlineProjects(t *testing.T) (scaleFixture, *SQLiteStore, []byte) {
@@ -154,26 +156,37 @@ func TestInlineResidentSkippedValidation(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	cases := []struct {
 		name, suffix string
-		coverage     bool
+		want         error
 	}{
-		{"invalid-record-json", `,"projects":[0,]}`, false},
-		{"unknown-root", `,"unregistered":true}`, true},
-		{"unsplit-external", `,"notifications":[{}]}`, true},
+		{"valid-record-json", `,"projects":[{"id":"skipped","description":"[0,] \u0001"}]}`, nil},
+		{"invalid-record-json", `,"projects":[0,]}`, errMetadataCollectionJSON},
+		{"unknown-root", `,"unregistered":true}`, ErrBoundedMetadataCoverage},
+		{"unsplit-external", `,"notifications":[{}]}`, ErrBoundedMetadataCoverage},
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
 			changed := append(append([]byte(nil), raw[:len(raw)-1]...), item.suffix...)
-			if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", changed, workspace); err != nil {
+			_, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", changed, workspace)
+			if f.dialect == "postgres" && item.want == errMetadataCollectionJSON {
+				// The journal trigger's jsonb projection rejects malformed bytes
+				// before the resident reader can see them.
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "22P02" {
+					t.Fatal("expected PostgreSQL to reject malformed JSON", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, _, err = probe.readResidentWorkspace(t.Context(), tx, workspace)
-			tx.Rollback()
-			if err == nil || item.coverage && !errors.Is(err, ErrBoundedMetadataCoverage) || probe.metadataResidency.work.used != 0 {
-				t.Fatalf("invalid skipped field accepted or leaked: %v", err)
+			defer tx.Rollback()
+			got, _, _, err := probe.readResidentWorkspace(t.Context(), tx, workspace)
+			if !errors.Is(err, item.want) || len(got.Projects) != 0 || probe.metadataResidency.work.used != 0 {
+				t.Fatal("unexpected resident result or retained work", err, "want", item.want)
 			}
 		})
 	}
