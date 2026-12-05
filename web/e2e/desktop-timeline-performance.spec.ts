@@ -102,6 +102,40 @@ async function scrollWindows(scroller: Locator) {
   })
 }
 
+async function sampleRoadmapScroll(roadmap: Locator, input: () => Promise<void>, destination: 'top' | 'bottom') {
+  const stop = await roadmap.evaluateHandle(node => {
+    const header = node.querySelector('.li-roadmap-top')!
+    const frames: { time: number; top: number; rows: number }[] = []
+    let frame: number
+    const sample = (time: number) => {
+      const viewportTop = node.getBoundingClientRect().top
+      const top = Math.max(viewportTop, header.getBoundingClientRect().bottom)
+      const bottom = viewportTop + node.clientHeight
+      const rows = [...node.querySelectorAll('.li-roadmap-row')].filter(row => {
+        const rect = row.getBoundingClientRect()
+        return rect.bottom > top && rect.top < bottom
+      }).length
+      frames.push({ time, top: node.scrollTop, rows })
+      frame = requestAnimationFrame(sample)
+    }
+    sample(performance.now())
+    return () => { cancelAnimationFrame(frame); return frames }
+  })
+  try {
+    await input()
+    await expect.poll(() => roadmap.evaluate((node, end) => {
+      const target = end === 'top' ? 0 : node.scrollHeight - node.clientHeight
+      return Math.abs(node.scrollTop - target)
+    }, destination)).toBeLessThanOrEqual(2)
+    return await stop.evaluate(async finish => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      return finish()
+    })
+  } finally {
+    await stop.dispose()
+  }
+}
+
 test.use({ viewport: { width: 1440, height: 900 } })
 test.setTimeout(180_000)
 
@@ -195,6 +229,15 @@ test('opens and scrolls large project and initiative timelines within a bounded 
     expect(result.maxLeft).toBeGreaterThan(1_000)
     expect(result.peakRows).toBeLessThan(42)
     expect(result.peakNodes).toBeLessThan(2_500)
+  })
+  await test.step('keep roadmap rows visible through wheel and keyboard jumps', async () => {
+    const maxTop = await initiative.evaluate(node => node.scrollHeight - node.clientHeight)
+    await initiative.hover()
+    const wheel = await sampleRoadmapScroll(initiative, () => page.mouse.wheel(0, maxTop), 'bottom')
+    await initiative.locator('.li-roadmap-project-name').last().focus()
+    const keyboard = await sampleRoadmapScroll(initiative, () => page.keyboard.press('Home'), 'top')
+    expect(wheel.filter(frame => frame.rows === 0), 'wheel frames without rows').toEqual([])
+    expect(keyboard.filter(frame => frame.rows === 0), 'keyboard frames without rows').toEqual([])
   })
 
   const projectIssues = `/${workspaceKey}/project/${project.slugId}/issues`

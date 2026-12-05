@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep timeline rows visible during fast wheel, keyboard, and scrollbar scrolling.
 - Keep the invite form and its draft open when the Members directory finishes loading.
 - Read document detail and history from their SQL policy snapshot when a concurrent commit leaves the installed copy behind. Keep the selected versions available across content edits and check live access before delivery.
 - Exercise phone document metadata with the negotiated detail response and saved account preferences.
