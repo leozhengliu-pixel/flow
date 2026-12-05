@@ -1937,6 +1937,7 @@ export const zhCN: Record<string, string> = {
   "Restore…": "恢复…",
   "Docs↗": "文档↗",
   "Connected as": "连接身份",
+  "Could not load team settings": "无法加载团队设置",
   "Could not save team settings": "无法保存团队设置",
   loops: "个 Loops",
   characters: "个字符",
