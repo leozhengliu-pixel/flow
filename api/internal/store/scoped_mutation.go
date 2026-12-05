@@ -361,14 +361,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
-		var aggregateID string
-		if len(fields) > 0 && s.verifyMixedSourceMutation() {
-			aggregateID, err = s.verifyMutationCallback(ctx, tx, "scoped discussion", stored, &next, fields, payload, mutate)
-			restoreUnlistedMetadata(&current, stored, fields)
-			fields = nil
-		} else {
-			aggregateID, err = mutate(&next)
-		}
+		aggregateID, err := mutate(&next)
 		next.CollaborationUpdates = nil
 		if len(fields) > 0 {
 			restoreUnlistedMetadata(&current, stored, fields)

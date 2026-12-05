@@ -62,6 +62,24 @@ func mutationInputActor(actor domain.User) domain.User {
 	return owned
 }
 
+func cloneCallbackInput(data domain.Bootstrap) domain.Bootstrap {
+	owned := cloneBootstrap(data)
+	owned.NextIssueNumber = data.NextIssueNumber
+	owned.ActivityHistoryLoader = data.ActivityHistoryLoader
+	owned.ActivityHistoryError = data.ActivityHistoryError
+	if data.ActivityHistoryHeads != nil {
+		owned.ActivityHistoryHeads = cloneSnapshotValue(reflect.ValueOf(data.ActivityHistoryHeads)).Interface().(map[string]domain.ActivityEvent)
+	}
+	owned.Viewer = mutationInputActor(data.Viewer)
+	owned.ViewerTeamIDs = slices.Clone(data.ViewerTeamIDs)
+	for i := range owned.Users {
+		if data.Users[i].Via != nil {
+			owned.Users[i] = mutationInputActor(data.Users[i])
+		}
+	}
+	return owned
+}
+
 // Discussion reference refreshes and issue suggestions need the linked
 // projects, not every project's history and discussion. Each selected record
 // is still deeply owned, including its nested permissions and user copies.

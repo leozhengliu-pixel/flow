@@ -126,29 +126,53 @@ func TestScaleRecordInputsPreserveOwnedAttribution(t *testing.T) {
 	}
 }
 
-func TestScaleOracleRepeatedClocksRetainExactSemantics(t *testing.T) {
+func TestStartupRetainsRepeatedProjectTimestamps(t *testing.T) {
 	known := time.Date(2026, 11, 12, 8, 0, 0, 123, time.UTC)
-	generated := known.Add(time.Hour)
-	result := mutationCallbackResult{Data: domain.Bootstrap{Projects: make([]domain.Project, 128)}}
-	for i := range result.Data.Projects {
-		result.Data.Projects[i].CreatedAt = known
+	later := known.Add(time.Hour)
+	config := journalScaleDatabaseConfig(t)
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := seedJournalScaleDatabase(t, repo)
+	workspace := f.data.Workspace.URLKey
+	projects := make([]domain.Project, 128)
+	for i := range projects {
+		projects[i] = domain.Project{ID: "timestamp-" + strconv.Itoa(i), CreatedAt: known, Description: "existing description: " + known.Format(time.RFC3339Nano)}
 		if i%2 == 1 {
-			result.Data.Projects[i].CreatedAt = generated
+			projects[i].CreatedAt = later
 		}
 	}
-	// A timestamp embedded inside an existing string was protected before
-	// caching, just like a complete timestamp field, and must remain exact.
-	protected := []byte("existing description: " + known.Format(time.RFC3339Nano) + " remains exact")
-	value := normalizedMutationResult(result, protected).(map[string]any)
-	projects := value["data"].(map[string]any)["projects"].([]any)
-	for i, project := range projects {
-		want := known.Format(time.RFC3339Nano)
-		if i%2 == 1 {
-			want = "<callback clock>"
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "timestamp fixture"), workspace, "test.project_timestamps", workspace, nil, func(data *domain.Bootstrap) error {
+		data.Projects = projects
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	check := func(data domain.Bootstrap) {
+		t.Helper()
+		if len(data.Projects) != len(projects) {
+			t.Fatalf("got %d project rows, expected %d", len(data.Projects), len(projects))
 		}
-		if got := project.(map[string]any)["createdAt"]; got != want {
-			t.Fatalf("clock %d: got %v, want %s", i, got, want)
+		for i, got := range data.Projects {
+			want := projects[i]
+			if got.ID != want.ID || !got.CreatedAt.Equal(want.CreatedAt) || got.Description != want.Description {
+				t.Fatalf("project %d = %s %v %q, want %s %v %q", i, got.ID, got.CreatedAt, got.Description, want.ID, want.CreatedAt, want.Description)
+			}
 		}
+	}
+	check(storedState(t, repo, workspace))
+	for _, source := range []*SQLiteStore{repo, peer} {
+		data, found := source.WorkspaceMetadataForRead(t.Context(), workspace)
+		if !found {
+			t.Fatal("fixture workspace is missing")
+		}
+		check(data)
 	}
 }
 

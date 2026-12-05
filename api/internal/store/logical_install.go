@@ -101,9 +101,7 @@ func metadataStampPrecedes(candidate, installed copyStamp) bool {
 // Test views transfer the actual owner-installed logical generation. This is
 // deliberately separate from cold SQL recovery, which normalizes its source.
 func (s *SQLiteStore) captureLogicalTestView(ctx context.Context, owner *SQLiteStore, keys []string) error {
-	if err := owner.completeActivationTestCatalog(ctx); err != nil {
-		return err
-	}
+	ctx = metadataLogicalUnpinnedContext(ctx)
 	owner.mu.Lock()
 	if !slices.Contains(owner.logicalTestViews, s.metadataResidency) {
 		owner.logicalTestViews = append(owner.logicalTestViews, s.metadataResidency)
@@ -116,11 +114,17 @@ func (s *SQLiteStore) captureLogicalTestView(ctx context.Context, owner *SQLiteS
 			owner.mu.RUnlock()
 			return sql.ErrNoRows
 		}
-		stamp := copyStamp{workspaceID: data.Workspace.ID, revision: -1}
-		if known, ok := owner.copyRevisionLocked(workspace); ok {
-			stamp = copyStamp{workspaceID: known.workspaceID, revision: known.revision}
+		var source *metadataLogicalSource
+		var err error
+		if owner.metadataResidency != nil {
+			source, err = owner.retainMetadataLogicalSource(ctx, workspace)
+		} else {
+			stamp := copyStamp{workspaceID: data.Workspace.ID, revision: -1}
+			if known, ok := owner.copyRevisionLocked(workspace); ok {
+				stamp = copyStamp{workspaceID: known.workspaceID, revision: known.revision}
+			}
+			source, err = captureMetadataLogicalSource(ctx, data, stamp)
 		}
-		source, err := captureMetadataLogicalSource(ctx, data, stamp)
 		cost := uint64(4096)
 		fields := metadataLogicalPolicyFields()
 		var policy domain.Bootstrap

@@ -1785,7 +1785,6 @@ dialect	./internal/store	TestScaleCursorBindingAndPrivacy
 dialect	./internal/store	TestScaleCustomerFilterDifferential
 dialect	./internal/store	TestScaleDecodedContainersAreBudgeted
 dialect	./internal/store	TestScaleDeferredAuditSharedPrerequisite
-dialect	./internal/store	TestScaleDifferentialOracleChecksSideEffects
 dialect	./internal/store	TestScaleDirectSQLVersionsAndTombstones
 dialect	./internal/store	TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations
 dialect	./internal/store	TestScaleDirectoryDifferential
@@ -1799,7 +1798,6 @@ dialect	./internal/store	TestScaleDocumentDirectorySourcesOrdinalsAndSearch
 dialect	./internal/store	TestScaleDocumentMarkersDecodeAndExpansionIsBounded
 dialect	./internal/store	TestScaleDocumentPointWriteBudget
 dialect	./internal/store	TestScaleDocumentReadSkipProjects
-dialect	./internal/store	TestScaleEqualCollectionsKeepGeneratedReferenceBindings
 dialect	./internal/store	TestScaleEveryMetadataFieldHasResidencyDecision
 dialect	./internal/store	TestScaleFailedBatchRollsBackCheckpointAndRelations
 dialect	./internal/store	TestScaleFinalFlushFailureRollsBackRevisions
@@ -1879,14 +1877,12 @@ dialect	./internal/store	TestScaleIssueAuthorizationLargeIgnoredAndCodec
 dialect	./internal/store	TestScaleIssueAuthorizationLegacyHeaders
 dialect	./internal/store	TestScaleIssueAuthorizationOwnershipAndFailures
 dialect	./internal/store	TestScaleIssueAuthorizationTransferLifetime
-dialect	./internal/store	TestScaleIssueCallbackLookupBridge
 dialect	./internal/store	TestScaleIssueEditorCollaboration
 dialect	./internal/store	TestScaleIssueEditorDefaultsAndFailure
 dialect	./internal/store	TestScaleIssueEditorFormerNative
 dialect	./internal/store	TestScaleIssueEditorFormerSQL
 dialect	./internal/store	TestScaleIssueEditorNativeBodyFraming
 dialect	./internal/store	TestScaleIssueEditorNativeDynamicAdmission
-dialect	./internal/store	TestScaleIssueEditorVerifierOwnedLookups
 dialect	./internal/store	TestScaleIssuePersistenceCanonicalIdentityBoundary
 dialect	./internal/store	TestScaleIssuePersistenceCanonicalPeerRebase
 dialect	./internal/store	TestScaleIssuePersistenceDocumentChaining
@@ -1955,7 +1951,6 @@ dialect	./internal/store	TestScaleOffsetTimestampsDecodeAsLegacy
 dialect	./internal/store	TestScaleOldAndScopedWritersKeepBothChanges
 dialect	./internal/store	TestScaleOldWritersFailCoverageAndRevokeAccess
 dialect	./internal/store	TestScaleDocumentMutationRefreshesReferencesBeforeActor
-dialect	./internal/store	TestScaleOracleRepeatedClocksRetainExactSemantics
 dialect	./internal/store	TestScaleOrderedPagesAndRetention
 dialect	./internal/store	TestScaleOversizedSummaryAndEmptyMapKey
 dialect	./internal/store	TestScaleOwnedChildReadCloseAndBindings
@@ -2076,9 +2071,6 @@ dialect	./internal/store	TestScaleUnchangedSummaryKeepsRelations
 dialect	./internal/store	TestScaleUnloadedMutationKeepsStoredValues
 dialect	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 dialect	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
-dialect	./internal/store	TestScaleVerificationDetectsOmittedReadsAndWrites
-dialect	./internal/store	TestScaleVerificationDetectsResponseOnlyDifferences
-dialect	./internal/store	TestScaleVerificationPreservesFieldsAndIdentities
 dialect	./internal/store	TestScaleWebhookDisableWriteBodyBound
 dialect	./internal/store	TestScaleWebhookDisableWriteDifferential
 dialect	./internal/store	TestScaleWebhookDisableWriteInlineNative
@@ -2110,7 +2102,11 @@ dialect	./internal/store	TestSearchKeyBoundDifferential
 dialect	./internal/store	TestSelectedTestViewDefaultsViewerAndExactKeys
 dialect	./internal/store	TestSelectedTestViewIsolatesMalformedWorkspace
 dialect	./internal/store	TestSelectedTestViewPhysicalNULAndPoolOne
+dialect	./internal/store	TestSelectedTestViewRetainsServingGeneration
 dialect	./internal/store	TestSelectedTestViewViewerBudgetBeforeSQL
+dialect	./internal/store	TestSelectedCallbackPersistsDeclaredFieldsAndResponse
+dialect	./internal/store	TestScaleIssueEditorLookupLifetime
+dialect	./internal/store	TestStartupRetainsRepeatedProjectTimestamps
 dialect	./internal/store	TestServingStartupRequiresMetadataReadiness
 dialect	./internal/store	TestSessionAggregateFrames
 dialect	./internal/store	TestSessionCanonicalFrames

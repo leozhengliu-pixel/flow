@@ -182,28 +182,6 @@ func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	}
 }
 
-func TestScaleDifferentialOracleChecksSideEffects(t *testing.T) {
-	before := domain.Bootstrap{Documents: []domain.Document{{ID: "target"}, {ID: "hidden"}}, Subscriptions: []domain.Subscription{{ID: "subscription", ResourceID: "target"}}}
-	full := cloneCallbackInput(before)
-	narrow := cloneCallbackInput(before)
-	narrow.Documents = slices.Clone(narrow.Documents[:1])
-	callback := func(data *domain.Bootstrap) (string, error) {
-		data.Subscriptions[0].Events = []string{strings.Repeat("x", len(data.Documents))}
-		return "target", nil
-	}
-	a, _, _ := runVerifiedCallback(&narrow, nil, nil, nil, callback)
-	b, _, _ := runVerifiedCallback(&full, nil, nil, nil, callback)
-	a.Data.Documents = b.Data.Documents
-	protected, _ := json.Marshal(before)
-	if path := compareMutationCallbacks(t.Context(), a, b, protected); !strings.Contains(path, "subscriptions") {
-		t.Fatalf("oracle missed an association side effect: %s", path)
-	}
-	a.Data.Subscriptions = b.Data.Subscriptions
-	if path := compareMutationCallbacks(t.Context(), a, b, protected); path != "" || !reflect.DeepEqual(a.Data, b.Data) {
-		t.Fatalf("oracle rejected equivalent data: %s", path)
-	}
-}
-
 func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)

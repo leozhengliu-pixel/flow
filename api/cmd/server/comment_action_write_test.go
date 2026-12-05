@@ -338,7 +338,6 @@ func TestScaleCommentActionClaimRaceDifferential(t *testing.T) {
 						defer closeOutput()
 						claimed := false
 						claimCtx := store.WithIssueDiscussionMutation(ctx, c.issue, c.comment.ID)
-						claimCtx = store.ContextWithMutationResults(claimCtx, &claimed)
 						if service.store.BoundedMetadataEnabled() {
 							claimCtx = store.ContextWithCommentActionProposal(claimCtx, store.CommentActionProposal{IssueID: c.issue, CommentID: c.comment.ID})
 						}

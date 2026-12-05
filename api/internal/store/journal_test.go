@@ -49,6 +49,20 @@ func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return seedJournalScaleDatabase(t, repo)
+}
+
+func servingJournalScaleDatabase(t *testing.T) scaleFixture {
+	t.Helper()
+	repo, err := OpenDatabaseContext(t.Context(), journalScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seedJournalScaleDatabase(t, repo)
+}
+
+func seedJournalScaleDatabase(t *testing.T, repo *SQLiteStore) scaleFixture {
+	t.Helper()
 	t.Cleanup(func() { _ = repo.Close() })
 	user, token, err := repo.Register(t.Context(), "P09 owner", idgen.New("scale-p09-")+"@example.test", "p09-fixture-password")
 	if err != nil {
