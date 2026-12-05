@@ -1110,6 +1110,7 @@ dialect	./internal/store	TestDocumentAuxiliaryInstalledLifetimeAndGrowth
 dialect	./internal/store	TestDocumentAuxiliaryLiteralAndOwnership
 dialect	./internal/store	TestDocumentAuxiliaryTrashJSONHeaders
 dialect	./internal/store	TestDocumentAuxiliaryTypedTrashAdmission
+dialect	./internal/store	TestDocumentReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentPointWriteGolden

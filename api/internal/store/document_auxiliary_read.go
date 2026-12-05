@@ -24,6 +24,7 @@ type DocumentAuxiliaryReadRequest struct {
 type DocumentAuxiliaryRead struct {
 	Data     domain.Bootstrap
 	document *DocumentRead
+	borrowed bool
 	once     sync.Once
 }
 
@@ -60,7 +61,13 @@ func (r *DocumentAuxiliaryRead) LoadRevisionBodies(ctx context.Context, revision
 		Document: domain.Document{Revisions: revisions},
 		owner:    r.document.owner,
 	}
-	return value.revisions(ctx, r.Data.Workspace.URLKey)
+	if err := value.revisions(ctx, r.Data.Workspace.URLKey); err != nil {
+		return err
+	}
+	if !r.borrowed && r.document.epoch != "" {
+		return r.document.ValidateAuthority(ctx)
+	}
+	return ctx.Err()
 }
 
 func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentAuxiliaryReadRequest) (_ *DocumentAuxiliaryRead, err error) {
@@ -83,6 +90,7 @@ func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace,
 	}
 	held, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	borrowed = borrowed && userID != "" && held.database == s.db && (workspace == "" || held.workspace == workspace)
+	read.borrowed = borrowed
 	if borrowed {
 		if held.reader == nil {
 			return nil, ErrMetadataRecordQuery
@@ -120,14 +128,26 @@ func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace,
 		if err != nil {
 			return nil, err
 		}
+		document.stamp, document.epoch, document.workspace = stamp, epoch, workspace
 	}
+	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 	if borrowed {
 		document.owner.source, err = document.documentAuxiliaryCallerSource(snapshot, held.metadata, stamp, userID, request)
 		if err != nil {
 			return nil, err
 		}
+	} else if epoch != "" {
+		fields := append(slices.Clone(policyFields), "documents", "projects", "favorites")
+		if request.History {
+			fields = append(fields, "trash")
+		} else {
+			fields = append(fields, "documentContentDrafts")
+		}
+		if err = document.owner.bindDirectorySnapshotSource(snapshot, tx, workspace, stamp, epoch, fields); err != nil {
+			return nil, err
+		}
 	}
-	for _, field := range append([]string{"workspace", "viewer"}, documentReadPolicyFields...) {
+	for _, field := range policyFields {
 		if err = document.documentNativeField(snapshot, field, true); err != nil {
 			return nil, err
 		}
@@ -226,13 +246,9 @@ func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace,
 		if err = tx.Rollback(); err != nil {
 			return nil, err
 		}
-		if s.db.journalReady.Load() {
-			current, err := s.AuthzEpoch(ctx, stamp.workspaceID)
-			if err != nil {
+		if epoch != "" {
+			if err = document.ValidateAuthority(ctx); err != nil {
 				return nil, err
-			}
-			if current != epoch {
-				return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 			}
 		}
 	}

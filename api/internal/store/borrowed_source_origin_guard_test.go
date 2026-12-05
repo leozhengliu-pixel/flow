@@ -89,8 +89,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_scan.go": "dd147c46e1bad9c304a87f9968b4944171159f97463b741d523d74dc9940d7ba",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
-		// Document detail checks for a borrowed snapshot before refreshing the installed generation.
-		"document_detail_read.go": "8383d1d2a7813de54e9278602d99e068999beb418e35516bd626443e59f9db2f",
+		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
+		"document_detail_read.go": "388f52cebc34a100cfbdf9809f084415e3d84ad3bd776f325474b8556f2de2e3",
 		// Point authorization retains an installed source, and validation drops
 		// any inherited SQL reader before checking the live stamp and epoch.
 		"point_authorization.go":                 "428645cdee3ecc0652de64c34c0dbd4f4db522e4a82c33ff32175e557d4f356b",
@@ -144,9 +144,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"cycle_schedule_write.go":                             "58ef61a709cacb99082c225cb78475ef50aa3001723f07df5306db65efd2bd88",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
-		"document_auxiliary_read.go":                          "509970bec9f7e70a18b5054485374e46e441f5a03c31dfb491497ba16b570a6d",
+		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
-		"document_read.go":                                    "2771e1db7e6eaddda7db42588a8a290a9ea0b98c33321d301788250c380e9ad0",
+		"document_read.go":                                    "552c09d4f2e2487e170471f4d75193728ee9c47696d1b1027cd7f7c630d7ab03",
 		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
@@ -225,6 +225,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"collaboration_document_read.go:beginCollaborationDocumentRead:sql": 1,
 		"collection_snapshot.go:metadataCollectionsInSnapshot:sql":          1,
 		"document_auxiliary_read.go:BeginDocumentAuxiliaryRead:sql":         1,
+		"document_detail_read.go:documentDetailFromSnapshot:sql":            1,
 		"document_directory_read.go:BeginDocumentDirectoryRead:sql":         1,
 		"document_read.go:BeginDocumentRead:sql":                            1,
 		// ValidateAuthority reads the live stamp and epoch, as AuthzEpoch.
