@@ -9,7 +9,7 @@
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Owned source/policy/header/output primitive for the five public resource connections.",
-      "callers": ["BeginResourceDirectoryRead", "BeginIssueLabelDirectoryRead"]
+      "callers": ["BeginResourceDirectoryRead", "BeginIssueLabelDirectoryRead", "BeginLegacyLabelDirectoryRead"]
     }
   }
 }

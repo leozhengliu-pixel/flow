@@ -14,8 +14,8 @@ import (
 // read workspaceData's BootstrapForUser: the viewer's projection with every
 // visible issue hydrated, narrowed by the request's API key, whose labels
 // carry refreshResourceCounts' counts. Here the labels come from the reviewed
-// resource directory read (the same viewer projection of the installed
-// labels, projects and initiatives, without issues), narrowed by the same
+// resource directory read (the viewer projection of the labels, projects
+// and initiatives, without issues), narrowed by the same
 // filterBootstrapForAPIKey, each loaded whole in source order; keep selects
 // the route's labels. Their counts replay refreshResourceCounts: the visible
 // unarchived issues carrying the label (VisibleLabelIssueCounts over the
@@ -28,18 +28,11 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 	userID := ""
 	var key *domain.APIKey
 	var handed *domain.Bootstrap
-	var access *store.IssueRecordAccess
 	if !s.authDisabled {
 		userID = authUser(r).ID
 		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 			key = &credential
 		}
-		_, current, err := s.requestIssueQueryAccess(r)
-		if err != nil {
-			s.labelsBoundedError(w, r, err)
-			return
-		}
-		access = &current
 		if data, ok := takePagedMetadata(r, workspace, userID); ok {
 			handed = &data
 		} else if !acquireProjection(r) {
@@ -49,21 +42,25 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 			return
 		}
 	}
-	// A concurrent access change (another request's key use stamp, a
-	// membership edit) restarts the read on the changed access, as the
-	// other bounded resource reads do; the literal read has no such check.
-	// Each label load revalidates the access, so a change that lands while
-	// the labels are visited restarts the whole read too: nothing is
-	// written before the list is complete.
+	// Retry a policy change before writing the list. Each attempt owns its
+	// labels and count policy from selection through the authority check.
 	var result []domain.IssueLabel
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		var read *store.ResourceDirectoryRead
-		read, result, err = s.readLabelsBounded(r, workspace, userID, key, handed, access, keep)
+		read, result, err = s.readLabelsBounded(r, workspace, userID, key, handed, keep)
 		if err == nil {
-			// The list's reservation stays held until it is written.
-			defer read.Close()
-			break
+			if err = s.validateReadCredential(r); err != nil {
+				read.Close()
+				publicResourceDirectoryError(w, err)
+				return
+			}
+			if err = read.Validate(r.Context()); err == nil {
+				// The list's reservation stays held until it is written.
+				defer read.Close()
+				break
+			}
+			read.Close()
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) {
 			break
@@ -79,9 +76,9 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 // readLabelsBounded is one attempt of listLabelsBounded: the directory read,
 // its counts and the visited labels. On success the caller closes the
 // returned read once the list is written; on an error it is closed here.
-func (s *server) readLabelsBounded(r *http.Request, workspace, userID string, key *domain.APIKey, handed *domain.Bootstrap, access *store.IssueRecordAccess, keep func(domain.IssueLabel) bool) (_ *store.ResourceDirectoryRead, _ []domain.IssueLabel, err error) {
+func (s *server) readLabelsBounded(r *http.Request, workspace, userID string, key *domain.APIKey, handed *domain.Bootstrap, keep func(domain.IssueLabel) bool) (_ *store.ResourceDirectoryRead, _ []domain.IssueLabel, err error) {
 	ctx := r.Context()
-	read, err := s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed)
+	read, err := s.store.BeginLegacyLabelDirectoryRead(ctx, workspace, userID, key, handed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -90,6 +87,14 @@ func (s *server) readLabelsBounded(r *http.Request, workspace, userID string, ke
 			read.Close()
 		}
 	}()
+	access := read.LabelIssueAccess()
+	if access == nil && userID != "" {
+		_, current, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			return nil, nil, err
+		}
+		access = &current
+	}
 	issues, err := s.store.VisibleLabelIssueCounts(ctx, read.Data.Workspace.URLKey, access, nil)
 	if err != nil {
 		return nil, nil, err
@@ -110,7 +115,7 @@ func (s *server) readLabelsBounded(r *http.Request, workspace, userID string, ke
 		if !keep(value.Label) {
 			return nil
 		}
-		loaded, err := read.Load(ctx, value.Token)
+		loaded, err := read.LoadPageItem(ctx, value.Token)
 		if err != nil {
 			return err
 		}

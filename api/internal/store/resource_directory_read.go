@@ -26,6 +26,14 @@ type ResourceDirectoryToken struct {
 // caller's SQL snapshot for live directory and authority queries.
 type resourceDirectoryInstalledSourceKey struct{}
 
+type resourceDirectoryMode uint8
+
+const (
+	resourceDirectoryDefault resourceDirectoryMode = iota
+	resourceDirectoryLabelList
+	resourceDirectoryLabelPage
+)
+
 // ResourceDirectoryRead owns the compact policy graph and its installed source.
 // Data contains policy fields only. Name/Title carry internal occurrence tags;
 // Visit and Load always restore the source's real names before returning values.
@@ -40,6 +48,7 @@ type ResourceDirectoryRead struct {
 	epoch             string
 	borrowed          bool
 	labelPage         bool
+	labelIssueAccess  *IssueRecordAccess
 	labelContentTeams map[string]bool
 	principal         bool
 	trusted           bool
@@ -61,6 +70,7 @@ type resourceDirectoryLabelKey struct {
 func (r *ResourceDirectoryRead) Close() {
 	if r != nil {
 		r.Data, r.nodes, r.indices, r.labelKeys = domain.Bootstrap{}, nil, nil, nil
+		r.labelIssueAccess = nil
 		r.owner.Close()
 	}
 }
@@ -90,16 +100,23 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 // caller-snapshot and already-projected handoff choices. It deliberately does
 // not replace an uncertified installed generation with canonical records.
 func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap) (_ *ResourceDirectoryRead, err error) {
-	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, false)
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, resourceDirectoryDefault)
+}
+
+// BeginLegacyLabelDirectoryRead uses the same snapshot for labels and policy
+// when the installed source has fallen behind. The caller must check the
+// credential and Validate before delivering the list.
+func (s *SQLiteStore) BeginLegacyLabelDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, handed *domain.Bootstrap) (*ResourceDirectoryRead, error) {
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed, resourceDirectoryLabelList)
 }
 
 // BeginIssueLabelDirectoryRead defers relationship counts until the connection
 // has selected its page. Borrowed and projected inputs keep their own counts.
 func (s *SQLiteStore) BeginIssueLabelDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, handed *domain.Bootstrap) (*ResourceDirectoryRead, error) {
-	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed, true)
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed, resourceDirectoryLabelPage)
 }
 
-func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap, labelPage bool) (_ *ResourceDirectoryRead, err error) {
+func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap, mode resourceDirectoryMode) (_ *ResourceDirectoryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -139,6 +156,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	tx, borrowed := (*sqlTx)(nil), false
 	var finish func()
 	var caller *domain.Bootstrap
+	labelPage := mode == resourceDirectoryLabelPage
 	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == r.workspace {
 		tx, borrowed = held.reader, true
 		installedSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
@@ -170,6 +188,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	if err != nil {
 		return nil, err
 	}
+	snapshotLabelList := mode == resourceDirectoryLabelList && !borrowed && r.epoch != ""
 	if handed != nil {
 		caller = handed
 	}
@@ -217,7 +236,11 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		r.owner.source = captured
 	} else if r.epoch != "" && userID != "" {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
-		err = checkDirectorySource(source, r.stamp)
+		if snapshotLabelList {
+			err = r.bindLabelDirectorySource(snapshot, tx)
+		} else {
+			err = checkDirectorySource(source, r.stamp)
+		}
 		if errors.Is(err, ErrResourceAccessChanged) {
 			projection.EndKind("installed_source_changed")
 		} else {
@@ -234,7 +257,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	if userID != "" && handed == nil {
 		document.Data = r.Data
 		if kind == "labels" {
-			err = r.projectLabelDirectory(snapshot, userID)
+			err = r.projectLabelDirectory(snapshot, userID, snapshotLabelList)
 		} else {
 			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
 			if err == nil {
@@ -284,13 +307,13 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 
 func (r *ResourceDirectoryRead) nativePolicy(ctx context.Context) error {
 	document := &DocumentRead{owner: r.owner}
-	fields := []string{"workspace", "viewer", "favorites", "initiativeRelations"}
+	fields := append([]string{"workspace", "viewer", "favorites", "initiativeRelations"}, documentReadPolicyFields...)
 	if r.kind == "labels" {
 		// Favorites and initiative relations only set favorite flags and
 		// initiative parents, neither of which reaches a label.
-		fields = []string{"workspace", "viewer"}
+		fields = labelDirectoryNativeFields
 	}
-	for _, field := range append(fields, documentReadPolicyFields...) {
+	for _, field := range fields {
 		if err := document.documentNativeField(ctx, field, true); err != nil {
 			return err
 		}
@@ -639,10 +662,8 @@ func (r *ResourceDirectoryRead) LoadHeader(ctx context.Context, token ResourceDi
 	return r.load(ctx, token, false)
 }
 
-// LoadPageItem is Load without its per-item authority check, for a page
-// whose caller validates once before its first item and once after its last
-// (ValidatePage). Every item comes from the read's one pinned source, so the
-// two checks bound the whole page to the authority the read began with.
+// LoadPageItem is Load without its per-item authority check. The caller
+// validates the pinned label source before delivering the complete result.
 func (r *ResourceDirectoryRead) LoadPageItem(ctx context.Context, token ResourceDirectoryToken) (*ResourceDirectoryValue, error) {
 	if r == nil || r.kind != "labels" {
 		return nil, ErrMetadataRecordQuery

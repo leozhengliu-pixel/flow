@@ -167,13 +167,15 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go":     "892420280f9090b880e5e5f472404959fdfe92cbcbd68bd401df54074516dc1c",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
-		"resource_directory_read.go":     "8a068010a8393634ca8f77e85f286db34e4c445b2bb06ce6f58408ffcfa7a38c",
-		"resource_policy_memo.go":        "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
-		"resource_read.go":               "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
-		"former_members.go":              "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
-		"sync_requests.go":               "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
-		"team_resource_read.go":          "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
-		"team_member_request.go":         "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
+		// A legacy label read can replace its installed source with owned
+		// frames from this read's SQL snapshot. No reader escapes the constructor.
+		"resource_directory_read.go": "22325dbbc83f479553b2dfad4b3e5b272ead318331f0b2a91cd9430d7bdf1258",
+		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
+		"resource_read.go":           "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
+		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
+		"sync_requests.go":           "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
+		"team_resource_read.go":      "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
+		"team_member_request.go":     "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory owns the installed source and uses a matching SQL
 		// snapshot for grants and user page rows. Only owned output survives it.
 		"public_directory_read.go": "cfd83332dcc299b1a471997c7a0aba7dffc980fca80cc4c3d556634f7c1ba0d5",

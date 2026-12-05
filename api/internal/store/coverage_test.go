@@ -55,7 +55,7 @@ func scaleSnapshotConsumer(node ast.Node) bool {
 		if slices.Contains([]string{"projectedWorkspace", "ProjectedWorkspaceWithScope", "TriageProjectedWorkspace", "ProjectionScope", "WithColdMetadataRead", "WithColdMetadataMutation", "withColdMetadataRequest", "workspaceDataWithError"}, selector.Sel.Name) {
 			found = true
 		}
-		if selector.Sel.Name == "BeginDocumentDetailRead" || selector.Sel.Name == "BeginTeamSettingsRead" {
+		if selector.Sel.Name == "BeginDocumentDetailRead" || selector.Sel.Name == "BeginTeamSettingsRead" || selector.Sel.Name == "BeginLegacyLabelDirectoryRead" {
 			found = true
 		}
 		if slices.Contains([]string{"sweepWorkerChatWorkspace", "BeginAskStatusRead", "BeginResourceRelationRead", "BeginSlackNotificationRead", "BeginMetadataJSONRead", "chatAuthorizedPointRead", "chatAuthorizedBootstrapHeaders", "chatAuthorizedWorkflowHeaders", "beginIssueRecordsBootstrapRead", "openIssueRecordsBootstrapRead", "BeginIssueWriteAuthorizationRead", "BeginCollaborationDocumentRead", "BeginCollaborationDocumentContentRead", "socketWorkspaceMetadata", "BeginPresenceDocumentRead", "BeginIssueBootstrapRead", "BeginGeneralBootstrapRead", "BeginRecurringNormalizationRead", "mutateBoundedScopedIssuePoint", "ReadCommentActions", "CommentActionExists", "LoadValidationHeaders", "LoadWorkflow", "ReadIssueSuggestions", "ViewerProjectionScope", "AuthorizationProjectionScope", "IssueAuthorizationReleaseVisible", "CycleVisibleInProjection", "ProjectVisibleInProjection", "ReadIssueSuggestion", "VisitIssueSuggestions", "LabelVisibleInProjection", "mutateBoundedIssueSuggestions", "ProjectedWorkspace", "mcpWorkspaceDataFrom", "TriageScoringInputs"}, selector.Sel.Name) || slices.Contains(scaleSnapshotMethods, selector.Sel.Name) ||

@@ -522,3 +522,86 @@ func TestLabelRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestLabelRoutesAfterPeerDelete(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := scaleTeamCreateSetup(t)
+	f.scaleTriageWriterFixture.prepare = f.labelRoutesLabels
+	peer := f.service(t, "reloaded")
+	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	owner := f.principals[0].user
+	now := time.Now().UTC()
+	f.exec(t, `DELETE FROM auth_sessions WHERE user_id=?`, owner.ID)
+	f.exec(t, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, secretHash(oAuthClientLookupSession(owner)), owner.ID,
+		now.Add(time.Hour).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	loaded, err := store.OpenDatabase(f.reader.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = loaded.Close() })
+	reader, err := loaded.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: reader}
+	const removed, kept = "sw600-l-ws", "sw600-l-ws-plain"
+	const renamed = "Renamed during label read"
+	before := labelRoutesDo(service, http.MethodGet, "/api/labels", "", workspace, owner, "")
+	if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), removed+`"`) {
+		t.Fatalf("pre-delete list status=%d body=%s", before.Code, before.Body)
+	}
+	if deleted := labelRoutesDo(peer, http.MethodDelete, "/api/labels/"+removed, "", workspace, owner, ""); deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete status=%d body=%s", deleted.Code, deleted.Body)
+	}
+	revision := func() int64 {
+		rows := f.rows(t, `SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind='metadata'`, workspace)
+		return scaleTeamMoveInt(t, rows[0][0])
+	}
+	postDelete := revision()
+	epoch, err := reader.AuthzEpoch(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, writesDuringCounts := false, 0
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		switch {
+		case !updated && strings.Contains(query, "SUM(revision)") && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode"):
+			// The reader still holds the installed generation from before the delete.
+			updated = true
+			if changed := labelRoutesDo(peer, http.MethodPatch, "/api/labels/"+kept, `{"name":"`+renamed+`"}`, workspace, owner, ""); changed.Code != http.StatusOK {
+				t.Fatalf("concurrent label update status=%d body=%s", changed.Code, changed.Body)
+			}
+		case strings.Contains(query, "FROM issue_records i JOIN issue_label_records l"):
+			// Advance the revision again after policy and labels have been selected.
+			writesDuringCounts++
+			body := fmt.Sprintf(`{"description":"Concurrent edit %d"}`, writesDuringCounts)
+			if changed := labelRoutesDo(peer, http.MethodPatch, "/api/labels/sw600-l-ws-archived", body, workspace, owner, ""); changed.Code != http.StatusOK {
+				t.Fatalf("concurrent label edit status=%d body=%s", changed.Code, changed.Body)
+			}
+		}
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/labels", nil)
+	r.Header.Set("X-Workspace-Key", workspace)
+	r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: oAuthClientLookupSession(owner)})
+	w := httptest.NewRecorder()
+	labelRoutesHandler(service).ServeHTTP(w, r)
+	current, err := reader.AuthzEpoch(t.Context(), workspaceID)
+	if !updated || writesDuringCounts == 0 || revision() <= postDelete || err != nil || current != epoch {
+		t.Fatalf("concurrent writes did not advance only metadata revision: renamed=%t count writes=%d epoch=%q -> %q err=%v", updated, writesDuringCounts, epoch, current, err)
+	}
+	var labels []domain.IssueLabel
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &labels) != nil {
+		t.Fatalf("post-delete list status=%d body=%s", w.Code, w.Body)
+	}
+	if slices.ContainsFunc(labels, func(label domain.IssueLabel) bool { return label.ID == removed }) ||
+		!slices.ContainsFunc(labels, func(label domain.IssueLabel) bool {
+			return label.ID == kept && label.Name == renamed && label.IssueCount == 1
+		}) {
+		t.Fatalf("post-delete list returned stale labels: %s", w.Body)
+	}
+	if reader.WorkspaceMetadataDecodes() != 0 || reader.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("label read decoded the workspace or retained work")
+	}
+}

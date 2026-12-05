@@ -1,0 +1,15 @@
+{
+  "source": "store/label_directory_projection.go",
+  "unmigrated": 0,
+  "consumers": {
+    "bindLabelDirectorySource": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Certifies an installed label generation against the owned SQL snapshot or recovers and normalizes only the label, team policy and count contributor fields from that snapshot. The result owns its frames and retains no SQL reader. The caller checks the principal, credential and policy epoch before delivery. TestLabelRoutesAfterPeerDelete exercises recovery across concurrent revision changes.",
+      "accessors": ["readRawMetadataLogicalSourcePart"],
+      "temperature": "hot",
+      "temperatureReason": "Recovery for the legacy label settings lists when their installed source is stale.",
+      "callers": ["beginResourceDirectoryRead"]
+    }
+  }
+}
