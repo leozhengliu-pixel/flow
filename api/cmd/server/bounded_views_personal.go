@@ -113,10 +113,6 @@ func respondSavedViewMutation(w http.ResponseWriter, r *http.Request, err error,
 }
 
 func (s *server) sharedViewInputs(r *http.Request, workspace string) (domain.Bootstrap, func(), bool) {
-	if !s.store.BoundedMetadataEnabled() {
-		data, ok := s.store.BootstrapFor(workspace)
-		return data, func() {}, ok
-	}
 	data, release, err := s.store.BeginSharedSavedViewRead(r.Context(), workspace, r.PathValue("token"))
 	if err != nil {
 		return domain.Bootstrap{}, func() {}, false

@@ -43,7 +43,12 @@ func installPre47MySQLJournalTrigger(t *testing.T, previous *SQLiteStore) {
 }
 
 func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
-	var small time.Duration
+	const journalStartupBudget = 5 * time.Second
+	type stageSample struct {
+		elapsed    time.Duration
+		statements int
+	}
+	var small map[string]stageSample
 	for _, size := range []int{1_000, 10_000} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			ctx := t.Context()
@@ -74,23 +79,35 @@ func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
 			if err := previous.Close(); err != nil {
 				t.Fatal(err)
 			}
-			var coverageWrites, catalogWalks, triggerChanges int
+			var coverageWrites, catalogWrites, triggerChanges, statements int
 			openCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
 			observed := WithSQLStatementObserver(openCtx, func(query string) {
+				statements++
 				switch {
-				case strings.HasPrefix(query, "INSERT INTO record_journal_coverage("), strings.HasPrefix(query, "UPDATE record_journal_coverage "):
+				case strings.HasPrefix(query, "INSERT INTO record_journal_coverage("),
+					strings.HasPrefix(query, "UPDATE record_journal_coverage "),
+					strings.HasPrefix(query, "DELETE FROM record_journal_coverage "):
 					coverageWrites++
-				case strings.HasPrefix(query, "UPDATE metadata_catalog_collections SET last_record_key="):
-					catalogWalks++
-				case strings.HasPrefix(query, "CREATE TRIGGER flow_rj_"), strings.HasPrefix(query, "DROP TRIGGER flow_rj_"), strings.HasPrefix(query, "DROP TRIGGER IF EXISTS flow_rj_"):
+				case strings.HasPrefix(query, "INSERT INTO metadata_catalog_collections("),
+					strings.HasPrefix(query, "UPDATE metadata_catalog_collections "),
+					strings.HasPrefix(query, "DELETE FROM metadata_catalog_collections "):
+					catalogWrites++
+				case strings.HasPrefix(query, "CREATE TRIGGER flow_rj_"),
+					strings.HasPrefix(query, "DROP TRIGGER flow_rj_"),
+					strings.HasPrefix(query, "DROP TRIGGER IF EXISTS flow_rj_"):
 					triggerChanges++
 				}
 			})
-			started := time.Now()
+			stages := map[string]stageSample{}
+			observed = context.WithValue(observed, journalStartupStageObserverKey{}, func(name string) func() {
+				started, before := time.Now(), statements
+				return func() {
+					stages[name] = stageSample{time.Since(started), statements - before}
+				}
+			})
 			upgraded, err := OpenDatabaseContext(observed, config)
-			elapsed := time.Since(started)
-			t.Logf("documents=%d readiness=%s coverage writes=%d catalog checkpoint writes=%d", size, elapsed.Round(time.Millisecond), coverageWrites, catalogWalks)
+			t.Logf("documents=%d coverage writes=%d catalog checkpoint writes=%d trigger DDL=%d", size, coverageWrites, catalogWrites, triggerChanges)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +115,7 @@ func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
 			if !upgraded.RecordJournalReady() || !upgraded.BoundedMetadataEnabled() {
 				t.Fatal("upgrade did not admit bounded metadata")
 			}
-			if coverageWrites != 0 || catalogWalks != 0 {
+			if coverageWrites != 0 || catalogWrites != 0 {
 				t.Errorf("trigger-body upgrade rewrote coverage or walked the catalog")
 			}
 			if triggerChanges != 4 {
@@ -107,10 +124,25 @@ func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
 			if gotGeneration, gotRevision := readCheckpoint(upgraded); gotGeneration != generation || gotRevision != revision {
 				t.Error("trigger-body upgrade changed the journal generation or catalog revision")
 			}
-			if small == 0 {
-				small = elapsed
-			} else if limit := 3*small + time.Second; elapsed > limit {
-				t.Errorf("10x fixture opened in %s, want at most %s (1x: %s)", elapsed, limit, small)
+			// Statement counts detect a growing journal walk independently of
+			// runner load. The time budget covers just these two stages.
+			var elapsed time.Duration
+			for _, name := range []string{"ensureRecordJournal", "prepareStartupMetadata"} {
+				sample, ok := stages[name]
+				if !ok {
+					t.Fatalf("startup did not run %s", name)
+				}
+				t.Logf("%s=%s statements=%d", name, sample.elapsed.Round(time.Millisecond), sample.statements)
+				elapsed += sample.elapsed
+				if baseline, ok := small[name]; ok && sample.statements != baseline.statements {
+					t.Errorf("%s ran %d statements, want %d as on the 1,000-document fixture", name, sample.statements, baseline.statements)
+				}
+			}
+			if elapsed > journalStartupBudget {
+				t.Errorf("journal startup stages took %s, want at most %s", elapsed, journalStartupBudget)
+			}
+			if small == nil {
+				small = stages
 			}
 		})
 	}

@@ -753,7 +753,7 @@ var scaleRouteTemperature = map[string]string{
 	"POST /api/projects/{id}/milestones/reorder":                                 "cold: server/server.reorderProjectMilestones",
 	"POST /api/projects/{id}/relations":                                          "cold: server/server.createProjectRelation",
 	"POST /api/projects/{id}/reminders":                                          "cold: server/server.createProjectReminder",
-	"POST /api/projects/{id}/resources":                                          "cold: server/server.createProjectResource",
+	"POST /api/projects/{id}/resources":                                          "hot",
 	"POST /api/projects/{id}/updates":                                            "cold: server/server.createProjectUpdate",
 	"POST /api/projects/{id}/updates/{updateId}/attachments":                     "cold: server/server.createPulseUpdateAttachment",
 	"POST /api/projects/{id}/updates/{updateId}/comments":                        "cold: server/server.createProjectUpdateComment",

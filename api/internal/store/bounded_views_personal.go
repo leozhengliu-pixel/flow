@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"hash"
 	"io"
 	"reflect"
@@ -365,21 +366,53 @@ func (w *savedViewWrite) validateAccess(ctx context.Context, s *SQLiteStore, tx 
 	return ErrResourceAccessChanged
 }
 
-// BeginSharedSavedViewRead owns the first matching token and the exact
-// private team/project headers consulted by the public handler.
-func (s *SQLiteStore) BeginSharedSavedViewRead(ctx context.Context, workspace, token string) (domain.Bootstrap, func(), error) {
-	for attempt := 0; attempt < 3; attempt++ {
-		data, release, err := s.readSharedSavedView(ctx, workspace, token)
-		if err != ErrResourceAccessChanged {
+var sharedSavedViewFields = []string{"workspace", "savedViews", "projects", "teams"}
+var sharedSavedViewHeader = []string{"ID", "Scope", "TeamID", "ProjectID"}
+
+// BeginSharedSavedViewRead owns the first matching view and the project and
+// team headers used by the public handler. A stale source takes a read-only
+// SQL snapshot instead of refreshing the installed workspace.
+func (s *SQLiteStore) BeginSharedSavedViewRead(ctx context.Context, workspace, token string) (_ domain.Bootstrap, _ func(), err error) {
+	if workspace == "" || token == "" {
+		return domain.Bootstrap{}, nil, ErrAuthForbidden
+	}
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db {
+		return domain.Bootstrap{}, nil, ErrMetadataRecordQuery
+	}
+	if s.BoundedMetadataEnabled() {
+		data, release, err := s.readInstalledSharedSavedView(ctx, workspace, token)
+		if !errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrBoundedMetadataCoverage) {
 			return data, release, err
 		}
-		if attempt < 2 {
-			if err := s.reloadSavedViewSource(ctx, workspace); err != nil {
-				return domain.Bootstrap{}, nil, err
-			}
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	defer tx.Rollback()
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
+	if err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	owner := &ResourceRead{store: s}
+	defer func() {
+		if err != nil {
+			owner.Close()
+		}
+	}()
+	data, err := owner.sharedSavedViewAt(ctx, tx, workspace, token, stamp, false)
+	if err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	if err := tx.Rollback(); err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	if len(data.SavedViews) != 0 && len(data.Teams) == 0 {
+		if err := s.validateSharedSavedView(ctx, workspace, token, stamp, epoch, data.SavedViews[0]); err != nil {
+			return domain.Bootstrap{}, nil, err
 		}
 	}
-	return domain.Bootstrap{}, nil, ErrResourceAccessChanged
+	return data, owner.Close, nil
 }
 
 func (s *SQLiteStore) reloadSavedViewSource(ctx context.Context, workspace string) error {
@@ -393,29 +426,121 @@ func (s *SQLiteStore) reloadSavedViewSource(ctx context.Context, workspace strin
 	return s.reloadResidentWorkspace(ctx, workspace)
 }
 
-func (s *SQLiteStore) readSharedSavedView(ctx context.Context, workspace, token string) (domain.Bootstrap, func(), error) {
-	installed, owner, err := readLeafBegin(ctx, s, workspace)
+func (s *SQLiteStore) readInstalledSharedSavedView(ctx context.Context, workspace, token string) (_ domain.Bootstrap, _ func(), err error) {
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	if err != nil {
 		return domain.Bootstrap{}, nil, err
 	}
-	defer installed.Close()
-	data, err := owner.sharedSavedView(ctx, token)
-	if err != nil {
-		owner.Close()
-		return domain.Bootstrap{}, nil, err
-	}
-	stamp, err := readMetadataStamp(ctx, s.db, workspace)
-	if err != nil || owner.source.Stamp() != stamp {
-		owner.Close()
-		if err == nil {
-			err = ErrResourceAccessChanged
+	owner := &ResourceRead{store: s, source: source}
+	defer func() {
+		if err != nil {
+			owner.Close()
 		}
+	}()
+	if source.Stamp().revision < 0 || source.behind.Load() {
+		return domain.Bootstrap{}, nil, ErrResourceAccessChanged
+	}
+	if err := owner.reserve(ctx, 128<<10); err != nil {
 		return domain.Bootstrap{}, nil, err
+	}
+	data, err := owner.sharedSavedView(ctx, token, false)
+	if err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	// The installed values may be served if they still match the exact live
+	// generation after loading the response, including the share token.
+	stamp, err := readMetadataStamp(ctx, s.db, workspace)
+	if err != nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	if source.Stamp() != stamp || source.behind.Load() {
+		return domain.Bootstrap{}, nil, ErrResourceAccessChanged
 	}
 	return data, owner.Close, nil
 }
 
-func (r *ResourceRead) sharedSavedView(ctx context.Context, token string) (data domain.Bootstrap, err error) {
+func (s *SQLiteStore) validateSharedSavedView(ctx context.Context, workspace, token string, selected copyStamp, epoch string, view domain.SavedView) error {
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stamp, liveEpoch, err := s.accessStampAndEpochFrom(ctx, tx, workspace)
+	if err != nil {
+		return err
+	}
+	if stamp.workspaceID != selected.workspaceID || liveEpoch != epoch {
+		return ErrResourceAccessChanged
+	}
+	if stamp == selected {
+		return ctx.Err()
+	}
+	// The epoch tracks project and team policy, but not saved-view tokens
+	// or their targets. Select the current token's header and privacy inputs
+	// together so ordinary definition edits can still return the snapshot.
+	owner := &ResourceRead{store: s}
+	defer owner.Close()
+	current, err := owner.sharedSavedViewAt(ctx, tx, workspace, token, stamp, true)
+	if err != nil {
+		return err
+	}
+	if len(current.SavedViews) != 1 || len(current.Teams) != 0 {
+		return ErrResourceAccessChanged
+	}
+	next := current.SavedViews[0]
+	if next.ID != view.ID || next.Scope != view.Scope || next.TeamID != view.TeamID || next.ProjectID != view.ProjectID {
+		return ErrResourceAccessChanged
+	}
+	return ctx.Err()
+}
+
+func (r *ResourceRead) sharedSavedViewAt(ctx context.Context, tx *sqlTx, workspace, token string, stamp copyStamp, headerOnly bool) (data domain.Bootstrap, err error) {
+	if r.store.BoundedMetadataEnabled() {
+		if err := r.reserve(ctx, 128<<10); err != nil {
+			return data, err
+		}
+		if err := r.recoverDirectorySource(ctx, tx, workspace, stamp, sharedSavedViewFields, false); err != nil {
+			return data, err
+		}
+		return r.sharedSavedView(ctx, token, headerOnly)
+	}
+	err = r.store.withLegacyProjectSource(ctx, tx, workspace, stamp, func(source domain.Bootstrap) error {
+		data = legacySharedSavedView(source, token, headerOnly)
+		return nil
+	})
+	return data, err
+}
+
+func legacySharedSavedView(source domain.Bootstrap, token string, headerOnly bool) domain.Bootstrap {
+	index := slices.IndexFunc(source.SavedViews, func(view domain.SavedView) bool { return view.ShareToken == token })
+	if index < 0 {
+		return domain.Bootstrap{}
+	}
+	view := source.SavedViews[index]
+	if headerOnly {
+		view = domain.SavedView{ID: view.ID, Scope: view.Scope, TeamID: view.TeamID, ProjectID: view.ProjectID}
+	}
+	data := domain.Bootstrap{Workspace: source.Workspace, SavedViews: []domain.SavedView{view}}
+	var projectTeams []string
+	if view.ProjectID != "" {
+		for _, project := range source.Projects {
+			if project.ID == view.ProjectID {
+				projectTeams = project.TeamIDs
+				data.Projects = []domain.Project{{ID: project.ID, TeamIDs: projectTeams}}
+				break
+			}
+		}
+	}
+	for _, team := range source.Teams {
+		if team.Private && (view.Scope == "team" && team.ID == view.TeamID || slices.Contains(projectTeams, team.ID)) {
+			data.Teams = []domain.Team{{ID: team.ID, Private: true}}
+			break
+		}
+	}
+	return cloneBootstrap(data)
+}
+
+func (r *ResourceRead) sharedSavedView(ctx context.Context, token string, headerOnly bool) (data domain.Bootstrap, err error) {
 	var view domain.SavedView
 	found := false
 	err = r.visitNative(ctx, "savedViews", func(_ int, node metadataLogicalNode) error {
@@ -423,7 +548,12 @@ func (r *ResourceRead) sharedSavedView(ctx context.Context, token string) (data 
 		if err != nil || !match {
 			return err
 		}
-		value, err := r.node(ctx, node, false)
+		var value reflect.Value
+		if headerOnly {
+			value, err = r.projectNode(ctx, node, sharedSavedViewHeader...)
+		} else {
+			value, err = r.node(ctx, node, false)
+		}
 		if err != nil {
 			return err
 		}

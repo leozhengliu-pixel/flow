@@ -44,6 +44,7 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.runTriageIntelligenceWith options.eventType`:                              "The bounded triage callback supplies ContextWithIssueSuggestionWrite.",
 	`store/SQLiteStore.MarkAgentSessionRead "agent.session_read"`:                            "The previous writer covers rollback and historical inline sessions.",
 	`store/SQLiteStore.AppendDocumentAttachment "document.attachment_created"`:               "The previous writer covers rollback and historical inline documents.",
+	`store/SQLiteStore.AddProjectResource "project.resource_created"`:                        "Project record scope selects the resident writer for rollback and historical inline projects.",
 	`store/SQLiteStore.RemoveProjectResource "project.resource_deleted"`:                     "The previous writer covers rollback and historical inline projects.",
 	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with scope`:            "ChangeTeamMembership admits the COLD legacy writer before removing the member.",
 }

@@ -1,15 +1,130 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestSharedSavedViewRechecksAccessAfterLoading(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	peer, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	const id, token, project, private = "shared", "fixture-token", "shared-project", "private-team"
+	write := func(t *testing.T, source *store.SQLiteStore, change func(*domain.Bootstrap)) {
+		t.Helper()
+		if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := source.MutateWorkspace(t.Context(), workspace, "view.updated", id, nil, func(data *domain.Bootstrap) error {
+			change(data)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bounded := range []bool{false, true} {
+		mode := "legacy"
+		if bounded {
+			mode = "bounded"
+		}
+		for _, tc := range []struct {
+			name       string
+			bumpsEpoch bool
+			change     func(*domain.Bootstrap)
+		}{
+			{"token revoked", false, func(data *domain.Bootstrap) { data.SavedViews[0].ShareToken = "" }},
+			{"view moved to private team", false, func(data *domain.Bootstrap) {
+				data.SavedViews[0].Scope, data.SavedViews[0].TeamID = "team", private
+			}},
+			{"project moved to private team", true, func(data *domain.Bootstrap) { data.Projects[0].TeamIDs = []string{private} }},
+			{"team became private", true, func(data *domain.Bootstrap) { data.Teams[0].Private = true }},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				write(t, repo, func(data *domain.Bootstrap) {
+					data.Teams[0].Private = false
+					if !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == private }) {
+						data.Teams = append(data.Teams, domain.Team{ID: private, Name: "Private", Key: "PRV", Private: true})
+					}
+					data.Projects = []domain.Project{{ID: project, TeamIDs: []string{team}}}
+					data.SavedViews = []domain.SavedView{{ID: id, ShareToken: token, Scope: "workspace", ProjectID: project, Name: "Installed"}}
+				})
+				source := repo
+				if bounded {
+					source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				service := &server{store: source}
+				request := func(ctx context.Context) *httptest.ResponseRecorder {
+					r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/shared/views/"+token+"?workspace="+url.QueryEscape(workspace), nil)
+					r.SetPathValue("token", token)
+					w := httptest.NewRecorder()
+					service.getSharedView(w, r)
+					return w
+				}
+				if got := request(t.Context()).Code; got != http.StatusOK {
+					t.Fatalf("shared-view fixture returned %d", got)
+				}
+				// Force canonical selection, then change authority after the new
+				// definition is loaded, just before the live policy read.
+				write(t, peer, func(data *domain.Bootstrap) { data.SavedViews[0].Name = "Stored" })
+				current := request(t.Context())
+				var response struct{ View domain.SavedView }
+				if err := json.Unmarshal(current.Body.Bytes(), &response); err != nil || current.Code != http.StatusOK || response.View.Name != "Stored" {
+					t.Fatalf("shared view did not select the stored definition: status=%d err=%v", current.Code, err)
+				}
+				epoch, err := repo.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checks := 0
+				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+					if !strings.Contains(query, "CROSS JOIN record_journal_mode") {
+						return
+					}
+					checks++
+					if checks == 2 {
+						write(t, peer, tc.change)
+					}
+				})
+				w := request(ctx)
+				if checks < 2 || w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), sharedResourceNotFoundMessage) {
+					t.Fatalf("shared view after a policy change: checks=%d status=%d", checks, w.Code)
+				}
+				if live, err := repo.AuthzEpoch(t.Context(), f.data.Workspace.ID); err != nil || (live != epoch) != tc.bumpsEpoch {
+					t.Fatalf("unexpected epoch after policy change: changed=%v err=%v", live != epoch, err)
+				}
+				if got := request(t.Context()).Code; got != http.StatusNotFound {
+					t.Fatalf("stale installed share returned %d after the peer commit", got)
+				}
+			})
+		}
+	}
+}
 
 var generatedSavedViewSlugSuffix = regexp.MustCompile(`-view-[0-9]{19}-[0123456789abcdefghjkmnpqrstvwxyz]{10}`)
 
