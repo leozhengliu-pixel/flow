@@ -62,12 +62,16 @@ ancestor, are skipped by this scope. `label` is an alias of `name`. The response
 includes `secret`, the signing secret, which is shown only once.
 
 On upgrade, existing user-created webhooks with `teamRestriction: "all"` or no
-team restriction switch to **All public teams** automatically. Queued events
-and retries for these webhooks created before the upgrade lack team-scope
-information and are canceled when next attempted, including queued public
-events. Existing delivery history remains available, but those historical event
-bodies cannot be redelivered through an all-public webhook. Retries and
-redeliveries also check the current privacy of the recorded teams.
+team restriction switch to **All public teams** automatically. When a queued
+event from before the upgrade lacks team-scope information, Flow uses the
+referenced records and the saved payload to recover it. Public-team and
+workspace-wide events still go to all-public webhooks. An event that involves
+a private team requires an explicit selection of that team. If a private team
+falls outside the webhook's selection or the event's scope cannot be determined,
+Flow cancels the delivery and records the reason in its history. **Redeliver**
+is available for old deliveries, including canceled ones, when the event's scope
+can be verified and the webhook currently accepts it. Retries and redeliveries
+check current team privacy.
 
 ## Events
 

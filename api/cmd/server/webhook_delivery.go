@@ -620,7 +620,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 			if !public {
 				return false
 			}
-		} else {
+		} else if webhook.AuditLog || webhook.ManagedBy == "application" {
 			delivery.PublicTeamIDs = nil
 		}
 	}
@@ -1165,14 +1165,12 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 		if !item.Enabled && delivery.Kind != domain.WebhookDeliveryKindTest {
 			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
-		if delivery.Kind == domain.WebhookDeliveryKindEvent && item.PublicTeamsOnly() {
-			public, err := s.store.WebhookTeamsArePublic(ctx, delivery.WorkspaceKey, delivery.PublicTeamIDs)
-			if err != nil {
-				return delivery, err
-			}
-			if !public {
-				return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
-			}
+		reason, err := s.webhookDeliveryRejection(ctx, item, delivery)
+		if err != nil {
+			return delivery, err
+		}
+		if reason != "" {
+			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now, Error: reason})
 		}
 		webhook = &item
 		// A webhook's URL can change while a retry waits.

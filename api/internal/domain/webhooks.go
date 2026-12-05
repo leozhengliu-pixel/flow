@@ -44,8 +44,8 @@ type WebhookDelivery struct {
 	Action       string          `json:"action"`
 	URL          string          `json:"url"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
-	// PublicTeamIDs records which teams were checked when this event was
-	// queued for an all-public webhook. Nil means there is no routing proof.
+	// PublicTeamIDs records the event's team scope for a user webhook. An
+	// empty list is workspace-wide. Nil means the scope was not recorded.
 	PublicTeamIDs  []string                 `json:"-"`
 	Status         string                   `json:"status" enum:"pending,delivering,retrying,succeeded,failed,canceled"`
 	Attempt        int                      `json:"attempt"`

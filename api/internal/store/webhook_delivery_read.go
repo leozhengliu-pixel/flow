@@ -16,11 +16,18 @@ import (
 // WebhookTeamsArePublic checks canonical team and ancestor privacy in one
 // snapshot. A retry can run on a server that has not seen a privacy change yet.
 func (s *SQLiteStore) WebhookTeamsArePublic(ctx context.Context, workspace string, ids []string) (bool, error) {
+	reason, err := s.WebhookTeamScopeRejection(ctx, workspace, ids, nil)
+	return reason == "" && err == nil, err
+}
+
+// WebhookTeamScopeRejection allows private teams only by explicit selection.
+func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace string, ids, selected []string) (string, error) {
+	const unknown = "Could not determine the event's team scope"
 	if ids == nil {
-		return false, nil
+		return unknown, nil
 	}
 	if len(ids) == 0 {
-		return true, nil
+		return "", nil
 	}
 	if workspace == "" {
 		s.mu.RLock()
@@ -29,7 +36,7 @@ func (s *SQLiteStore) WebhookTeamsArePublic(ctx context.Context, workspace strin
 	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer tx.Rollback()
 	query := `SELECT ` + s.jsonText("t.data", "private") + `,` + s.jsonText("p.data", "access") + `,` + s.jsonText("p.data", "parentTeamId") + `
@@ -38,30 +45,34 @@ func (s *SQLiteStore) WebhookTeamsArePublic(ctx context.Context, workspace strin
 		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
 	for _, id := range ids {
 		if id == "" {
-			return false, nil
+			return unknown, nil
 		}
+		explicit := slices.Contains(selected, id)
 		seen := map[string]bool{}
 		for id != "" {
 			if seen[id] {
-				return false, nil
+				return unknown, nil
 			}
 			seen[id] = true
 			var private, access, parent sql.NullString
 			err := tx.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
 			if errors.Is(err, sql.ErrNoRows) {
-				return false, nil
+				return unknown, nil
 			}
 			if err != nil {
-				return false, err
+				return "", err
+			}
+			if explicit {
+				break
 			}
 			team := domain.Team{Private: private.String == "1" || private.String == "true"}
 			if privateTeamBoundary(team, domain.TeamSettings{Access: access.String, ParentTeamID: parent.String}) {
-				return false, nil
+				return "Event involves a private team outside this webhook's scope", nil
 			}
 			id = parent.String
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 // WebhookForDelivery reads current routing and enablement for a queued attempt.
@@ -88,6 +99,97 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 		return hook, ErrMetadataRecordQuery
 	}
 	return hook, nil
+}
+
+// WebhookDeliveryEventReference finds the aggregate behind a queued envelope.
+// Version 1 envelopes often contain only the mutation input in data.
+func (s *SQLiteStore) WebhookDeliveryEventReference(ctx context.Context, workspace, id string) (eventType, aggregateID string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT e.event_type,e.aggregate_id FROM domain_events e
+		JOIN workspace_states w ON w.workspace_id=e.workspace_id WHERE e.id=? AND w.workspace_key=?`, id, workspace).Scan(&eventType, &aggregateID)
+	return eventType, aggregateID, err
+}
+
+func (s *SQLiteStore) WebhookDeliveryIssueTeam(ctx context.Context, workspace, id string) (string, error) {
+	var team string
+	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, id).Scan(&team)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRowContext(ctx, `SELECT i.team_id FROM issue_identifier_aliases a
+			JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.issue_id
+			WHERE a.workspace_key=? AND a.identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&team)
+	}
+	return team, err
+}
+
+func (s *SQLiteStore) WebhookDeliveryCommentParent(ctx context.Context, workspace, id string) (string, error) {
+	var resource string
+	err := s.db.QueryRowContext(ctx, `SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND id=?`, workspace, id).Scan(&resource)
+	return resource, err
+}
+
+// WebhookDeliveryScopeFields reads only ownership fields from the current
+// record, even if it has a large body or the worker's workspace copy is stale.
+func (s *SQLiteStore) WebhookDeliveryScopeFields(ctx context.Context, workspace string, key RecordKey) (map[string]any, error) {
+	var fields []string
+	switch key.Kind {
+	case "projects":
+		fields = []string{"teamIds"}
+	case "documents":
+		fields = []string{"teamIds", "issueTeamId", "inheritedTeamIds"}
+	case "initiatives":
+		fields = []string{"leadTeamId", "contributingTeamIds"}
+	case "cycles":
+		fields = []string{"teamId"}
+	case "labels":
+		fields = []string{"scope"}
+	case "releases":
+		fields = []string{"pipelineId"}
+	case "customerRequests":
+		fields = []string{"issueId", "projectId"}
+	default:
+		return nil, ErrMetadataRecordQuery
+	}
+	values := make([]sql.NullString, len(fields))
+	columns, destinations := make([]string, len(fields)), make([]any, len(fields))
+	for i, field := range fields {
+		columns[i], destinations[i] = s.jsonText("data", field), &values[i]
+	}
+	query := `SELECT ` + strings.Join(columns, ",") + ` FROM workspace_metadata_records
+		WHERE workspace_key=? AND field=? AND ` + s.metadataRecordKeyEquals("record_key", "?")
+	err := s.db.QueryRowContext(ctx, query, workspace, key.Kind, key.ID).Scan(destinations...)
+	if errors.Is(err, sql.ErrNoRows) && key.Kind == "documents" {
+		// Older document events may name the route's slug as their aggregate.
+		var id string
+		err = s.db.QueryRowContext(ctx, `SELECT r.record_key FROM metadata_catalog_relations r
+			JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
+			WHERE r.workspace_key=? AND r.field='documents' AND r.relation IN ('slugId','previousSlugIds') AND r.value_hash=?
+			ORDER BY CASE r.relation WHEN 'slugId' THEN 0 ELSE 1 END, c.collection_order LIMIT 1`,
+			workspace, metadataFingerprint([]byte(key.ID))).Scan(&id)
+		if err == nil {
+			err = s.db.QueryRowContext(ctx, query, workspace, key.Kind, id).Scan(destinations...)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]any, len(fields))
+	for i, field := range fields {
+		value := values[i]
+		if strings.HasSuffix(field, "Ids") {
+			var ids []any
+			if value.Valid {
+				if err := json.Unmarshal([]byte(value.String), &ids); err != nil {
+					return nil, err
+				}
+			}
+			result[field] = ids
+		} else {
+			result[field] = value.String
+		}
+	}
+	return result, nil
 }
 
 func TeamIsPublic(data *domain.Bootstrap, id string) bool {

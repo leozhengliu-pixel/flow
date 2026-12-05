@@ -1,15 +1,19 @@
 package main
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/outbound"
 	"flow/api/internal/store"
 )
 
@@ -119,7 +123,151 @@ func TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership(t *testing.
 	})
 }
 
-func TestWebhookAllPublicTeamsRejectsOldQueueAndRechecksPrivacy(t *testing.T) {
+func TestWebhookPreUpgradeQueueTeamScope(t *testing.T) {
+	enableConnectorSecrets(t)
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	var received atomic.Int64
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(receiver.Close)
+	useOutboundPolicy(t, outbound.Config{}, intranetDNS{"example.com": "93.184.216.34"}, receiver)
+	roots := x509.NewCertPool()
+	roots.AddCert(receiver.Certificate())
+	outboundPolicy = outboundPolicy.WithRoots(roots)
+
+	testPrivateTeamReference(t, func(t *testing.T, f scalePlatformFixture) {
+		workspace, ctx := f.data.Workspace.URLKey, t.Context()
+		public := f.data.Teams[0].ID
+		private := createReferenceTeam(t, f, "SELECT", true).ID
+		unselected := createReferenceTeam(t, f, "OTHER", true).ID
+		createIssue := func(team string) domain.Issue {
+			t.Helper()
+			return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issues",
+				map[string]any{"title": "Before the upgrade", "teamId": team}, workspace, http.StatusCreated)
+		}
+		open, selectedIssue, other, deleted := createIssue(public), createIssue(private), createIssue(unselected), createIssue(public)
+		captured := createIssue(public)
+		comment := authRequest[domain.Comment](t, f.admin, http.MethodPost, f.host.URL+"/api/issues/"+selectedIssue.ID+"/comments",
+			map[string]string{"body": "Private comment"}, workspace, http.StatusCreated)
+		project := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects",
+			map[string]any{"name": "Public project", "teamIds": []string{public}}, workspace, http.StatusCreated)
+		mixed := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects",
+			map[string]any{"name": "Project shared by private teams", "teamIds": []string{private, unselected}}, workspace, http.StatusCreated)
+		document := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]any{"title": "Workspace notes"}, workspace, http.StatusCreated)
+		linked := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]any{"title": "Issue notes", "issueId": other.ID}, workspace, http.StatusCreated)
+		authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issues/"+open.ID,
+			map[string]string{"title": "Queued edit"}, workspace, http.StatusOK)
+		events, _, err := f.repository.EventsPage(ctx, f.data.Workspace.ID, open.ID, "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := slices.IndexFunc(events, func(event domain.DomainEvent) bool { return event.Type == "issue.updated" })
+		if updated < 0 {
+			t.Fatal("missing queued edit's domain event")
+		}
+		createHook := func(teamIDs []string) domain.Webhook {
+			t.Helper()
+			return authRequest[domain.Webhook](t, f.admin, http.MethodPost, f.host.URL+"/api/webhooks",
+				map[string]any{"url": "https://example.com/hooks", "teamIds": teamIDs}, workspace, http.StatusCreated)
+		}
+		all, selected := createHook(nil), createHook([]string{private})
+		for _, tc := range []struct {
+			name, eventType, resource, eventID string
+			hook                               domain.Webhook
+			data                               map[string]any
+			deleteIssueID, reason              string
+		}{
+			{"public-legacy-issue-edit", "issue.updated", "Issue", events[updated].ID, all, map[string]any{"title": "Queued edit"}, "", ""},
+			{"public-issue-identifier", "issue.updated", "Issue", "", all, map[string]any{"identifier": open.Identifier}, "", ""},
+			{"public-project", "project.updated", "Project", "", all, map[string]any{"id": project.ID}, "", ""},
+			{"private-selected-comment", "comment.created", "Comment", "", selected, map[string]any{"id": comment.ID}, "", ""},
+			{"private-all-public-hook", "issue.updated", "Issue", "", all, map[string]any{"id": other.ID}, "", "private team"},
+			{"private-unselected", "issue.updated", "Issue", "", selected, map[string]any{"id": other.ID}, "", "private team"},
+			{"public-issue-with-private-history", "issue.updated", "Issue", "", all, map[string]any{"issue": map[string]any{"id": open.ID, "teamId": unselected}}, "", "private team"},
+			{"project-with-unselected-private-team", "project.updated", "Project", "", selected, map[string]any{"id": mixed.ID}, "", "private team"},
+			{"document-inherits-private-team", "document.updated", "Document", "", all, map[string]any{"id": linked.SlugID}, "", "private team"},
+			{"deleted-entity", "issue.updated", "Issue", "", all, map[string]any{"id": deleted.ID}, deleted.ID, "determine"},
+			{"deleted-entity-with-saved-team", "issue.updated", "Issue", "", all, map[string]any{"issue": captured, "changes": map[string]string{"title": captured.Title}}, captured.ID, ""},
+			{"workspace-wide-document", "document.updated", "Document", "", all, map[string]any{"id": document.ID}, "", ""},
+			{"workspace-wide-user", "user.updated", "User", "", all, map[string]any{"id": f.data.Viewer.ID}, "", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				eventID := firstNonEmpty(tc.eventID, idgen.New("evt_queued_"))
+				data, err := json.Marshal(tc.data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now().UTC()
+				resource, action := classifyWebhookEvent(tc.eventType)
+				hook := tc.hook
+				if tc.eventID != "" || tc.data["issue"] != nil {
+					hook.PayloadVersion = 1
+				}
+				payload, err := webhookEnvelopeBody(hook, f.data.Workspace.ID, webhookEvent{
+					resource: resource, legacy: legacyWebhookResourceType(tc.eventType), action: action, eventType: tc.eventType,
+					eventID: eventID, payload: data, data: data, createdAt: now,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				delivery := domain.WebhookDelivery{
+					ID: webhookDeliveryID(hook.ID, eventID), WorkspaceKey: workspace, WebhookID: hook.ID, Kind: domain.WebhookDeliveryKindEvent,
+					EventID: eventID, EventType: tc.resource, Action: action, URL: hook.URL, Payload: payload, NextAttemptAt: &now,
+					SecretRef: webhookSecretRef(hook),
+				}
+				if inserted, err := f.repository.EnqueueWebhookDelivery(t.Context(), delivery); err != nil || !inserted {
+					t.Fatalf("enqueue old event: inserted=%t err=%v", inserted, err)
+				}
+				queued, err := f.repository.WebhookDelivery(t.Context(), workspace, delivery.ID)
+				if err != nil || queued.PublicTeamIDs != nil {
+					t.Fatalf("expected a queued delivery without team scope: %v", err)
+				}
+				if tc.deleteIssueID != "" {
+					authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issues/"+tc.deleteIssueID, nil, workspace, http.StatusNoContent)
+				}
+				before := received.Load()
+				if _, ran := f.service.runWebhookDelivery(t.Context(), delivery.ID, now); !ran {
+					t.Fatal("worker did not claim the delivery")
+				}
+				path := f.host.URL + "/api/webhooks/" + tc.hook.ID + "/deliveries/" + delivery.ID
+				history := authRequest[domain.WebhookDelivery](t, f.admin, http.MethodGet, path, nil, workspace, http.StatusOK)
+				if tc.reason != "" {
+					if history.Status != domain.WebhookDeliveryCanceled || !strings.Contains(history.Error, tc.reason) || history.Attempt != 0 {
+						t.Fatalf("cancellation status=%s reason=%q attempts=%d", history.Status, history.Error, history.Attempt)
+					}
+					authRequest[any](t, f.admin, http.MethodPost, path+"/redeliver", nil, workspace, http.StatusConflict)
+					if received.Load() != before {
+						t.Fatal("receiver saw the canceled delivery")
+					}
+					return
+				}
+				if history.Status != domain.WebhookDeliverySucceeded || history.Attempt != 1 {
+					t.Fatalf("delivery status=%s error=%q attempts=%d", history.Status, history.Error, history.Attempt)
+				}
+				// Older workers may already have canceled an otherwise eligible event.
+				if tc.name == "public-legacy-issue-edit" {
+					delivery.ID, delivery.Status = idgen.New("whd_canceled_"), domain.WebhookDeliveryCanceled
+					if inserted, err := f.repository.EnqueueWebhookDelivery(t.Context(), delivery); err != nil || !inserted {
+						t.Fatalf("save canceled delivery: inserted=%t err=%v", inserted, err)
+					}
+					path = f.host.URL + "/api/webhooks/" + tc.hook.ID + "/deliveries/" + delivery.ID
+				}
+				redelivered := authRequest[domain.WebhookDelivery](t, f.admin, http.MethodPost, path+"/redeliver", nil, workspace, http.StatusOK)
+				if redelivered.Status != domain.WebhookDeliverySucceeded || redelivered.RedeliveryOf != delivery.ID || received.Load() != before+2 {
+					t.Fatalf("redelivery status=%s error=%q original=%q posts=%d", redelivered.Status, redelivered.Error, redelivered.RedeliveryOf, received.Load()-before)
+				}
+			})
+		}
+	})
+}
+
+func TestWebhookAllPublicTeamsRejectsUnknownAndRechecksPrivacy(t *testing.T) {
 	enableConnectorSecrets(t)
 	s, handler, seed, path := webhookTestServer(t)
 	receiver := newWebhookReceiver(t, http.StatusServiceUnavailable)

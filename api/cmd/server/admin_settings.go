@@ -658,16 +658,14 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "Enable the webhook before redelivering")
 		return
 	}
-	if original.Kind == domain.WebhookDeliveryKindEvent && webhook.PublicTeamsOnly() {
-		public, err := s.store.WebhookTeamsArePublic(r.Context(), original.WorkspaceKey, original.PublicTeamIDs)
-		if err != nil {
-			respondMutation(w, err, http.StatusOK, nil)
-			return
-		}
-		if !public {
-			writeError(w, http.StatusConflict, "This delivery cannot be verified as an all-public teams event")
-			return
-		}
+	reason, err := s.webhookDeliveryRejection(r.Context(), webhook, original)
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	if reason != "" {
+		writeError(w, http.StatusConflict, reason)
+		return
 	}
 	now := time.Now().UTC()
 	delivery := domain.WebhookDelivery{
