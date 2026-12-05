@@ -19,7 +19,6 @@ import (
 
 func TestHotCollectionAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 
 	t.Run("exact-method-and-path-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {

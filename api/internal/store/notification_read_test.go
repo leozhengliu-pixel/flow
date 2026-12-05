@@ -68,7 +68,6 @@ func TestBrowserNotificationSelections(t *testing.T) {
 func dueFixture(t *testing.T) (scaleFixture, *SQLiteStore, time.Time) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	now := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)

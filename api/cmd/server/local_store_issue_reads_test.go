@@ -18,7 +18,6 @@ import (
 
 func TestLocalStoreIssueReadSeparatesSourceRaceFromRevocation(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
@@ -228,7 +227,6 @@ func TestLocalStoreIssueReadsDifferential(t *testing.T) {
 
 func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			fixture := resourceAccessScaleFixture(t, repo)
@@ -298,7 +296,6 @@ func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 
 func TestLocalStoreIssueChangesIgnoreNotificationSideEffects(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			fixture := resourceAccessScaleFixture(t, repo)

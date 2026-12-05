@@ -17,7 +17,6 @@ import (
 
 func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
@@ -173,7 +172,6 @@ func scaleDeliveryConsumed(data domain.Bootstrap) []any {
 
 func TestScaleHotDeliveryMutationAdmissionAndRollback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_delivery_writer", "", nil, func(data *domain.Bootstrap) error {

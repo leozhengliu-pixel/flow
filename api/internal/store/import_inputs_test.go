@@ -39,7 +39,6 @@ func TestScopedImportInputMembership(t *testing.T) {
 	for _, name := range []string{"unrelated-setting", "read-only-import", "import-point", "complete-import", "delete-migration", "import-field", "migration-field"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey

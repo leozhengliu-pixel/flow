@@ -319,7 +319,6 @@ type oauthMetadataCase struct {
 
 func TestOAuthMetadataDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey
@@ -561,7 +560,6 @@ func TestOAuthMetadataDifferential(t *testing.T) {
 // rows, events and installed records agree whatever order they ran in.
 func TestOAuthMetadataConcurrent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey
@@ -618,7 +616,6 @@ func TestOAuthMetadataConcurrent(t *testing.T) {
 // workspace and revokes; the refusal is the bounded store's budget contract.
 func TestOAuthMetadataBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey

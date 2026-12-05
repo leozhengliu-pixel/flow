@@ -87,7 +87,6 @@ func scaleIssueEditorMembers(t *testing.T, f scaleFixture, count int) []string {
 
 func TestScaleIssueEditorFormerSQL(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -131,7 +130,6 @@ func TestScaleIssueEditorFormerSQL(t *testing.T) {
 
 func TestScaleIssueEditorFormerNative(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			var held int
@@ -186,7 +184,6 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 
 func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -222,7 +219,6 @@ func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
 
 func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -254,7 +250,6 @@ func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
 
 func TestScaleIssueEditorCollaboration(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint("explicit=", explicit), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -311,7 +306,6 @@ func TestScaleIssueEditorCollaboration(t *testing.T) {
 
 func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"empty-workspace", "no-updates", "foreign-document", "sql-failure", "former-quota", "updates-quota", "former-cancel", "updates-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -380,7 +374,6 @@ func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
 
 func TestScaleIssueEditorVerifierOwnedLookups(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	ids := scaleIssueEditorMembers(t, f, 3)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID

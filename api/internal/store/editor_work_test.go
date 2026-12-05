@@ -11,7 +11,6 @@ import (
 
 func TestEditorWorkLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -66,7 +65,6 @@ func TestEditorWorkLifetime(t *testing.T) {
 
 func TestEditorWorkBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	read, tx := scaleIssueEditorRead(t, t.Context(), view, f.data.Workspace.URLKey, f.data.Workspace.ID, issue)

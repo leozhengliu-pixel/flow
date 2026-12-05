@@ -284,7 +284,6 @@ func TestComparisonCloneReleasedAfterMerge(t *testing.T) {
 
 func TestIntegrationProfileNearLimitSourceModes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	plain := strings.Repeat("<>&", ((16<<20)-(64<<10))/18)

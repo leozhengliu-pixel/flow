@@ -42,7 +42,6 @@ func TestTimestampInputsReplacedLocalNotAudited(t *testing.T) {
 func timestampFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	id := idgen.New("time_input_receipt_")

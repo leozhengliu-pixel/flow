@@ -13,7 +13,6 @@ import (
 
 func TestDocumentPointFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -191,7 +190,6 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 
 func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -222,7 +220,6 @@ func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
 
 func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -285,7 +282,6 @@ func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
 
 func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -386,7 +382,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 
 func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -423,7 +418,6 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 
 func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
@@ -450,7 +444,6 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 
 func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"

@@ -18,7 +18,6 @@ import (
 func projectQueryCacheCached(t *testing.T) (scaleFixture, *SQLiteStore, *coordination.Redis, *miniredis.Miniredis) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	server := miniredis.RunT(t)
 	cache, err := coordination.Open(t.Context(), coordination.Config{

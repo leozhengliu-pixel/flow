@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -44,8 +43,8 @@ func (s *SQLiteStore) recordJournalRepairable() bool {
 // RepairRecordJournalPass runs RepairRecordJournal over every workspace that
 // still has old-writer coverage to repair: the bounded walk after the journal
 // was enabled on existing data (record_journal_coverage), keys an old writer
-// changed (record_journal_dirty) and the per-workspace event markers
-// (record_journal_event_pending). Each batch is RepairRecordJournal's own
+// changed (record_journal_dirty), pending event markers, and journal rows
+// stranded without a sequencer entry. Each batch is RepairRecordJournal's own
 // bounded transaction with its cursor persisted, so the pass is idempotent
 // and resumable, and safe next to live writers on a flag-off fleet: the only
 // visible effect is the one workspace invalidation the repair publishes.
@@ -57,85 +56,65 @@ func (s *SQLiteStore) RepairRecordJournalPass(ctx context.Context) (report Recor
 	if !s.recordJournalRepairable() {
 		return report, ErrRecordJournalUnavailable
 	}
-	// Old-writer keys and the walk after activation are keyed by workspace
-	// key, the event markers by workspace ID. Each source is paged on its own
-	// column (the sidecar columns are byte-ordered in every dialect), and a
-	// workspace repaired from the first source has no markers left for the
-	// second. The first page starts at and includes the empty key.
-	for _, source := range []string{
-		`SELECT workspace_key FROM record_journal_coverage WHERE workspace_key>? UNION SELECT workspace_key FROM record_journal_dirty WHERE workspace_key>? ORDER BY 1 LIMIT 128`,
-		`SELECT DISTINCT workspace_id FROM record_journal_event_pending WHERE workspace_id>? ORDER BY 1 LIMIT 128`,
-	} {
-		byKey := strings.Contains(source, "workspace_key")
-		after, started := "", false
-		for {
-			if err := ctx.Err(); err != nil {
-				return report, err
-			}
-			query := source
-			if !started {
-				query = strings.ReplaceAll(query, ">?", ">=?")
-			}
-			args := []any{after}
-			if byKey {
-				args = append(args, after)
-			}
-			batch, err := queryStrings(ctx, s.db, query, args...)
-			if err != nil {
-				return report, err
-			}
-			if len(batch) == 0 {
-				break
-			}
-			after, started = batch[len(batch)-1], true
-			for _, value := range batch {
-				key, id := value, value
-				lookup := `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`
-				if !byKey {
-					lookup = `SELECT workspace_key FROM workspace_states WHERE workspace_id=?`
-				}
-				var found string
-				err := s.db.QueryRowContext(ctx, lookup, value).Scan(&found)
-				if errors.Is(err, sql.ErrNoRows) && byKey {
-					// No workspace owns the key: nothing can publish its
-					// journal keys. The catalog's orphan pruning removes the
-					// rest of a deleted workspace's sidecars.
-					discarded, err := s.discardOrphanRecordJournal(ctx, key)
-					if err != nil {
-						if ctx.Err() != nil {
-							return report, ctx.Err()
-						}
-						report.Incomplete = append(report.Incomplete, RecordJournalRepairGap{Workspace: key, Error: err.Error()})
-					} else if discarded {
-						report.Discarded++
-					}
-					continue
-				}
-				if errors.Is(err, sql.ErrNoRows) {
-					// A deleted workspace's event markers: nothing waits on them.
-					continue
-				}
+	// Page each marker source by key. Include the empty key on the first
+	// page so orphan keys written before a workspace exists are discarded.
+	after, operator := "", ">="
+	for {
+		batch, err := queryStrings(ctx, s.db, `SELECT workspace_key FROM (`+s.recordJournalUncoveredSQL(operator+"?")+`) uncovered ORDER BY workspace_key LIMIT 128`, after, after, after)
+		if err != nil {
+			return report, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		after, operator = batch[len(batch)-1], ">"
+		for _, key := range batch {
+			var id string
+			err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, key).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				discarded, err := s.discardOrphanRecordJournal(ctx, key)
 				if err != nil {
-					return report, err
-				}
-				if byKey {
-					id = found
-				} else {
-					key = found
-				}
-				report.Workspaces++
-				if err := s.repairRecordJournalWorkspace(ctx, id); err != nil {
 					if ctx.Err() != nil {
 						return report, ctx.Err()
 					}
 					report.Incomplete = append(report.Incomplete, RecordJournalRepairGap{Workspace: key, Error: err.Error()})
-					continue
+				} else if discarded {
+					report.Discarded++
 				}
-				report.Repaired++
+				continue
 			}
+			if err != nil {
+				return report, err
+			}
+			report.Workspaces++
+			if err := s.repairRecordJournalWorkspace(ctx, id); err != nil {
+				if ctx.Err() != nil {
+					return report, ctx.Err()
+				}
+				report.Incomplete = append(report.Incomplete, RecordJournalRepairGap{Workspace: key, Error: err.Error()})
+				continue
+			}
+			report.Repaired++
 		}
 	}
 	return report, nil
+}
+
+// Keep the sequence probe per workspace so it can use the (workspace_id,seq)
+// index. Event markers and stranded rows for deleted workspaces cannot be served.
+func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
+	where, and := "", ""
+	if keyRestriction != "" {
+		where, and = ` WHERE workspace_key`+keyRestriction, `w.workspace_key`+keyRestriction+` AND `
+	}
+	return `SELECT workspace_key FROM record_journal_coverage` + where + `
+		UNION SELECT workspace_key FROM record_journal_dirty` + where + `
+		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + s.recordJournalWorkspaceMarkersSQL() + `)`
+}
+
+func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
+	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE p.workspace_id=` + recordJournalIdentitySQL(s.dialect, "w.workspace_id") + `)
+		OR EXISTS(SELECT 1 FROM record_journal j WHERE j.workspace_id=w.workspace_id AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
 }
 
 func queryStrings(ctx context.Context, db *sqlDatabase, query string, args ...any) ([]string, error) {

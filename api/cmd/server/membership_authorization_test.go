@@ -21,7 +21,6 @@ import (
 
 func TestMembershipAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 
 	type route struct{ method, path string }
 	routes := []route{

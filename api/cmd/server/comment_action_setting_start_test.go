@@ -20,7 +20,6 @@ import (
 func TestScaleCommentActionSettingStartDifferential(t *testing.T) {
 	for _, mode := range []string{"off", "on-warm", "on-reloaded"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			path := filepath.Join(t.TempDir(), "flow.db")

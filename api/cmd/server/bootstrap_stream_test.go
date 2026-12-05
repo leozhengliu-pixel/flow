@@ -21,7 +21,6 @@ import (
 
 func TestCompatibilityBootstrapConcurrentAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
@@ -136,7 +135,6 @@ func assertDownloadBusy(t *testing.T, status int, header http.Header, body []byt
 }
 
 func TestCompatibilityBootstrapCancellationReleasesAdmission(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "1048576")
 	t.Setenv("TMPDIR", t.TempDir())
 	mux := http.NewServeMux()
@@ -189,7 +187,6 @@ func TestCompatibilityBootstrapCancellationReleasesAdmission(t *testing.T) {
 }
 
 func TestCompatibilityBootstrapDeadline(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, spool := range []string{"1048576", "0"} {
 		t.Run("spool="+spool, func(t *testing.T) {

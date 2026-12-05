@@ -12,7 +12,6 @@ import (
 
 func TestScaleInlinePostimageUnicodeBytes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	target, duplicate := idgen.New("unicode-hook-"), idgen.New("unicode-duplicate-")
 	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	failure := domain.WebhookFailureEvent{

@@ -16,7 +16,6 @@ import (
 
 func TestScaleAIConversationGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	owner := db.users[0]
 	requestContext := func(user domain.User) context.Context {

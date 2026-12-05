@@ -100,7 +100,6 @@ func keyTeamScopeServe(f policyDifferentialFixture, source *store.SQLiteStore, t
 // key keep every grant. The flag-off and bounded paths answer identically.
 func TestKeyTeamScopeDocuments(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
@@ -220,7 +219,6 @@ func TestKeyTeamScopeDocuments(t *testing.T) {
 // are the creator, workspace admins and team owners.
 func TestKeyTeamScopeIssues(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -322,7 +320,6 @@ func TestKeyTeamScopeIssues(t *testing.T) {
 // artifact; these documents are never deleted.)
 func TestKeyTeamScopeDocumentSubRoutesParity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
@@ -423,7 +420,6 @@ func TestKeyTeamScopeDocumentSubRoutesParity(t *testing.T) {
 // session and an unrestricted key keep it; both stores answer alike.
 func TestKeyTeamScopeViews(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
@@ -520,7 +516,6 @@ func TestKeyTeamScopeViews(t *testing.T) {
 // that wrote the raw rows, the flag-off image has not been normalized yet.
 func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {

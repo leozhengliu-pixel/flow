@@ -12,7 +12,6 @@ import (
 
 func TestRecurringFourMiBDescriptionRequiredSuccess(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

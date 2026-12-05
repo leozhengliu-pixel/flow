@@ -16,7 +16,6 @@ func TestReleaseCIOutOfScopeIssuesAreUnknown(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded_"+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			for _, repo := range scaleServerTestStores(t) {
 				f := resourceAccessScaleFixture(t, repo)
@@ -74,7 +73,6 @@ func TestReleaseCIAutomationsAndOutputsIsolatePrivateIssues(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded_"+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			for _, repo := range scaleServerTestStores(t) {
 				f := resourceAccessScaleFixture(t, repo)
@@ -172,7 +170,9 @@ func TestReleaseCIAutomationsAndOutputsIsolatePrivateIssues(t *testing.T) {
 				if !slices.Contains([]string{eventRelease.ReleaseNotes}, eventRelease.ReleaseNotes) || eventRelease.ReleaseNotes == "" {
 					t.Fatalf("expected auto-generated release notes on completed release")
 				}
-				if contains := func(s, sub string) bool { return len(sub) > 0 && slices.ContainsFunc([]string{s}, func(v string) bool { return len(v) >= len(sub) && stringContains(v, sub) }) }; !contains(eventRelease.ReleaseNotes, openShipped.Identifier) || contains(eventRelease.ReleaseNotes, secretCompleted.Identifier) || contains(eventRelease.ReleaseNotes, secretCompleted.Title) || contains(eventRelease.ReleaseNotes, secretBacklog.Identifier) {
+				if contains := func(s, sub string) bool {
+					return len(sub) > 0 && slices.ContainsFunc([]string{s}, func(v string) bool { return len(v) >= len(sub) && stringContains(v, sub) })
+				}; !contains(eventRelease.ReleaseNotes, openShipped.Identifier) || contains(eventRelease.ReleaseNotes, secretCompleted.Identifier) || contains(eventRelease.ReleaseNotes, secretCompleted.Title) || contains(eventRelease.ReleaseNotes, secretBacklog.Identifier) {
 					t.Fatalf("release notes leaked private issue or missed open issue: %q", eventRelease.ReleaseNotes)
 				}
 

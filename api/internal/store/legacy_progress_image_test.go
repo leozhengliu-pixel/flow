@@ -88,7 +88,6 @@ func legacyProgressImageSource(t *testing.T, data domain.Bootstrap, reload bool)
 
 func TestLegacyProgressImageDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -143,7 +142,6 @@ func TestLegacyProgressImageDifferential(t *testing.T) {
 
 func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
@@ -254,7 +252,6 @@ func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
 
 func TestLegacyProgressBoundsCancellationRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -320,7 +317,6 @@ func TestLegacyProgressBoundsCancellationRelease(t *testing.T) {
 
 func TestLegacyProgressIndexScale(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

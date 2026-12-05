@@ -14,7 +14,6 @@ import (
 
 func TestScaleDocumentCheckpointTransactions(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "checkpoint.db"),

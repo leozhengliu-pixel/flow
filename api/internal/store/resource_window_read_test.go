@@ -190,7 +190,6 @@ func resourceWindowReadCompare(t *testing.T, want domain.Bootstrap, revision str
 
 func TestWindowNativeSourceAndPayload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-native-")
@@ -310,7 +309,6 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 
 func TestWindowBodyBoundAndCanonical(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	held := map[string]int{}
 	auxiliary := map[string]uint64{}
@@ -383,7 +381,6 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 
 func TestWindowPermissionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw121-policy-")
@@ -570,7 +567,6 @@ func TestWindowPermissionDifferential(t *testing.T) {
 
 func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-budget-")
@@ -661,7 +657,6 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 
 func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {

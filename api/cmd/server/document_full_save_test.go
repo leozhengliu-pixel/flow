@@ -22,7 +22,6 @@ import (
 
 func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "3221225472")
 

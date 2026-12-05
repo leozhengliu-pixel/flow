@@ -89,7 +89,6 @@ func TestDocumentAuxiliaryTrashJSONHeaders(t *testing.T) {
 
 func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw129-")
@@ -251,7 +250,6 @@ func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
 
 func TestDocumentAuxiliaryTypedTrashAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-typed-trash-")
@@ -379,7 +377,6 @@ func TestDocumentAuxiliaryInstalledLifetimeAndGrowth(t *testing.T) {
 
 func TestDocumentAuxiliaryCallerAndOutputOwner(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-caller-")

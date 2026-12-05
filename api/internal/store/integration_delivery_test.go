@@ -61,7 +61,6 @@ func integrationDeliveryMutation(id, event string, at time.Time) func(*domain.Bo
 
 func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	at := time.Date(2026, 11, 16, 2, 3, 4, 5, time.UTC)
@@ -129,7 +128,6 @@ func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
 
 func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -182,7 +180,6 @@ func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
 
 func TestDeliveryProfileLargeRawPayload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -221,7 +218,6 @@ func TestDeliveryProfileLargeRawPayload(t *testing.T) {
 
 func TestActualDeliveryWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		for _, shadow := range []bool{false, true} {
@@ -325,7 +321,6 @@ func TestActualDeliveryWriterDifferential(t *testing.T) {
 
 func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)
@@ -381,7 +376,6 @@ func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
 
 func TestDeliveryClaimUsesCurrentConnection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)

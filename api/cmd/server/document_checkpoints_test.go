@@ -43,7 +43,6 @@ func TestScaleDocumentPackedCheckpointWebhook(t *testing.T) {
 func testDocumentPackedCheckpointFold(t *testing.T, webhook, inline bool) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	if inline {
 		// Budget the two full writes separately from the cold fold below.
@@ -346,7 +345,6 @@ func (f *checkpointHTTPFixture) seed(t *testing.T, title string) (domain.Documen
 
 func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	run := func(name string, test func(*testing.T, *checkpointHTTPFixture)) {
@@ -754,7 +752,6 @@ func checkpointTestText(doc *ygo.Doc) string {
 
 func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "402653184")
 	// An edit can take the scoped writer when no resident image is available.

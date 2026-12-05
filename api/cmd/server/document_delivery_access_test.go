@@ -18,7 +18,6 @@ func TestDocumentNotificationDeliveryRechecksAccess(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded metadata "+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 			repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "document-delivery.db"))

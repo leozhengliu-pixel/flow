@@ -18,7 +18,6 @@ import (
 // the accepted trusted writer retains NUL in warm state but strips it in SQL.
 func TestReleaseKeySourceCompatibilityHold(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

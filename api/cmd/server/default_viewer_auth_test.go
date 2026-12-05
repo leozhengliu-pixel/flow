@@ -122,7 +122,6 @@ func defaultViewerAuthAuthenticate(t *testing.T, source *store.SQLiteStore, want
 
 func TestDefaultViewerAuthenticationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		// Each source's literal Account viewer is the oracle; no default identity
@@ -166,7 +165,6 @@ func TestDefaultViewerAuthenticationDifferential(t *testing.T) {
 
 func TestOAuthRequestUserLiteralDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)

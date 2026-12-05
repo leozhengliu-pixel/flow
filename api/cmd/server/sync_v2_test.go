@@ -464,7 +464,6 @@ func TestScaleRevokeWhileDeltaReadAndDurableReplay(t *testing.T) {
 
 func TestSyncWireFallbackWithoutJournal(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
@@ -485,7 +484,6 @@ func TestSyncWireFallbackWithoutJournal(t *testing.T) {
 
 func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -561,7 +559,6 @@ func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 
 func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	dbPath := t.TempDir() + "/sync-v2-large-org.db"
 	seedRepo, err := store.OpenSQLite(dbPath)

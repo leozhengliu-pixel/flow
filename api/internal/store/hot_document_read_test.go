@@ -16,7 +16,6 @@ import (
 
 func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-")
@@ -126,7 +125,6 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 
 func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-count-")
@@ -164,7 +162,6 @@ func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
 
 func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-caller-")
@@ -230,7 +227,6 @@ func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
 
 func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, client, target := f.data.Workspace.URLKey, idgen.New("flow_client_document_"), idgen.New("p21-document-app-")
@@ -315,7 +311,6 @@ func TestScaleHotDocumentReadLiveProjectionAdmission(t *testing.T) {
 	for _, kind := range []string{"member", "identity", "team-member", "invitation", "departure", "inactive-app", "default-favorite", "favorite-override"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			if kind != "invitation" && f.dialect != "sqlite" {
@@ -424,7 +419,6 @@ func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 	for _, credential := range []string{"session", "selected-key"} {
 		t.Run(credential, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -479,7 +473,6 @@ func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 // document and policy, no Projects, and no scan of the other projects.
 func TestScaleDocumentReadSkipProjects(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-skip-")

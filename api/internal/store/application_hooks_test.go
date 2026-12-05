@@ -19,7 +19,6 @@ import (
 
 func TestApplicationWebhookCount(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	client := idgen.New("sw22-client-")
@@ -108,7 +107,6 @@ func TestApplicationWebhookCount(t *testing.T) {
 
 func TestImportIssuesIdentityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw22.seed", "", nil, func(data *domain.Bootstrap) error {
@@ -210,7 +208,6 @@ func TestImportIssuesIdentityDifferential(t *testing.T) {
 
 func TestIssueSequenceMigrationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

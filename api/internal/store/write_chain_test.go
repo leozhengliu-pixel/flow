@@ -78,7 +78,6 @@ func writeChainRow(t *testing.T, f scaleFixture, workspace, field, key string) [
 // update while the resident copy still takes the use.
 func TestAPIKeyUseDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
@@ -262,7 +261,6 @@ func peerEditRaw(t *testing.T, f scaleFixture, workspace, field, key string, edi
 // into the policy copy and never decodes the workspace.
 func TestConflictRefreshDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
@@ -373,7 +371,6 @@ func TestConflictRefreshDifferential(t *testing.T) {
 // logical generation, never a policy copy with records patched in.
 func TestIssueUpdateConflictRetry(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

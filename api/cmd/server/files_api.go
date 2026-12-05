@@ -703,13 +703,12 @@ var (
 // signedFileURLs rewrites /uploads/ URLs inside successful JSON responses to
 // signed URLs when the client asks for them with the expire-in header.
 func (s *server) signedFileURLs(next http.Handler) http.Handler {
-	downloads := boundHydratedLegacyDownloads(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hydrated := store.RecordHydrationEnabled(r.Context())
-		if hydrated && s.realtime != nil {
+	return boundHydratedLegacyDownloads(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.realtime != nil {
 			r = r.WithContext(context.WithValue(r.Context(), legacyTransportBudgetKey{}, s.realtime.budget))
 		}
 		lifetime, requested := requestedFileURLLifetime(r)
-		if hydrated && !requested && r.Method == http.MethodGet && r.URL.Path == "/api/issue-records/bootstrap" {
+		if !requested && r.Method == http.MethodGet && r.URL.Path == "/api/issue-records/bootstrap" {
 			serveDetachedLegacyJSON(w, r, next)
 			return
 		}
@@ -719,32 +718,8 @@ func (s *server) signedFileURLs(next http.Handler) http.Handler {
 		}
 		r, authority := s.beginFileSigning(r)
 		defer authority.close()
-		if hydrated {
-			s.signedFileURLsStream(w, r, next, lifetime, authority)
-			return
-		}
-		writer := &bufferedJSONWriter{ResponseWriter: w, limit: 32 << 20}
-		next.ServeHTTP(writer, r)
-		if !writer.buffering {
-			return
-		}
-		body := writer.buffer.Bytes()
-		if key, err := s.fileSigningKey(r.Context()); err == nil {
-			body = rewriteUploadURLsFor(body, authority.signing(key, externalBaseURL(r), time.Now().Add(lifetime).Truncate(time.Second)))
-		} else {
-			slog.WarnContext(r.Context(), "file url signing unavailable", "error", err)
-		}
-		w.Header().Del("Content-Length")
-		w.WriteHeader(writer.status)
-		_, _ = w.Write(body)
+		s.signedFileURLsStream(w, r, next, lifetime, authority)
 	}), s.hydratedLegacySnapshotReservation)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := s.store.ContextWithDatabaseFeatures(r.Context())
-		if ctx != r.Context() {
-			r = r.WithContext(ctx)
-		}
-		downloads.ServeHTTP(w, r)
-	})
 }
 
 func logSigningFailure(ctx context.Context, err error) {
@@ -797,64 +772,4 @@ func rewriteUploadURLsFor(body []byte, signing *hydratedURLSigning) []byte {
 	}
 	output.Write(body[last:])
 	return output.Bytes()
-}
-
-// bufferedJSONWriter holds a successful JSON response so it can be rewritten;
-// anything else streams through untouched.
-type bufferedJSONWriter struct {
-	http.ResponseWriter
-	status    int
-	buffering bool
-	limit     int
-	buffer    bytes.Buffer
-}
-
-func (w *bufferedJSONWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func (w *bufferedJSONWriter) WriteHeader(status int) {
-	if status >= 100 && status < 200 {
-		w.ResponseWriter.WriteHeader(status)
-		return
-	}
-	if w.status != 0 {
-		return
-	}
-	w.status = status
-	if status == http.StatusOK || status == http.StatusCreated {
-		if strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
-			w.buffering = true
-			return
-		}
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *bufferedJSONWriter) Write(p []byte) (int, error) {
-	if w.status == 0 {
-		w.WriteHeader(http.StatusOK)
-	}
-	if !w.buffering {
-		return w.ResponseWriter.Write(p)
-	}
-	if w.buffer.Len()+len(p) > w.limit {
-		// Too large to rewrite: send what we have unchanged.
-		w.buffering = false
-		w.ResponseWriter.WriteHeader(w.status)
-		if _, err := w.ResponseWriter.Write(w.buffer.Bytes()); err != nil {
-			return 0, err
-		}
-		w.buffer.Reset()
-		return w.ResponseWriter.Write(p)
-	}
-	return w.buffer.Write(p)
-}
-
-func (w *bufferedJSONWriter) Flush() {
-	if w.buffering {
-		return
-	}
-	if w.status == 0 {
-		w.WriteHeader(http.StatusOK)
-	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }

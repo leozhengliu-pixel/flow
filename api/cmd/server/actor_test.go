@@ -12,7 +12,6 @@ import (
 
 func TestRequestActorDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {

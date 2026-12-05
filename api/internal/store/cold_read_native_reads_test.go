@@ -15,7 +15,6 @@ import (
 
 func TestClassicGitHubPredicate(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for value := rune(0); value <= unicode.MaxRune; value++ {
 		if unicode.IsSpace(value) != slices.Contains(coldReadNativeReadsSpaces, value) {
@@ -82,7 +81,6 @@ func TestClassicGitHubPredicate(t *testing.T) {
 
 func TestExportNativePage(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, owner := f.data.Workspace.URLKey, f.data.Viewer.ID

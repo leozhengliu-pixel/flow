@@ -82,7 +82,6 @@ func TestWorkspaceByIDActualInstalledSource(t *testing.T) {
 
 func TestWorkspaceByIDAuthorizationCallers(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw17-auth-registry-")

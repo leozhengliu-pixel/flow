@@ -16,7 +16,6 @@ import (
 
 func TestScaleResourceReadDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -142,7 +141,6 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -224,7 +222,6 @@ func TestScaleResourceReadInheritedSnapshotPoolOne(t *testing.T) {
 
 func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", journal)
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-snapshot-")
@@ -280,7 +277,6 @@ func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 
 func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-native-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_native", "", nil, func(data *domain.Bootstrap) error {
@@ -323,7 +319,6 @@ func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 
 func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -366,7 +361,6 @@ func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 
 func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, "target--00000001"
@@ -470,7 +464,6 @@ func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 
 func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID

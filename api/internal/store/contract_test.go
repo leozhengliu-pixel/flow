@@ -14,7 +14,6 @@ import (
 // retain the original actor even if membership changes before the audit runs.
 func TestScaleDeferredAuditSharedPrerequisite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	t.Cleanup(func() {
@@ -53,7 +52,6 @@ func TestScaleDeferredAuditSharedPrerequisite(t *testing.T) {
 
 func TestScaleActorDirectorySharedPrerequisite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	var original []byte

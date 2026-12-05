@@ -14,7 +14,6 @@ import (
 
 func TestScaleLoopFinishDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, loopID, runID := f.data.Workspace.URLKey, idgen.New("m1-loop-"), idgen.New("m1-run-")

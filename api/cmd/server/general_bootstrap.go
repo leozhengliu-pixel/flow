@@ -103,9 +103,6 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 		return buffer.WriteByte('\n')
 	}
 	encode := func(buffer *bufio.Writer, value any) error {
-		if !store.RecordHydrationEnabled(ctx) {
-			return encodePlain(buffer, value)
-		}
 		if err := encodeHydratedJSON(ctx, buffer, reflect.ValueOf(value), 0); err != nil {
 			return err
 		}

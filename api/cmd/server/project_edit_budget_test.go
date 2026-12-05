@@ -19,7 +19,6 @@ const projectEditBudgetTarget = "project_edit-budget-target"
 func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteStore, string, func(string, string) *http.Request) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")

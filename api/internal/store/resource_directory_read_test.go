@@ -67,7 +67,6 @@ func resourceDirectoryValue(v *ResourceDirectoryValue, kind string) any {
 
 func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("resource-directory-")
@@ -172,7 +171,6 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 
 func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -239,7 +237,6 @@ func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
 
 func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("directory-snapshot-")
@@ -323,7 +320,6 @@ func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 
 func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -382,7 +378,6 @@ func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
 
 func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -423,7 +418,6 @@ func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
 
 func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -463,7 +457,6 @@ func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 
 func TestScaleResourceDirectoryMemoSourcePrecedence(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -556,7 +549,6 @@ func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 	for _, changed := range []string{"credential-scope", "credential-revocation", "principal-status", "epoch"} {
 		t.Run(changed, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey

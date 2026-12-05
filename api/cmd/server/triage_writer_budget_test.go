@@ -218,7 +218,6 @@ func TestThousandIssueTriageTeamAutoMoveGolden(t *testing.T) {
 func triageWriterBudgetRun(t *testing.T, name string, actions func(*domain.TriageIntelligenceSettings), moved bool) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	if moved {
@@ -297,7 +296,6 @@ func attach(f scaleIssueUpdateFixture, base func(*testing.T)) func(*testing.T) {
 // does the same on a second server; triage leftovers proves that equality.)
 func TestThousandIssueTriageConflictingWrite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	grantTriageBudgetPrivateTeam(t, f)
@@ -358,7 +356,6 @@ func TestThousandIssueTriageReloadedBudgetRefusal(t *testing.T) {
 func budgetCeiling(t *testing.T, source string, below bool) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	f.prepareTriageReset(t, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {

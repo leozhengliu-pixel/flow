@@ -532,7 +532,7 @@ dialect	./cmd/server	TestScaleExistingGatePanicAndNesting
 dialect	./cmd/server	TestScaleExistingLimits
 dialect	./cmd/server	TestScaleExistingMCPLimiterCancellationAndNesting
 dialect	./cmd/server	TestScaleFailedApplyKeepsCursorAndPublishesNothing
-dialect	./cmd/server	TestScalePortfolioScopeHydrationGate
+dialect	./cmd/server	TestScalePortfolioRoutesSelectRecordScope
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountCoverageDatabase
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountDatabase
 dialect	./cmd/server	TestScaleFixturePreservesExistingAccountPlatformDatabaseFixture
@@ -545,7 +545,7 @@ dialect	./cmd/server	TestScaleGenerationConflictNoticeStillReachesOldEditors
 dialect	./cmd/server	TestScaleGuestGrantAndRevocation
 dialect	./cmd/server	TestScaleGuidanceDifferential
 dialect	./cmd/server	TestScaleGuidanceMeasurement
-dialect	./cmd/server	TestScaleHeapAdmissionOffKeepsConcurrentProducers
+dialect	./cmd/server	TestScaleHeapAdmissionLeavesOtherRequestsConcurrent
 dialect	./cmd/server	TestScaleHeapAdmissionReleasesAfterPanic
 dialect	./cmd/server	TestScaleHeapAdmissionSharesAByteBudget
 dialect	./cmd/server	TestScaleHeapConcurrent10x
@@ -1785,7 +1785,7 @@ dialect	./internal/store	TestScaleFinalFlushFailureRollsBackRevisions
 dialect	./internal/store	TestScaleFinalFlushPreservesCopyRevision
 dialect	./internal/store	TestScaleFixturePreservesUnrelatedAccount
 dialect	./internal/store	TestScaleFlagDefaultsOnWithLegacyRollback
-dialect	./internal/store	TestScaleFlagOffRestoresFullCallback
+dialect	./internal/store	TestScaleMissingRecordMutationLeavesUnselectedRows
 dialect	./internal/store	TestScaleFullLogicalDiskHoldOutlastsConcurrentScratch
 dialect	./internal/store	TestScaleFullWorkspaceConsumerInventory
 dialect	./internal/store	TestScaleGenericJSONCostSinglePass
@@ -1840,7 +1840,6 @@ dialect	./internal/store	TestScaleHotWebhookMissingApplicationFallback
 dialect	./internal/store	TestScaleHotWebhookPointWriterWarmPreviousValues
 dialect	./internal/store	TestScaleHotWebhookRetainedTraversal
 dialect	./internal/store	TestScaleHydratesOnlyDeclaredRecords
-dialect	./internal/store	TestScaleHydrationDefaultAndOptOut
 dialect	./internal/store	TestScaleInlineKeysAreBoundedAndSpillIsAtomic
 dialect	./internal/store	TestScaleInlinePostimageUnicodeBytes
 dialect	./internal/store	TestScaleInlineProtocolBypassFailsCoverageAndRepairs
@@ -2036,7 +2035,7 @@ dialect	./internal/store	TestScaleSnapshotBufferCacheIsBoundedAndCleared
 dialect	./internal/store	TestScaleSnapshotBuffersConcurrentLifetimes
 dialect	./internal/store	TestScaleSnapshotBuffersPreserveIsolation
 dialect	./internal/store	TestScaleSnapshotReservationAccountsForContainers
-dialect	./internal/store	TestScaleSnapshotReuseExplicitOff
+dialect	./internal/store	TestScaleSnapshotReuseKeepsOuterLease
 dialect	./internal/store	TestScaleSnapshotScopedReadsRemainOwned
 dialect	./internal/store	TestScaleSourceReferencesDoNotFetchProjectBodies
 dialect	./internal/store	TestScaleStagedWriteLargeRow

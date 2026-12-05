@@ -140,7 +140,6 @@ func triageLeftoversCompare(t *testing.T, sources []string, fresh bool, run func
 // SQL reload only by that document.
 func TestTriageUntouchedPeerWriteMatchesLegacyServer(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID})
@@ -372,7 +371,6 @@ func TestTriageSuggestionListReorderBulkReloadedDifferential(t *testing.T) {
 func reorder(t *testing.T, bulk bool, source string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	existing := triageLeftoversExisting(t)
@@ -465,7 +463,6 @@ func reorder(t *testing.T, bulk bool, source string) {
 // equal that legacy server byte for byte.
 func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	workspace := f.data.Workspace.URLKey
@@ -541,7 +538,6 @@ func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 // server byte for byte, the moved document included.
 func TestTriageRerunReturnsOneResultPerIssue(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {

@@ -88,7 +88,6 @@ func metadataHash(t *testing.T, repo *SQLiteStore, workspace string) [32]byte {
 
 func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, probe, subject := personalSeed(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -233,7 +232,6 @@ func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 
 func TestPersonalLeakCheckUsesResidentIdentity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, probe, subject := personalSeed(t)
 	workspace := f.data.Workspace.URLKey

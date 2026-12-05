@@ -43,7 +43,6 @@ func setActivityMutationMode(t *testing.T, mode string) {
 		// Enable journal and hydration with the narrow mutation inputs.
 		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 		t.Setenv("FLOW_RECORD_JOURNAL", "on")
-		t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	}
 }
 

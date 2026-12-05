@@ -55,7 +55,6 @@ func TestRelationProfileValidation(t *testing.T) {
 
 func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title"} {
 		t.Run(mode, func(t *testing.T) {

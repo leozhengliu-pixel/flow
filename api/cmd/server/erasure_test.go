@@ -17,7 +17,6 @@ import (
 
 func TestErasureIdentityDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -125,7 +124,6 @@ func TestErasureIdentityDifferential(t *testing.T) {
 
 func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	logs := captureServerLogs(t)
 	for _, repo := range scaleServerTestStores(t) {
@@ -172,7 +170,6 @@ func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
 
 func TestErasureIdentityBaseline(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

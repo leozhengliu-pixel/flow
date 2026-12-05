@@ -32,7 +32,6 @@ func headerLegacyUsers(t *testing.T, f scaleFixture) []domain.User {
 
 func TestMetadataHeaderByteOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -106,7 +105,6 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 
 func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
@@ -187,7 +185,6 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 
 func TestMetadataHeaderCancellation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

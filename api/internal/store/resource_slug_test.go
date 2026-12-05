@@ -14,7 +14,6 @@ import (
 // dispositions; the persisted rows alone do not identify the old rewrite.
 func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	projectID, initiativeID := idgen.New("project-sw26-slug-"), idgen.New("initiative-sw26-slug-")

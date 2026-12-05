@@ -216,7 +216,6 @@ func triageScanTitles(t *testing.T, f scaleIssueUpdateFixture) {
 // FLOW_SW465_SIZE sets the batch; FLOW_SW465_SCAN=0 skips the literal scans.
 func TestLowScoreTriageGenerationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, triageScanSize(t))

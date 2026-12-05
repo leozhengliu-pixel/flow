@@ -32,7 +32,6 @@ func selectedExtraWorkspace(t *testing.T, f scaleFixture, key string) domain.Boo
 
 func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	valid := f.data.Workspace.URLKey
 	invalid := selectedExtraWorkspace(t, f, idgen.New("sw0-unselected-")).Workspace.URLKey
@@ -105,7 +104,6 @@ func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
 
 func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	first := f.data.Workspace.URLKey
 	second := selectedExtraWorkspace(t, f, idgen.New("sw0-selected-default-")).Workspace.URLKey
@@ -172,7 +170,6 @@ func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
 
 func TestSelectedTestViewPhysicalNULAndPoolOne(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		// Postgres cannot store this physical namespace, even if a synthetic

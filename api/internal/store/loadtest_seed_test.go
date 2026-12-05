@@ -119,7 +119,6 @@ func loadtestSeedCapture(t *testing.T, owner *SQLiteStore, workspace string, rea
 // decode no workspace and release their work.
 func TestSyntheticSeedDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	clock, batch := syntheticSeedClock, syntheticSeedBatchBytes
 	t.Cleanup(func() { syntheticSeedClock, syntheticSeedBatchBytes = clock, batch })

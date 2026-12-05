@@ -226,7 +226,6 @@ func deliveryOutcomesMutate(t *testing.T, repo *store.SQLiteStore, workspace str
 // must be identical for every outcome.
 func TestDeliveryOutcomesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -394,7 +393,6 @@ func deliveryOutcomesRun(t *testing.T, repo *store.SQLiteStore, workspace, id, c
 // both together (one request and one conflict, in either claim order).
 func TestConcurrentWorkers(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)

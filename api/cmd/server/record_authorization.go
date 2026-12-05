@@ -38,7 +38,7 @@ func projectRecordAuthorizationBody(r *http.Request, parts []string) any {
 // Bounded servers authorize portfolio writes through the cold route facade.
 func (s *server) projectRecordAuthorizationMetadata(r *http.Request, workspace, userID string) (domain.Bootstrap, error, bool) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if s.store.BoundedMetadataEnabled() || len(parts) < 2 || parts[0] != "api" || parts[1] != "projects" && parts[1] != "initiatives" || r.Method == http.MethodGet || r.Method == http.MethodHead || !store.RecordHydrationEnabled(r.Context()) {
+	if s.store.BoundedMetadataEnabled() || len(parts) < 2 || parts[0] != "api" || parts[1] != "projects" && parts[1] != "initiatives" || r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return domain.Bootstrap{}, nil, false
 	}
 	body := projectRecordAuthorizationBody(r, parts)

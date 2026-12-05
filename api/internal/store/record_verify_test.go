@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleOracleResetsCapturesAndKeepsPayloadAliases(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{Projects: []domain.Project{{ID: "p", Name: "before"}, {ID: "other", Name: "unrelated"}}, AuditLog: []domain.AuditLogEntry{{ID: "historical"}}}
 	payload := struct{ Child *struct{ ID string } }{Child: &struct{ ID string }{}}
 	alias := payload.Child
@@ -44,7 +43,6 @@ func TestScaleOracleResetsCapturesAndKeepsPayloadAliases(t *testing.T) {
 func TestScaleOracleDetectsMissingInputsAndPreviousValues(t *testing.T) {
 	before := domain.Bootstrap{Projects: []domain.Project{{ID: "p"}, {ID: "dependency", Name: "must be present"}}}
 	ctx := WithMetadataRecords(context.Background(), MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p"}}})
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	callback := func(data *domain.Bootstrap) (string, error) {
 		for _, project := range data.Projects {
 			if project.ID == "dependency" {
@@ -135,7 +133,6 @@ func TestScaleOracleRepeatedClocksRetainExactSemantics(t *testing.T) {
 }
 
 func TestScaleRecordReloadScopeIsolation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	fixture := repo.Bootstrap()
 	workspace, target := fixture.Workspace.URLKey, fixture.Projects[0].ID

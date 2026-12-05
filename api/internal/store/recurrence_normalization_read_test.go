@@ -94,7 +94,6 @@ func recurrenceNormalizationReadInstall(t *testing.T, view *SQLiteStore, workspa
 
 func TestRecurringNormalizationWarmReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	for _, state := range []string{"warm", "reloaded", "unknown-revision"} {
@@ -174,7 +173,6 @@ func TestRecurringNormalizationWarmReload(t *testing.T) {
 
 func TestRecurringNormalizationFirstPage(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	ids := []string{f.issues[0].ID, f.issues[1].ID, f.issues[2].ID}
@@ -215,7 +213,6 @@ func TestRecurringNormalizationFirstPage(t *testing.T) {
 
 func TestRecurringNormalizationTimezoneSources(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -272,7 +269,6 @@ func TestRecurringNormalizationTimezoneSources(t *testing.T) {
 
 func TestRecurringNormalizationCancellationAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -374,7 +370,6 @@ func TestRecurringNormalizationCancellationAdmission(t *testing.T) {
 
 func TestRecurringNormalizationBodyIndependent(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -423,7 +418,6 @@ func TestRecurringNormalizationBodyIndependent(t *testing.T) {
 
 func TestRecurringNormalizationIDSnapshot(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	want, err := f.RecurringIssueIDs(t.Context(), workspace, time.Time{}, 0)
@@ -458,7 +452,6 @@ func TestRecurringNormalizationIDSnapshot(t *testing.T) {
 
 func TestRecurringNormalizationStaleCallerSnapshot(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := recurrenceNormalizationReadSeed(t)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -499,7 +492,6 @@ func TestRecurringNormalizationStaleCallerSnapshot(t *testing.T) {
 
 func TestRecurringNormalizationIndexLimit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite bulk fixture; indexed reader/oracle comparisons run on every configured database")

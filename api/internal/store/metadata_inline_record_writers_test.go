@@ -66,7 +66,6 @@ func inlineMetadataReloadEqual(t *testing.T, repo *SQLiteStore, config DatabaseC
 func TestInlineMetadataRecordWritersPersist(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	// Project record writes need record hydration.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -180,7 +179,6 @@ func TestInlineMetadataRecordWritersPersist(t *testing.T) {
 // that row as a single update; they now persist and reload unchanged.
 func TestProjectUpdatesWithDuplicateIDsPersist(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)

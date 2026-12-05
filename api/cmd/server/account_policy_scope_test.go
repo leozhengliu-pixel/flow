@@ -135,7 +135,6 @@ func TestFilesFollowTheirWorkspaceAuthenticationPolicy(t *testing.T) {
 // the session does not satisfy, and read the others as before.
 func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
@@ -176,7 +175,6 @@ func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
 
 func TestSessionPolicyAnswersMatchOnBoundedMetadata(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -293,7 +291,6 @@ func TestEnforcedSSOCrossWorkspaceHeaderSpoofingAndPolicyChanges(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded="+bounded, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := newPolicyScopeFixture(t)
 			// Create a second workspace without forced SSO.

@@ -955,7 +955,6 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 
 func TestIntegrationRowStreamDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	for _, test := range []string{

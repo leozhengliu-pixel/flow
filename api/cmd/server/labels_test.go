@@ -99,7 +99,6 @@ func labelsCanonical(t *testing.T, repo *store.SQLiteStore, workspace string, ke
 
 func TestLabelCreationMeasurement(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
@@ -131,7 +130,6 @@ func TestLabelCreationMeasurement(t *testing.T) {
 
 func TestTeamLabelCreationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
@@ -262,7 +260,6 @@ func TestTeamLabelCreationDifferential(t *testing.T) {
 
 func TestTeamLabelCreationBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)

@@ -31,7 +31,6 @@ func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
 	}
 	// Invalid bounded declarations are ignored on the old branch, including
 	// with hydration disabled. Existing callbacks still receive legacy data.
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	err = f.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.legacy", "", nil, MetadataRecordScope{Fields: []string{"invalid"}}, func(data *domain.Bootstrap) error {
 		if len(data.Teams) != len(expected.Teams) {
 			t.Fatal("legacy mutation input was narrowed")
@@ -46,7 +45,6 @@ func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
 func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scope := MetadataRecordScope{Write: []RecordKey{{"settings", "p21-target"}}}
@@ -142,7 +140,6 @@ func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {
@@ -205,7 +202,6 @@ func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
 
 func TestScaleScopedMetadataScanBoundsAndCancellation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.scan", "", nil, func(data *domain.Bootstrap) error {

@@ -15,7 +15,6 @@ import (
 
 func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -152,7 +151,6 @@ func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
 
 func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -244,7 +242,6 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 
 func TestScaleHotNotificationsUnrelatedCountBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID

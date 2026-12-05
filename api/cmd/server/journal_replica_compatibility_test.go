@@ -40,7 +40,6 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 		}
 		t.Setenv(flag, mode)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver != "sqlite" {

@@ -25,7 +25,6 @@ import (
 // metadata needs record hydration on, as production activation requires).
 func TestLoopRunColdToolWrite(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	provider := &fakeLoopProvider{}
 	upstream := httptest.NewServer(http.HandlerFunc(provider.serve))
 	t.Cleanup(upstream.Close)

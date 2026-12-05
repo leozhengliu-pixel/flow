@@ -51,7 +51,6 @@ func TestOrdinalKernelValidatesBeforeWork(t *testing.T) {
 
 func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"success", "callback-error", "actor-error", "cancel", "merge-error", "output-error"} {
 		t.Run(mode, func(t *testing.T) {
@@ -165,7 +164,6 @@ func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
 
 func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
@@ -234,7 +232,6 @@ func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 
 func TestOrdinalKernelRetriesWithCapturedLargeOutput(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

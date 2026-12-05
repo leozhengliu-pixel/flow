@@ -141,7 +141,6 @@ func scaleDatabaseState(t *testing.T, db *scaleDatabase) map[string]string {
 }
 
 func TestScalePortfolioCascadesGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	db := newScaleDatabase(t)
 	project, initiative, team := scaleCascadeFixture(t, db)
@@ -256,7 +255,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		t.Fatal("crash probe did not reach the second issue page")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	project, _, _ := scaleCascadeFixture(t, db)
 	_ = db.handler(t, true)
@@ -328,7 +326,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 }
 
 func TestScalePortfolioUpdateNotificationsGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	{
 		db := newScaleDatabase(t)
 		data, _ := db.repo.BootstrapFor(db.key)
@@ -366,7 +363,6 @@ func TestScalePortfolioUpdateNotificationsGolden(t *testing.T) {
 }
 
 func TestScaleMixedReplicaWrites(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	other, err := store.OpenDatabase(db.config)
@@ -416,7 +412,6 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 }
 
 func TestScaleTeamMoveWithEarlierValidationRecord(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	ctx := store.ContextWithActor(t.Context(), db.users[0])

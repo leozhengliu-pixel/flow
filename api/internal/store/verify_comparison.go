@@ -10,9 +10,6 @@ import (
 // stamp normalization of those same immutable collections in both results.
 // Leave unequal fields intact for the existing generated-ID/clock oracle.
 func scaleBoundVerificationComparison(ctx context.Context, a, b mutationCallbackResult, protected []byte) (mutationCallbackResult, mutationCallbackResult, []byte) {
-	if !RecordHydrationEnabled(ctx) {
-		return a, b, protected
-	}
 	left, right := reflect.ValueOf(&a.Data).Elem(), reflect.ValueOf(&b.Data).Elem()
 	for i := 0; i < left.NumField(); i++ {
 		x, y := left.Field(i), right.Field(i)

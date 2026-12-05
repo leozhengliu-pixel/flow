@@ -45,7 +45,6 @@ func readProjection(read *SharedIssueRead) any {
 
 func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, native := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
@@ -162,7 +161,6 @@ func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 
 func TestFacetVisitorCancellationAndRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, _ := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
@@ -198,7 +196,6 @@ func TestFacetVisitorCancellationAndRelease(t *testing.T) {
 
 func TestSharedIssueCancellationStages(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	discussionWriterSeed(t, f, issue, time.Date(2026, 11, 16, 1, 2, 3, 4, time.UTC))
@@ -266,7 +263,6 @@ func facetOccurrences(data domain.Bootstrap) [][3]string {
 
 func TestFacetNativeFirstParentPermissions(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace := f.data.Workspace.URLKey
 	data, found := f.BootstrapFor(workspace)
@@ -311,7 +307,6 @@ func TestFacetNativeFirstParentPermissions(t *testing.T) {
 
 func TestFacetNativeAuthorityLargePopulation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, found := f.BootstrapFor(workspace)
@@ -396,7 +391,6 @@ func facetVisit(t *testing.T, view *SQLiteStore, workspace, userID string, nativ
 // where an archived-team parent's grant is lost.
 func TestFacetDeleteFuncOrderOrphansAndLabelNames(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%t", native), func(t *testing.T) {
 			f := scaleIssueAuthorizationSeed(t)

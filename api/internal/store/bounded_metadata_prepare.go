@@ -69,7 +69,7 @@ func (s *SQLiteStore) repairJournalBeforeReload(ctx context.Context, workspace s
 			WHERE w.workspace_key=? AND EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1)
 			AND (EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=w.workspace_key)
 				OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=w.workspace_key)
-				OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`))`,
+				OR `+s.recordJournalWorkspaceMarkersSQL()+`)`,
 			workspace).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
@@ -154,14 +154,12 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 	return report.Ready, nil
 }
 
-// A clean stop leaves no activation cursor, old-writer keys or pending
-// events. Check those durable markers before running any journal repair.
+// Check durable journal gaps before running any repair.
 func (s *SQLiteStore) recordJournalStartupPending(ctx context.Context) (bool, error) {
 	var pending bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
-		OR EXISTS(SELECT 1 FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+
-		recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`)`).Scan(&pending)
+		OR EXISTS(SELECT 1 FROM workspace_states w WHERE `+s.recordJournalWorkspaceMarkersSQL()+`)`).Scan(&pending)
 	return pending, err
 }
 
@@ -239,15 +237,12 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	for _, catalog := range catalogs {
 		result.IncompleteCollections += catalog.Incomplete
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-		SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty
-		UNION SELECT w.workspace_key FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`
-	) uncovered`).Scan(&result.UncoveredWorkspaces); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.recordJournalUncoveredSQL("")+`) uncovered`).Scan(&result.UncoveredWorkspaces); err != nil {
 		return err
 	}
 	result.Uncovered = []RecordJournalUncovered{}
 	if result.UncoveredWorkspaces > 0 {
-		keys, err := queryStrings(ctx, s.db, `SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
+		keys, err := queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
 		if err != nil {
 			return err
 		}

@@ -133,7 +133,6 @@ func TestScaleHotMemberDirectoryInstallationProjection(t *testing.T) {
 
 func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	workspace := f.data.Workspace.URLKey

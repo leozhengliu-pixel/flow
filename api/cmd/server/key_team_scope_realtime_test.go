@@ -25,7 +25,6 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // owner receive them all. The public team's document reaches all three.
 func TestKeyTeamScopeRealtimeDocuments(t *testing.T) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	// The bounded-store frames (the shared event source) are covered through
 	// the sync change pages of TestSyncChangesPulsePagesDifferential, whose

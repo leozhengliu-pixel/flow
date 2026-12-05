@@ -48,7 +48,6 @@ func discussionInputsPreference(value domain.NotificationPreferences) domain.Not
 
 func TestDiscussionInputsLiteralReferences(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off") // The bounded loader always selects its own inputs.
 	f := journalScaleDatabase(t)
 	workspace, actorID := f.data.Workspace.URLKey, f.data.Viewer.ID

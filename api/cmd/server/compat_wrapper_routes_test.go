@@ -107,7 +107,6 @@ func compatWrapperRoutesServe(t *testing.T, f policyDifferentialFixture, source 
 // hydrated the workspace through them).
 func TestIssuePermissionListHeadAndGetDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -249,7 +248,6 @@ func TestIssuePermissionListHeadAndGetDifferential(t *testing.T) {
 // unchanged for general bootstrap. The paged route uses its own gate.
 func TestSnapshotReservationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		for _, source := range []*store.SQLiteStore{repo, f.probe} {

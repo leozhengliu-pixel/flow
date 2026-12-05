@@ -21,7 +21,6 @@ import (
 
 func TestChatPolicyBaseline(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -70,7 +69,6 @@ func TestChatPolicyBaseline(t *testing.T) {
 
 func TestChatBindablePolicyDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -241,7 +239,6 @@ func (w *chatWriter) Write(body []byte) (int, error) {
 
 func TestChatPolicyHTTPAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -328,7 +325,6 @@ func TestChatPolicyHTTPAdmission(t *testing.T) {
 
 func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	dst, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		t.Fatal(err)

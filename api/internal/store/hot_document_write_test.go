@@ -139,7 +139,6 @@ func scaleHotDocumentInstalled(t *testing.T, repo *SQLiteStore, workspace string
 
 func TestScaleHotDocumentWriteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	clock := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
 	edits := []struct {
@@ -265,7 +264,6 @@ func TestScaleHotDocumentWriteDifferential(t *testing.T) {
 // that re-frame the image. A linked edit also rewrites the collection.
 func TestScaleHotDocumentWriteBoundedReads(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() { metadataLogicalSpoolCounting.Store(false) })

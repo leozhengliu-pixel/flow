@@ -101,7 +101,6 @@ func TestExternalMetadataSearchCacheDifferential(t *testing.T) {
 		t.Skip("isolated external database required")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo := openPreparationDatabase(t, preparationDatabase(t))
 	defer repo.Close()

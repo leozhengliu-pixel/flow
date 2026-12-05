@@ -17,7 +17,6 @@ import (
 
 func TestScaleDocumentUnpackResumesAndPreservesHistory(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "unpack.db")}
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {

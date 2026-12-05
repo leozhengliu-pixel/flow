@@ -141,7 +141,6 @@ func TestScaleIssueProjectProgressNativeStatePrecedence(t *testing.T) {
 
 func TestScaleIssueProjectInputsWarmReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	project := domain.Project{ID: "p21-selected-reload-project", Name: "Selected", CreatedAt: time.Now().UTC(), Description: strings.Repeat("legal selected project ", 10000)}

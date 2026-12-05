@@ -30,7 +30,6 @@ type issueWriteVariant struct {
 
 func TestIssueWriteRoutesGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off") // Seed before opening the bounded view.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) { checkIssueWriteRoutes(t, repo) })

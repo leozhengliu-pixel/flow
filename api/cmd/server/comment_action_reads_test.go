@@ -58,7 +58,6 @@ func legacyStart(s *server, r *http.Request, issueID string, comment domain.Comm
 
 func TestCommentActionReadRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := notificationsSetup(t)

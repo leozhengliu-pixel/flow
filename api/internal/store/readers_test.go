@@ -44,7 +44,6 @@ func rootCollection(t *testing.T, repo *SQLiteStore, workspace, field string, va
 
 func TestWebhookCredentials(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -149,7 +148,6 @@ func TestWebhookCredentials(t *testing.T) {
 
 func TestTeamResourceVisitors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, teamID := f.data.Workspace.URLKey, idgen.New("team_sw18_")
@@ -345,7 +343,6 @@ func TestTeamResourceVisitors(t *testing.T) {
 
 func TestTeamResourceTypedDefaults(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, teamID, sectionID := f.data.Workspace.URLKey, idgen.New("team_sw18_"), idgen.New("sw18-schema-section-")

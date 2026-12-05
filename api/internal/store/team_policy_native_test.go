@@ -16,7 +16,6 @@ import (
 
 func TestTeamPolicyNativeTypedFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -72,7 +71,6 @@ func TestTeamPolicyNativeTypedFallback(t *testing.T) {
 
 func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -121,7 +119,6 @@ func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
 
 func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw23.installed_recovery_control", "", nil, func(data *domain.Bootstrap) error {
@@ -177,7 +174,6 @@ func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
 
 func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	f.db.SetMaxOpenConns(1)
@@ -226,7 +222,6 @@ func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
 
 func TestTeamPolicyNativePagesUsePerPageBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(2<<30, 10))
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

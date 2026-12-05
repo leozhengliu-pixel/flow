@@ -29,7 +29,6 @@ type teamDocumentReader struct {
 
 func TestScaleTeamDocumentRestrictions(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		for _, mode := range []string{"legacy", "bounded"} {

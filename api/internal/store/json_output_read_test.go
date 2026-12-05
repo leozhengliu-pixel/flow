@@ -470,7 +470,6 @@ func TestScaleJSONOutputConcurrentGrowthAndClose(t *testing.T) {
 
 func TestScaleJSONOutputActualPointLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			f := journalScaleDatabase(t)

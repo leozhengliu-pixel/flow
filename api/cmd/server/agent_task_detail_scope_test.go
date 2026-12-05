@@ -204,7 +204,6 @@ func agentTaskDetailService(repo *store.SQLiteStore, gate *metadataReadGate, t *
 
 func agentTaskDetailLegacyEnv(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 }

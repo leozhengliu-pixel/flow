@@ -28,7 +28,6 @@ import (
 // answer identically, warm and SQL-reloaded.
 func TestLoopAttachmentVisibility(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)

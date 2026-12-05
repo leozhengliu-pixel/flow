@@ -279,7 +279,6 @@ func issueBootstrapRoutesServe(t *testing.T, f issueBootstrapRoutesFixture, sour
 
 func TestIssueBootstrapRegisteredRoutes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw145-fixed-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {

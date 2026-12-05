@@ -26,7 +26,6 @@ import (
 )
 
 func TestScaleBHTTPSpoolCleanup(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15b-signing-fixture")
 	for _, path := range []string{"legacy", "paged", "signed"} {
 		for _, budget := range []int{0, 64 << 10, 2 << 20} {
@@ -106,7 +105,6 @@ func TestScaleBHTTPSpoolCleanup(t *testing.T) {
 }
 
 func TestScaleBConcurrentLargeResponsesShareStoreBudget(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	const limit = 256 << 10
 	t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", strconv.Itoa(limit))
 	dir := t.TempDir()
@@ -174,7 +172,6 @@ func TestScaleBConcurrentLargeResponsesShareStoreBudget(t *testing.T) {
 }
 
 func TestScaleBUnavailableTemporaryDirectory(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	for _, handler := range []http.Handler{
 		detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeBootstrapJSON(w, domain.Bootstrap{}) })),
@@ -191,7 +188,6 @@ func TestScaleBUnavailableTemporaryDirectory(t *testing.T) {
 }
 
 func TestScaleBSigningKeepsNonJSONHeaders(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
 		body := `"/uploads/plain.png"`
@@ -211,7 +207,6 @@ func TestScaleBSigningKeepsNonJSONHeaders(t *testing.T) {
 }
 
 func TestScaleBSigningSurvivesSpoolFallback(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15b-signing-fixture")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, budget := range []int{0, 64 << 10, 4 << 20} {
@@ -259,7 +254,6 @@ func TestScaleBSigningSurvivesSpoolFallback(t *testing.T) {
 }
 
 func TestScaleBProductionMiddlewareSignsWithoutSpool(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	const signingKey = "p15b-production-middleware-fixture"
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", signingKey)
 	for driver, repo := range scaleServerTestStores(t) {
@@ -368,7 +362,6 @@ func TestScaleBPermissionDifferentialWithNoSpooling(t *testing.T) {
 }
 
 func TestScaleBSignedLargeHistoryEncodingIsBounded(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	text := strings.Repeat("history x ", 1<<18) + " /uploads/picture.png"
 	signing := &hydratedURLSigning{key: []byte("key"), base: "https://flow.test", expires: time.Unix(1900000000, 0)}
 	ctx := context.WithValue(t.Context(), hydratedURLSigningKey{}, signing)

@@ -17,7 +17,6 @@ services:
       # Empty values inherit the database default: on for SQLite, MySQL and
       # PostgreSQL. Bounded startup repairs the journal and prepares the catalog.
       FLOW_BOUNDED_METADATA: ${FLOW_BOUNDED_METADATA:-}
-      FLOW_RECORD_HYDRATION: ${FLOW_RECORD_HYDRATION:-}
       FLOW_RECORD_JOURNAL: ${FLOW_RECORD_JOURNAL:-}
       # Empty inherits bounded startup preparation. Set on or off to override.
       FLOW_METADATA_CATALOG: ${FLOW_METADATA_CATALOG:-}

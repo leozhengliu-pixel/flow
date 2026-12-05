@@ -1021,7 +1021,6 @@ func automationCycleSchedulePair(t *testing.T, f automationCycleScheduleFixture,
 
 func TestCycleScheduleTickerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	for _, reload := range []bool{false, true} {
@@ -1051,7 +1050,6 @@ func TestCycleScheduleTickerDifferential(t *testing.T) {
 
 func TestCycleScheduleFullScopeFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	t.Run("1000-batch-boundary-remains-scoped", func(t *testing.T) {
@@ -1076,7 +1074,6 @@ func TestCycleScheduleFullScopeFallback(t *testing.T) {
 
 func TestCycleScheduleAdmissionShape(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	var singlePeak int
@@ -1115,7 +1112,6 @@ func TestCycleScheduleAdmissionShape(t *testing.T) {
 
 func TestCycleScheduleRefusalRollbackAndRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	test := automationCycleScheduleCase{name: "failure", schedule: "immediate", collision: true}

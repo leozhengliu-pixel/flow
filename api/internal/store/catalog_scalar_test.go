@@ -112,7 +112,6 @@ func TestCatalogScalarOtherBranches(t *testing.T) {
 func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)

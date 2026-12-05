@@ -17,7 +17,6 @@ import (
 
 func TestScaleDocumentPageLastEditor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := newCheckpointHTTPFixture(t)
 	owner, member := f.db.users[0], f.db.users[1]
@@ -94,7 +93,6 @@ func TestScaleDocumentPageLastEditor(t *testing.T) {
 
 func TestScaleDocumentShareMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"legacy", "bounded"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, repo := range scaleServerTestStores(t) {
@@ -279,7 +277,6 @@ func TestScaleDocumentShareMatrix(t *testing.T) {
 
 func TestScaleDocumentPageTemplates(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"legacy", "bounded"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, repo := range scaleServerTestStores(t) {

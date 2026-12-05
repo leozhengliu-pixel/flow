@@ -65,7 +65,6 @@ func TestScaleConversationTargetsAndRecovery(t *testing.T) {
 }
 
 func TestScaleConversationScopePreservesUnloadedContexts(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey

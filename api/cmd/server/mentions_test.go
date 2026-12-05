@@ -101,7 +101,6 @@ func TestMentionDifferential(t *testing.T) {
 
 func TestContentStatePermissions(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	state := mentioningCollaborationState(f.data.Viewer.ID)
@@ -149,7 +148,6 @@ func TestMentionFailureIsNotInvalidOldState(t *testing.T) {
 
 func TestContentStateRouteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	former := mentioningCollaborationState(f.former.ID)

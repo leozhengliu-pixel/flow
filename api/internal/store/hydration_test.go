@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 
 func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace := initial.Workspace.URLKey
@@ -104,7 +104,6 @@ func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 }
 
 func TestScaleRecordScopeNilEmptyAndIsolation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	stored := domain.Bootstrap{Projects: []domain.Project{{ID: "read", MemberIDs: []string{"old"}}, {ID: "write", Description: "body"}}, Settings: map[string]any{"read": []any{"old"}, "write": "old"}, Documents: nil, Trash: []domain.TrashEntry{}}
 	scope := MetadataRecordScope{Read: []RecordKey{{"projects", "read"}, {"settings", "read"}}, Write: []RecordKey{{"projects", "write"}, {"settings", "write"}, {"documents", "missing"}}}
 	ctx := WithMetadataRecords(t.Context(), scope)
@@ -127,7 +126,6 @@ func TestScaleRecordScopeNilEmptyAndIsolation(t *testing.T) {
 }
 
 func TestScaleHydratesOnlyDeclaredRecords(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace := initial.Workspace.URLKey
@@ -169,18 +167,19 @@ func TestScaleHydratesOnlyDeclaredRecords(t *testing.T) {
 	}
 }
 
-func TestScaleFlagOffRestoresFullCallback(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+func TestScaleMissingRecordMutationLeavesUnselectedRows(t *testing.T) {
 	repo, _ := scaleOwnedStore(t)
-	data := repo.Bootstrap()
+	workspace := repo.lastWorkspaceKey
+	before := dumpWorkspaceMetadata(t, repo, workspace)
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"projects", "missing"}}})
-	if err := repo.MutateWorkspace(ctx, data.Workspace.URLKey, "project.updated", "", nil, func(got *domain.Bootstrap) error {
-		if len(got.Projects) != len(data.Projects) || len(got.Documents) != len(data.Documents) {
-			t.Fatal("disabled flag did not restore legacy callback")
-		}
+	if err := repo.MutateWorkspace(ctx, workspace, "project.updated", "", nil, func(*domain.Bootstrap) error {
+		t.Fatal("a missing write target reached the callback")
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing write target returned %v", err)
+	}
+	if after := dumpWorkspaceMetadata(t, repo, workspace); !reflect.DeepEqual(before, after) {
+		t.Fatal("a missing record changed unrelated persisted rows")
 	}
 }
 
@@ -254,7 +253,6 @@ func TestScaleRejectsUnknownScopes(t *testing.T) {
 }
 
 func TestScaleScopePreservesRecordOrder(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{}
 	for i := range 100 {
 		data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprint(i)})
@@ -270,7 +268,6 @@ func TestScaleScopePreservesRecordOrder(t *testing.T) {
 }
 
 func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, config := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace, projectID := initial.Workspace.URLKey, initial.Projects[0].ID
@@ -289,7 +286,6 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"projects", projectID}}})
 	if err := repo.MutateWorkspace(ctx, workspace, "project.updated", projectID, nil, func(data *domain.Bootstrap) error {
 		if len(data.Projects) != 1 {
@@ -307,7 +303,6 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 }
 
 func TestScaleCanonicalLargeRecordStream(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
@@ -339,7 +334,6 @@ func TestScaleCanonicalLargeRecordStream(t *testing.T) {
 }
 
 func TestScaleRecordMutationPreservesUnloadedRevisionBodies(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	document := offloadTestDocument(time.Now().UTC())
@@ -349,7 +343,6 @@ func TestScaleRecordMutationPreservesUnloadedRevisionBodies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"documents", document.ID}}})
 	if err := repo.MutateWorkspace(ctx, workspace, "document.updated", document.ID, nil, func(data *domain.Bootstrap) error {
 		if len(data.Documents) != 1 {
@@ -378,21 +371,7 @@ func TestScaleRecordMutationPreservesUnloadedRevisionBodies(t *testing.T) {
 	}
 }
 
-func TestScaleHydrationDefaultAndOptOut(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "")
-	if !RecordHydrationEnabled(t.Context()) {
-		t.Fatal("unset hydration should be enabled on SQLite")
-	}
-	for _, value := range []string{"off", "0", "false", "unknown", "shadow"} {
-		t.Setenv("FLOW_RECORD_HYDRATION", value)
-		if RecordHydrationEnabled(t.Context()) {
-			t.Fatalf("hydration unexpectedly enabled for %q", value)
-		}
-	}
-}
-
 func TestScaleScopeFailureIsAtomic(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace, projectID := data.Workspace.URLKey, data.Projects[0].ID
@@ -416,7 +395,6 @@ func TestScaleScopeFailureIsAtomic(t *testing.T) {
 }
 
 func TestScalePointCallbacksRejectUnavailableRequirements(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo := &SQLiteStore{}
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Read: []RecordKey{{"projects", "required"}}})
 	for _, event := range []string{"loop.output_contract", "workspace_preferences.updated"} {
@@ -432,7 +410,6 @@ func TestScalePointCallbacksRejectUnavailableRequirements(t *testing.T) {
 }
 
 func TestScaleDecodedContainersAreBudgeted(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	items := make([]map[string]any, 6000)

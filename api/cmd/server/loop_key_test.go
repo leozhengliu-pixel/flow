@@ -12,7 +12,6 @@ import (
 
 func TestLoopTeamKeyDispatchDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repository := range scaleServerTestStores(t) {
 		fixture := setupPolicyDifferential(t, repository)
 		workspace := fixture.data.Workspace.URLKey

@@ -206,7 +206,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
 		var portfolioRecords MetadataRecordScope
 		narrowPortfolio := false
-		if portfolioWrite && RecordHydrationEnabled(ctx) && !metadataRecordVerificationEnabled(ctx) {
+		if portfolioWrite && !metadataRecordVerificationEnabled(ctx) {
 			portfolioRecords, narrowPortfolio = legacyPortfolioRecords(ctx, stored, eventType)
 		}
 		discussionOnly := IsIssueDiscussionMutation(ctx)

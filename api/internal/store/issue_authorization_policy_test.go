@@ -34,7 +34,6 @@ func commentPolicy(data domain.Bootstrap) any {
 
 func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	for _, test := range []struct {
@@ -126,7 +125,6 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 
 func TestCurrentCommentActionSettings(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)

@@ -102,7 +102,6 @@ func installedPolicyMemoCompare(t *testing.T, old, bounded AccessContext, source
 
 func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw137-")
@@ -306,7 +305,6 @@ func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
 
 func TestInstalledPolicyMemoSourcesAndSnapshots(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID

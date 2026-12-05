@@ -17,7 +17,6 @@ import (
 
 func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var seed domain.Bootstrap
@@ -89,7 +88,6 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 
 func TestTriageScoringProjection(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var data domain.Bootstrap
@@ -163,7 +161,6 @@ func TestTriageThousandGenerationDifferential(t *testing.T) {
 
 func largeGeneration(t *testing.T, sizes ...int) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey

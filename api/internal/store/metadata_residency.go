@@ -140,8 +140,7 @@ func boundedMetadataRequested(driver string) bool {
 	}
 	// A manual opt-in still goes through the startup guard. Implicit
 	// activation respects disabled dependencies.
-	return strings.TrimSpace(os.Getenv(setting)) != "" ||
-		recordHydrationEnabled(driver) && recordJournalMode(driver) == "on"
+	return strings.TrimSpace(os.Getenv(setting)) != "" || recordJournalMode(driver) == "on"
 }
 
 func validateBoundedMetadataCoverage(driver string) error {
@@ -168,8 +167,8 @@ func validateBoundedMetadataCoverage(driver string) error {
 	if err := boundedcrdt.CheckRuntime(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)
 	}
-	if !recordHydrationEnabled(driver) || recordJournalMode(driver) != "on" {
-		return fmt.Errorf("%w: record hydration and the record journal must both be on", ErrBoundedMetadataCoverage)
+	if recordJournalMode(driver) != "on" {
+		return fmt.Errorf("%w: the record journal must be on", ErrBoundedMetadataCoverage)
 	}
 	return nil
 }

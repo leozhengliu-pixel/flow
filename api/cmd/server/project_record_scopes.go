@@ -138,9 +138,6 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 }
 
 func projectRecordScope(ctx context.Context, kind, operation, id string, input any, results ...any) context.Context {
-	if !store.RecordHydrationEnabled(ctx) {
-		return ctx
-	}
 	requirements := projectRecordRequirements(kind, operation, id, input)
 	ctx = store.WithMetadataRecords(ctx, requirements)
 	ctx = store.ContextWithMutationResults(ctx, results...)

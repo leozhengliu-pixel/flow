@@ -208,7 +208,6 @@ func TestTeamProjectionLargeIgnoredAndAdmission(t *testing.T) {
 
 func TestTeamProjectionCanonicalReader(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -264,7 +263,6 @@ func TestTeamProjectionCanonicalReader(t *testing.T) {
 
 func TestTeamProjectionOrdinaryTyped(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("sw23-typed-projection-")

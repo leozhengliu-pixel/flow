@@ -17,7 +17,6 @@ func TestScaleUnmigratedDocumentHandlersKeepCompleteInputs(t *testing.T) {
 }
 
 func TestScaleDevelopmentReadUsesTheDefaultWorkspace(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 
 	db := newScaleDatabase(t)
 	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {

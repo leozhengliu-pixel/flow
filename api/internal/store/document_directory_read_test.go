@@ -25,7 +25,6 @@ func scaleDirectoryJSON(t *testing.T, value any) string {
 
 func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-")
@@ -127,7 +126,6 @@ func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
 
 func TestScaleDocumentDirectoryBodyGrowthAndFailure(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-growth-")
@@ -193,7 +191,6 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 	for _, mode := range []string{"large", "missing", "invalid-json", "bad-gzip", "empty-key", "cache"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-revisions-")
@@ -277,7 +274,6 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 
 func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-snapshot-")

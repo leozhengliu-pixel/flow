@@ -35,7 +35,6 @@ func TestScaleProgrammeTenfoldTransfer(t *testing.T) {
 	if os.Getenv("FLOW_P20_MEASURE_TENFOLD") != "1" {
 		t.Skip("set FLOW_P20_MEASURE_TENFOLD=1 for the P01 tenfold transfer fixture")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("p", 32))))
 	db := newScaleDatabase(t)
 	core, ok := db.repo.WorkspaceMetadata(db.key)

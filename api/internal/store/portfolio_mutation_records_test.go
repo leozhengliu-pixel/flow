@@ -11,7 +11,6 @@ import (
 )
 
 func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, peer, workspace := copyRevisionPair(t)
 	ctx := t.Context()
 	const projectID = "project_scope_target"
@@ -125,12 +124,12 @@ func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
 	}
 }
 
-func TestLegacyPortfolioMutationWithoutRecordHydration(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+func TestPortfolioMutationPreservesUnselectedProjectOnReload(t *testing.T) {
 	repo, peer, workspace := copyRevisionPair(t)
 	projectID := raceProject(t, repo, workspace)
 	otherID := raceProject(t, repo, workspace)
-	name := "Edited without record hydration"
+	name := "Edited project"
+	otherName := copyProjectName(t, repo, workspace, otherID)
 	if err := repo.UpdatePortfolioProject(t.Context(), workspace, projectID, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == projectID {
@@ -145,7 +144,7 @@ func TestLegacyPortfolioMutationWithoutRecordHydration(t *testing.T) {
 	if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if copyProjectName(t, peer, workspace, projectID) != name || copyProjectName(t, peer, workspace, otherID) == "" {
+	if copyProjectName(t, peer, workspace, projectID) != name || copyProjectName(t, peer, workspace, otherID) != otherName {
 		t.Fatal("expected the project edit and unrelated project to persist")
 	}
 }

@@ -60,7 +60,6 @@ func TestRecordCaptureConcurrentWritersInCursorOrder(t *testing.T) {
 		t.Skip("exercises concurrent external database writers")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	t.Logf("dialect=%s capture=%s", f.dialect, f.RecordJournalCapture())

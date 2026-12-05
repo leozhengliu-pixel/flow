@@ -506,7 +506,6 @@ func TestTriageIntelligenceRegeneratesAfterMaterialEdits(t *testing.T) {
 
 func TestScaleTriageRefreshUsesProviderForRestrictedMember(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)

@@ -69,7 +69,6 @@ func TestPayloadWorkEncodingBounds(t *testing.T) {
 
 func TestPayloadWorkProducerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, payload := range []any{
 		map[string]any{"escaped": strings.Repeat("\x00", 128000)},
@@ -195,7 +194,6 @@ func TestPayloadWorkShapeCompatibility(t *testing.T) {
 
 func TestPayloadWorkPreflight(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	repo, err := f.BoundedMetadataViewForTesting(t.Context())

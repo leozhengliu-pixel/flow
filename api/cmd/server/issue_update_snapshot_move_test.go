@@ -144,7 +144,6 @@ func TestIssueUpdateStoredMoveAudienceDifferential(t *testing.T) {
 
 func storedMoveDifferential(t *testing.T, reload bool) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, recipient := f.data.Viewer, f.principals[2].user
@@ -260,7 +259,6 @@ func TestIssueUpdateStalePeerRouteDifferential(t *testing.T) {
 
 func stalePeerRouteDifferential(t *testing.T, reload bool) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	prepare := f.prepare(scaleIssueUpdateCase{

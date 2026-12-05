@@ -268,7 +268,6 @@ func (f *scaleTriageWriterFixture) stateRequest(service *server, user domain.Use
 
 func TestScaleTriageSuggestionStateWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
@@ -326,7 +325,6 @@ func TestScaleTriageSuggestionStateWriterDifferential(t *testing.T) {
 
 func TestScaleTriagePruneWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	for _, test := range []struct {
@@ -362,7 +360,6 @@ func TestScaleTriagePruneWriterDifferential(t *testing.T) {
 // the legacy sequential orders, with no lost suggestion or activity update.
 func TestScaleTriageWriterConcurrentSameIssue(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	owner := f.data.Viewer
@@ -412,7 +409,6 @@ func TestScaleTriageWriterConcurrentSameIssue(t *testing.T) {
 // their positions. Generated IDs are fixed so stored rows compare exactly.
 func TestScaleTriageRegenerationWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	at := time.Date(2026, 4, 5, 6, 7, 8, 9, time.UTC)
@@ -507,7 +503,6 @@ func TestScaleTriageRegenerationWriterDifferential(t *testing.T) {
 // candidate search finds the related issue.
 func TestScaleTriageGenerateWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
@@ -603,7 +598,6 @@ func TestScaleTriageGenerateWriterDifferential(t *testing.T) {
 // byte-identical prompt from every source.
 func TestScaleTriageRunWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey

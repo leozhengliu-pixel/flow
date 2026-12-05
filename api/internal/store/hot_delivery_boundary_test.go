@@ -538,7 +538,6 @@ func TestScaleHotDeliveryLegacyBoundaryRejectsNewEdges(t *testing.T) {
 
 func TestScaleHotDeliveryLegacyRejectsAndColdFacade(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.delivery_boundary", "", nil, func(data *domain.Bootstrap) error {

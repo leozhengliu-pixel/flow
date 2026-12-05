@@ -16,7 +16,6 @@ import (
 func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	type row struct {
@@ -159,7 +158,6 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 
 func TestTeamPolicyNamespacePredicateDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
 		t.Skip("MySQL workspace collation and binary point-predicate control")

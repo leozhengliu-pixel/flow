@@ -14,7 +14,6 @@ func TestLogicalWriteRejectsNewUnavailableBeforeCommit(t *testing.T) {
 	for _, kind := range []string{"map-existing", "map-new", "complete-field", "array-existing"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey

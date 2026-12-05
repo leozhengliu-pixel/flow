@@ -241,7 +241,6 @@ func legacyActorWriteCompare(t *testing.T, f scaleFixture, view *SQLiteStore, so
 
 func TestLegacyActorWriteLiteral(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
@@ -328,7 +327,6 @@ func TestLegacyActorWriteLiteral(t *testing.T) {
 
 func TestLegacyActorWriteWarmReloadBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -412,7 +410,6 @@ func TestLegacyActorWriteWarmReloadBodyBound(t *testing.T) {
 
 func TestLegacyActorWriteFailureRelease(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

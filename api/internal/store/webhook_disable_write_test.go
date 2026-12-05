@@ -59,7 +59,6 @@ func scaleDisableContent(t *testing.T, repo *SQLiteStore, workspace string) [][]
 
 func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-")
 	at := time.Date(2026, 11, 14, 3, 4, 5, 6, time.UTC)
@@ -211,7 +210,6 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 
 func TestScaleWebhookDisableWriteRollbackAndExactlyOnce(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-atomic-")
 	now := time.Date(2026, 11, 14, 3, 4, 5, 0, time.UTC)
@@ -295,7 +293,6 @@ func TestScaleWebhookDisableWriteRollbackAndExactlyOnce(t *testing.T) {
 
 func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	notificationID := idgen.New("inline-disable-")
@@ -401,7 +398,6 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 
 func TestScaleWebhookDisableWriteBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-body-")
 	now := time.Date(2026, 11, 14, 3, 4, 5, 0, time.UTC)

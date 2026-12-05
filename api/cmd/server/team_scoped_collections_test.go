@@ -232,7 +232,6 @@ func teamScopedBootstrap(t *testing.T, f teamScopedFixture, source *store.SQLite
 // by the viewer's team access and the key's teams, identically.
 func TestTeamScopedCollectionsBootstrap(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)
 		credentials := []struct {
@@ -289,7 +288,6 @@ func TestTeamScopedCollectionsBootstrap(t *testing.T) {
 // outside the key scopes. The bounded reads answer the same.
 func TestKeyTeamScopeWorkspaceDocuments(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {

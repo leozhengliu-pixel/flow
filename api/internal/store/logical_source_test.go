@@ -21,7 +21,6 @@ import (
 func warmLogicalFixture(t *testing.T) (scaleFixture, domain.Bootstrap, copyStamp) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -575,7 +574,6 @@ func TestRawLogicalRecoveryMatchesLegacyRows(t *testing.T) {
 
 func TestRawLogicalRecoveryRepeatedInlineAndUpdates(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -659,7 +657,6 @@ func TestRawLogicalRecoveryCancellationAndQuotas(t *testing.T) {
 
 func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, size := range []int{5 << 20, 8 << 20} {
@@ -714,7 +711,6 @@ func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
 func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("mixed TEXT/BLOB physical record identities are a SQLite storage case")
@@ -750,7 +746,6 @@ func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 
 func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -792,7 +787,6 @@ func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
 
 func TestRawLogicalRecoveryJSONFixedZones(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)

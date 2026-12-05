@@ -140,7 +140,6 @@ func workflowHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Co
 
 func TestWorkflowHeadersGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

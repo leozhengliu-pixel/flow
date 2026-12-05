@@ -21,7 +21,6 @@ import (
 
 func TestLoopRunReadsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -158,7 +157,6 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 
 func TestInternalConversationIdentityGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -281,7 +279,6 @@ func (f *readsCodingStore) SessionsForChangeRequest(context.Context, string, str
 
 func TestCodingSettingsDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fake := &readsCodingStore{fakeCodingStore: newFakeCodingStore()}
 	previous := codingTriggerStore

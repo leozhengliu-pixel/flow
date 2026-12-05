@@ -20,7 +20,6 @@ import (
 
 func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Run("label-only-hook-and-literal-denial-boundary", func(t *testing.T) {

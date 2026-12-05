@@ -235,7 +235,6 @@ func TestWritePulseSummaryRowsAcrossBatches(t *testing.T) {
 
 func TestScalePulseSummaryWriterDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-differential-"), 4, true)
 	candidates[3].Notification = nil
@@ -351,7 +350,6 @@ func TestScalePulseSummaryWriterDifferential(t *testing.T) {
 
 func TestScalePulseSummaryWriterRollbackRetryAndPublication(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-rollback-"), 2, true)
@@ -425,7 +423,6 @@ func TestScalePulseSummaryWriterRollbackRetryAndPublication(t *testing.T) {
 
 func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-large-"), PulseSummaryBatchMaxCandidates, false)
@@ -497,7 +494,6 @@ func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
 
 func TestScalePulseSummaryWriterInputAndCancellationBounds(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-bounds-"), 2, true)

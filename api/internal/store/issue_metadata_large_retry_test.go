@@ -23,7 +23,6 @@ import (
 func TestIssueMetadataLargeConflictRetryDifferential(t *testing.T) {
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "false")
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {

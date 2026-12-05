@@ -297,7 +297,6 @@ func scaleIssueAuthorizationView(t *testing.T, f scaleFixture, reload bool) *SQL
 
 func TestScaleIssueAuthorizationLegacyHeaders(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace := f.data.Workspace.URLKey
 	_, access, err := f.IssueQueryAccess(t.Context(), workspace, f.data.Viewer.ID)
@@ -378,7 +377,6 @@ func TestScaleIssueAuthorizationLegacyHeaders(t *testing.T) {
 
 func TestScaleIssueAuthorizationLargeIgnoredAndCodec(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}, CommentIssueID: f.child, CommentID: f.comment}
@@ -429,7 +427,6 @@ func TestScaleIssueAuthorizationLargeIgnoredAndCodec(t *testing.T) {
 
 func TestScaleIssueAuthorizationDecodedPaging(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	var issues []domain.Issue
 	var ids []string
@@ -471,7 +468,6 @@ func TestScaleIssueAuthorizationDecodedPaging(t *testing.T) {
 
 func TestScaleIssueAuthorizationOwnershipAndFailures(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}, CommentIssueID: f.child, CommentID: f.comment}
 	if read, err := f.BeginIssueWriteAuthorizationRead(t.Context(), f.data.Viewer.ID, nil, request); read != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
@@ -548,7 +544,6 @@ func TestScaleIssueAuthorizationOwnershipAndFailures(t *testing.T) {
 
 func TestScaleIssueAuthorizationTransferLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}}

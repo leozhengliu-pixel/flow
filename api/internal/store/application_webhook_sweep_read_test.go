@@ -173,7 +173,6 @@ func TestScaleApplicationWebhookSweepCapturedAndFailure(t *testing.T) {
 
 func TestScaleApplicationWebhookSweepWarmReloadBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)

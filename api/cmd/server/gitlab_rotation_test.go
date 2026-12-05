@@ -13,7 +13,6 @@ import (
 
 func TestGitLabRotationSnapshotCancellation(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {

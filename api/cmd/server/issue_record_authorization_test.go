@@ -16,7 +16,6 @@ import (
 
 func TestIssueRecordAuthorizationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		other := resourceAccessScaleFixture(t, repo)
 		f := setupPolicyDifferential(t, repo)

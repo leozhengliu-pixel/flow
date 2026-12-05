@@ -17,7 +17,7 @@ import (
 )
 
 func TestScaleBoundedActivationFailsBeforeOpeningDatabase(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for _, flag := range []string{"on", "true", "1"} {
 		t.Run(flag, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", flag)
@@ -108,7 +108,6 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 		t.Fatal("reload decoded full workspace")
 	}
 	// Scoped snapshots cannot mistake the resident policy for a complete copy.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	small, err := probe.HydrateWorkspaceMetadata(t.Context(), workspace, MetadataRecordScope{Read: []RecordKey{{"projects", "p21-small-project"}}})
 	if err != nil || len(small.Data.Projects) != 1 || small.Data.Projects[0].Description != "owned small detail" {
 		t.Fatalf("bounded detail did not read its canonical record: %v", err)

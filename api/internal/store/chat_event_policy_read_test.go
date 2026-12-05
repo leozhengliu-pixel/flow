@@ -123,7 +123,6 @@ func TestScaleChatEventPolicyNativeOwnership(t *testing.T) {
 
 func TestScaleChatEventPolicyWarmReloadAndPin(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, askID := f.data.Workspace.URLKey, "event-policy-ask"
 	request := ChatEventPolicyRequest{AskID: &askID, TemplateIDs: []string{"event-policy-template"}}

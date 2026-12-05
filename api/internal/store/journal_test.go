@@ -35,6 +35,11 @@ func journalScaleDatabase(t *testing.T) scaleFixture {
 	} else if driver == "sqlite" {
 		config.Path = databaseURL
 	}
+	return openJournalScaleDatabase(t, config)
+}
+
+func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture {
+	t.Helper()
 	repo, err := OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
@@ -557,26 +562,58 @@ func TestScaleUsageTelemetryDoesNotRevoke(t *testing.T) {
 }
 
 func TestScaleRepairStrandedJournal(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
-	f := journalScaleDatabase(t)
+	config := preparationDatabase(t)
+	f := openJournalScaleDatabase(t, config)
+	workspaceID := f.data.Workspace.ID
+	member, _, err := f.Register(t.Context(), "Repair member", "repair-member@example.test", "p09-fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.EnsureWorkspaceMembership(t.Context(), workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
 	after := scaleHead(t, f)
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?`, workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := f.AuthzEpoch(t.Context(), workspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// An old sequencer discarded the journal marker, while the original
 	// transaction and its event association remained durable.
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE record_journal SET seq=NULL WHERE workspace_id=? AND seq=(SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?)`, f.data.Workspace.ID, f.data.Workspace.ID); err != nil {
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE record_journal SET seq=NULL WHERE workspace_id=? AND seq=(SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?)`, workspaceID, workspaceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) {
+	if _, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("stranded journal silently skipped: %v", err)
 	}
-	if remaining, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID); err != nil || remaining {
-		t.Fatalf("stranded journal repair: remaining=%t %v", remaining, err)
+	status, err := f.RecordJournalCaptureStatus(t.Context())
+	if err != nil || status.UncoveredWorkspaces != 1 {
+		t.Fatalf("stranded journal was not reported: %+v %v", status, err)
 	}
-	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096)
-	if err != nil || len(page.Transactions) != 1 || len(page.Transactions[0].Records) != 0 || !slices.Contains(page.Transactions[0].Invalidations, "workspace") {
-		t.Fatalf("stranded journal did not become one complete invalidation: %+v %v", page, err)
+	for range 2 {
+		reopened, err := OpenDatabaseContext(t.Context(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRepaired := func() {
+			defer reopened.Close()
+			status, err := reopened.RecordJournalCaptureStatus(t.Context())
+			if err != nil || status.UncoveredWorkspaces != 0 {
+				t.Fatalf("startup did not clear the stranded journal: %+v %v", status, err)
+			}
+			page, err := reopened.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096)
+			if err != nil || len(page.Transactions) != 1 || page.Next == after || page.HasMore || len(page.Transactions[0].Records) != 0 ||
+				!slices.Equal(page.Transactions[0].Invalidations, []string{"workspace"}) || page.Transactions[0].AuthzEpoch != epoch {
+				t.Fatalf("stranded journal did not become one complete invalidation: %+v %v", page, err)
+			}
+			var role string
+			if err := reopened.db.QueryRowContext(t.Context(), `SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, member.ID).Scan(&role); err != nil || role != "admin" {
+				t.Fatalf("persisted membership after repair = %q, %v", role, err)
+			}
+		}
+		checkRepaired()
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 
 func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, unrelated := f.data.Workspace.URLKey, idgen.New("hot-webhook-unrelated-")
 	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_webhook_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -280,7 +279,6 @@ func TestScaleHotWebhookRetainedTraversal(t *testing.T) {
 
 func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-webhook-target-")

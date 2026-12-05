@@ -12,7 +12,6 @@ import (
 )
 
 func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []struct {
 		name, flag string

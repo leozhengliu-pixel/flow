@@ -33,7 +33,6 @@ func resourceConnectionHandler(service *server, kind string) http.HandlerFunc {
 
 func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -136,7 +135,6 @@ func TestScaleProjectConnectionDuringAPIKeyUse(t *testing.T) {
 
 func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -305,7 +303,6 @@ func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 
 func TestScaleResourceConnectionsEncodingLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -368,7 +365,6 @@ func TestScaleResourceConnectionsEncodingLifetime(t *testing.T) {
 
 func TestScaleResourceConnectionsSigningFallback(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "resource-connection-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {
@@ -419,7 +415,6 @@ func TestScaleResourceConnectionsSigningFallback(t *testing.T) {
 
 func TestScaleResourceConnectionsSQLAndDevelopmentContext(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

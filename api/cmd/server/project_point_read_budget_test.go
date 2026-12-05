@@ -67,7 +67,6 @@ func projectPointDecodeMallocs(stats *runtime.MemStats) uint64 {
 // decoding as the workspace grows.
 func TestScaleProjectPointReadBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{41}, 32)))

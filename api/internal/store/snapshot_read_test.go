@@ -107,7 +107,6 @@ func snapshotReadCompare(t *testing.T, want ScaleSnapshot, read *SnapshotRead, s
 
 func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	work := map[string]int{}
 	auxiliaryCosts := map[string]uint64{}
@@ -206,7 +205,6 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 
 func TestSnapshotPrincipalDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw112-policy-")
@@ -373,7 +371,6 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 
 func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-stamp-")
@@ -487,7 +484,6 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 
 func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-budget-")

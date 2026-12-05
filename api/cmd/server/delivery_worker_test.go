@@ -262,7 +262,6 @@ func deliveryWorkerNetworkAndCAS(t *testing.T, modes []string) {
 // the response close plus the background retry persistence.
 func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode string, reload bool, elapsed, cpu time.Duration)) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)

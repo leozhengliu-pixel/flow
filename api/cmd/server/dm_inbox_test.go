@@ -16,7 +16,6 @@ import (
 
 func TestDMInboxDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := newChatWorkflowFixture(t)
 	repo := f.s.store
 	workspace := f.record.WorkspaceKey

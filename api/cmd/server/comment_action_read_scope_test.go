@@ -109,7 +109,6 @@ func commentActionReadScopeRequest(workspace, path string, user domain.User, key
 
 func TestLegacyCommentActionReadAllocations(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw240.db")
 	if err != nil {
@@ -220,7 +219,6 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 
 func TestCommentActionReadDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey

@@ -78,7 +78,6 @@ func queryWindowRoutesFixture(t *testing.T, repo *store.SQLiteStore) policyDiffe
 func TestRoutesDifferential(t *testing.T) {
 	scaleOptions(t)
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw115-p19-")

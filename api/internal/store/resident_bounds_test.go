@@ -16,7 +16,6 @@ func residentBoundsFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off") // Raw SQLite BLOB identifiers predate journal capture.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	options := *metadataReadOptions(f.dialect)
@@ -225,7 +224,6 @@ func TestResidentBoundsRootTextBytes(t *testing.T) {
 }
 
 func TestResidentBoundsCancelledNoSQL(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	view := &SQLiteStore{dialect: "sqlite", metadataResidency: newMetadataResidency()}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()

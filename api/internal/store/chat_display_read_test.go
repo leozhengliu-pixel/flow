@@ -170,7 +170,6 @@ func TestScaleChatDisplayNativeOwnership(t *testing.T) {
 
 func TestScaleChatDisplayComposedGeneration(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
@@ -270,7 +269,6 @@ func TestScaleChatDisplayComposedGeneration(t *testing.T) {
 
 func TestScaleChatDisplayPinnedReview(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func(title string) {
@@ -307,7 +305,6 @@ func TestScaleChatDisplayPinnedReview(t *testing.T) {
 
 func TestScaleChatDisplayWarmReloadBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

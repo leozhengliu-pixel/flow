@@ -26,7 +26,6 @@ import (
 func TestLoopAuthorizationFollowsTeamAccess(t *testing.T) {
 	for _, bounded := range []string{"off", "on"} {
 		t.Run("bounded metadata "+bounded, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			runLoopAuthorizationScenario(t, bounded == "on")
 		})
 	}

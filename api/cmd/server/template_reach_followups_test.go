@@ -75,7 +75,6 @@ func TestRealtimeIssueTemplateEventsFollowTemplateTeams(t *testing.T) {
 // bootstrap and the team settings read, with the bounded reads off and on.
 func TestTeamDefaultTemplatesFollowTemplateVisibility(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)
 		at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -161,7 +160,6 @@ func TestTeamDefaultTemplatesFollowTemplateVisibility(t *testing.T) {
 // that same default, and a stored permission keeps applying as stored.
 func TestTeamTemplatePermissionDefault(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, bounded := range []bool{false, true} {
 		for _, repo := range scaleServerTestStores(t) {
 			f := setupPolicyDifferential(t, repo)

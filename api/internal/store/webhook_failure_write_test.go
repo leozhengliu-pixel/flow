@@ -81,7 +81,6 @@ func scaleWebhookFailureSource(t *testing.T, repo *SQLiteStore, workspace string
 
 func TestScaleWebhookFailureWriteDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("webhook-failure-")
 	target, other := prefix+"target", prefix+"other"
@@ -199,7 +198,6 @@ func TestScaleWebhookFailureWriteDifferential(t *testing.T) {
 
 func TestScaleWebhookFailureWriteInlineDuplicates(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
@@ -312,7 +310,6 @@ func TestScaleWebhookFailureWriteInlineDuplicates(t *testing.T) {
 
 func TestScaleWebhookFailureWriteInlineBoundaryAndCancel(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
@@ -413,7 +410,6 @@ func TestScaleWebhookFailureWriteInlineBoundaryAndCancel(t *testing.T) {
 
 func TestScaleWebhookFailureWriteBodyBound(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-failure-body-")
 	at := time.Date(2026, 11, 14, 4, 5, 6, 7, time.UTC)
@@ -476,7 +472,6 @@ func TestScaleWebhookFailureWriteBodyBound(t *testing.T) {
 
 func TestScaleWebhookFailureWriteRollbackAndConcurrentRetention(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-failure-atomic-")
 	now := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)

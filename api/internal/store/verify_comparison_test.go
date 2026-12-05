@@ -7,7 +7,6 @@ import (
 )
 
 func TestScaleEqualCollectionsKeepGeneratedReferenceBindings(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	x, y, z := "p_1234567890123456789_abcdefghij", "p_2234567890123456789_abcdefghij", "p_3234567890123456789_abcdefghij"
 	result := func(reference string) mutationCallbackResult {
 		return mutationCallbackResult{Data: domain.Bootstrap{Projects: []domain.Project{{ID: x}}, Notifications: []domain.Notification{{SourceID: reference}}}}

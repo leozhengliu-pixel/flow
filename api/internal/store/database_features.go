@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"os"
 	"strings"
 )
@@ -45,28 +44,4 @@ func (s *SQLiteStore) databaseDriver() string {
 		return ""
 	}
 	return s.dialect
-}
-
-type databaseFeatureDriverKey struct{}
-
-// ContextWithDatabaseFeatures binds flag defaults for helpers that do not
-// otherwise have a reference to the database serving the request.
-func (s *SQLiteStore) ContextWithDatabaseFeatures(ctx context.Context) context.Context {
-	driver := s.databaseDriver()
-	current, _ := ctx.Value(databaseFeatureDriverKey{}).(string)
-	if current == driver || current == "" && driver == "sqlite" {
-		return ctx
-	}
-	return context.WithValue(ctx, databaseFeatureDriverKey{}, driver)
-}
-
-func recordHydrationEnabled(driver string) bool {
-	return metadataFeatureEnabled("FLOW_RECORD_HYDRATION", driver)
-}
-
-// RecordHydrationEnabled reports whether helpers can use selected record
-// inputs. A context without a database uses the SQLite default.
-func RecordHydrationEnabled(ctx context.Context) bool {
-	driver, _ := ctx.Value(databaseFeatureDriverKey{}).(string)
-	return recordHydrationEnabled(driver)
 }

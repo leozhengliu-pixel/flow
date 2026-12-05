@@ -16,7 +16,6 @@ import (
 
 func TestResourceAuthorizationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -175,7 +174,6 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 
 func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
@@ -219,7 +217,6 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 
 func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -299,7 +296,6 @@ func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 
 func TestResourceAuthorizationReleaseAndAuthority(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -371,7 +367,6 @@ func TestResourceAuthorizationBorrowedSnapshot(t *testing.T) {
 	for _, journal := range []string{"off", "on"} {
 		t.Run(journal, func(t *testing.T) {
 			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			t.Setenv("FLOW_RECORD_JOURNAL", journal)
 			f := journalScaleDatabase(t)
 			workspace, target := f.data.Workspace.URLKey, idgen.New("sw308-snapshot-")

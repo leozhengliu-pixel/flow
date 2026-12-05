@@ -15,7 +15,6 @@ import (
 
 func TestScaleHotWebhookDisableCallbackDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	previousDefaults := domain.CurrentCreationDefaults()
 	defer domain.SetCreationDefaults(previousDefaults)
 	defaults := previousDefaults

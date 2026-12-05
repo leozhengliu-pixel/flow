@@ -76,7 +76,6 @@ func workflowCheck(t *testing.T, view *SQLiteStore, workspace string, request Ch
 
 func TestWorkflowLegacyWarmReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "states", "teamSettings"), workspace, "scale_p21.sw54_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -212,7 +211,6 @@ func TestWorkflowNativeOrderAndNoCap(t *testing.T) {
 
 func TestWorkflowIgnoredBodiesWarmReload(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -331,7 +329,6 @@ func TestWorkflowBudgetCancellationAndRelease(t *testing.T) {
 
 func TestWorkflowPinnedGeneration(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const team, parent = "pinned-child", "pinned-parent"

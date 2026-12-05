@@ -15,7 +15,6 @@ import (
 
 func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -73,7 +72,6 @@ func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
 
 func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -111,7 +109,6 @@ func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
 
 func TestScopedIdentityNULPhysicalWorkspace(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("Postgres text storage excludes physical NUL keys")
@@ -150,7 +147,6 @@ func TestScopedIdentityNULPhysicalWorkspace(t *testing.T) {
 }
 
 func TestScopedIdentityRejectsAliasesWithoutDatabase(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			s := &SQLiteStore{

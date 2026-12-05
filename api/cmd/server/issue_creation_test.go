@@ -134,7 +134,6 @@ func TestBorrowedQueryServerFields(t *testing.T) {
 
 func TestCreationProjectionScope(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, source := range []string{"warm", "reloaded"} {
@@ -232,7 +231,6 @@ func issueCreationInstalled(t *testing.T, repo *store.SQLiteStore, workspace str
 
 func TestIssueCreationAutomationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
@@ -349,7 +347,6 @@ func TestIssueCreationAutomationDifferential(t *testing.T) {
 
 func TestConcurrentCreationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	seed := f.prepare(scaleIssueUpdateCase{})
@@ -406,7 +403,6 @@ func TestConcurrentCreationDifferential(t *testing.T) {
 
 func TestIssueCreationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, member, guest, sub := f.data.Viewer, f.principals[2].user, f.principals[3].user, f.principals[4].user

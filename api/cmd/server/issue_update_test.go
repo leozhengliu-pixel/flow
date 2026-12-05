@@ -612,7 +612,6 @@ func scaleIssueUpdateNotifications(outcome scaleIssueUpdateOutcome) map[string]b
 
 func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
@@ -698,7 +697,6 @@ func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 
 func TestScaleIssueUpdateTeamMoveDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
@@ -799,7 +797,6 @@ func TestScaleIssueUpdateTeamMoveDifferential(t *testing.T) {
 // nothing in either mode.
 func TestScaleIssueUpdateStoreBoundaries(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	state := mentioningCollaborationState(f.principals[2].user.ID)
@@ -836,7 +833,6 @@ func TestScaleIssueUpdateStoreBoundaries(t *testing.T) {
 // project progress and the archive read the same closure as a typed update.
 func TestScaleIssueUpdateSchedulerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
@@ -905,7 +901,6 @@ func TestScaleIssueUpdateSchedulerDifferential(t *testing.T) {
 // one sequential legacy order.
 func TestScaleIssueUpdateConcurrentSameIssue(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member := f.data.Viewer, f.principals[1].user, f.principals[2].user
@@ -982,7 +977,6 @@ func TestScaleIssueUpdateConcurrentSameIssue(t *testing.T) {
 // the attached documents' scope, persisting the inline fields exactly.
 func TestScaleIssueUpdateInlineCollections(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
@@ -1023,7 +1017,6 @@ func TestScaleIssueUpdateInlineCollections(t *testing.T) {
 // installed collections.
 func TestScaleIssueUpdateWithoutAuthDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user

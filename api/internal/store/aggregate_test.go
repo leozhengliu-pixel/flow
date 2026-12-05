@@ -438,7 +438,6 @@ func TestAggregateAllPrefixBranches(t *testing.T) {
 
 func TestAggregateScopedProducerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, operation := range []string{"emoji-update", "template-delete", "emoji-update-large-winner"} {
 		t.Run(operation, func(t *testing.T) {
@@ -546,7 +545,6 @@ func TestAggregateScopedProducerDifferential(t *testing.T) {
 
 func TestAggregateCanceledProducer(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("emoji_sw28_cancel_")

@@ -39,7 +39,6 @@ func recurrenceNormalizationRows(t *testing.T, reader *scaleDatabase, workspace 
 
 func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {

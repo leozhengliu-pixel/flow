@@ -17,7 +17,6 @@ import (
 
 func TestScaleApplicationTaskContextReadContentProducerDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -106,7 +105,6 @@ func checkTaskContentProducer[T any](t *testing.T, f scaleFixture, view *SQLiteS
 
 func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-batches-")
@@ -184,7 +182,6 @@ func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
 
 func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
@@ -265,7 +262,6 @@ func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 
 func TestScaleApplicationTaskContextReadSQLDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-count-hold-")

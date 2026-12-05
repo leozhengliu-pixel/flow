@@ -15,7 +15,6 @@ func TestScaleActivationGuardAcceptsColdConsumers(t *testing.T) {
 	if len(metadataFullWorkspaceConsumers()) == 0 {
 		t.Log("no COLD consumers left either")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
 	if err := validateBoundedMetadataCoverage("sqlite"); err != nil {

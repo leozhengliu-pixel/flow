@@ -176,7 +176,6 @@ func documentPointStats() (made, fallbacks int64) {
 // 300-point histories.
 func TestScaleDocumentPointWriteBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	counts := CountMetadataReadsForTesting()
@@ -288,7 +287,6 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 
 func TestDocumentPointWriteGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	edits := []documentPointEdit{

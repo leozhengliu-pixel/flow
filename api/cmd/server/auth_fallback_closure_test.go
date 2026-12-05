@@ -74,7 +74,6 @@ func authFallbackClosurePatterns(t *testing.T) []string {
 
 func TestAuthorizationFallbackClosure(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	text := func(node ast.Node) string {
 		var output bytes.Buffer

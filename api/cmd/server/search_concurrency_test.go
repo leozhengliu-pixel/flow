@@ -19,7 +19,6 @@ import (
 func TestConcurrentWorkspaceSearch(t *testing.T) {
 	const term = "quartzsearch"
 	const hits, readers = 28, 12
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	for _, mode := range []string{"off", "on"} {

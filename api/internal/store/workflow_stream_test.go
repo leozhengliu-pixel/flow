@@ -234,7 +234,6 @@ func TestWorkflowRetryStreamPeerDifferential(t *testing.T) {
 func workflowRetryStream(t *testing.T, peerCases bool) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	view := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes, metadataResidency: newMetadataResidency()}
@@ -339,7 +338,6 @@ func workflowRetryStream(t *testing.T, peerCases bool) {
 
 func TestWorkflowLargeConflictRefresh(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
@@ -403,7 +401,6 @@ func TestWorkflowLargeConflictRefresh(t *testing.T) {
 
 func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey

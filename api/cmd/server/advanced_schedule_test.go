@@ -247,7 +247,6 @@ func TestAdvancedScheduleTickerLargeInlineReloadedGolden(t *testing.T) {
 
 func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

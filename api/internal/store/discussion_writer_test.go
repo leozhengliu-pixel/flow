@@ -185,7 +185,6 @@ func discussionWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at t
 
 func TestDiscussionWriterGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{"changed", "deleted", "noop", "retry"} {
@@ -397,7 +396,6 @@ func checkDiscussionWriterRows(t *testing.T, repo *SQLiteStore, workspace, issue
 
 func TestDiscussionWriterRollbackAndOwnership(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"missing-owner", "canceled-before", "canceled-callback", "callback-error"} {
 		t.Run(mode, func(t *testing.T) {

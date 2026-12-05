@@ -15,7 +15,6 @@ import (
 // Its scoped project callback uses the already-proven point writer contract.
 func TestMutateWorkspaceForwarding(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	callbackError := errors.New("sw103 callback error")
 	for _, item := range []struct {

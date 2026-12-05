@@ -18,7 +18,6 @@ import (
 // workspace is decoded and every record is reported.
 func TestBoundedSeedScale(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	scale := 2.0
 	if raw := os.Getenv("FLOW_P21_SEED_SCALE"); raw != "" {

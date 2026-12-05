@@ -202,7 +202,6 @@ func TestThousandIssueBatchTriageMoveIntoTriageReloadedGolden(t *testing.T) {
 func triageBatchRun(t *testing.T, name string, sources ...string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, 1000)
@@ -334,7 +333,6 @@ func (f scaleIssueUpdateFixture) checkBatchTriageRows(t *testing.T, receipt []do
 // the batch writer preserves every historical row.
 func TestThousandIssueBatchWithHistoryGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, 1000)

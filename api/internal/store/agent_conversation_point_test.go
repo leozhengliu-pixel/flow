@@ -15,7 +15,6 @@ import (
 func TestAgentConversationPointDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	owner := repo.DefaultViewer()
 	if owner.ID == "" {

@@ -123,7 +123,6 @@ func (historyRepeatReader) Read(output []byte) (int, error) {
 
 func TestHistoryDatabaseDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	prefix := idgen.New("sw23-history-")

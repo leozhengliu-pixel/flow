@@ -52,7 +52,7 @@ func (s *server) mutateInternalConversation(r *http.Request, input any, mutate f
 	ctx := r.Context()
 	id := r.PathValue("id")
 	const event = "ai.conversation_updated"
-	if id != "" && len(id) <= 191 && !strings.ContainsRune(id, '\x00') && store.RecordHydrationEnabled(ctx) {
+	if id != "" && len(id) <= 191 && !strings.ContainsRune(id, '\x00') {
 		selected := store.WithMetadataRecords(ctx, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "aiConversations", ID: id}}})
 		err := s.store.MutateWorkspace(selected, workspaceKey(r), event, id, input, mutate)
 		if !errors.Is(err, store.ErrMetadataPageBudget) && !errors.Is(err, sql.ErrNoRows) {

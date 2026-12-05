@@ -81,7 +81,6 @@ func scaleResourceRequestReleased(t *testing.T, repo *store.SQLiteStore, handoff
 
 func TestScaleResourceRequestLifetime(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -306,7 +305,6 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 
 func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

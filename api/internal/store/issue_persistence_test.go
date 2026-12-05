@@ -208,7 +208,6 @@ func scaleIssuePersistenceUpdate(t *testing.T, repo *SQLiteStore, workspace stri
 
 func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			var physical []scaleIssuePhysicalField
@@ -299,7 +298,6 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 
 func TestScaleIssuePersistenceInlineProjectShapes(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, keepInline := range []bool{false, true} {
 		t.Run(fmt.Sprint("keepInline=", keepInline), func(t *testing.T) {
 			var physical []scaleIssuePhysicalField
@@ -341,7 +339,6 @@ func TestScaleIssuePersistenceInlineProjectShapes(t *testing.T) {
 
 func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, inlineProjects := range []bool{false, true} {
 		for _, inlineDocuments := range []bool{false, true} {
 			t.Run(fmt.Sprintf("projectsInline=%t/documentsInline=%t", inlineProjects, inlineDocuments), func(t *testing.T) {
@@ -437,7 +434,6 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 
 func TestScaleIssuePersistenceRollbackAndAdmission(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"callback", "cancel", "inline-cancel", "quota", "root"} {
 		t.Run(mode, func(t *testing.T) {
 			projects := []domain.Project{{ID: "p21-project", Name: "Selected"}}
@@ -529,7 +525,6 @@ func TestScaleIssuePersistenceRollbackAndAdmission(t *testing.T) {
 
 func TestScaleIssuePersistenceInlineDynamicWork(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	var physical []scaleIssuePhysicalField
 	var native []any
 	var peak int
@@ -568,7 +563,6 @@ func TestScaleIssuePersistenceInlineDynamicWork(t *testing.T) {
 
 func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	nativeAt := time.Now()
 	var physical []scaleIssuePhysicalField
 	var native []any
@@ -610,7 +604,6 @@ func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
 
 func TestScaleIssuePersistenceUnknownStamp(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "First"}, {ID: "p21-project", Name: "Last"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
@@ -655,7 +648,6 @@ func TestScaleIssuePersistenceUnknownStamp(t *testing.T) {
 
 func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	var physical []scaleIssuePhysicalField
 	var native []any
 	peerAt, err := time.Parse(time.RFC3339Nano, "2026-11-14T13:22:33.123456789+05:45")
@@ -720,7 +712,6 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 
 func TestScaleIssuePersistenceMixedShapeBoundary(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	var raw []byte
@@ -751,7 +742,6 @@ func TestScaleIssuePersistenceMixedShapeBoundary(t *testing.T) {
 
 func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)

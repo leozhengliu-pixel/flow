@@ -142,7 +142,6 @@ func TestBackgroundWorkersStopAfterCleanup(t *testing.T) {
 
 func TestStoreCloseJoinsServerWork(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "workers.db"))
 	if err != nil {
 		t.Fatal(err)

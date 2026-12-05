@@ -12,7 +12,6 @@ import (
 
 func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for _, count := range []int{1, 400, 2000} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
@@ -126,7 +125,6 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 
 func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

@@ -99,7 +99,6 @@ func seedCodingMigration(t *testing.T, repo *SQLiteStore, workspace string, lega
 
 func TestCodingMigrationDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -191,7 +190,6 @@ func TestCodingMigrationDifferential(t *testing.T) {
 
 func TestCodingMigrationZeroCreatedAt(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-zero-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -231,7 +229,6 @@ func TestCodingMigrationZeroCreatedAt(t *testing.T) {
 
 func TestCodingMigrationFailures(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-failure-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -323,7 +320,6 @@ func TestCodingMigrationFailures(t *testing.T) {
 
 func TestCodingMigrationConcurrentMetadata(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config := scaleOwnedStore(t)
 	repo.mu.RLock()
 	workspace := repo.lastWorkspaceKey
@@ -414,7 +410,6 @@ func TestCodingMigrationConcurrentMetadata(t *testing.T) {
 
 func TestCodingMigrationMeasurement(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-measure-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())

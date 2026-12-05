@@ -160,7 +160,6 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 
 func TestIssueReactionWriterGolden(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	// Disable the test-only record verification double-callback audit without selecting a
 	// different dispatcher or replacing either literal writer.

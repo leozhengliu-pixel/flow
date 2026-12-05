@@ -21,7 +21,6 @@ import (
 // unchanged and new ones) and by the bounded search-index migration.
 func TestSearchDocumentsStayFindableAfterRewrites(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	prefix, workspace := idgen.New("sw466-"), f.data.Workspace.URLKey

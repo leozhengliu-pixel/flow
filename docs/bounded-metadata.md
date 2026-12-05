@@ -34,8 +34,7 @@ table runs COLD.
 
 | Variable | Needed for the flag | Notes |
 | --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when hydration and journaling are on. |
-| `FLOW_RECORD_HYDRATION` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. Bounded record scopes keep unloaded values. |
+| `FLOW_BOUNDED_METADATA` | - | Defaults to `on` on SQLite, MySQL, and PostgreSQL when the journal is on. |
 | `FLOW_RECORD_JOURNAL` | must be on | Defaults to `on` on SQLite, MySQL, and PostgreSQL. The explicit modes are `off`, `shadow` and `on`. |
 | `FLOW_RECORD_PEER_SYNC` | optional | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | optional | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
@@ -69,8 +68,7 @@ fleet cutover and rollback.
 
 ## Prerequisites
 
-1. Record hydration and the record journal are on:
-   `FLOW_RECORD_HYDRATION=on` and `FLOW_RECORD_JOURNAL=on`.
+1. The record journal is on. Scoped reads and writes always hydrate their selected records.
 2. `FLOW_RECORD_PEER_SYNC` is `off` or `on` across the fleet. With
    `FLOW_RECORD_PEER_SYNC=on` the journal must also be ready on that replica,
    or peer sync logs `Peer sync disabled: FLOW_RECORD_PEER_SYNC=on requires an
@@ -194,7 +192,7 @@ startup with `bounded metadata coverage is incomplete` followed by one of:
 | `N registered full-workspace consumers (owners); keep FLOW_BOUNDED_METADATA off` | This build still has HOT consumers that are not migrated. | Not an operator fix. Keep the flag off or use a build that has them migrated. |
 | a coverage review error | The consumer inventory in this build is inconsistent. | Report it; keep the flag off. |
 | a collaboration-engine runtime error | The pinned collaboration engine cannot be admitted in this process. | Report it with the error text; keep the flag off. |
-| `record hydration and the record journal must both be on` | `FLOW_RECORD_HYDRATION` is not on, or `FLOW_RECORD_JOURNAL` is not `on`. | Set both and let the journal repair finish. |
+| `the record journal must be on` | `FLOW_RECORD_JOURNAL` is set to `off` or `shadow`. | Remove the override and let the journal repair finish. |
 
 Once the database is open, a workspace is admitted only if its data is
 covered. These errors use the same `bounded metadata coverage is incomplete`
@@ -382,8 +380,8 @@ something changed since the previous line:
 ## Rollback
 
 1. Set `FLOW_BOUNDED_METADATA=off` on every replica and restart them.
-2. Keep `FLOW_RECORD_HYDRATION=on` and `FLOW_RECORD_JOURNAL=on` unless you
-   also mean to roll those back. Setting the journal to `off` removes the
+2. Keep `FLOW_RECORD_JOURNAL=on` unless you also need to disable it.
+   Setting the journal to `off` removes the
    canonical row triggers; turning it back on needs the bounded repair again.
 
 The flag changes how a replica holds and routes workspace data. It does not

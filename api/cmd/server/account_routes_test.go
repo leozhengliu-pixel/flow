@@ -205,18 +205,15 @@ func accountRoutesServe(t *testing.T, source *store.SQLiteStore, path string, co
 
 func TestAccountRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, keys := accountRoutesFixture(t)
 	pairs := 0
 	for _, phase := range []struct {
-		name, hydration string
-		reopen          bool
+		name   string
+		reopen bool
 	}{
-		{"warm", "on", false},
-		{"reopened-hydration-off", "off", true},
-		{"reopened-hydration-on", "on", true},
+		{"warm", false},
+		{"reopened", true},
 	} {
-		t.Setenv("FLOW_RECORD_HYDRATION", phase.hydration)
 		literal := repo
 		if phase.reopen {
 			var err error
@@ -289,7 +286,6 @@ func TestAccountRoutesDifferential(t *testing.T) {
 
 func TestAccountNativeIconProducerWitness(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _, keys := accountRoutesFixture(t)
 	service := &server{store: repo, authDisabled: true}
 	request := httptest.NewRequest(http.MethodPatch, "/api/workspaces/"+keys[0], strings.NewReader(`{"icon":"native\u0000icon"}`))

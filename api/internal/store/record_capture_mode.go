@@ -184,11 +184,7 @@ func (s *SQLiteStore) RecordJournalCaptureStatus(ctx context.Context) (RecordJou
 			status.TriggersRecorded = persisted.triggers
 		}
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-		SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty
-		UNION SELECT w.workspace_key FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+
-		recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`
-	) uncovered`).Scan(&status.UncoveredWorkspaces)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.recordJournalUncoveredSQL("")+`) uncovered`).Scan(&status.UncoveredWorkspaces)
 	return status, err
 }
 

@@ -14,7 +14,6 @@ import (
 
 func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
@@ -78,7 +77,6 @@ func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
 
 func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
@@ -118,7 +116,6 @@ func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 
 func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
@@ -210,7 +207,6 @@ func TestScaleDifferentialOracleChecksSideEffects(t *testing.T) {
 
 func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey

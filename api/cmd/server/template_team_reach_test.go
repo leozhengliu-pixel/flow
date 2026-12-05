@@ -77,7 +77,6 @@ func templateReachCall(t *testing.T, handler http.Handler, workspace, token, met
 // and on; the same requests within reach keep working.
 func TestTemplateTeamReach(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, bounded := range []bool{false, true} {
 		for _, repo := range scaleServerTestStores(t) {
 			f, tokens := templateReachSetup(t, repo)
