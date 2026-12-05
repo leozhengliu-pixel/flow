@@ -40,16 +40,6 @@ func (s *SQLiteStore) TeamRecordForAccess(ctx context.Context, access AccessCont
 	if strings.ContainsRune(ref, '\x00') {
 		return domain.Team{}, sql.ErrNoRows
 	}
-	visible := func(team domain.Team) bool {
-		return p.teams.Teams[team.ID] && (!p.selected() || slices.Contains(p.key.TeamIDs, team.ID))
-	}
-	id := teamReference(p.metadata.Teams, ref, visible)
-	if id == "" {
-		if err := s.ValidateAccess(ctx, access); err != nil {
-			return domain.Team{}, err
-		}
-		return domain.Team{}, sql.ErrNoRows
-	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return domain.Team{}, err
@@ -73,8 +63,35 @@ func (s *SQLiteStore) TeamRecordForAccess(ctx context.Context, access AccessCont
 	} else if stamp != p.stamp {
 		return domain.Team{}, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
-	item, err := s.readTeam(ctx, tx, p.workspace, id)
-	if err != nil {
+	visible := func(id string) bool {
+		return p.teams.Teams[id] && (!p.selected() || slices.Contains(p.key.TeamIDs, id))
+	}
+	var id string
+	switch {
+	case stamp == p.stamp:
+		id = teamReference(p.metadata.Teams, ref, func(team domain.Team) bool { return visible(team.ID) })
+	case visible(ref):
+		id = ref
+	default:
+		// Team keys can change without changing the authorization epoch.
+		// A key page needs six MiB beyond the selected row's allowance.
+		lookupCtx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 6<<20)
+		if err != nil {
+			return domain.Team{}, err
+		}
+		id, err = s.teamReadTeamKey(lookupCtx, tx, p.workspace, ref, visible)
+		release()
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return domain.Team{}, err
+		}
+	}
+	var item domain.Team
+	if id == "" {
+		err = sql.ErrNoRows
+	} else {
+		item, err = s.readTeam(ctx, tx, p.workspace, id)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return domain.Team{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -83,7 +100,7 @@ func (s *SQLiteStore) TeamRecordForAccess(ctx context.Context, access AccessCont
 	if err := s.ValidateAccess(ctx, access); err != nil {
 		return domain.Team{}, err
 	}
-	return item, nil
+	return item, err
 }
 
 // TeamRecordForWorkspace is trusted storage for the auth-disabled directory.
@@ -144,7 +161,7 @@ func (s *SQLiteStore) TeamRecordForWorkspace(ctx context.Context, workspace, ref
 			return domain.Team{}, true, err
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			id, err = s.teamReadTeamKey(ctx, tx, workspace, ref)
+			id, err = s.teamReadTeamKey(ctx, tx, workspace, ref, nil)
 			if err != nil {
 				return domain.Team{}, true, err
 			}
@@ -202,7 +219,7 @@ func (s *SQLiteStore) readTeam(ctx context.Context, reader metadataRowReader, wo
 	return item, nil
 }
 
-func (s *SQLiteStore) teamReadTeamKey(ctx context.Context, tx *sqlTx, workspace, ref string) (string, error) {
+func (s *SQLiteStore) teamReadTeamKey(ctx context.Context, tx *sqlTx, workspace, ref string, visible func(string) bool) (string, error) {
 	var lastOrder int
 	lastID, started := "", false
 	for {
@@ -231,6 +248,9 @@ func (s *SQLiteStore) teamReadTeamKey(ctx context.Context, tx *sqlTx, workspace,
 				return "", err
 			}
 			count++
+			if visible != nil && !visible(lastID) {
+				continue
+			}
 			if !current.Valid || size > MetadataRecordPageMaxBytes {
 				rows.Close()
 				return "", ErrMetadataPageBudget

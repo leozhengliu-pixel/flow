@@ -151,6 +151,10 @@ func TestTeamNativeReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restricted, err := view.ResolveAccess(t.Context(), workspace, owner, &domain.APIKey{ID: "sw22-team-selected", TeamRestriction: "selected", TeamIDs: []string{other}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "customEmojis"), workspace, "custom_emoji.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.CustomEmojis = append(data.CustomEmojis, domain.CustomEmoji{ID: idgen.New("sw22_unrelated_"), Name: "Unrelated"})
 		return nil
@@ -170,8 +174,14 @@ func TestTeamNativeReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := view.TeamRecordForAccess(t.Context(), retained, target.Key); err == nil {
-		t.Fatal("retained access served a renamed key")
+	if _, err := view.TeamRecordForAccess(t.Context(), retained, target.Key); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("retained access must reject the old key as missing", err)
+	}
+	if got, err := view.TeamRecordForAccess(t.Context(), retained, "new22"); err != nil || got.ID != target.ID || got.Key != "NEW22" {
+		t.Fatal("retained access did not resolve the current key", err)
+	}
+	if _, err := view.TeamRecordForAccess(t.Context(), restricted, "new22"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("current key resolution widened retained team scope", err)
 	}
 	fresh, err := view.ResolveAccess(t.Context(), workspace, owner, nil)
 	if err != nil {

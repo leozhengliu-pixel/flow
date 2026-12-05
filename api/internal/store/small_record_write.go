@@ -297,10 +297,12 @@ func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogi
 	}
 	defer publication.Close()
 	if !exact {
-		// The callback read its preimages in SQL. Keep the cache patch
-		// uncertified so a later exact reader can refresh independently.
+		// SQL preimages let this write proceed with an uncertified source.
+		// Preserve evidence of a missing commit without certifying the patch.
+		prior := a.source.committedStamp()
+		candidate.behind.Store(publication.reload || a.source.behind.Load() ||
+			prior.workspaceID != a.base.workspaceID || prior.revision >= 0 && prior != a.base)
 		publication.reload = false
-		candidate.behind.Store(true)
 	}
 	if err := a.tx.Commit(); err != nil {
 		return err
