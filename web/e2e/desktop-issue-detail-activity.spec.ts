@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
+import type { IssueHistoryPage } from '../src/lib/api'
 import type { BootstrapData, Issue } from '../src/types/flow'
 
 test.skip(({ isMobile }) => isMobile, 'Desktop issue activity and menus')
@@ -96,17 +97,18 @@ test('expands event groups without losing comments and posts a reply with deskto
   for (const change of [{ priority: 1 }, { assigneeId: data.viewer.id }, { title: '[audit] Updated comment specimen' }]) {
     expect((await request.patch(`/api/issues/${issue.id}`, { headers, data: change })).ok()).toBeTruthy()
   }
+  const historyPath = `/api/issue-records/${issue.id}/history`
+  const initialHistory = await request.get(historyPath, { headers })
+  expect(initialHistory.ok()).toBe(true)
+  const history = await initialHistory.json() as IssueHistoryPage
   const created = Date.parse(issue.createdAt)
-  await page.route(`**/api/issue-records/${issue.id}/history*`, async route => {
-    const response = await route.fetch()
-    const history = await response.json()
-    history.activities = [
-      { id: 'created', type: 'issue.created', actor: data.viewer, createdAt: issue.createdAt, metadata: {} },
-      { id: 'status-one', type: 'issue.updated', actor: data.viewer, createdAt: new Date(created + 60_000).toISOString(), metadata: { stateBefore: 'Todo', state: 'In Progress', stateType: 'started' } },
-      { id: 'status-two', type: 'issue.updated', actor: data.viewer, createdAt: new Date(created + 120_000).toISOString(), metadata: { stateBefore: 'In Progress', state: 'Done', stateType: 'completed' } },
-    ]
-    await route.fulfill({ response, json: history })
-  })
+  history.activities = [
+    { id: 'created', type: 'issue.created', actor: data.viewer, createdAt: issue.createdAt, metadata: {} },
+    { id: 'status-one', type: 'issue.updated', actor: data.viewer, createdAt: new Date(created + 60_000).toISOString(), metadata: { stateBefore: 'Todo', state: 'In Progress', stateType: 'started' } },
+    { id: 'status-two', type: 'issue.updated', actor: data.viewer, createdAt: new Date(created + 120_000).toISOString(), metadata: { stateBefore: 'In Progress', state: 'Done', stateType: 'completed' } },
+  ]
+  const historyRoute = `**${historyPath}*`
+  await page.route(historyRoute, route => route.fulfill({ json: history }))
   await page.goto(`/${key}/issue/${issue.identifier}`)
   const toggle = page.locator('.activity-family-header')
   await expect(toggle).toContainText('moved to In Progress, then to Done')
@@ -157,9 +159,13 @@ test('expands event groups without losing comments and posts a reply with deskto
   await expect(page.locator('.issue-subscribe-toggle')).toHaveCSS('color', 'lch(39.176 1.25 282)')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(reply.locator('span').last()).toHaveCSS('letter-spacing', '-0.1px')
+  // After posting, realtime refreshes history with the saved reply.
+  await page.unroute(historyRoute)
   await reply.click()
   await page.getByRole('textbox', { name: 'Leave a reply…' }).fill('[audit] Posted reply')
+  const posted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api/issue-records/${issue.id}/comments`)
   await page.locator('.comment-thread__composer').getByRole('button', { name: 'Submit comment' }).click()
+  expect((await posted).status()).toBe(201)
   await expect(page.locator('.comment-reply')).toContainText('[audit] Posted reply')
 })
 

@@ -130,7 +130,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const { t } = useI18n();
   const navigate = useNavigate();
   const workspace = data.workspace.urlKey;
-  const selectionScope = JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch]);
+  const membershipScope = JSON.stringify([data.workspace.id, data.viewer.id, data.viewerRole]);
+  const authzEpoch = data.sync?.authzEpoch;
   const admin = isAdminRole(data.viewerRole);
   const viewerOwner = data.viewerRole === "owner";
   const [query, setQuery] = useState("");
@@ -145,9 +146,10 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const [confirmTarget, setConfirmTarget] = useState<{ members: WorkspaceMember[]; action: ConfirmKind }>();
   const [eraseTarget, setEraseTarget] = useState<{ member: WorkspaceMember; value: string }>();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectedScope, setSelectedScope] = useState(selectionScope);
-  if (selectedScope !== selectionScope) {
-    setSelectedScope(selectionScope);
+  const [selectedScope, setSelectedScope] = useState({ membershipScope, authzEpoch });
+  const membershipChanged = selectedScope.membershipScope !== membershipScope;
+  if (membershipChanged || selectedScope.authzEpoch !== authzEpoch) {
+    setSelectedScope({ membershipScope, authzEpoch });
     setSelectedIds([]);
     setIdentityTarget(undefined);
     setRoleTarget(undefined);
@@ -155,7 +157,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     setTeamDraft([]);
     setConfirmTarget(undefined);
     setEraseTarget(undefined);
-    setInviteOpen(false);
+    // The same viewer can start an invite before the directory's first epoch arrives.
+    if (membershipChanged || selectedScope.authzEpoch !== undefined) setInviteOpen(false);
   }
   const [busy, setBusy] = useState(false);
   const now = useCurrentTimeMs();
