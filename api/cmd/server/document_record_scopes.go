@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -123,8 +124,24 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		credential := documentRecordCredential(r)
 		for attempt := 0; attempt < 3; attempt++ {
 			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, credential, request)
-			// A point read must not retry across an epoch change with the old key.
-			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 && (!request.PointPolicy || credential == nil) {
+			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
+				if request.PointPolicy && credential != nil {
+					// Internal tool calls carry the authenticated key rather than the
+					// bearer header. Recheck it in the retry's own SQL snapshot.
+					if credential.SecretHash == "" {
+						return domain.Bootstrap{}, err, true
+					}
+					request.RecheckCredential = func(ctx context.Context) (*domain.APIKey, error) {
+						live, err := s.store.AuthenticateAPIKeyRecord(ctx, workspace, credential.SecretHash, applicationApproved)
+						if err != nil {
+							return nil, err
+						}
+						if live.User.ID != userID || live.Workspace.URLKey != workspace {
+							return nil, store.ErrAuthForbidden
+						}
+						return &live.Key, nil
+					}
+				}
 				continue
 			}
 			if err != nil {

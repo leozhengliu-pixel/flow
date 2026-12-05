@@ -9,7 +9,7 @@ import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { modelRecordKind } from '@/lib/sync-wire'
 import { createResourceClient, fetchResourceDocument, readResourceCollection, readResourceDirectory, resourceEndpointUnavailable } from '@/lib/resource-window-transport'
 
-const documentRefreshes = new WeakMap<SyncClient, Promise<BootstrapData>>()
+const documentRefreshes = new WeakMap<SyncClient, Map<string, Promise<BootstrapData>>>()
 
 export function resourceRefreshPending(client?: SyncClient): boolean {
   return Boolean(client && documentRefreshes.has(client))
@@ -93,6 +93,9 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
         if (attempt < 2 && (status === 403 || status === 409 || error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable))) continue
         if (status === 403) throw response
         if (status !== 409 && !(error instanceof SyncProtocolUnavailable) && !resourceEndpointUnavailable(error)) throw error
+        if (surface === 'document-detail' && !client && status !== 409) {
+          return fetchSurfaceBootstrap(workspaceKey, surface, legacy, signal, quiet)
+        }
         return legacy()
       }
     }
@@ -103,10 +106,16 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
 /** Replace an expired scope atomically, keeping the mounted editor until its authorized replacement is ready. */
 export function refreshResourceDocument(data: BootstrapData, documentId: string, signal: AbortSignal): Promise<BootstrapData> {
   const previous = syncClientFor(data)
-  const existing = previous && documentRefreshes.get(previous)
+  if (!previous) return refreshResourceDocumentScope(data, documentId, signal)
+  const refreshes = documentRefreshes.get(previous) ?? new Map<string, Promise<BootstrapData>>()
+  const existing = refreshes.get(documentId)
   if (existing) return existing
-  const pending = refreshResourceDocumentScope(data, documentId, signal).finally(() => { if (previous && documentRefreshes.get(previous) === pending) documentRefreshes.delete(previous) })
-  if (previous) documentRefreshes.set(previous, pending)
+  const pending = refreshResourceDocumentScope(data, documentId, signal).finally(() => {
+    refreshes.delete(documentId)
+    if (refreshes.size === 0) documentRefreshes.delete(previous)
+  })
+  refreshes.set(documentId, pending)
+  documentRefreshes.set(previous, refreshes)
   return pending
 }
 

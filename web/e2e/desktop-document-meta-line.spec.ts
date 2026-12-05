@@ -1,7 +1,8 @@
 import { expect } from '@playwright/test'
 import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
 import { test } from './workspace-fixture'
-import type { BootstrapData, FlowDocument } from '../src/types/flow'
+import type { FlowDocument } from '../src/types/flow'
+import { modelRecordKey, type SyncWireRecord } from '../src/lib/sync-wire'
 
 const NOW = '2026-12-02T12:00:00.000Z'
 const EDITED = '2026-12-02T11:58:00.000Z'
@@ -17,11 +18,14 @@ for (const profile of acceptanceProfiles) test.describe(`document metadata line 
     const doc = await created.json() as FlowDocument
     const editor = { id: 'editor-1', name: 'Ada Lovelace', displayName: 'Ada Lovelace', email: 'ada@example.test', active: true }
     const restyle = (item: FlowDocument): FlowDocument => ({ ...item, updatedAt: EDITED, updatedBy: editor, revisions: [] })
-    await page.route(/\/api\/(issue-records\/)?bootstrap(\?.*)?$/, async route => {
+    await page.route(url => url.pathname === '/api/sync/batch' && url.searchParams.get('surface') === 'resource-window', async route => {
       const response = await route.fetch()
-      const data = await response.json() as BootstrapData
-      data.users = [...data.users, editor as never]
-      data.documents = data.documents.map(item => item.id === doc.id ? restyle(item) : item)
+      if (!response.ok()) return route.fulfill({ response })
+      const data = await response.json() as { items: SyncWireRecord[] }
+      for (const item of data.items) {
+        const { kind, id } = modelRecordKey(item.key)
+        if (kind === 'document' && id === doc.id && item.data) item.data = restyle(item.data as FlowDocument)
+      }
       await route.fulfill({ response, json: data })
     })
     await page.route(/\/api\/documents\/[^/?]+(?:\?.*)?$/, async route => {
@@ -71,10 +75,22 @@ for (const profile of acceptanceProfiles) test.describe(`document metadata line 
     const popoverBox = (await popover.boundingBox())!
     expect(Math.round(popoverBox.y - (box.y + box.height))).toBe(4)
     expect(popoverBox.height).toBeGreaterThanOrEqual(72)
+    if (profile.name === 'desktop-en-US-light') {
+      const refreshed = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/account/settings')
+      const updated = await request.patch('/api/account/settings', { headers: workspaceHeaders(workspaceKey), data: { timezone: 'UTC' } })
+      expect(updated.ok()).toBe(true)
+      expect((await refreshed).ok()).toBe(true)
+      await expect(popover).toBeVisible()
+    }
+    const history = popover.getByRole('button', { name: /Open document history|打开文档历史/ })
+    if (!profile.phone) {
+      await page.mouse.move(0, 0)
+      await history.focus()
+    }
     await acceptanceShot(page, 'document-meta-line', profile.name)
 
     // The last edit opens the document history.
-    await popover.getByRole('button', { name: /Open document history|打开文档历史/ }).click()
+    await history.click()
     await expect(page.getByRole('dialog').filter({ hasText: /History|历史/ }).first()).toBeVisible()
   })
 

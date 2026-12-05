@@ -190,7 +190,7 @@ import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authorit
 import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
 import { rememberUploadLimit } from '@/lib/upload-limit';
-import { fetchWorkspacePreferences, listLoops } from '@/lib/api';
+import { fetchUserSettings, fetchWorkspacePreferences, listLoops } from '@/lib/api';
 import { getAgentSession, listAgentSessions, listAgentSkills } from '@/lib/api';
 import type { AgentSession, ReleasePipeline } from "@/types/flow";
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id';
@@ -380,7 +380,7 @@ import { useExitPresence } from '@/components/ui/motion';
 
 import { PeopleProvider } from '@/components/property/people-provider'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
-import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncSurface } from '@/lib/sync-client'
+import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
 import { clearLocalStores, clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
@@ -1236,7 +1236,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
       const waitForAuthority = localIssueRoute || localStoreEnabled() && hasLocalStore(account.viewer.id, requestedWorkspace.id);
-      const cachedNavigation = waitForAuthority || !localStoreEnabled() || syncSurface ? undefined : readNavigationCache(account.viewer.id, requestedWorkspaceKey);
+      const canShowCachedNavigation = !syncSurface || syncSurface === 'document-directory';
+      const cachedNavigation = waitForAuthority || !localStoreEnabled() || !canShowCachedNavigation ? undefined : readNavigationCache(account.viewer.id, requestedWorkspaceKey);
       if (loadedWorkspaceKey !== requestedWorkspaceKey && cachedNavigation?.viewer.id === account.viewer.id && cachedNavigation.workspace.urlKey === requestedWorkspaceKey) {
         // The workspace is shown from its cached snapshot until this bootstrap confirms it.
         holdSnapshotWrites(requestedWorkspaceKey);
@@ -1293,7 +1294,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const withPreview=!next.sync && !restored && preview?.viewerId===account.viewer.id && preview?.key.startsWith(`${requestedWorkspaceKey}:`) && !preview.issue.isSummary
             ? {...merged,issues:mergeIssueRecords(merged.issues,[preview.issue])}
             : merged;
-          if (localStoreEnabled() && !withPreview.sync && !restored) writeNavigationCacheWhenIdle(account.viewer.id, requestedWorkspaceKey, withPreview);
+          if (localStoreEnabled() && !restored && (!withPreview.sync || withPreview.sync.surface === 'document-directory')) writeNavigationCacheWhenIdle(account.viewer.id, requestedWorkspaceKey, withPreview);
           return withPreview;
         });
         if (replacesSnapshot) confirmSnapshot(requestedWorkspaceKey);
@@ -1819,6 +1820,25 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const trashedDocument = documentSlug && !selectedDocument && (!data?.resourceDetailsOmitted || syncClient) ? resourceTrashedDocument(data?.trash, documentSlug) : undefined;
   const trashBodyLoaded = data && trashedDocument && documentBodyLoaded(data, trashedDocument.document);
   const pageDocument = selectedDocument ?? (trashBodyLoaded ? trashedDocument?.document : undefined) ?? null;
+  const refreshOpenResourceDocument = async (client: SyncClient, documentId: string) => {
+    const stillOpen = (current: BootstrapData | null): current is BootstrapData =>
+      current !== null && data !== null && syncScopeMatches(current, client) && current.workspace.id === data.workspace.id &&
+      current.viewer.id === data.viewer.id && current.viewer.id === sessionViewerRef.current &&
+      window.location.pathname === location.pathname && client.get({ kind: 'document', id: documentId })?.completeness !== 'deleted';
+    const snapshot = dataRef.current;
+    if (!stillOpen(snapshot)) return;
+    try {
+      const next = await refreshResourceDocument(snapshot, documentId, client.requestSignal());
+      setData(current => {
+        if (stillOpen(current)) return next;
+        // A save and its realtime event can share the replacement.
+        if (syncClientFor(current) !== syncClientFor(next)) syncClientFor(next)?.dispose();
+        return current;
+      });
+    } catch {
+      if (stillOpen(dataRef.current)) client.requestReset();
+    }
+  };
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
   const routeDocument = useRouteDocument({ data, slugId: documentSlug, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
   const openingSearchDocument = !snapshotUnconfirmed && routeDocument !== 'missing' ? searchDocumentRoute?.document : undefined;
@@ -2001,7 +2021,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       if (event.type === 'issue.permissions_updated') window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
       // An open Share popover re-reads who can open the document when its access, or a membership that feeds it, changes.
-      if (/^document\.permissions?_(updated|deleted)$/.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { documentId: event.aggregateId || undefined } }));
+      const documentAccessChanged = /^document\.permissions?_(updated|deleted)$/.test(event.type);
+      if (documentAccessChanged) window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { documentId: event.aggregateId || undefined } }));
       else if (/^(workspace_member|team_member|membership)\./.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: {} }));
       // The Template button re-reads which templates the viewer can use.
       if (/^document_template\./.test(event.type)) window.dispatchEvent(new CustomEvent(DOCUMENT_TEMPLATES_CHANGED_EVENT));
@@ -2061,9 +2082,25 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
+          if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
+            const settings = await fetchUserSettings(workspace);
+            setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
+              ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
+              : current);
+            return;
+          }
           // The feed and unread counts already handled this event. A summary
           // delivery does not change the open document or its permissions.
           if (activeSync.surface === 'document-detail' && event.type === 'pulse.summary_scheduled') return;
+          // Named document events are projected only for viewers who still
+          // have access. Revocation sends an anonymous signal and resets below.
+          const removed = event.payload && 'removed' in event.payload && event.payload.removed === true;
+          if (activeSync.surface === 'document-detail' && pageDocument && !pageDocument.deletedAt &&
+              event.aggregateId === pageDocument.id && !removed &&
+              (event.type === 'document.updated' || documentAccessChanged)) {
+            await refreshOpenResourceDocument(activeSync, pageDocument.id);
+            return;
+          }
           activeSync.requestReset();
           return;
         }
@@ -2218,7 +2255,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       catch {
         if (!active || syncClient.disposed) return;
         if (attempt < 2) retry = setTimeout(() => void reconcile(attempt + 1), 400);
-        else syncClient.requestReset(true);
+        else syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows'));
       }
     };
     // Cover commits between H0 catch-up and the shared SSE connection becoming ready.
@@ -6527,12 +6564,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               const mine = (current: BootstrapData | null): current is BootstrapData => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId && syncScopeMatches(current, syncClient) && syncClient?.get({ kind: 'document', id: documentId })?.completeness !== 'deleted';
               if (saved) {
                 if (syncClient?.manifest.capabilities.includes('resource-windows')) {
-                  if (!mine(dataRef.current)) return;
-                  try {
-                    const next = await refreshResourceDocument(data, documentId, syncClient.requestSignal());
-                    setData(current => { if (mine(current)) return next; syncClientFor(next)?.dispose(); return current; });
-                  } catch { if (mine(dataRef.current)) syncClient.requestReset(); }
-                  return;
+                  return refreshOpenResourceDocument(syncClient, documentId);
                 }
                 setData(current => mine(current) ? upsertDocument(current, saved) : current);
                 return;

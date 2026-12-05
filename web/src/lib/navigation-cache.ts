@@ -119,6 +119,7 @@ export function toNavigationSnapshot(data: BootstrapData): BootstrapData {
   const omitted = Object.fromEntries(Object.entries(data).map(([key, value]) => [key, Array.isArray(value) ? [] : value && typeof value === 'object' ? {} : undefined])) as unknown as BootstrapData
   return {
     ...omitted,
+    sync: undefined,
     workspace: data.workspace, viewer: data.viewer, viewerRole: data.viewerRole,
     resourceDetailsOmitted: true, issueCollectionPaged: true,
     users: data.users, teams: data.teams, states: data.states, labels: data.labels, labelGroups: data.labelGroups,

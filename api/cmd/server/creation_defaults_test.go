@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
@@ -73,34 +74,38 @@ func TestConfigFileCreationDefaults(t *testing.T) {
 	if !cycles.Enabled || cycles.DurationWeeks != 1 || cycles.UpcomingCount != 3 || !cycles.AutoCreate || cycles.StartsOn != 1 {
 		t.Fatalf("new team cycle settings = %+v", cycles)
 	}
-	current, upcoming := 0, 0
+	var planned []domain.Cycle
 	for _, cycle := range data.Cycles {
 		if cycle.TeamID != team.ID {
 			continue
 		}
-		switch cycle.Status {
-		case "current":
-			current++
-		case "upcoming":
-			upcoming++
+		planned = append(planned, cycle)
+		start := cycleDay(cycleClock(&data, team.ID, cycle.CreatedAt))
+		for start = start.AddDate(0, 0, 1); start.Weekday() != time.Monday; start = start.AddDate(0, 0, 1) {
+		}
+		start = start.AddDate(0, 0, 7*(cycle.Number-1))
+		if cycle.Status != "upcoming" || !cycle.StartsAt.Equal(start) || !cycle.EndsAt.Equal(start.AddDate(0, 0, 6)) {
+			t.Fatalf("cycle %d = %s, %v to %v, want upcoming from %v", cycle.Number, cycle.Status, cycle.StartsAt, cycle.EndsAt, start)
 		}
 	}
-	if current != 1 || upcoming != 3 {
-		t.Fatalf("new team cycles: %d current, %d upcoming", current, upcoming)
+	if len(planned) != 3 || planned[0].Number != 1 || planned[1].Number != 2 || planned[2].Number != 3 {
+		t.Fatalf("new team cycles = %+v, want cycles 1 through 3", planned)
 	}
 	// The team's settings and cycles are stored, not only cached.
 	if err := repository.ReloadWorkspace(t.Context(), "test-workspace"); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, _ := repository.BootstrapFor("test-workspace")
-	stored := 0
+	var stored []domain.Cycle
 	for _, cycle := range reloaded.Cycles {
 		if cycle.TeamID == team.ID {
-			stored++
+			stored = append(stored, cycle)
 		}
 	}
-	if reloaded.TeamSettings[team.ID].EstimateType != "fibonacci" || !reloaded.CycleSettings[team.ID].Enabled || stored != 4 {
-		t.Fatalf("reloaded team settings %+v, %d cycles", reloaded.TeamSettings[team.ID], stored)
+	if reloaded.TeamSettings[team.ID].EstimateType != "fibonacci" || !reloaded.CycleSettings[team.ID].Enabled || !slices.EqualFunc(stored, planned, func(a, b domain.Cycle) bool {
+		return a.ID == b.ID && a.Number == b.Number && a.Status == b.Status && a.StartsAt.Equal(b.StartsAt) && a.EndsAt.Equal(b.EndsAt)
+	}) {
+		t.Fatalf("reloaded team settings %+v, cycles %+v", reloaded.TeamSettings[team.ID], stored)
 	}
 
 	// The existing workspace, team and members are untouched.

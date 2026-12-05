@@ -18,7 +18,7 @@ import (
 // one more projection. Keyed reads and COLD writes use their own admission,
 // and a request's slot is free again when it ends.
 func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
-	// These routes only build a full projection in legacy mode.
+	// The initiative connection builds the whole projection in legacy mode.
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	repo := pulseTestRepo(t)
@@ -38,8 +38,8 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 		response.Body.Close()
 		return response
 	}
-	if response := get("/api/projects/project_aut"); response.StatusCode != http.StatusOK {
-		t.Fatalf("project read = %d", response.StatusCode)
+	if response := get("/api/initiatives"); response.StatusCode != http.StatusOK {
+		t.Fatalf("initiative read = %d", response.StatusCode)
 	}
 	if len(gate.slots) != 0 {
 		t.Fatal("the slot was not released when the request ended")
@@ -52,11 +52,14 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 		default:
 		}
 	})
-	if response := get("/api/projects/project_aut"); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
-		t.Fatalf("project read with the gate full = %d, Retry-After %q", response.StatusCode, response.Header.Get("Retry-After"))
+	if response := get("/api/initiatives"); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
+		t.Fatalf("initiative read with the gate full = %d, Retry-After %q", response.StatusCode, response.Header.Get("Retry-After"))
 	}
-	if response := get("/api/initiatives"); response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("public records read with the gate full = %d", response.StatusCode)
+	if response := get("/api/customers"); response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("customer read with the gate full = %d", response.StatusCode)
+	}
+	if response := get("/api/projects/project_aut"); response.StatusCode != http.StatusOK {
+		t.Fatalf("keyed project read waited for the gate: %d", response.StatusCode)
 	}
 	if response := get("/api/notifications?limit=1"); response.StatusCode != http.StatusOK {
 		t.Fatalf("a route without a projection waited for the gate: %d", response.StatusCode)

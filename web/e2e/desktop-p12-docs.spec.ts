@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
 import type { BootstrapData, FlowDocument } from '../src/types/flow'
-import type { SyncWireRecord } from '../src/lib/sync-wire'
+import { modelRecordKey, type SyncWireRecord } from '../src/lib/sync-wire'
 
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', timezoneId: 'America/Los_Angeles' })
 test.skip(({ isMobile }) => isMobile, 'Desktop document audit')
@@ -30,43 +30,58 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
   await page.locator('.document-meta-trigger').click()
   const metadata = page.locator('.document-meta-popover')
   await expect(metadata).toHaveCSS('min-width', '0px')
+  await metadata.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
   const shortWidth = (await metadata.boundingBox())!.width
   await page.keyboard.press('Escape')
   // Reproduce the reference owner name, rather than fitting the panel to its sampled width.
-  await page.route('**/api/issue-records/bootstrap**', async route => {
-    const response = await route.fetch()
-    const data = await response.json() as BootstrapData
-    data.viewer = { ...data.viewer, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }
-    data.users = data.users.map(user => user.id === data.viewer.id ? data.viewer : user)
-    data.documents = data.documents.map(item => item.id === doc.id ? { ...item, creator: { ...item.creator, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }, updatedAt: '2026-10-29T06:26:00Z', revisions: [] } : item)
-    await route.fulfill({ response, json: data })
-  })
-  await page.route(url => url.pathname === '/api/resource-windows/members' && url.searchParams.get('collection') === 'users', async route => {
-    if (route.request().headers()['x-workspace-key'] !== workspaceKey) return route.continue()
+  const owner = { ...doc.creator, name: 'Skyler Anderson', displayName: 'Skyler Anderson' }
+  const edited = (item: FlowDocument): FlowDocument => ({ ...item, creator: owner, updatedBy: owner, updatedAt: '2026-10-29T06:26:00Z', revisions: [] })
+  await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window', async route => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })
-    const data = await response.json() as { items: SyncWireRecord[]; hasMore: boolean }
-    if (!data.hasMore) data.items.push({
-      key: { kind: 'users', id: 'audit-other' },
-      version: '1',
-      data: { ...boot.viewer, id: 'audit-other', name: 'zheng liu', displayName: 'zheng liu', app: true, active: true },
-    })
+    const data = await response.json() as { core: Pick<BootstrapData, 'viewer' | 'users'> }
+    data.core.viewer = owner
+    data.core.users = [...(data.core.users ?? []).filter(user => user.id !== owner.id), owner]
     await route.fulfill({ response, json: data })
   })
-  await page.route(/\/api\/documents\/[^/?]+(?:\?.*)?$/, async route => {
+  await page.route(url => url.pathname === '/api/sync/batch' && url.searchParams.get('surface') === 'resource-window', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const data = await response.json() as { items: SyncWireRecord[] }
+    for (const item of data.items) {
+      const { kind, id } = modelRecordKey(item.key)
+      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data as FlowDocument)
+    }
+    await route.fulfill({ response, json: data })
+  })
+  for (const [path, param] of [['/api/sync/records', 'kind'], ['/api/resource-windows/members', 'collection']] as const) {
+    await page.route(url => url.pathname === path && url.searchParams.get(param) === 'users', async route => {
+      if (route.request().headers()['x-workspace-key'] !== workspaceKey) return route.continue()
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const data = await response.json() as { items: SyncWireRecord[]; hasMore: boolean }
+      for (const item of data.items) {
+        if (modelRecordKey(item.key).id === owner.id) item.data = owner
+      }
+      if (!data.hasMore) data.items.push({
+        key: { kind: 'users', id: 'audit-other' },
+        version: '1',
+        data: { ...boot.viewer, id: 'audit-other', name: 'zheng liu', displayName: 'zheng liu', app: true, active: true },
+      })
+      await route.fulfill({ response, json: data })
+    })
+  }
+  await page.route(url => url.pathname === `/api/documents/${doc.slugId}` || url.pathname === `/api/documents/${doc.id}`, async route => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
-    const data = await response.json() as FlowDocument
-    data.creator = { ...data.creator, displayName: 'Skyler Anderson', name: 'Skyler Anderson' }
-    data.updatedAt = '2026-10-29T06:26:00Z'
-    data.revisions = []
-    await route.fulfill({ response, json: data })
+    await route.fulfill(response.ok() ? { response, json: edited(await response.json()) } : { response })
   })
   await page.reload()
   await page.locator('.document-meta-trigger').click()
   await expect(metadata).toBeVisible()
-  expect((await metadata.boundingBox())!.width).toBeGreaterThan(shortWidth)
+  await expect(metadata.locator('.document-meta-popover__row').first()).toContainText(owner.displayName)
   await metadata.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
+  expect((await metadata.boundingBox())!.width).toBeGreaterThan(shortWidth)
   const avatarGaps = await metadata.locator('.document-meta-popover__row').evaluateAll(rows => rows.map(row => {
     const label = row.querySelector('.document-meta-popover__label')!.getBoundingClientRect()
     const avatar = row.querySelector('[data-user-avatar]')!.getBoundingClientRect()
@@ -147,15 +162,30 @@ test('the same non-owner role and one-version history omit inapplicable controls
   const doc = await response.json() as FlowDocument
   const creator = { ...doc.creator, id: 'audit-author', name: 'Skyler Anderson', displayName: 'Skyler Anderson' }
   const revisions = [{ id: 'audit-current', documentId: doc.id, title: doc.title, content: doc.content, createdAt: doc.updatedAt, author: creator }]
-  await page.route('**/api/issue-records/bootstrap**', async route => {
+  const edited = (item: FlowDocument) => ({ ...item, creator, revisions, permissions: [{ id: 'audit-edit', documentId: doc.id, subjectType: 'user', subjectId: doc.creator.id, role: 'editor', createdAt: doc.createdAt }] })
+  await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window', async route => {
     const response = await route.fetch()
-    const data = await response.json() as BootstrapData
-    data.viewerRole = 'member'
-    data.users.push(creator)
-    data.documents = data.documents.map(item => item.id === doc.id ? { ...item, creator, revisions, permissions: [{ id: 'audit-edit', documentId: doc.id, subjectType: 'user', subjectId: data.viewer.id, role: 'editor', createdAt: doc.createdAt }] } : item)
+    if (!response.ok()) return route.fulfill({ response })
+    const data = await response.json() as { core: Pick<BootstrapData, 'viewerRole' | 'users'> }
+    data.core.viewerRole = 'member'
+    data.core.users = [...(data.core.users ?? []), creator]
     await route.fulfill({ response, json: data })
   })
-  await page.route(`**/api/documents/${doc.id}/history**`, route => route.fulfill({ json: { nodes: revisions } }))
+  await page.route(url => url.pathname === `/api/documents/${doc.slugId}` || url.pathname === `/api/documents/${doc.id}`, async route => {
+    const response = await route.fetch()
+    await route.fulfill(response.ok() ? { response, json: edited(await response.json()) } : { response })
+  })
+  await page.route(url => url.pathname === '/api/sync/batch' && url.searchParams.get('surface') === 'resource-window', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const data = await response.json() as { items: SyncWireRecord[] }
+    for (const item of data.items) {
+      const { kind, id } = modelRecordKey(item.key)
+      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data as FlowDocument)
+    }
+    await route.fulfill({ response, json: data })
+  })
+  await page.route(url => url.pathname === `/api/documents/${doc.id}/history`, route => route.fulfill({ json: { nodes: revisions } }))
   await page.goto(`/${workspaceKey}/document/${doc.slugId}`)
   await page.getByRole('button', { name: 'Document options', exact: true }).click()
   const menu = page.getByRole('menu', { name: 'Document options', exact: true })

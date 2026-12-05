@@ -73,12 +73,11 @@ test('paints the title before preparing a document with mentions in a large work
   const { slugId } = await warm.json()
 
   // Enlarge the directory the editor sees without thousands of setup writes.
-  await page.route(/\/api\/(?:issue-records\/)?bootstrap(?:\?|$)/, async route => {
+  await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window', async route => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })
     const payload = await response.json()
-    const data = payload.bootstrap ?? payload
-    if (Array.isArray(data.users)) data.users.push(...people)
+    payload.core.users = [...(payload.core.users ?? []), ...people]
     await route.fulfill({ response, json: payload })
   })
   await page.routeWebSocket('**/api/realtime/socket**', socket => socket.close())

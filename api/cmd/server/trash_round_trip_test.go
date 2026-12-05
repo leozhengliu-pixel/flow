@@ -41,7 +41,7 @@ func runTrashRoundTrip(t *testing.T) {
 	}
 	data := boot()
 	teamID := data.Teams[0].ID
-	issueByID := func(id string) domain.Issue {
+	readIssue := func(id string) domain.Issue {
 		t.Helper()
 		return requestJSON[domain.Issue](t, handler, http.MethodGet, "/api/issue-records/"+id, nil, http.StatusOK)
 	}
@@ -68,7 +68,21 @@ func runTrashRoundTrip(t *testing.T) {
 	other := requestJSON[domain.Project](t, handler, http.MethodPost, "/api/projects", map[string]any{"name": "Dependent project", "teamIds": []string{teamID}}, http.StatusCreated)
 	milestone := requestJSON[domain.ProjectMilestone](t, handler, http.MethodPost, "/api/projects/"+project.ID+"/milestones", map[string]any{"name": "M1"}, http.StatusCreated)
 	inMilestone, inProject := newIssue("In milestone"), newIssue("In project")
-	pinCreatedIssueAges(t, repository, data.Workspace.URLKey, false, inMilestone.ID, inProject.ID)
+	// Both issues contribute to a historical point before today's point.
+	priorDay := time.Now().UTC().AddDate(0, 0, -2).Truncate(24 * time.Hour)
+	ctx := store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), inMilestone.ID, inProject.ID)
+	if err := repository.MutateWorkspace(ctx, data.Workspace.URLKey, "test.issue_ages", "", nil, func(data *domain.Bootstrap) error {
+		for _, id := range []string{inMilestone.ID, inProject.ID} {
+			issue, err := issueByID(data, id)
+			if err != nil {
+				return err
+			}
+			issue.CreatedAt = priorDay
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+inMilestone.ID, map[string]any{"projectId": project.ID, "projectMilestoneId": milestone.ID}, http.StatusOK)
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+inProject.ID, map[string]any{"projectId": project.ID}, http.StatusOK)
 	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+other.ID, map[string]any{"dependencyIds": []string{project.ID}}, http.StatusOK)
@@ -80,23 +94,23 @@ func runTrashRoundTrip(t *testing.T) {
 
 	historyPath := "/api/projects/" + project.ID + "/progress-history"
 	history := requestJSON[domain.ProjectProgressHistory](t, handler, http.MethodGet, historyPath, nil, http.StatusOK)
-	if len(history.ScopeHistory) == 0 || history.ScopeHistory[len(history.ScopeHistory)-1].ScopeCount != 2 {
+	if len(history.ScopeHistory) < 2 || history.ScopeHistory[len(history.ScopeHistory)-1].ScopeCount != 2 {
 		t.Fatalf("unexpected project history before deletion: %+v", history.ScopeHistory)
 	}
 	requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project.ID, nil, http.StatusNoContent)
 	requestJSON[any](t, handler, http.MethodGet, historyPath, nil, http.StatusNotFound)
-	if issue := issueByID(inMilestone.ID); issue.Project != nil || issue.ProjectMilestoneID != nil || issue.ArchivedAt == nil {
+	if issue := readIssue(inMilestone.ID); issue.Project != nil || issue.ProjectMilestoneID != nil || issue.ArchivedAt == nil {
 		t.Fatalf("deleted project's issue not archived and unlinked: %#v %#v %v", issue.Project, issue.ProjectMilestoneID, issue.ArchivedAt)
 	}
 	restoreEntry("project", project.ID)
 	restoredHistory := requestJSON[domain.ProjectProgressHistory](t, handler, http.MethodGet, historyPath, nil, http.StatusOK)
 	if !slices.Equal(restoredHistory.ProgressHistory, history.ProgressHistory) {
-		t.Fatal("restoring the project changed its progress history")
+		t.Fatalf("restoring the project changed its progress history: before %+v, after %+v", history.ProgressHistory, restoredHistory.ProgressHistory)
 	}
-	if issue := issueByID(inMilestone.ID); issue.Project == nil || issue.Project.ID != project.ID || issue.ProjectMilestoneID == nil || *issue.ProjectMilestoneID != milestone.ID {
+	if issue := readIssue(inMilestone.ID); issue.Project == nil || issue.Project.ID != project.ID || issue.ProjectMilestoneID == nil || *issue.ProjectMilestoneID != milestone.ID {
 		t.Fatalf("restored project lost its milestone issue: %#v %#v", issue.Project, issue.ProjectMilestoneID)
 	}
-	if issue := issueByID(inProject.ID); issue.Project == nil || issue.Project.ID != project.ID || issue.ArchivedAt != nil {
+	if issue := readIssue(inProject.ID); issue.Project == nil || issue.Project.ID != project.ID || issue.ArchivedAt != nil {
 		t.Fatalf("restored project lost its issue or left it archived: %#v %v", issue.Project, issue.ArchivedAt)
 	}
 	data = boot()
@@ -176,21 +190,21 @@ func runTrashRoundTrip(t *testing.T) {
 	if !slices.ContainsFunc(boot().Trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == grandchild.ID }) {
 		t.Fatal("sub-issue not trashed with its parent")
 	}
-	if issue := issueByID(blocked.ID); len(issue.Relations) != 0 {
+	if issue := readIssue(blocked.ID); len(issue.Relations) != 0 {
 		t.Fatal("relation still on the related issue")
 	}
 	restoreEntry("issue", sub.ID)
-	restoredSub := issueByID(sub.ID)
-	if restoredSub.ParentID == nil || *restoredSub.ParentID != parentIssue.ID || !slices.Contains(issueByID(parentIssue.ID).SubIssueIDs, sub.ID) {
+	restoredSub := readIssue(sub.ID)
+	if restoredSub.ParentID == nil || *restoredSub.ParentID != parentIssue.ID || !slices.Contains(readIssue(parentIssue.ID).SubIssueIDs, sub.ID) {
 		t.Fatal("restored issue lost its parent")
 	}
-	if issue := issueByID(grandchild.ID); issue.ParentID == nil || *issue.ParentID != sub.ID || !slices.Contains(restoredSub.SubIssueIDs, grandchild.ID) {
+	if issue := readIssue(grandchild.ID); issue.ParentID == nil || *issue.ParentID != sub.ID || !slices.Contains(restoredSub.SubIssueIDs, grandchild.ID) {
 		t.Fatal("restored issue did not bring back its sub-issue")
 	}
 	if slices.ContainsFunc(boot().Trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == grandchild.ID }) {
 		t.Fatal("sub-issue restored with its parent is still in the trash")
 	}
-	if issue := issueByID(blocked.ID); !slices.ContainsFunc(issue.Relations, func(item domain.IssueRelation) bool { return item.IssueID == sub.ID || item.RelatedIssueID == sub.ID }) || len(restoredSub.Relations) != 1 {
+	if issue := readIssue(blocked.ID); !slices.ContainsFunc(issue.Relations, func(item domain.IssueRelation) bool { return item.IssueID == sub.ID || item.RelatedIssueID == sub.ID }) || len(restoredSub.Relations) != 1 {
 		t.Fatalf("restored issue lost its relation: %#v %#v", issue.Relations, restoredSub.Relations)
 	}
 	if len(restoredSub.Labels) != 1 || restoredSub.Labels[0].ID != label || restoredSub.Project == nil || restoredSub.Project.ID != project.ID {
@@ -209,7 +223,7 @@ func runTrashRoundTrip(t *testing.T) {
 	pinCreatedIssueAges(t, repository, data.Workspace.URLKey, false, kept.ID)
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+kept.ID, map[string]any{"parentId": converted.ID}, http.StatusOK)
 	requestJSON[any](t, handler, http.MethodDelete, "/api/issues/"+converted.ID+"?subIssues=keep", nil, http.StatusNoContent)
-	if issue := issueByID(kept.ID); issue.ParentID != nil {
+	if issue := readIssue(kept.ID); issue.ParentID != nil {
 		t.Fatal("kept sub-issue still points at the deleted issue")
 	}
 
@@ -249,11 +263,11 @@ func runTrashRoundTrip(t *testing.T) {
 	requestJSON[any](t, handler, http.MethodDelete, "/api/issues/"+inProject.ID, nil, http.StatusNoContent)
 	requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project.ID, nil, http.StatusNoContent)
 	restoreEntry("issue", inProject.ID)
-	if issue := issueByID(inProject.ID); issue.Project != nil {
+	if issue := readIssue(inProject.ID); issue.Project != nil {
 		t.Fatal("issue restored into a deleted project")
 	}
 	restoreEntry("project", project.ID)
-	if issue := issueByID(inProject.ID); issue.Project == nil || issue.Project.ID != project.ID {
+	if issue := readIssue(inProject.ID); issue.Project == nil || issue.Project.ID != project.ID {
 		t.Fatal("restoring the project did not bring back the issue restored before it")
 	}
 }
