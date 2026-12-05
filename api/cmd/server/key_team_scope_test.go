@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -500,12 +501,6 @@ func TestKeyTeamScopeViews(t *testing.T) {
 	}
 }
 
-// TestKeyTeamScopeLegacyGrantlessDocuments: documents stored before the owner
-// grant existed (no permissions at all). Every load of the workspace
-// (normalize in the store) adds the creator's owner grant, in the flag-off
-// image after a (re)load and in the bounded reads alike, so both answer
-// alike for every role and credential. Before the first reload of a process
-// that wrote the raw rows, the flag-off image has not been normalized yet.
 func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
@@ -541,64 +536,127 @@ func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
 			}
 			tokens[p.user.ID] = token
 		}
+		selected := &domain.APIKey{ID: prefix + "selected", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
 		credentials := []struct {
 			name string
 			key  *domain.APIKey
 		}{
 			{"session", nil},
 			{"unrestricted", &domain.APIKey{ID: prefix + "all", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "all"}},
-			{"restricted", &domain.APIKey{ID: prefix + "selected", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}},
+			{"restricted", selected},
 		}
-		for _, state := range []string{"raw", "reloaded", "migrated"} {
-			switch state {
-			case "reloaded":
-				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-					t.Fatal(err)
-				}
-			case "migrated":
-				if err := repo.MigrateDocumentOwnerGrantsForTesting(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-					t.Fatal(err)
+		assertGrants := func(documentID, creatorID string, grants []domain.DocumentPermission, count int) {
+			t.Helper()
+			if len(grants) != count {
+				t.Fatalf("document %s: got %d grants, want %d", documentID, len(grants), count)
+			}
+			for _, grant := range grants {
+				if grant.DocumentID != documentID || grant.SubjectType != "user" || grant.SubjectID != creatorID || grant.Role != "owner" {
+					t.Fatalf("document %s: expected a creator owner grant, got %+v", documentID, grant)
 				}
 			}
+		}
+		assertStoredGrants := func(count int) {
+			t.Helper()
+			rows := 0
+			err := repo.StreamMetadataRecords(t.Context(), workspace, "documents", func(key store.RecordKey, reader io.Reader) error {
+				if !strings.HasPrefix(key.ID, prefix) {
+					return nil
+				}
+				var document domain.Document
+				if err := json.NewDecoder(reader).Decode(&document); err != nil {
+					return err
+				}
+				assertGrants(key.ID, document.Creator.ID, document.Permissions, count)
+				rows++
+				return nil
+			})
+			if want := 3 + 2*len(f.principals); err != nil || rows != want {
+				t.Fatalf("read %d of %d stored legacy documents: %v", rows, want, err)
+			}
+		}
+		owner := f.data.Viewer
+		assertPublicGrants := func(source *store.SQLiteStore, count int) {
+			t.Helper()
+			id := prefix + "public"
+			out := keyTeamScopeServe(f, source, tokens[owner.ID], owner, selected, http.MethodGet, "/api/documents/"+id+"/permissions", nil)
+			var grants []domain.DocumentPermission
+			if err := json.Unmarshal([]byte(out.body), &grants); out.code != http.StatusOK || err != nil {
+				t.Fatalf("public document permissions with a key scoped to its team: %d %.200s", out.code, out.body)
+			}
+			assertGrants(id, owner.ID, grants, count)
+		}
+		refreshProbe := func() {
+			t.Helper()
 			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 				t.Fatal(err)
 			}
-			differ, compared := 0, 0
+		}
+		// Hold the raw bounded view at the same SQL revision while reloading
+		// the literal image. Normalize adds the grant to the latter in memory.
+		refreshProbe()
+		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		assertStoredGrants(0)
+		assertPublicGrants(f.probe, 0)
+		assertPublicGrants(repo, 1)
+
+		refreshProbe()
+		for name, source := range map[string]*store.SQLiteStore{"literal": repo, "bounded": f.probe} {
+			assertPublicGrants(source, 1)
 			for _, caller := range f.principals {
-				for _, ref := range []string{"unscoped", "public", "private", "own-" + caller.user.ID, "own-open-" + caller.user.ID} {
-					id := prefix + ref
-					for _, op := range []struct{ method, path string }{
-						{http.MethodGet, "/api/documents/" + id},
-						{http.MethodGet, "/api/documents/" + id + "/comments"},
-						{http.MethodGet, "/api/documents/" + id + "/subscribers"},
-						{http.MethodGet, "/api/documents/" + id + "/permissions"},
-						{http.MethodPost, "/api/documents/" + id + "/comments"},
-						{http.MethodGet, "/api/documents"},
-					} {
-						for _, credential := range credentials {
-							want := keyTeamScopeServe(f, repo, tokens[caller.user.ID], caller.user, credential.key, op.method, op.path, map[string]any{"body": "hello"})
-							got := keyTeamScopeServe(f, f.probe, tokens[caller.user.ID], caller.user, credential.key, op.method, op.path, map[string]any{"body": "hello"})
-							if strings.HasSuffix(op.path, "/comments") && op.method == http.MethodGet || op.path == "/api/documents" {
-								want.body, got.body = fmt.Sprint(len(want.body) > 3), fmt.Sprint(len(got.body) > 3)
-							}
-							compared++
-							if want != got {
-								differ++
-								if state == "migrated" {
-									t.Errorf("%s/%s %s %s differs: literal=%d %.200s bounded=%d %.200s", caller.name, credential.name, op.method, op.path, want.code, want.body, got.code, got.body)
-								}
-							}
+				path := "/api/documents/" + prefix + "own-" + caller.user.ID
+				for _, credential := range credentials {
+					want := http.StatusOK
+					if credential.key == selected {
+						want = http.StatusNotFound
+					}
+					out := keyTeamScopeServe(f, source, tokens[caller.user.ID], caller.user, credential.key, http.MethodGet, path, nil)
+					if out.code != want {
+						t.Errorf("reloaded %s/%s/%s: creator's private document returned %d, want %d", name, caller.name, credential.name, out.code, want)
+					}
+				}
+			}
+		}
+
+		if err := repo.MigrateDocumentOwnerGrantsForTesting(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		assertStoredGrants(1)
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		refreshProbe()
+		compared := 0
+		for _, caller := range f.principals {
+			for _, ref := range []string{"unscoped", "public", "private", "own-" + caller.user.ID, "own-open-" + caller.user.ID} {
+				id := prefix + ref
+				for _, op := range []struct{ method, path string }{
+					{http.MethodGet, "/api/documents/" + id},
+					{http.MethodGet, "/api/documents/" + id + "/comments"},
+					{http.MethodGet, "/api/documents/" + id + "/subscribers"},
+					{http.MethodGet, "/api/documents/" + id + "/permissions"},
+					{http.MethodPost, "/api/documents/" + id + "/comments"},
+					{http.MethodGet, "/api/documents"},
+				} {
+					for _, credential := range credentials {
+						want := keyTeamScopeServe(f, repo, tokens[caller.user.ID], caller.user, credential.key, op.method, op.path, map[string]any{"body": "hello"})
+						got := keyTeamScopeServe(f, f.probe, tokens[caller.user.ID], caller.user, credential.key, op.method, op.path, map[string]any{"body": "hello"})
+						if strings.HasSuffix(op.path, "/comments") && op.method == http.MethodGet || op.path == "/api/documents" {
+							want.body, got.body = fmt.Sprint(len(want.body) > 3), fmt.Sprint(len(got.body) > 3)
+						}
+						compared++
+						if want != got {
+							t.Errorf("migrated %s/%s %s %s differs: literal=%d %.200s bounded=%d %.200s", caller.name, credential.name, op.method, op.path, want.code, want.body, got.code, got.body)
 						}
 					}
 				}
 			}
-			t.Logf("state=%s compared=%d differ=%d", state, compared, differ)
-			if state == "reloaded" && differ == 0 {
-				t.Fatal("the legacy rows do not exercise the difference the migration closes")
-			}
 		}
+		t.Logf("state=migrated compared=%d", compared)
 	}
 }
