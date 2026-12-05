@@ -52,9 +52,10 @@ from before the upgrade.
 3. If startup fails, read its error and run `server record-journal-capture
    status --config config.yaml`. Resume an interrupted journal or catalog pass
    with `server metadata-prepare`. If MySQL application capture missed direct
-   SQL writes, drain the writers, run `server record-journal-capture resync`,
-   then run `server metadata-prepare` before restarting. Resync invalidates
-   existing cursors and authorization snapshots.
+   SQL writes, drain the writers, run `server record-journal-capture resync
+   --config config.yaml`, then run `server metadata-prepare --config config.yaml`
+   and require `ready: true` before restarting. Resync invalidates existing
+   cursors and authorization snapshots.
 4. To restore a backup in production, drain all replicas and background writers
    first. Restore the matching database and uploads, verify readiness, and
    restart with the recorded configuration. Account for writes made after the
@@ -281,9 +282,9 @@ Use `LOADRIG_UPGRADE_SEED=1` when seeding to exercise unprepared data. Run
 `bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
 command lock. It uses SQLite by default. Set `FLOW_TEST_DATABASE_DRIVER` and
 `FLOW_TEST_DATABASE_URL` to a disposable MySQL or PostgreSQL database to
-exercise that dialect. The profile completes catalog gaps in route
-differential fixtures and starts a separate pair of bounded stores to
-verify compact peer replay with production admission.
+exercise that dialect. The replica activation fixtures seed through the
+serving store and then open replicas on the same database to verify
+compact peer replay and startup admission.
 
 ## Roll Back
 

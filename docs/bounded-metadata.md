@@ -138,10 +138,10 @@ An incomplete journal or catalog, an unsupported runtime, or admission beyond
 the configured source budget stops startup. Inspect capture with
 `server record-journal-capture status`. That command and `server audit-verify`
 read SQL without running migrations or admitting a resident image.
-To prepare ahead of activation, run `server metadata-prepare` and check its
-`ready` report. The command also revisits completed collections. Remove
-`FLOW_METADATA_CATALOG` from deployment environments.
-It logs a warning and uses the default startup behavior.
+Before upgrading, run `server metadata-prepare` on a restored backup and check
+for `ready: true`. The command also revisits completed collections. Remove
+`FLOW_METADATA_CATALOG` from deployment environments. Startup requires journal
+coverage and catalog completion on every replica.
 
 Preparation continues past a collection it cannot catalog. The command's
 `catalog.skipped` report lists the workspace, field and error for each such

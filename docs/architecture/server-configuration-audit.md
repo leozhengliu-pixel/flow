@@ -19,10 +19,13 @@ and off.
 
 | Controls | Reason to keep |
 | --- | --- |
-| `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL` | The deployment guide documents these together. Bounded activation and the flag-off rollback path depend on their selected modes. |
 | `FLOW_RECORD_PEER_SYNC` | Peer paths select the Redis protocol from the deployment environment. Bounded startup always prepares the journal and catalog. |
-| `FLOW_NARROW_MUTATION_INPUTS` | This selects mutation inputs at runtime. |
 | COLD and SQLite snapshot settings, metadata budgets and observation intervals | These can affect admission, performance, or diagnostics even when routing and responses match the defaults. |
+
+Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL`,
+and `FLOW_METADATA_CATALOG` from deployment environments. Use the
+[upgrade procedure](../bounded-metadata-activation.md#backup-and-recovery)
+to check readiness against a restored backup.
 
 ## Environment Inventory
 
@@ -72,9 +75,9 @@ Every listed setting remains available for a separate product decision.
 
 **Named in the deployment guide**
 
-- `FLOW_BOUNDED_METADATA`, `FLOW_CONTENT_CACHE_BYTES`, `FLOW_DATABASE_CONN_MAX_LIFETIME`, `FLOW_DATABASE_DRIVER`, `FLOW_DATABASE_MAX_IDLE_CONNS`
+- `FLOW_CONTENT_CACHE_BYTES`, `FLOW_DATABASE_CONN_MAX_LIFETIME`, `FLOW_DATABASE_DRIVER`, `FLOW_DATABASE_MAX_IDLE_CONNS`
 - `FLOW_DATABASE_MAX_OPEN_CONNS`, `FLOW_DATABASE_MAX_TRANSACTION_BYTES`, `FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT`, `FLOW_DATABASE_PATH`, `FLOW_DATABASE_URL`
-- `FLOW_METADATA_MEMORY_BYTES`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL`, `FLOW_REDIS_ADDRS`, `FLOW_REDIS_CACHE`
+- `FLOW_METADATA_MEMORY_BYTES`, `FLOW_REDIS_ADDRS`, `FLOW_REDIS_CACHE`
 - `FLOW_REDIS_CACHE_MAX_BYTES`, `FLOW_REDIS_CACHE_MAX_ENTRY_BYTES`, `FLOW_REDIS_CACHE_TIMEOUT`, `FLOW_REDIS_CACHE_TTL`, `FLOW_REDIS_CONNECT_TIMEOUT`
 - `FLOW_REDIS_DB`, `FLOW_REDIS_DIAL_TIMEOUT`, `FLOW_REDIS_LOCK_TTL`, `FLOW_REDIS_LOCK_WAIT`, `FLOW_REDIS_MIN_IDLE_CONNS`
 - `FLOW_REDIS_MODE`, `FLOW_REDIS_PASSWORD`, `FLOW_REDIS_PASSWORD_FILE`, `FLOW_REDIS_POOL_SIZE`, `FLOW_REDIS_PREFIX`
