@@ -4466,7 +4466,7 @@ func (s *server) createProjectResource(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 	actor := requestActor(s, r)
 	var created domain.ProjectResource
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "resource", projectID, input, &created, &input), workspaceKey(r), "project.resource_created", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.AddProjectResource(projectRecordScope(r.Context(), "project", "resource", projectID, input, &created, &input), workspaceKey(r), projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err

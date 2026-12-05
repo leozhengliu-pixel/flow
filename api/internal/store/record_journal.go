@@ -900,6 +900,17 @@ func (s *SQLiteStore) RecordVersion(ctx context.Context, workspace string, key R
 
 func checkRecordJournalCoverage(ctx context.Context, reader metadataRowReader, workspace string) error {
 	var gaps int
+	query, args := recordJournalCoverageSQL(reader, workspace)
+	if err := reader.QueryRowContext(ctx, `SELECT `+query, args...).Scan(&gaps); err != nil {
+		return err
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+func recordJournalCoverageSQL(reader metadataRowReader, workspace string) (string, []any) {
 	token := ""
 	sqlite := false
 	if tx, ok := reader.(*sqlTx); ok {
@@ -908,20 +919,14 @@ func checkRecordJournalCoverage(ctx context.Context, reader metadataRowReader, w
 	} else if db, ok := reader.(*sqlDatabase); ok {
 		sqlite = db.dialect == "sqlite"
 	}
-	query := `SELECT (SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?))+(SELECT 1-enabled FROM record_journal_mode WHERE id=1)`
+	query := `(SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?))+(SELECT 1-enabled FROM record_journal_mode WHERE id=1)`
 	args := []any{workspace, workspace, token, token}
 	if sqlite {
 		query += `+(SELECT COUNT(*) FROM record_journal_context i,json_each(i.keys) k WHERE i.id=1 AND json_extract(k.value,'$.workspace')=? AND (?='' OR (SELECT tx_id FROM record_journal_context WHERE id=1)<>?))
 			+(SELECT COUNT(*) FROM record_journal_context i,json_each(i.events) e JOIN workspace_states w ON w.workspace_id=json_extract(e.value,'$.workspaceId') WHERE i.id=1 AND w.workspace_key=? AND (?='' OR (SELECT tx_id FROM record_journal_context WHERE id=1)<>?))`
 		args = append(args, workspace, token, token, workspace, token, token)
 	}
-	if err := reader.QueryRowContext(ctx, query, args...).Scan(&gaps); err != nil {
-		return err
-	}
-	if gaps != 0 {
-		return ErrRecordJournalCoverage
-	}
-	return nil
+	return query, args
 }
 
 func (s *SQLiteStore) committedMetadataRecordVersion(ctx context.Context, reader metadataRowReader, workspace string, item *MetadataRecord) error {

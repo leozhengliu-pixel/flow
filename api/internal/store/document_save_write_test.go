@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +401,8 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 	defer SetResidentWriteBeforeCommitForTesting(func() {
 		commits++
 		if commits == 1 {
+			// Slow initial preparation must not consume the conflict retry window.
+			time.Sleep(documentSaveRetryWindow)
 			update := DocumentCollaborationUpdate{ID: "new-point-lookup", DocumentID: ref, Data: []byte{0, 0}, CreatedAt: time.Now().UTC()}
 			if inserted, err := view.AppendDocumentCollaborationUpdate(t.Context(), workspace, update); err != nil || !inserted {
 				t.Fatalf("append update: inserted=%v err=%v", inserted, err)
@@ -421,6 +424,103 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 	}
 }
 
+func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
+	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	ctx := WithMetadataOutputOwner(withMutationAggregateID(t.Context(), ref), func(close func()) bool { t.Cleanup(close); return true })
+	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
+	attempts := 0
+	defer SetResidentWriteBeforeCommitForTesting(func() {
+		attempts++
+		if attempts > 2 {
+			return
+		}
+		if attempts == 2 {
+			time.Sleep(documentSaveRetryWindow)
+		}
+		if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+			data.Documents[1].Title += " edited by peer"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.RefreshInstalledMetadataSource(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+	})()
+	outcome := &residentWriteOutcome{}
+	handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+		data.Documents[0].Title = "Saved after revision races"
+		return ref, nil
+	}, false, outcome)
+	if !handled || !outcome.written || err != nil || attempts != 3 {
+		t.Fatalf("handled=%v written=%v attempts=%d err=%v", handled, outcome.written, attempts, err)
+	}
+}
+
+func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
+		t.Skip("requires MySQL")
+	}
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
+	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	view := documentPointView(t, f)
+	view.metadataResidency.requireCoverage = true
+	for _, tc := range []struct {
+		name         string
+		wantAttempts int
+	}{
+		{"bounded journal latency", 1},
+		{"two deadlines before commit", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withMutationAggregateID(t.Context(), ref)
+			ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
+			profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
+			attempts, commits := 0, 0
+			f.db.commitHooks.Store(&commitHooks{
+				beforeCommit: func(tx *sqlTx) {
+					if tx.metadataCommitStamps[workspace] == nil {
+						return
+					}
+					attempts++
+					if attempts < tc.wantAttempts {
+						<-tx.context().Done()
+					} else if tc.wantAttempts == 1 {
+						time.Sleep(documentSaveCommitLimit)
+					}
+				},
+				afterCommit: func(tx *sqlTx) {
+					if tx.metadataCommitStamps[workspace] != nil {
+						commits++
+					}
+				},
+			})
+			t.Cleanup(func() { f.db.commitHooks.Store(nil) })
+			outcome := &residentWriteOutcome{}
+			handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+				data.Documents[0].Title = tc.name
+				return ref, nil
+			}, false, outcome)
+			if !handled || !outcome.written || err != nil || attempts != tc.wantAttempts || commits != 1 {
+				t.Fatalf("handled=%v written=%v attempts=%d commits=%d err=%v", handled, outcome.written, attempts, commits, err)
+			}
+		})
+	}
+}
+
 func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -430,6 +530,11 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	incremental := coldIncrementalReloadedView(t, f, workspace)
+	forgetColdPublications(view.metadataResidency, workspace)
 	if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents[0].Title = "Peer title"
 		return nil
@@ -446,6 +551,36 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	if !handled || !errors.Is(err, ErrDocumentSaveSourceBehind) || trace.fallbackReason != "generation-behind-the-stored-stamp" || trace.lockHeld != 0 {
 		t.Fatalf("handled=%v reason=%s lock=%v err=%v", handled, trace.fallbackReason, trace.lockHeld, err)
 	}
+	t.Run("refresh twice from known publication", func(t *testing.T) {
+		ctx := withMutationAggregateID(t.Context(), ref)
+		ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
+		outcome := &residentWriteOutcome{}
+		calls := 0
+		wantTitle := "Peer title"
+		defer SetResidentWriteBeforeCommitForTesting(func() {
+			if calls != 1 {
+				return
+			}
+			wantTitle = "Another peer title"
+			if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+				data.Documents[0].Title = wantTitle
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})()
+		handled, err := incremental.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+			calls++
+			if data.Documents[0].Title != wantTitle {
+				t.Fatalf("callback saw title %q, want %q", data.Documents[0].Title, wantTitle)
+			}
+			data.Documents[0].Title = "Editor title"
+			return ref, nil
+		}, false, outcome)
+		if !handled || !outcome.written || err != nil || calls != 2 {
+			t.Fatalf("handled=%v written=%v callbacks=%d err=%v", handled, outcome.written, calls, err)
+		}
+	})
 }
 
 func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {

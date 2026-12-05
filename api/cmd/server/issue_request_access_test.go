@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/store"
 )
@@ -99,6 +101,54 @@ func TestRecentProjectUsesItsAuthorizedDirectoryRatherThanIssueQueryMetadata(t *
 	recent, err := repository.RecentResources(r.Context(), data.Workspace.ID, data.Viewer.ID, 10)
 	if err != nil || len(recent) != 1 || recent[0].ResourceID != project.ID {
 		t.Fatalf("recent project missing: %+v %v", recent, err)
+	}
+}
+
+func TestRecentProjectRetriesAfterAuthorizationChanges(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := issueBootstrapRoutesSeed(t, repo)
+			workspace := f.data.Workspace.URLKey
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			unlock := view.HoldWriteLockForTesting()
+			defer unlock()
+			user := f.principals[2].user
+			projectID := f.project
+			r := f.literalRequest(user, nil, map[string]string{"type": "project", "id": projectID})
+			r.Method, r.URL.Path = "POST", "/api/recent"
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			reads := 0
+			r = r.WithContext(store.WithSQLStatementObserver(ctx, func(query string) {
+				if !strings.Contains(query, "workspace_authz_epochs") || !strings.Contains(query, "record_journal_mode") {
+					return
+				}
+				reads++
+				if reads == 2 {
+					if err := repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.principals[4].user.ID, "admin"); err != nil {
+						t.Error(err)
+					}
+				}
+			}))
+			w := httptest.NewRecorder()
+			(&server{store: view}).recordRecentResource(w, r)
+			if w.Code != 204 || reads != 4 {
+				t.Fatalf("recent project returned %d after %d authorization reads: %s", w.Code, reads, w.Body.String())
+			}
+			recent, err := repo.RecentResources(t.Context(), f.data.Workspace.ID, user.ID, 10)
+			if err != nil || len(recent) != 1 || recent[0].ResourceID != projectID {
+				t.Fatalf("recent project missing: %+v %v", recent, err)
+			}
+		})
 	}
 }
 

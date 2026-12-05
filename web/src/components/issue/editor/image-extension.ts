@@ -1,5 +1,5 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { toast } from '@/lib/toast'
 import { insertEmbedFiles } from './file-extension'
@@ -142,7 +142,7 @@ export const DescriptionImage = Node.create({
     return [new Plugin({
       key: imageKey,
       props: {
-        handlePaste(_view, event) {
+        handlePaste(view, event) {
           const all = [...(event.clipboardData?.files ?? [])]
           if (!all.length) return false
           // Markdown / text files become document content instead of file cards (the reference app imports them).
@@ -157,8 +157,9 @@ export const DescriptionImage = Node.create({
           const rest = files.filter(file => !file.type.startsWith('image/'))
           if (!images.length && !rest.length) return false
           event.preventDefault()
-          const uploaded = images.length ? insertImageFiles(editor.view, images, editor.storage.image.upload) : false
-          return insertEmbedFiles(editor.view, rest, editor.storage.image.upload) || uploaded
+          syncFilePasteCaret(view)
+          const uploaded = images.length ? insertImageFiles(view, images, editor.storage.image.upload) : false
+          return insertEmbedFiles(view, rest, editor.storage.image.upload) || uploaded
         },
         handleDrop(view, event, _slice, moved) {
           if (moved) return false
@@ -184,6 +185,22 @@ export const DescriptionImage = Node.create({
     })]
   },
 })
+
+function syncFilePasteCaret(view: EditorView) {
+  const selection = view.dom.ownerDocument.getSelection()
+  const anchor = selection?.anchorNode
+  if (!selection?.isCollapsed || !anchor || !view.hasFocus() || !view.dom.contains(anchor)) return
+  const element = anchor instanceof Element ? anchor : anchor.parentElement
+  if (!element || element.closest('[contenteditable="false"]')) return
+  // A paste can arrive before ProseMirror sees selectionchange. Replacing
+  // the old node selection would remove the previous file's card.
+  const pos = view.posAtDOM(anchor, selection.anchorOffset)
+  if (pos < 0 || pos > view.state.doc.content.size) return
+  const caret = view.state.doc.resolve(pos)
+  if (!caret.parent.inlineContent) return
+  const next = TextSelection.create(view.state.doc, pos)
+  if (!next.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(next))
+}
 
 export function insertImageFiles(view: EditorView, files: File[], upload?: DescriptionImageUpload, pos?: number) {
   if (!files.length || !view.state.schema.nodes.image) return false

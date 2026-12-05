@@ -326,6 +326,18 @@ var (
 // publication (a COLD publication's fallback).
 type coldReloadFullKey struct{}
 
+// A foreground retry can share the incremental reload without starting a
+// full workspace recovery when there is no usable publication base.
+func (s *SQLiteStore) tryRefreshKnownMetadataSource(ctx context.Context, workspace string) bool {
+	if s.metadataResidency == nil || !s.metadataResidency.requireCoverage {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	installed, _ := s.reloadKnownPublication(ctx, workspace)
+	return installed
+}
+
 // reloadKnownPublication prepares the peer's delta without holding writeMu.
 // Concurrent local installs or a newer peer stamp invalidate the result.
 func (s *SQLiteStore) reloadKnownPublication(ctx context.Context, workspace string) (installed, raced bool) {
@@ -333,7 +345,10 @@ func (s *SQLiteStore) reloadKnownPublication(ctx context.Context, workspace stri
 	if coldIncrementalDisabled.Load() || ctx.Value(coldReloadFullKey{}) != nil {
 		return false, false
 	}
-	unlock := r.reloadBuilds.lock(workspace)
+	unlock, err := r.reloadBuilds.lockContext(ctx, workspace)
+	if err != nil {
+		return false, false
+	}
 	defer unlock()
 	// A writer can invalidate a prepared delta while it waits to install.
 	// Try once more outside writeMu before falling back to a locked reload.
@@ -810,7 +825,7 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 	}
 	r.mu.Lock()
 	current := r.logical[workspace]
-	currentMatches := current != nil && current.Stamp() == stamp
+	currentMatches := current != nil && current.Stamp() == stamp && !current.behind.Load()
 	r.mu.Unlock()
 	if currentMatches {
 		// The installed generation is exact at the stored stamp: the write

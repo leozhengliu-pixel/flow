@@ -13,7 +13,7 @@
     "installedDocumentDetail": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Binds the resident team policy to the retained logical source. Selects a visible document from reference and ACL headers before decoding the chosen value. A stale source recovers the selected fields from the SQL policy snapshot. The authorization epoch guards delivery when available.",
+      "reason": "Binds the resident team policy to the retained logical source. Selects a visible document from reference and ACL headers before decoding the chosen value. When the source is stale, an owned read can share an incremental refresh before selecting from the SQL policy snapshot. The authorization epoch guards delivery when available.",
       "accessors": ["resident-state", "retainMetadataLogicalSource"],
       "temperature": "hot",
       "callers": ["beginDocumentDetailRead"]

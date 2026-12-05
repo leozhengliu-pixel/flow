@@ -23,6 +23,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep member names and email addresses in the directory when a background document save follows a profile edit with authentication disabled.
 - Translate the team settings load error into Simplified Chinese.
 - Apply the bootstrap private-team visibility rules to paged membership reads.
+- Add and remove project links without decoding progress histories, and preserve template milestones.
+- Refresh stale issue bootstrap and document metadata from changed records, including attachment authorization. Shorten document-write authorization locks and retry document writes after revision races or MySQL editor saves after pre-commit timeouts.
+- Keep earlier file cards when pasting into the next paragraph of a collaborative document.
 - Reread legacy label lists from a current snapshot after concurrent metadata writes and recheck authorization before returning them.
 - Measure browser journey feedback against the production build and give the workspace picker check a two-workspace fixture.
 - Give the private-team settings browser check time for all seven page loads on CI.

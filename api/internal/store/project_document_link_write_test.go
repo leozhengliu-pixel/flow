@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -44,6 +45,107 @@ func projectLinkWrite(t *testing.T, write func(context.Context) error) projectLi
 		t.Fatal(err)
 	}
 	return cost
+}
+
+func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	view := documentPointView(t, f)
+	view.metadataResidency.requireCoverage = true
+	workspace := f.data.Workspace.URLKey
+	var epochReads, callbacks, events int
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.created" {
+			events++
+		}
+	})
+	projectLinkWrite(t, func(ctx context.Context) error {
+		ctx = WithSQLStatementObserver(ctx, func(statement string) {
+			if !strings.HasPrefix(statement, "SELECT epoch FROM workspace_authz_epochs ") {
+				return
+			}
+			epochReads++
+			if view.dialect != "sqlite" {
+				wantLock := epochReads%2 == 0
+				if strings.HasSuffix(statement, " FOR UPDATE") != wantLock || strings.HasSuffix(statement, " FOR SHARE") {
+					t.Errorf("authorization read %d took the wrong lock: %s", epochReads, statement)
+				}
+			}
+		})
+		return view.CreatePortfolioDocument(ctx, workspace, PortfolioDocumentCreate{}, nil, func(data *domain.Bootstrap) (string, error) {
+			callbacks++
+			if epochReads != 2*callbacks-1 {
+				t.Errorf("callback %d saw %d authorization reads", callbacks, epochReads)
+			}
+			if callbacks == 1 && view.dialect != "sqlite" {
+				// A concurrent policy change can finish while the callback runs.
+				// The first attempt must then be discarded before writing.
+				change, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if _, err := f.db.ExecContext(change, `UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?`, f.data.Workspace.ID); err != nil {
+					return "", err
+				}
+			}
+			doc := domain.Document{ID: "epoch-fenced", SlugID: "epoch-fenced", Title: "Epoch fenced", Creator: data.Viewer, Version: 1}
+			data.Documents = append([]domain.Document{doc}, data.Documents...)
+			return doc.ID, nil
+		})
+	})
+	wantCallbacks := 1
+	if view.dialect != "sqlite" {
+		wantCallbacks = 2
+	}
+	if callbacks != wantCallbacks || epochReads != 2*wantCallbacks || events != 1 {
+		t.Fatalf("create ran %d callbacks and %d epoch reads, published %d events", callbacks, epochReads, events)
+	}
+}
+
+func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
+		t.Skip("requires read-committed MySQL transactions")
+	}
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	const documentID = "revision-fenced"
+	var attempts, events int
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.created" {
+			events++
+		}
+	})
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[workspace] == nil {
+			return
+		}
+		attempts++
+		if attempts <= fullMutationAttempts {
+			// Advance the revision as an unrelated commit would, after
+			// this transaction has already staged the document and its event.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) VALUES(?,?,0,1)
+				ON CONFLICT(workspace_key,kind,shard) DO UPDATE SET revision=workspace_cache_revisions.revision+1`, workspace, cacheKindMetadata); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}})
+	t.Cleanup(func() { f.db.commitHooks.Store(nil) })
+	projectLinkWrite(t, projectLinkCreate(view, workspace, documentID, nil, time.Now().UTC()))
+	var persisted int
+	err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='document.created' AND aggregate_id=?`,
+		f.data.Workspace.ID, documentID).Scan(&persisted)
+	if err != nil || attempts != fullMutationAttempts+1 || events != 1 || persisted != 1 {
+		t.Fatalf("attempts=%d realtime events=%d persisted events=%d err=%v", attempts, events, persisted, err)
+	}
 }
 
 // projectLinkCreate creates document id linked to projects as the document

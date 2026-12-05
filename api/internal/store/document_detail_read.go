@@ -118,6 +118,9 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 	if errors.Is(err, ErrResourceAccessChanged) {
 		accessChangedReadHook(ctx, attempt)
 		if epoch != "" {
+			if _, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead); s.BoundedMetadataEnabled() && !borrowed {
+				s.tryRefreshKnownMetadataSource(ctx, workspace)
+			}
 			err = read.documentDetailFromSnapshot(ctx, workspace, userID, key, request)
 		}
 	}

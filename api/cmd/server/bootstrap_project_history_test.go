@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -274,6 +275,59 @@ func TestScaleIssueBootstrapAccessChangedDuringRead(t *testing.T) {
 						t.Fatalf("unsettled authorization answered %d (Retry-After %q): %.200s", refused.Status, refused.RetryAfter, refused.Body)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestScaleIssueBootstrapRetryWithCurrentSource(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := issueBootstrapRoutesSeed(t, repo)
+			workspace := f.data.Workspace.URLKey
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := view.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			unlock := view.HoldWriteLockForTesting()
+			defer unlock()
+			service := &server{store: view}
+			request := f.literalRequest(f.principals[2].user, nil, nil)
+			request.Method, request.URL.Path = http.MethodGet, "/api/issue-records/bootstrap"
+			ctx, cancel := context.WithTimeout(request.Context(), 3*time.Second)
+			defer cancel()
+			reads := 0
+			observe := store.WithSQLStatementObserver(ctx, func(query string) {
+				if !strings.Contains(query, "workspace_authz_epochs") || !strings.Contains(query, "record_journal_mode") {
+					return
+				}
+				reads++
+				if reads == 3 {
+					if err := repo.UpdateMemberRole(ctx, f.data.Workspace.ID, f.principals[4].user.ID, "admin"); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			request = request.WithContext(observe)
+			writer := httptest.NewRecorder()
+			attempts := 0
+			service.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				r, closeOutput := beginRequestResourceReads(r)
+				defer closeOutput()
+				service.issueRecordsBootstrap(w, r)
+			})).ServeHTTP(writer, request)
+			if writer.Code != http.StatusOK || attempts != 2 || view.MetadataWorkUsedForTesting() != 0 {
+				t.Fatalf("bootstrap retry returned %d in %d attempts: %.200s", writer.Code, attempts, writer.Body.String())
 			}
 		})
 	}

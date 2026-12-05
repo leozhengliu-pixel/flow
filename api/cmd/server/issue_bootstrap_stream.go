@@ -58,6 +58,7 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		// The flag-off bootstrap reads one consistent workspace; a bounded
 		// read whose authorization moved under it is read again.
 		if errors.Is(err, store.ErrAccessChanged) && attempt < issueBootstrapAttempts && r.Context().Err() == nil {
+			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRefresh)
 			if err := s.ensureCurrentWorkspace(r.Context(), workspaceKey(r)); err != nil {
 				writeIssueBootstrapReadError(w, err)
 				return
@@ -136,6 +137,7 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 			read.Close()
 		}
 	}()
+	enterIssueBootstrapStage(r.Context(), telemetry.BootstrapDecorate)
 	data := read.Data
 	if !s.authDisabled {
 		store.OmitAdminPrivateTeamsFromDirectory(&data)

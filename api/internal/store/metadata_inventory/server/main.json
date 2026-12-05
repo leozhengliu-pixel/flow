@@ -1,6 +1,6 @@
 {
   "source": "server/main.go",
-  "unmigrated": 55,
+  "unmigrated": 54,
   "consumers": {
     "accountBootstrap": {
       "owner": "P21",
@@ -290,19 +290,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "POST /api/projects/{id}/reminders (server/main.go:1008)"
-      ]
-    },
-    "createProjectResource": {
-      "owner": "P16",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "POST /api/projects/{id}/resources (server/main.go:1009)"
       ]
     },
     "createProjectUpdate": {

@@ -109,6 +109,9 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 				if f.BoundedMetadataEnabled() && f.WorkspaceMetadataDecodes() != decodes {
 					t.Fatal("bounded detail recovery decoded the full workspace")
 				}
+				if f.BoundedMetadataEnabled() && !mode.fallback && !f.residentPeerSourceCurrent(workspace, after) {
+					t.Fatal("detail readers did not share an incremental refresh")
+				}
 				if f.MetadataWorkUsedForTesting() != 0 {
 					t.Fatal("read leaked admitted metadata work")
 				}

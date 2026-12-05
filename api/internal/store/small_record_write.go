@@ -73,20 +73,25 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 	return err
 }
 
+// RefreshInstalledMetadataSource lets a retry use a commit a local writer has
+// already installed. An exact source needs neither a reload nor writeMu.
+func (s *SQLiteStore) RefreshInstalledMetadataSource(ctx context.Context, workspace string) error {
+	stamp, err := readMetadataStamp(ctx, s.db, workspace)
+	if err != nil || s.residentPeerSourceCurrent(workspace, stamp) {
+		return err
+	}
+	return s.ReloadWorkspace(ctx, workspace)
+}
+
 func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace string) func(error) error {
 	return func(err error) error {
 		if !errors.Is(err, errMutationCopyStale) {
 			return nil
 		}
-		if !s.writeMu.TryLock() {
-			// The next attempt can use the generation an in-flight writer installs.
-			return nil
-		}
-		defer s.writeMu.Unlock()
-		if s.checkResidentMutationCopy(ctx, workspace) == nil {
-			return nil
-		}
-		return PreWriteDatabaseError(s.reloadResidentWorkspace(ctx, workspace))
+		// Prepare the replacement before taking writeMu. Spinning through
+		// retries while a writer holds the lock can exhaust them all before
+		// that writer publishes its generation.
+		return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
 	}
 }
 
@@ -315,15 +320,43 @@ func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogi
 }
 
 func (a *smallRecordAttempt) checkAuthorization(ctx context.Context) error {
-	var epoch int64
-	err := a.tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+a.shareLock, a.base.workspaceID).Scan(&epoch)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	_, err := a.authorizationEpoch(ctx, a.shareLock)
 	return err
 }
 
+func (a *smallRecordAttempt) authorizationEpoch(ctx context.Context, lock string) (sql.NullInt64, error) {
+	var epoch sql.NullInt64
+	err := a.tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, a.base.workspaceID).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return epoch, err
+}
+
+func (a *smallRecordAttempt) lockAuthorizationEpoch(ctx context.Context, expected sql.NullInt64) error {
+	return a.tx.measureWriteLock(ctx, func() error {
+		current, err := a.authorizationEpoch(ctx, a.lock)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return ErrConcurrentWrite
+		}
+		return nil
+	})
+}
+
 func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any) error {
+	return a.commitResolvedEvent(ctx, candidate, eventType, aggregate, payload, func(prior bool) (metadataAggregateNode, error) {
+		source := candidate
+		if prior {
+			source = a.source
+		}
+		return metadataAggregateResolve(ctx, metadataAggregateImage{Source: source}, aggregate)
+	})
+}
+
+func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any, resolve func(bool) (metadataAggregateNode, error)) error {
 	defer func() {
 		if candidate != nil {
 			candidate.Release()
@@ -341,7 +374,7 @@ func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadat
 			return err
 		}
 	}
-	sinks, err := a.store.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: a.source}, metadataAggregateImage{Source: candidate}, aggregate, webhook, payloadRaw, eventType)
+	sinks, err := a.store.prepareMetadataAggregateResolvedOutputs(ctx, resolve, aggregate, webhook, payloadRaw, eventType, true)
 	if err != nil {
 		return err
 	}

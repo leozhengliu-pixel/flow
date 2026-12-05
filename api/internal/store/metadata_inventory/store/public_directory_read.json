@@ -9,7 +9,7 @@
       "accessors": ["readRawMetadataLogicalSourcePart"],
       "temperature": "hot",
       "temperatureReason": "Fallback for authenticated directories and paged bootstrap when an installed generation and their SQL snapshot diverge.",
-      "callers": ["bindDirectorySnapshotSource", "bindLabelDirectorySource", "bindSnapshotSource"]
+      "callers": ["bindDirectorySnapshotSource", "bindLabelDirectorySource", "beginPolicySnapshot"]
     },
     "seekUserKeys": {
       "owner": "P21",

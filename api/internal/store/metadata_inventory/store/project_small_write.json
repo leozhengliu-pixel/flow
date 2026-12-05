@@ -2,6 +2,15 @@
   "source": "store/project_small_write.go",
   "unmigrated": 0,
   "consumers": {
+    "AddProjectResource": {
+      "owner": "P16",
+      "status": "reviewed",
+      "reason": "Patches the selected project's resources and edit stamp. Retains the workspace writer for rollback and historical inline records.",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "Runs on project resource addition.",
+      "callers": ["server/main.go:createProjectResource"]
+    },
     "CreateProjectRecord": {
       "owner": "P16",
       "status": "reviewed",

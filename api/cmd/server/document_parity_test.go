@@ -74,8 +74,14 @@ func TestDocumentPointAuthorizationRechecksAPIKey(t *testing.T) {
 			r, closeReads := beginRequestResourceReads(r.WithContext(ctx))
 			defer closeReads()
 			data, err, handled := service.documentAuthorizationMetadata(r, workspace, viewer.ID, false)
-			if !handled || checks < 3 {
-				t.Fatalf("point authorization did not retry: handled=%t, checks=%d, error=%v", handled, checks, err)
+			wantChecks := 3
+			if change == "usage" {
+				// A usage-only write can leave the policy epoch unchanged. The
+				// live check then certifies the original authorization.
+				wantChecks = 2
+			}
+			if !handled || checks < wantChecks {
+				t.Fatalf("point authorization checked policy %d times, want at least %d: handled=%t, error=%v", checks, wantChecks, handled, err)
 			}
 			if change == "usage" {
 				if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID {

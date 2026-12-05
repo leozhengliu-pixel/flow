@@ -121,17 +121,82 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 	return nil
 }
 
-// bindSnapshotSource selects metadata at the revision of the policy snapshot.
-// The live policy check still runs before delivery.
-func (r *IssueBootstrapRead) bindSnapshotSource(ctx context.Context, tx *sqlTx, workspace string) error {
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
-	if err != nil {
-		return err
+// A local commit and its installation can straddle the snapshot's first
+// read. Give the publication a short window and reopen the snapshot before
+// refreshing a persistently stale copy from the journal.
+func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace string) (_ *sqlTx, err error) {
+	s := r.owner.store
+	resident := residentBootstrapRequested(ctx)
+	const snapshotAttempts = 6
+	var tx *sqlTx
+	defer func() {
+		if err != nil && tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	for attempt := 1; ; attempt++ {
+		var image *coldDecodedImage
+		var imageErr error
+		if resident {
+			// Readers waiting for the same build must leave SQL connections free.
+			image, imageErr = r.findResidentImage(ctx, workspace)
+		}
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		var stamp copyStamp
+		if s.RecordJournalReady() {
+			stamp, err = readMetadataStamp(ctx, tx, workspace)
+			if err != nil {
+				return nil, err
+			}
+			err = checkDirectorySource(r.owner.source, stamp)
+		}
+		if err == nil {
+			if imageErr != nil {
+				return nil, imageErr
+			}
+			if image != nil {
+				if err := r.useResidentImage(ctx, image); err != nil {
+					return nil, err
+				}
+			}
+			return tx, nil
+		}
+		if !errors.Is(err, ErrResourceAccessChanged) {
+			return nil, accessChangedDuringRead(err)
+		}
+		if !resident || attempt > snapshotAttempts {
+			defer telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover).End()
+			if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields); err != nil {
+				return nil, err
+			}
+			return tx, nil
+		}
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
+		tx = nil
+		if attempt == snapshotAttempts {
+			refresh := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRefresh)
+			s.tryRefreshKnownMetadataSource(ctx, workspace)
+			refresh.End()
+		} else {
+			wait := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRetry)
+			err = concurrentWriteBackoff(ctx, attempt)
+			wait.End()
+			if err != nil {
+				return nil, err
+			}
+		}
+		current, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		r.owner.source.Release()
+		r.owner.source = current
 	}
-	if err := checkDirectorySource(r.owner.source, stamp); !errors.Is(err, ErrResourceAccessChanged) {
-		return accessChangedDuringRead(err)
-	}
-	return r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
 }
 
 // issueBootstrapOutput is a prepared read's bound output and the stream's
@@ -292,29 +357,17 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
-	pinned := read.owner.source
-	var image *coldDecodedImage
-	var imageErr error
-	if !handed && residentBootstrapRequested(ctx) {
-		// Readers waiting for the same build must leave SQL connections free.
-		image, imageErr = read.findResidentImage(ctx, workspace)
-	}
 	tx := held.reader
 	if userID != "" && !borrowed {
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		tx, err = read.beginPolicySnapshot(ctx, workspace)
 		if err != nil {
 			return nil, err
 		}
 		defer tx.Rollback()
-		if s.RecordJournalReady() {
-			if err = read.bindSnapshotSource(ctx, tx, workspace); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if read.owner.source == pinned {
-		if imageErr != nil {
-			return nil, imageErr
+	} else if !handed && residentBootstrapRequested(ctx) {
+		image, err := read.findResidentImage(ctx, workspace)
+		if err != nil {
+			return nil, err
 		}
 		if image != nil {
 			if err := read.useResidentImage(ctx, image); err != nil {

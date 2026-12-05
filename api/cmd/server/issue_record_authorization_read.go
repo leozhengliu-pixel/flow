@@ -36,7 +36,8 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
 		window := get &&
 			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
-		bootstrapRoute := get && (r.URL.Path == "/api/bootstrap" || r.URL.Path == "/api/issue-records/bootstrap")
+		issueBootstrap := get && r.URL.Path == "/api/issue-records/bootstrap"
+		bootstrapRoute := issueBootstrap || get && r.URL.Path == "/api/bootstrap"
 		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(patch || window || directory || bootstrapRoute) {
 			next.ServeHTTP(w, r)
 			return
@@ -58,7 +59,12 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				return
 			}
 			if (directory || bootstrapRoute) && retry.workspace != "" && attempt < 2 {
-				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
+				reload := s.store.ReloadWorkspace
+				if issueBootstrap {
+					enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRefresh)
+					reload = s.store.RefreshInstalledMetadataSource
+				}
+				if err := reload(r.Context(), retry.workspace); err != nil {
 					publicDirectoryError(w, r, err)
 					return
 				}
