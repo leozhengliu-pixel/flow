@@ -35,8 +35,7 @@ func integrationRootReuseRoot(t *testing.T, event string) *rootFixture {
 	if !json.Valid([]byte(raw)) || len(raw) <= 2*MetadataRecordPageMaxBytes {
 		t.Fatal("root reuse fixture lost its large, whitespace/duplicate JSON shape")
 	}
-	base, view := inlineRootSpoolFixture(t, raw)
-	t.Cleanup(view.releaseMetadataLogicalSources)
+	base, view, raw := inlineRootSpoolFixture(t, raw)
 	f := &rootFixture{
 		store: view, foreign: base.SQLiteStore, raw: raw, workspace: base.data.Workspace.URLKey,
 		disk: metadataLogicalDiskUsed.Load(), descriptors: metadataLogicalDescriptorsUsed.Load(),

@@ -239,11 +239,16 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 			}
 		})
 	}()
+	badID, badBody := []byte(`{"userId":`), []byte{}
+	if f.dialect == "postgres" {
+		// These are valid jsonb values with the wrong Go field or object type.
+		badID, badBody = []byte(`{"userId":42}`), []byte(`[]`)
+	}
 	for _, raw := range [][]byte{
 		[]byte(`{"active":"wrong"}`),
-		[]byte(`{"userId":`),
+		badID,
 		[]byte(`null`),
-		{},
+		badBody,
 		nil,
 	} {
 		tx, err := f.db.BeginTx(t.Context(), nil)
@@ -281,11 +286,16 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		raw = append([]byte("{\n \"\\u0075serId\":\"superseded\", "), raw[1:]...)
 		if _, err := tx.ExecContext(t.Context(), `UPDATE application_installations SET data=? WHERE user_id=?`, raw, app.UserID); err != nil {
 			t.Fatal(err)
 		}
 		ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-		compare(ctx, workspace, nil)
+		compare(ctx, workspace, func(keys map[string]string) {
+			if !strings.HasPrefix(keys[f.data.Viewer.ID], "app|") || keys["superseded"] != "" || keys[app.UserID] != "" {
+				t.Fatal("installation decoration lost the last userId")
+			}
+		})
 	}()
 	appBudgetTx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func inlineRootSpoolFixture(t *testing.T, raw string) (scaleFixture, *SQLiteStore) {
+func inlineRootSpoolFixture(t *testing.T, raw string) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -32,10 +32,28 @@ func inlineRootSpoolFixture(t *testing.T, raw string) (scaleFixture, *SQLiteStor
 			t.Error(err)
 		}
 	})
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	return f, view, putInlineRootFixture(t, f, raw)
+}
+
+func putInlineRootFixture(t *testing.T, f scaleFixture, raw string) string {
+	t.Helper()
+	// The PostgreSQL journal trigger parses the bytea root as jsonb.
+	if f.dialect == "postgres" {
+		raw = string(StripJSONNUL([]byte(raw)))
+	}
+	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", []byte(raw), workspace); err != nil {
 		t.Fatal(err)
 	}
-	return f, view
+	var storedBytes int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT LENGTH(data) FROM workspace_states WHERE workspace_key=?", workspace).Scan(&storedBytes); err != nil {
+		t.Fatal(err)
+	}
+	if storedBytes != len(raw) {
+		t.Fatalf("fixture stored %d bytes, want %d", storedBytes, len(raw))
+	}
+	return raw
 }
 
 func inlineRootSpoolRootQuery(query string) bool {
@@ -45,6 +63,9 @@ func inlineRootSpoolRootQuery(query string) bool {
 
 func assertRootBytes(t *testing.T, root *metadataInlineRoot, raw string) {
 	t.Helper()
+	if root.source.size != int64(len(raw)) {
+		t.Fatal("captured root changed byte length", root.source.size, len(raw))
+	}
 	buffer := make([]byte, metadataRecordChunkBytes)
 	for offset := int64(0); offset < int64(len(raw)); {
 		count := int(min(int64(len(buffer)), int64(len(raw))-offset))
@@ -65,7 +86,7 @@ func TestInlineRootCopiesOnceAndBorrows(t *testing.T) {
 			}
 			raw := `{"workspace":{"id":"stored","name":"First"},"settings":{"opaque":` + string(body) +
 				`},"viewerRole":"earlier","viewerRole":"final","_flowCollections":{"projects":"array"}}`
-			f, view := inlineRootSpoolFixture(t, raw)
+			f, view, raw := inlineRootSpoolFixture(t, raw)
 			workspace := f.data.Workspace.URLKey
 			queries := 0
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
@@ -127,19 +148,39 @@ func TestInlineRootCopiesOnceAndBorrows(t *testing.T) {
 }
 
 func TestInlineRootMatchesExistingScanner(t *testing.T) {
-	for _, test := range []struct {
+	f, view, _ := inlineRootSpoolFixture(t, `{}`)
+	workspace := f.data.Workspace.URLKey
+	type scannerCase struct {
 		name, raw string
-	}{
-		{"known", `{"workspace":{"id":"first"},"workspace":{"id":"last"},"settings":null,"_flowCollections":{}}`},
-		{"escaped-key", `{"\u0077orkspace":{"id":"stored"},"settings":{"html":"<>&","zero":"\u0000"},"_flowCollections":{"projects":"array"}}`},
-		{"unknown", `{"workspace":{},"newUnknownField":[1,2,3]}`},
-		{"case-sensitive-unknown", `{"Workspace":{"id":"stored"}}`},
-		{"trailing", `{"workspace":{}} false`},
-		{"truncated", `{"workspace":{"id":"stored"}`},
-	} {
+		want      error
+		omitLast  bool
+	}
+	cases := []scannerCase{
+		{name: "known", raw: `{"workspace":{"id":"first"},"workspace":{"id":"last"},"settings":null,"_flowCollections":{}}`},
+		{name: "escaped-key", raw: `{"\u0077orkspace":{"id":"stored"},"settings":{"html":"<>&","zero":"\u0000","literal":"\\u0000"},"_flowCollections":{"projects":"array"}}`},
+		{name: "unknown", raw: `{"workspace":{},"newUnknownField":[1,2,3]}`, want: ErrBoundedMetadataCoverage},
+		{name: "case-sensitive-unknown", raw: `{"Workspace":{"id":"stored"}}`, want: ErrBoundedMetadataCoverage},
+	}
+	if f.dialect == "postgres" {
+		// The trigger requires valid JSON. Exercise the end check with stored
+		// whitespace and the truncation check with a shorter view of a stored root.
+		cases = append(cases,
+			scannerCase{name: "trailing-whitespace", raw: "{\"workspace\":{}} \r\n\t"},
+			scannerCase{name: "truncated-snapshot", raw: `{"workspace":{"id":"stored"}}`, want: io.ErrUnexpectedEOF, omitLast: true},
+		)
+	} else {
+		cases = append(cases,
+			scannerCase{name: "trailing", raw: `{"workspace":{}} false`, want: errMetadataCollectionJSON},
+			scannerCase{name: "truncated", raw: `{"workspace":{"id":"stored"}`, want: io.ErrUnexpectedEOF},
+		)
+	}
+	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			f, view := inlineRootSpoolFixture(t, test.raw)
-			workspace := f.data.Workspace.URLKey
+			raw := putInlineRootFixture(t, f, test.raw)
+			size := int64(len(raw))
+			if test.omitLast {
+				size--
+			}
 			tx, err := view.db.BeginTx(t.Context(), metadataReadOptions(view.dialect))
 			if err != nil {
 				t.Fatal(err)
@@ -151,31 +192,25 @@ func TestInlineRootMatchesExistingScanner(t *testing.T) {
 			old := &metadataInlineRoot{
 				ctx: t.Context(), fields: map[string]metadataCollectionRange{},
 				source: &metadataInlineRootReader{
-					ctx: t.Context(), size: int64(len(test.raw)),
-					source: &metadataSnapshotReaderAt{ctx: t.Context(), snapshot: snapshot, size: int64(len(test.raw))},
+					ctx: t.Context(), size: size,
+					source: &metadataSnapshotReaderAt{ctx: t.Context(), snapshot: snapshot, size: size},
 				},
 			}
 			oldErr := old.scan()
 			disk, work := metadataLogicalDiskUsed.Load(), view.MetadataWorkUsedForTesting()
-			current, currentErr := view.scanMetadataInlineRoot(t.Context(), tx, workspace, int64(len(test.raw)))
-			if (oldErr == nil) != (currentErr == nil) ||
-				oldErr != nil && (oldErr.Error() != currentErr.Error() ||
-					errors.Is(oldErr, ErrBoundedMetadataCoverage) != errors.Is(currentErr, ErrBoundedMetadataCoverage)) {
-				if current != nil {
-					current.Close()
-				}
-				t.Fatal("detaching root changed the existing scanner's result", oldErr, currentErr)
+			current, currentErr := view.scanMetadataInlineRoot(t.Context(), tx, workspace, size)
+			defer current.Close()
+			if !errors.Is(oldErr, test.want) || !errors.Is(currentErr, test.want) ||
+				oldErr != nil && oldErr.Error() != currentErr.Error() {
+				t.Fatal("unexpected SQL-backed and detached scanner results", oldErr, currentErr, "want", test.want)
 			}
 			if oldErr == nil {
 				if current == nil || !reflect.DeepEqual(old.fields, current.fields) {
-					if current != nil {
-						current.Close()
-					}
 					t.Fatal("detaching root changed exact occurrence ranges")
 				}
+				assertRootBytes(t, current, raw)
 				current.Close()
 			} else if current != nil {
-				current.Close()
 				t.Fatal("failed root validation exposed a partially captured root")
 			}
 			if metadataLogicalDiskUsed.Load() != disk || view.MetadataWorkUsedForTesting() != work {
@@ -187,7 +222,7 @@ func TestInlineRootMatchesExistingScanner(t *testing.T) {
 
 func TestInlineRootCancellationAndFailures(t *testing.T) {
 	raw := `{"workspace":{"id":"stored"},"settings":{"opaque":"` + strings.Repeat("x", 3*metadataRecordChunkBytes) + `"}}`
-	f, view := inlineRootSpoolFixture(t, raw)
+	f, view, raw := inlineRootSpoolFixture(t, raw)
 	workspace := f.data.Workspace.URLKey
 	for _, moment := range []string{"before", "during-copy", "after-capture", "short-read", "work-denial", "disk-denial"} {
 		t.Run(moment, func(t *testing.T) {
@@ -257,7 +292,7 @@ func TestInlineRootCancellationAndFailures(t *testing.T) {
 
 func TestInlineRootCaptureBindingAndLifetime(t *testing.T) {
 	raw := `{"workspace":{"id":"stored","name":"Before"},"_flowCollections":{}}`
-	f, view := inlineRootSpoolFixture(t, raw)
+	f, view, raw := inlineRootSpoolFixture(t, raw)
 	workspace := f.data.Workspace.URLKey
 	queries := 0
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {

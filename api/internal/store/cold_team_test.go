@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,8 +187,13 @@ func TestScaleColdTeamMergedAndSkippedPostimage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer tx.Rollback()
 			if mode == "merged" {
 				peer := original.Teams[domain.TeamIndex(&original, team)]
+				if f.dialect == "postgres" {
+					// This direct write needs the same NUL handling as the record writer.
+					peer.Name = strings.ReplaceAll(peer.Name, "\x00", "")
+				}
 				peer.Color = "peer-color"
 				fresh, err := time.Parse(time.RFC3339Nano, "2026-11-14T01:02:03.000000123+07:31")
 				if err != nil {
