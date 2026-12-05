@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Remove `FLOW_RECORD_HYDRATION` from process environments, `server.env`, and Helm `config.env`. Scoped reads and writes always load their selected metadata records.
 - Remove `FLOW_METADATA_CATALOG` from process environments, `server.env`, and Helm `config.env`. Bounded startup always completes journal repair and the catalog before serving. Run `server metadata-prepare` on a restored backup to check readiness before upgrading.
 - A server that cannot prepare or admit bounded metadata exits with an error. Run `server metadata-prepare` to repair journal or catalog coverage before retrying. On MySQL, use `server.database.recordJournalCapture` with `auto` or `application` when the database account lacks trigger authority. Use `server record-journal-capture status` and `server audit-verify` to inspect the database directly.
+- Keep measuring team document creation when a directory refresh replaces the New document button.
 - Check that the issue composer opens during a cached workspace switch, shows a waiting notice after submit, and sends one create to the destination after account confirmation.
 - Complete project page navigation when a concurrent workspace write expires its cursor.
 - Keep timeline rows visible during fast wheel, keyboard, and scrollbar scrolling.
@@ -38,6 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep triage recovery indexes current on bounded issue writes and rebuild missing entries on startup.
 - Seed initial journal coverage on MySQL and PostgreSQL in primary-key batches. Interrupted starts resume from the last committed batch.
 - Preserve long inline team settings keys in MySQL authorization triggers and upgrade existing triggers on startup.
+- Keep MySQL journal coverage and metadata catalog checkpoints during trigger upgrades, so startup skips a full rebuild.
 - Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.
 - Time document attachment transfer, document write selection and trash cleanup, and SQL lock acquisition and hold for project and label writes.
 - Record why a bounded label list returns a busy response.

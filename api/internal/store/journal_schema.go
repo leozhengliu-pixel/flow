@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,19 @@ const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
+
+type recordJournalTriggerMigration struct {
+	version   int
+	name      string
+	mysqlOnly bool
+}
+
+// Register trigger-body changes here so MySQL can replace the definitions
+// without resetting coverage or letting an older binary revert them on startup.
+var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
+	{recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", false},
+	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
+}
 
 // Triggers capture keys, never canonical bodies. The transaction token is
 // connection-local on external databases. SQLite has one writer, so its
@@ -60,15 +74,17 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	scopedPolicy, err := s.migrationApplied(ctx, recordJournalScopedPolicyVersion)
-	if err != nil {
-		return err
-	}
-	inlinePolicy := true
-	if s.dialect == "mysql" {
-		inlinePolicy, err = s.migrationApplied(ctx, mysqlJournalInlinePolicyVersion)
+	var pendingTriggerMigrations []recordJournalTriggerMigration
+	for _, migration := range recordJournalTriggerMigrations {
+		if migration.mysqlOnly && s.dialect != "mysql" {
+			continue
+		}
+		done, err := s.migrationApplied(ctx, migration.version)
 		if err != nil {
 			return err
+		}
+		if !done {
+			pendingTriggerMigrations = append(pendingTriggerMigrations, migration)
 		}
 	}
 	identityApplied, err := s.migrationApplied(ctx, recordJournalIdentitySchemaVersion)
@@ -141,7 +157,8 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if persisted.found {
 		triggers = persisted.triggers
 	}
-	if !applied || s.dialect == "mysql" && (!scopedPolicy || !inlinePolicy) && triggers && !application {
+	// Activation of the older journal schema still requires repair.
+	if !applied {
 		if _, err := s.db.ExecContext(ctx, `UPDATE record_journal_mode SET enabled=0 WHERE id=1`); err != nil {
 			return err
 		}
@@ -178,7 +195,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		if err := s.migrateSQLiteRecordJournalPolicyEpoch(ctx, capturing != 0 && applied); err != nil {
 			return err
 		}
-		if !scopedPolicy && applied && triggers {
+		if len(pendingTriggerMigrations) > 0 && applied && triggers {
 			if err := s.reinstallSQLiteAuthorizationTriggers(ctx); err != nil {
 				return err
 			}
@@ -188,8 +205,14 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	if application {
 		triggerSpecs = nil
 	}
+	installTrigger := s.installRecordJournalTrigger
+	if s.dialect == "mysql" && len(pendingTriggerMigrations) > 0 {
+		installTrigger = func(ctx context.Context, spec recordJournalTrigger) error {
+			return s.ensureMySQLRecordJournalTrigger(ctx, spec, true)
+		}
+	}
 	for index, spec := range triggerSpecs {
-		if err := s.installRecordJournalTrigger(ctx, spec); err != nil {
+		if err := installTrigger(ctx, spec); err != nil {
 			denied := s.dialect == "mysql" && isMySQLSearchPermissionError(err)
 			if denied {
 				if index == 0 && !triggers {
@@ -276,16 +299,12 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 	}
 	// A restricted application-capture replica cannot replace lingering
 	// MySQL triggers. Record completion after they have been removed.
-	if !scopedPolicy && !(application && triggers) {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
-			recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", formatStoredTime(time.Now())); err != nil {
-			return err
-		}
-	}
-	if !inlinePolicy && !(application && triggers) {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
-			mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", formatStoredTime(time.Now())); err != nil {
-			return err
+	if !(application && triggers) {
+		for _, migration := range pendingTriggerMigrations {
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
+				migration.version, migration.name, formatStoredTime(time.Now())); err != nil {
+				return err
+			}
 		}
 	}
 	s.db.journalReady.Store(true)
@@ -419,21 +438,27 @@ func (s *SQLiteStore) reinstallSQLiteAuthorizationTriggers(ctx context.Context) 
 
 func (s *SQLiteStore) dropRecordJournalTriggers(ctx context.Context, installed bool) error {
 	for _, spec := range recordJournalTriggerSpecs(s.dialect) {
+		names := []string{spec.name}
 		if s.dialect == "mysql" {
-			var count int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?`, spec.name).Scan(&count); err != nil {
+			names = append(names, spec.name+mysqlJournalTriggerSwapSuffix)
+		}
+		for _, name := range names {
+			if s.dialect == "mysql" && !installed {
+				var count int
+				if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?`, name).Scan(&count); err != nil {
+					return err
+				}
+				if count == 0 {
+					continue
+				}
+			}
+			query := `DROP TRIGGER IF EXISTS ` + name
+			if s.dialect == "postgres" {
+				query += ` ON ` + spec.table
+			}
+			if _, err := s.db.ExecContext(ctx, query); err != nil {
 				return err
 			}
-			if count == 0 && !installed {
-				continue
-			}
-		}
-		query := `DROP TRIGGER IF EXISTS ` + spec.name
-		if s.dialect == "postgres" {
-			query += ` ON ` + spec.table
-		}
-		if _, err := s.db.ExecContext(ctx, query); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -717,6 +742,70 @@ func recordJournalTriggerTiming(spec recordJournalTrigger) string {
 	return "AFTER"
 }
 
+const mysqlJournalTriggerSwapSuffix = "_swap"
+
+func mysqlRecordJournalTriggerBody(spec recordJournalTrigger) string {
+	body := spec.body
+	if spec.condition != "" {
+		body = "IF " + spec.condition + " THEN " + body + " END IF;"
+	}
+	return "BEGIN " + body + " END"
+}
+
+func (s *SQLiteStore) ensureMySQLRecordJournalTrigger(ctx context.Context, spec recordJournalTrigger, replace bool) error {
+	swap := spec.name + mysqlJournalTriggerSwapSuffix
+	timing, body := recordJournalTriggerTiming(spec), mysqlRecordJournalTriggerBody(spec)
+	var current, temporary sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		MAX(CASE WHEN trigger_name=? THEN action_statement END),
+		MAX(CASE WHEN trigger_name=? THEN action_statement END)
+		FROM information_schema.triggers
+		WHERE trigger_schema=DATABASE() AND trigger_name IN (?,?)
+		AND event_object_table=? AND action_timing=? AND event_manipulation=?`,
+		spec.name, swap, spec.name, swap, spec.table, timing, spec.event).Scan(&current, &temporary); err != nil {
+		return err
+	}
+	create := func(name string) error {
+		_, err := s.db.ExecContext(ctx, `CREATE TRIGGER `+name+` `+timing+` `+spec.event+` ON `+spec.table+` FOR EACH ROW `+body)
+		return err
+	}
+	drop := func(name string) error {
+		_, err := s.db.ExecContext(ctx, `DROP TRIGGER `+name)
+		return err
+	}
+	if current.Valid && replace && current.String != body {
+		// Each MySQL DDL statement commits separately. Keep at least one
+		// trigger through the swap and across interruption. Overlapping
+		// triggers upsert the same keys and may advance monotonic counters
+		// twice. Keeping the original name supports older replicas.
+		if temporary.Valid && temporary.String != body {
+			if err := drop(swap); err != nil {
+				return err
+			}
+			temporary.Valid = false
+		}
+		if !temporary.Valid {
+			if err := create(swap); err != nil {
+				return err
+			}
+			temporary.Valid = true
+		}
+		if err := drop(spec.name); err != nil {
+			return err
+		}
+		current.Valid = false
+	}
+	if !current.Valid {
+		if err := create(spec.name); err != nil {
+			return err
+		}
+	}
+	if temporary.Valid {
+		return drop(swap)
+	}
+	return nil
+}
+
 func (s *SQLiteStore) installRecordJournalTrigger(ctx context.Context, spec recordJournalTrigger) error {
 	timing := recordJournalTriggerTiming(spec)
 	var query string
@@ -724,15 +813,7 @@ func (s *SQLiteStore) installRecordJournalTrigger(ctx context.Context, spec reco
 	case "sqlite":
 		query = sqliteRecordJournalTriggerSQL(spec, timing)
 	case "mysql":
-		var count int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?`, spec.name).Scan(&count); err != nil || count > 0 {
-			return err
-		}
-		body := spec.body
-		if spec.condition != "" {
-			body = "IF " + spec.condition + " THEN " + body + " END IF;"
-		}
-		query = `CREATE TRIGGER ` + spec.name + ` ` + timing + ` ` + spec.event + ` ON ` + spec.table + ` FOR EACH ROW BEGIN ` + body + ` END`
+		return s.ensureMySQLRecordJournalTrigger(ctx, spec, false)
 	case "postgres":
 		body := spec.body
 		if spec.condition != "" {
