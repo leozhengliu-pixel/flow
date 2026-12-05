@@ -5,12 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -176,70 +173,4 @@ func copyDatabase(t *testing.T, from, to string) {
 			t.Fatal(err)
 		}
 	}
-}
-
-var (
-	boundedStartupTimes = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`)
-	boundedStartupIDs   = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9_-]+-[0-9a-f]{16,}|[a-z0-9]*_?\d{16,}_[a-z0-9]+|\b\d{13,}\b`)
-)
-
-// dump renders every row of every table, timestamps and
-// generated ids masked, sorted.
-func boundedStartupDump(t *testing.T, path string) string {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	rows, err := db.QueryContext(context.Background(), `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatal(err)
-		}
-		tables = append(tables, name)
-	}
-	rows.Close()
-	var lines []string
-	for _, table := range tables {
-		query := `SELECT * FROM "` + table + `"`
-		if table == "workspace_cache_revisions" {
-			// The shard a write bumps is random: compare the sums.
-			query = `SELECT workspace_key,kind,SUM(revision) FROM workspace_cache_revisions GROUP BY workspace_key,kind`
-		}
-		rows, err := db.QueryContext(context.Background(), query)
-		if err != nil {
-			continue // a virtual table without a readable shadow
-		}
-		columns, _ := rows.Columns()
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-			if err := rows.Scan(pointers...); err != nil {
-				t.Fatal(err)
-			}
-			cells := make([]string, len(values))
-			for i, value := range values {
-				if raw, ok := value.([]byte); ok {
-					value = string(raw)
-				}
-				cells[i] = columns[i] + "=" + fmt.Sprint(value)
-			}
-			line := table + ": " + strings.Join(cells, " | ")
-			line = boundedStartupTimes.ReplaceAllString(line, "<time>")
-			line = boundedStartupIDs.ReplaceAllString(line, "<id>")
-			lines = append(lines, line)
-		}
-		rows.Close()
-	}
-	slices.Sort(lines)
-	return strings.Join(lines, "\n")
 }

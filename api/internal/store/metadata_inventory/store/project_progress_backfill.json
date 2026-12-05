@@ -6,7 +6,7 @@
       "owner": "P21",
       "status": "reviewed",
       "accessors": ["BeginInstalledMetadataRead"],
-      "reason": "Startup pins the installed logical generation. It checks the progress series headers before opening a write transaction, and rebuilds only missing histories using one project's issue and activity rows at a time. The writer stages histories on disk and installs the committed logical generation. TestProjectProgressStartupBackfillBoundedMatchesLegacy compares the stored rows.",
+      "reason": "Startup pins the installed logical generation. It checks the progress series headers before opening a write transaction, and rebuilds only missing histories using one project's issue and activity rows at a time. The writer stages histories on disk and installs the committed logical generation. TestProjectProgressStartupBackfillSurvivesRestart checks the stored rows and the restart cursor.",
       "temperature": "cold",
       "temperatureReason": "Startup only",
       "callers": ["store/SQLiteStore.backfillAllProjectProgress"]

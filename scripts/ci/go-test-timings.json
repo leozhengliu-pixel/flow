@@ -4429,7 +4429,7 @@
     "TestProjectProgressHistoryReplaysStateTransitions": 0,
     "TestProjectProgressLegacyDifferential": 6.75,
     "TestProjectProgressRebuildReadsLabelDeltaActivity": 3.42,
-    "TestProjectProgressStartupBackfillBoundedMatchesLegacy": 31.69,
+    "TestProjectProgressStartupBackfillSurvivesRestart": 0.98,
     "TestProjectQueryCacheDifferential": 3.66,
     "TestProjectQueryCacheReadGuards": 4.14,
     "TestProjectReminderFlagsBatch": 3.72,
