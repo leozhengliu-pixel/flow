@@ -174,15 +174,19 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	}
 	defer releaseMarkdown()
 	content := documentBodyMarkdown(rich)
-	actor, err := s.store.UserByID(ctx, last.ActorID)
-	if errors.Is(err, sql.ErrNoRows) {
-		actor, err = domain.User{ID: last.ActorID}, nil
+	// Development profile edits live in workspace metadata. Let the mutation
+	// read its current viewer so a queued fold cannot write back an old profile.
+	if !s.authDisabled {
+		actor, err := s.store.UserByID(ctx, last.ActorID)
+		if errors.Is(err, sql.ErrNoRows) {
+			actor, err = domain.User{ID: last.ActorID}, nil
+		}
+		if err != nil {
+			return err
+		}
+		ctx = store.ContextWithActor(ctx, actor)
+		ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	}
-	if err != nil {
-		return err
-	}
-	ctx = store.ContextWithActor(ctx, actor)
-	ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, head.Workspace)
 	ctx = context.WithValue(ctx, documentBodyFoldKey{}, documentBodyFold{
 		first: first.CreatedAt, last: last.CreatedAt, collaboration: head.CollaborationID, authors: authors,

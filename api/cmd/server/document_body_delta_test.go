@@ -128,6 +128,56 @@ func TestDocumentBodySocketAppendFoldAndReplay(t *testing.T) {
 	}
 }
 
+func TestDocumentBodyFoldPreservesDevelopmentMember(t *testing.T) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("w", 32))))
+	repo, handler := newDocumentLifecycleServer(t)
+	service := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+	const workspace = "test-workspace"
+	doc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]string{"title": "Fold after profile edit"}, http.StatusCreated)
+	socket := dialAuthenticatedCollaborationSocket(t, httpServer.Client(), httpServer.URL, "fold-profile-editor")
+	t.Cleanup(func() { _ = socket.CloseNow() })
+	joinBodyDeltas(t, socket, doc.ID, "")
+	const body = "Saved before the member rename"
+	_, update := encodeBodyTestState(t, body)
+	const updateID = "collab_before_member_rename"
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, updateID, update))
+	assertUpdateFrame(t, socket, doc.ID, updateID, update)
+
+	const displayName = "Alexandra Montgomery"
+	const email = "alexandra-fold@example.test"
+	requestJSON[domain.WorkspaceMember](t, handler, http.MethodPatch, "/api/workspaces/"+workspace+"/members/"+doc.Creator.ID,
+		map[string]string{"displayName": displayName, "email": email}, http.StatusOK)
+	assertUser := func() {
+		t.Helper()
+		page := requestJSON[store.RecordPage](t, handler, http.MethodGet,
+			"/api/resource-windows/members?workspace="+workspace+"&collection=users&q=Alexandra", nil, http.StatusOK)
+		if len(page.Items) != 1 {
+			t.Fatalf("search for renamed user returned %d entries, want 1", len(page.Items))
+		}
+		var user domain.User
+		if err := json.Unmarshal(page.Items[0].Data, &user); err != nil {
+			t.Fatal(err)
+		}
+		if user.ID != doc.Creator.ID || user.DisplayName != displayName || user.Email != email {
+			t.Fatalf("user window identity = %+v, want %s (%s)", user, displayName, email)
+		}
+	}
+	assertUser()
+
+	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: doc.ID, CollaborationID: doc.ID}
+	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	assertUser()
+	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+doc.ID, nil, http.StatusOK)
+	if saved.Content != body || saved.UpdatedBy == nil || saved.UpdatedBy.ID != doc.Creator.ID || saved.UpdatedBy.DisplayName != displayName {
+		t.Fatalf("folded content = %q, editor = %+v", saved.Content, saved.UpdatedBy)
+	}
+}
+
 func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 	httpServer, owner, _, alice, bob, document := documentNotificationFixture(t)
 	writer := dialAuthenticatedCollaborationSocket(t, alice.client, httpServer.URL, "body-writer")
