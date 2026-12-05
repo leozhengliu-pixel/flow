@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Exercise stale issue deletion authorization in CI with a team privacy change between the policy snapshot and live check.
 - Keep triage recovery indexes current on bounded issue writes and rebuild missing entries on startup.
 - Seed initial journal coverage on MySQL and PostgreSQL in primary-key batches. Interrupted starts resume from the last committed batch.
 - Scale the commit deadline for large inline document saves with the bytes rewritten in the record and search index and stored in the event.

@@ -103,7 +103,7 @@ func TestScaleActivationConcurrentCatalogMutations(t *testing.T) {
 }
 
 func TestScaleActivationIssueDeleteStaleAuthorization(t *testing.T) {
-	peers, fixture, issue, project := scaleActivationHTTPPeers(t, "full")
+	peers, fixture, issue, _ := scaleActivationHTTPPeers(t, "full")
 	workspace := fixture.data.Workspace.URLKey
 	before := loadErrorsEventCount(t, peers[0].service.store, "issue.deleted")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -154,12 +154,11 @@ func TestScaleActivationIssueDeleteStaleAuthorization(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("issue deletion did not reach the live epoch check")
 	}
-	// Updating the project advances the policy epoch while deletion is
-	// between its policy snapshot and live check.
-	status, _, err := activationRequest[domain.Project](ctx, fixture.admin, http.MethodPatch, peers[0].URL+"/api/projects/"+project,
-		workspace, map[string]string{"name": "Updated before epoch check"})
-	if err != nil || status != http.StatusOK {
-		t.Fatalf("project update status %d", status)
+	// Making the team private advances the epoch while the owner keeps access.
+	status, team, err := activationRequest[domain.Team](ctx, fixture.admin, http.MethodPatch, peers[0].URL+"/api/workspaces/"+workspace+"/teams/"+issue.Team.ID,
+		workspace, map[string]bool{"private": true})
+	if err != nil || status != http.StatusOK || !team.Private {
+		t.Fatalf("team privacy change: status=%d private=%t err=%v", status, team.Private, err)
 	}
 	close(resume)
 	<-done
