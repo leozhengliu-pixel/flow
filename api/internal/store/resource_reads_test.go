@@ -3,13 +3,96 @@ package store
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+func TestLegacyResourceWindowSnapshotAuthorization(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
+	for _, test := range []struct {
+		name        string
+		cold        bool
+		policyWrite bool
+	}{
+		{name: "installed revision churn"},
+		{name: "canonical revision churn", cold: true},
+		{name: "policy change after projection", policyWrite: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			advanceRevision := func() {
+				result, err := f.db.ExecContext(t.Context(), `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=?`, workspace, cacheKindMetadata)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if count, err := result.RowsAffected(); err != nil || count == 0 {
+					t.Fatalf("advance metadata revision: rows=%d err=%v", count, err)
+				}
+			}
+			if test.cold {
+				advanceRevision()
+			}
+			stamp, epoch, err := f.accessStampAndEpoch(t.Context(), workspace)
+			if err != nil || epoch == "" {
+				t.Fatalf("read window authority: epoch=%q err=%v", epoch, err)
+			}
+			membersRead, changed := false, false
+			checks := 0
+			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, workspaceMembersSQL+` ORDER BY`) {
+					membersRead = true
+				}
+				if !membersRead || !strings.HasPrefix(query, "SELECT "+metadataStampColumns) {
+					return
+				}
+				checks++
+				// The first check after ListMembers resolves the projected policy.
+				// Change SQL just before the window performs its final live check.
+				if checks != 2 {
+					return
+				}
+				changed = true
+				if !test.policyWrite {
+					advanceRevision()
+					return
+				}
+				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+					data.Teams[0].Private = true
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			data, revision, readErr := f.ResourceWindowMetadata(ctx, workspace, principal, nil, "members")
+			current, currentEpoch, err := f.accessStampAndEpoch(t.Context(), workspace)
+			if err != nil || !changed || current == stamp || (currentEpoch != epoch) != test.policyWrite {
+				t.Fatalf("write did not interleave as planned: %t, stamp %v -> %v, epoch %q -> %q, err=%v", changed, stamp, current, epoch, currentEpoch, err)
+			}
+			if test.policyWrite {
+				if !errors.Is(readErr, ErrAuthForbidden) || !errors.Is(readErr, ErrResourceAccessChanged) || len(data.Members) != 0 {
+					t.Fatal("window escaped after a policy change", readErr)
+				}
+				return
+			}
+			if readErr != nil || revision != strconv.FormatInt(stamp.revision, 10) || !slices.ContainsFunc(data.Members, func(member domain.WorkspaceMember) bool { return member.User.ID == principal }) {
+				t.Fatalf("member window after revision churn: revision=%q want=%d err=%v", revision, stamp.revision, readErr)
+			}
+		})
+	}
+}
 
 func TestScaleCanonicalDirectoryAndCursorBindings(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -37,15 +120,11 @@ func TestScaleCanonicalDirectoryAndCursorBindings(t *testing.T) {
 				if err != nil {
 					t.Fatal(kind, err)
 				}
-				canonical, err := repo.resourceWindowCanonicalMetadata(t.Context(), workspace, kind)
+				canonical, stamp, epoch, err := repo.resourceWindowCanonicalMetadata(t.Context(), workspace, kind)
 				if err != nil {
 					t.Fatal(kind, err)
 				}
-				stamp, err := readMetadataStamp(t.Context(), repo.db, workspace)
-				if err != nil {
-					t.Fatal(err)
-				}
-				canonical, _, err = repo.resourceWindowProject(t.Context(), workspace, principal, nil, canonical, stamp)
+				canonical, _, err = repo.resourceWindowProjectAt(t.Context(), workspace, principal, nil, canonical, stamp, epoch)
 				if err != nil {
 					t.Fatal(err)
 				}
