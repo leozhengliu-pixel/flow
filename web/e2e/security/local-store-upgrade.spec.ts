@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import { createFixtureWorkspace } from '../workspace-fixture'
 import { apiFetch, signUp, startApi, type RunningApi } from './harness'
 
@@ -99,14 +99,13 @@ test.describe('unconfirmed in-app workspace switch', () => {
     const order: string[] = []
     const isBootstrap = (url: URL) => url.pathname === '/api/issue-records/bootstrap'
     const isAccountBootstrap = (url: URL) => url.pathname === '/api/account/bootstrap'
+    const isIssueCreate = (request: Request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/issue-records'
     await page.route(isBootstrap, async route => {
       if (route.request().headers()['x-workspace-key'] === workspaceKey) await bootstrapHeld
       await route.continue()
     })
     page.on('request', request => {
-      if (new URL(request.url()).pathname === '/api/issue-records' && request.method() === 'POST') {
-        order.push(request.headers()['x-workspace-key'])
-      }
+      if (isIssueCreate(request)) order.push(request.headers()['x-workspace-key'])
     })
     try {
       const loading = page.waitForRequest(request =>
@@ -118,6 +117,7 @@ test.describe('unconfirmed in-app workspace switch', () => {
       await page.locator('.sidebar').click({ position: { x: 4, y: 50 } })
       await page.keyboard.press('c')
       const composer = page.locator('[data-flow-motion="create"]')
+      await expect(composer).toBeVisible()
       const title = 'Created after workspace confirmation'
       await composer.locator('.title-editor').fill(title)
       await page.route(isAccountBootstrap, async route => {
@@ -128,19 +128,26 @@ test.describe('unconfirmed in-app workspace switch', () => {
         page.waitForRequest(request => request.method() === 'GET' && isAccountBootstrap(new URL(request.url()))),
         composer.getByRole('button', { name: 'Create issue', exact: true }).click(),
       ])
-      expect(await composer.getByRole('alert').allTextContents()).toEqual([])
-      await expect(composer.locator('button[type="submit"]')).toBeDisabled()
+      // The composer dismisses on submit. The notice reports that the write is still held.
+      await expect(composer).toBeHidden()
+      const notice = page.getByRole('status').filter({ hasText: 'Waiting for the workspace to be confirmed' })
+      await expect(notice).toBeVisible()
+      await expect(notice).toContainText('Your change has not been sent yet.')
+      await expect(notice.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled()
       expect(order).toEqual([])
-      const saved = page.waitForResponse(response =>
-        new URL(response.url()).pathname === '/api/issue-records' && response.request().method() === 'POST',
-      )
-      order.push('account released')
+
+      // Keep the workspace bootstrap held and record when the account actually confirms access.
+      page.on('response', response => {
+        if (response.request() === accountRequest && response.status() === 200) order.push('account confirmed')
+      })
+      const saved = page.waitForResponse(response => isIssueCreate(response.request()))
       releaseAccount()
       const response = await saved
-      expect((await accountRequest.response())?.status()).toBe(200)
       expect(response.status()).toBe(201)
       expect(await response.json()).toMatchObject({ title })
-      expect(order).toEqual(['account released', workspaceKey])
+      await expect(notice).toBeHidden()
+      await expect(page.getByRole('status').filter({ hasText: 'Issue created' })).toContainText(title)
+      expect(order).toEqual(['account confirmed', workspaceKey])
     } finally {
       releaseAccount()
       releaseBootstrap()
