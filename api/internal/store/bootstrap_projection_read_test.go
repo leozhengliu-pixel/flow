@@ -153,6 +153,71 @@ func TestBootstrapProjectedHeaderJSONWarmReloadGrowth(t *testing.T) {
 	}
 }
 
+func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
+	bootstrapProjectionReadSetup(t)
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
+	prefix := idgen.New("bootstrap-refresh-")
+	snapshotReadSeed(t, f, prefix, "Original project body")
+	if report, err := f.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	before, epoch, err := view.accessStampAndEpoch(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installed := view.metadataResidency.logical[workspace].Stamp(); installed != before {
+		t.Fatalf("installed source stamp %+v, want %+v", installed, before)
+	}
+	var raw []byte
+	id := prefix + "project"
+	if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var project domain.Project
+	if err := json.Unmarshal(raw, &project); err != nil {
+		t.Fatal(err)
+	}
+	project.Name, project.Description = "Renamed project", "Edited project body"
+	raw, err = json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?`, raw, workspace, id); err != nil {
+		t.Fatal(err)
+	}
+	after, currentEpoch, err := view.accessStampAndEpoch(ctx, workspace)
+	if err != nil || before == after || epoch == "" || epoch != currentEpoch {
+		t.Fatalf("expected a metadata revision without a policy change: before=%+v after=%+v epochs=%q/%q err=%v", before, after, epoch, currentEpoch, err)
+	}
+	read, err := view.BeginIssueBootstrapRead(WithResidentBootstrap(ctx), workspace, userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	var output bytes.Buffer
+	if read.Resident() {
+		if err := read.Prepare(ctx); err != nil {
+			t.Fatal(err)
+		}
+		output.Write(bootstrapProjectionReadEncode(t, read.Data))
+	} else if err := read.WriteJSON(ctx, &output); err != nil {
+		t.Fatal(err)
+	}
+	var result domain.Bootstrap
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range result.Projects {
+		if item.ID == id && item.Name == project.Name && item.Description == project.Description {
+			return
+		}
+	}
+	t.Fatal("bootstrap did not return the current project header and body")
+}
+
 func TestBootstrapExplicitHandoffAndDefaults(t *testing.T) {
 	bootstrapProjectionReadSetup(t)
 	f := journalScaleDatabase(t)

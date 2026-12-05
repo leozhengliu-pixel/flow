@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep paged issue bootstrap available during concurrent workspace writes by reading current metadata under the same snapshot as its access policy.
 - Keep member names and email addresses in the directory when a background document save follows a profile edit with authentication disabled.
 - Translate the team settings load error into Simplified Chinese.
 - Apply the bootstrap private-team visibility rules to paged membership reads.

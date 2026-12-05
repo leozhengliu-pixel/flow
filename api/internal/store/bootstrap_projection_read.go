@@ -122,6 +122,52 @@ func (r *IssueBootstrapRead) beginResident(ctx context.Context, workspace string
 	return nil
 }
 
+// bindSnapshotSource selects metadata at the revision of the policy snapshot.
+// The live policy check still runs before delivery.
+func (r *IssueBootstrapRead) bindSnapshotSource(ctx context.Context, tx *sqlTx, workspace string) (bool, error) {
+	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	if err != nil {
+		return false, err
+	}
+	source := r.owner.source
+	if err := checkDirectorySource(source, stamp); !errors.Is(err, ErrResourceAccessChanged) {
+		return err == nil, accessChangedDuringRead(err)
+	}
+	s := r.owner.store
+	if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
+		if current.Stamp() == stamp && !current.behind.Load() {
+			source.Release()
+			r.owner.source = current
+			return true, nil
+		}
+		current.Release()
+	}
+	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	fields := make(map[string]bool, len(residentBootstrapFields))
+	for _, field := range residentBootstrapFields {
+		fields[field] = true
+	}
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, s.metadataResidency.requireCoverage, fields, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	defer raw.Release()
+	if err := validateMetadataLogicalRootIdentity(parser, raw); err != nil {
+		return false, err
+	}
+	canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
+	if err != nil {
+		return false, err
+	}
+	source.Release()
+	r.owner.source = canonical
+	return false, nil
+}
+
 // issueBootstrapOutput is a prepared read's bound output and the stream's
 // admitted scratch (Prepare).
 type issueBootstrapOutput struct {
@@ -280,7 +326,22 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
-	if !handed && residentBootstrapRequested(ctx) {
+	tx := held.reader
+	installed := !handed
+	if userID != "" && !borrowed {
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if s.RecordJournalReady() {
+			installed, err = read.bindSnapshotSource(ctx, tx, workspace)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if installed && residentBootstrapRequested(ctx) {
 		if err := read.beginResident(ctx, workspace); err != nil {
 			return nil, err
 		}
@@ -325,7 +386,6 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		if read.Data.Workspace.URLKey == "" || read.Data.Viewer.ID == "" {
 			return read, ctx.Err()
 		}
-		tx := held.reader
 		if !borrowed {
 			tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 			if err != nil {
@@ -344,14 +404,6 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		}
 		return read, ctx.Err()
 	}
-	tx := held.reader
-	if !borrowed {
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-	}
 	snapshot = context.WithValue(snapshot, workspaceReadKey{}, workspaceRead{
 		database: s.db, workspace: workspace, reader: tx, metadata: read.Data,
 	})
@@ -365,11 +417,6 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	read.access, err = s.ResolveAccess(memoContext, workspace, userID, key)
 	if err != nil {
 		return nil, err
-	}
-	if !borrowed && s.RecordJournalReady() {
-		if err := checkDirectorySource(read.owner.source, read.access.policy.stamp); err != nil {
-			return nil, accessChangedDuringRead(errors.Join(ErrAuthForbidden, err))
-		}
 	}
 	read.Data, err = s.PagedWorkspaceMetadata(memoContext, workspace, userID)
 	if outputErr := metadataOutputError(snapshot); outputErr != nil {
