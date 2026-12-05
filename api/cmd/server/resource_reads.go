@@ -62,6 +62,9 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		}
 		return domain.Bootstrap{}, "", access, false
 	}
+	if !s.authDisabled {
+		store.OmitAdminPrivateTeamsFromDirectory(&data)
+	}
 	filterBootstrapForAPIKey(&data, r)
 	if s.authDisabled {
 		materializeDevelopmentMembers(&data)
