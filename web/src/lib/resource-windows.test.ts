@@ -317,21 +317,27 @@ describe('resource windows', () => {
   })
 
   it.each([
-    { head: '1', epoch: 'epoch', reset: false },
-    { head: '2', epoch: 'epoch', reset: true },
-    { head: '1', epoch: 'revoked', reset: true },
-  ])('checks a resource window at head $head and epoch $epoch', async ({ head, epoch, reset }) => {
+    { head: '1', epoch: 'epoch', surface: 'document-directory', reset: false },
+    { head: '2', epoch: 'epoch', surface: 'document-directory', reset: true },
+    { head: '1', epoch: 'revoked', surface: 'document-directory', reset: true },
+    { head: '2', epoch: 'epoch', surface: 'document-detail', reset: false },
+    { head: '2', epoch: 'revoked', surface: 'document-detail', reset: true },
+    { head: '0', epoch: 'epoch', surface: 'document-detail', reset: true },
+  ] as const)('checks a $surface resource window at head $head and epoch $epoch', async ({ head, epoch, surface, reset }) => {
     const { client, changes } = fixture()
+    client.surface = surface
     const record = row(document.id, 'detail')
+    const refreshDocument = vi.fn()
     client.install([record])
     changes.mockResolvedValue({ next: head, head, authzEpoch: epoch, transactions: [], hasMore: false, resyncRequired: head !== '1' })
     if (reset) {
-      await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
+      await expect(client.catchUp(refreshDocument)).rejects.toThrow(SyncResetRequired)
       expect(client.get(record.key)).toBeUndefined()
     } else {
-      await client.catchUp()
+      await client.catchUp(refreshDocument)
       expect(client.get(record.key)?.value?.content).toBe(document.content)
     }
+    expect(refreshDocument).toHaveBeenCalledTimes(surface === 'document-detail' && !reset ? 1 : 0)
     expect(changes).toHaveBeenCalledExactlyOnceWith('1', expect.any(AbortSignal))
     expect(client.disposed).toBe(reset)
     client.dispose()

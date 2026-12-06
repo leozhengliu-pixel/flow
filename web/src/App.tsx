@@ -1858,6 +1858,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (stillOpen(dataRef.current)) client.requestReset();
     }
   };
+  const refreshDocumentOnHeadAdvance = useLatestRef((client: SyncClient) => {
+    if (!syncScopeMatches(dataRef.current, client)) return;
+    if (pageDocument && !pageDocument.deletedAt) return refreshOpenResourceDocument(client, pageDocument.id);
+    client.requestReset();
+  });
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
   const routeDocument = useRouteDocument({ data, slugId: documentSlug, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
   const openingSearchDocument = !snapshotUnconfirmed && routeDocument !== 'missing' ? searchDocumentRoute?.document : undefined;
@@ -2106,7 +2111,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           if (event.type === 'sync.resource_baseline') {
             // The server compares the confirmed snapshot's epoch and head.
             // Resetting on every follower join would rejoin on each refresh.
-            try { await activeSync.catchUp(); }
+            try { await activeSync.catchUp(() => refreshDocumentOnHeadAdvance.current(activeSync)); }
             catch (error) { if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error; }
             return;
           }
@@ -2279,7 +2284,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const reconcile = async (attempt: number) => {
-      try { await syncClient.catchUp(); }
+      try { await syncClient.catchUp(() => refreshDocumentOnHeadAdvance.current(syncClient)); }
       catch {
         if (!active || syncClient.disposed) return;
         if (attempt < 2) retry = setTimeout(() => void reconcile(attempt + 1), 400);
@@ -2289,7 +2294,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Cover commits between H0 catch-up and the shared SSE connection becoming ready.
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
-  }, [syncClient, realtime.connected]);
+  }, [syncClient, realtime.connected, refreshDocumentOnHeadAdvance]);
   const replaceIssue = (issue: Issue) =>
     setData((current) =>
       current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id

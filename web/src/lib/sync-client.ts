@@ -207,9 +207,9 @@ export class SyncClient {
     return record.value as unknown as FlowDocument
   }
 
-  catchUp(): Promise<void> {
+  catchUp(refreshOpenDocument?: () => void | Promise<void>): Promise<void> {
     if (this.catchingUp) return this.catchingUp
-    this.catchingUp = this.drainChanges().catch(error => this.failRequest(error)).finally(() => { this.catchingUp = undefined })
+    this.catchingUp = this.drainChanges(refreshOpenDocument).catch(error => this.failRequest(error)).finally(() => { this.catchingUp = undefined })
     return this.catchingUp
   }
 
@@ -265,12 +265,18 @@ export class SyncClient {
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head
   }
 
-  private async drainChanges() {
+  private async drainChanges(refreshOpenDocument?: () => void | Promise<void>) {
     this.assertActive()
     for (let pages = 0; ; pages++) {
       if (pages >= 100) throw new SyncResetRequired('Sync catch-up exceeds page budget')
       const page = await this.transport.changes(this.cursor, this.controller.signal)
       this.checkEpoch(page.authzEpoch)
+      // Resource windows need a fresh baseline on any head advance. The open
+      // document can wait for its authorized replacement within the same epoch.
+      if (refreshOpenDocument && this.surface === 'document-detail' && this.manifest.capabilities.includes('resource-windows') &&
+          page.resyncRequired && page.next === page.head && /^\d+$/.test(page.head) && compareSyncVersions(page.head, this.cursor) > 0) {
+        return refreshOpenDocument()
+      }
       if (this.hasQueryWindows && queryWindowNeedsCore(page)) {
         const manifest = await fetchSyncManifest(this.manifest.core.workspace.urlKey, this.controller.signal, undefined, this.surface as 'projects-page' | 'initiatives-page')
         this.checkEpoch(manifest.authzEpoch)
