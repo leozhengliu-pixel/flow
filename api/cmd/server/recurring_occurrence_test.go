@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +16,6 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
-
-// The recurring occurrence ticker callback (generateRecurringOccurrence) is
-// compared between the literal scoped writer and the bounded scoped image
-// writer, warm and freshly reloaded: returned issues and errors, every issue,
-// content and metadata row, the issue sequence, domain events, webhooks and
-// the ordered realtime publications (the mutation's own event and the
-// source/sub-issue entity events).
 
 type recurringOccurrenceCase struct {
 	name       string
@@ -51,8 +42,6 @@ type recurringOccurrenceOutcome struct {
 	Webhooks []json.RawMessage
 	Realtime []json.RawMessage
 }
-
-var recurringOccurrenceCollaboration = regexp.MustCompile(`collab_\d+_[0-9a-f]{16}`)
 
 func (f automationCycleScheduleFixture) recurringOccurrenceExec(t *testing.T, query string, args ...any) {
 	t.Helper()
@@ -98,9 +87,8 @@ func (f automationCycleScheduleFixture) recurringOccurrenceRows(t *testing.T, qu
 	return result
 }
 
-// recurringOccurrenceSeed replaces the workspace with the fixture's baseline plus a
-// recurring source, its sub-issue templates and the case's edit, sets the
-// issue sequence, and refreshes the bounded view.
+// recurringOccurrenceSeed restores the baseline, recurring source, sub-issue
+// templates and issue sequence before applying the case's edit.
 func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, test recurringOccurrenceCase, now time.Time, reload bool) {
 	t.Helper()
 	for _, source := range []*store.SQLiteStore{f.repository, f.probe} {
@@ -139,9 +127,6 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 		if err := f.repository.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, f.data.Workspace.URLKey); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -258,44 +243,7 @@ func recurringOccurrenceFamily(f automationCycleScheduleFixture, data *domain.Bo
 	data.Comments[sourceID] = []domain.Comment{{ID: f.recurringOccurrenceId("comment"), User: viewer, Body: "Kept comment", CreatedAt: now.Add(-40 * time.Minute)}}
 }
 
-func recurringOccurrenceNormalize(t *testing.T, value any, started time.Time) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := recurringOccurrenceCollaboration.ReplaceAllString(string(raw), "<collaboration>")
-	text = scaleTriageStamp.ReplaceAllString(text, "<stamp>")
-	text = scaleTriageClock.ReplaceAllStringFunc(text, func(clock string) string {
-		if at, err := time.Parse(time.RFC3339Nano, clock); err == nil && !at.Before(started) {
-			return "<now>"
-		}
-		return clock
-	})
-	var decoded map[string]any
-	decoder := json.NewDecoder(strings.NewReader(text))
-	decoder.UseNumber()
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatal(err)
-	}
-	// SQL content rows are a set ordered by generated IDs on ties.
-	if rows, ok := decoded["Rows"].(map[string]any); ok {
-		if content, ok := rows["Content"].([]any); ok {
-			sort.SliceStable(content, func(i, j int) bool {
-				a, _ := json.Marshal(content[i])
-				b, _ := json.Marshal(content[j])
-				return bytes.Compare(a, b) < 0
-			})
-		}
-	}
-	normalized, err := json.Marshal(decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(normalized)
-}
-
-func recurringOccurrenceRun(t *testing.T, f automationCycleScheduleFixture, source *store.SQLiteStore, test recurringOccurrenceCase, now time.Time, call func(*server) (any, error)) (recurringOccurrenceOutcome, time.Time) {
+func recurringOccurrenceRun(t *testing.T, f automationCycleScheduleFixture, source *store.SQLiteStore, call func(*server) (any, error)) recurringOccurrenceOutcome {
 	t.Helper()
 	priorIDs := map[string]bool{}
 	for _, event := range automationCycleScheduleEvents(t, f) {
@@ -307,7 +255,7 @@ func recurringOccurrenceRun(t *testing.T, f automationCycleScheduleFixture, sour
 	source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 		mu.Lock()
 		defer mu.Unlock()
-		if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
+		if event.Type == "issue.created" && source.MetadataWorkUsedForTesting() == 0 {
 			t.Error("recurring webhook lost its output owner")
 		}
 		got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, map[string]any{
@@ -315,15 +263,11 @@ func recurringOccurrenceRun(t *testing.T, f automationCycleScheduleFixture, sour
 			"payload": event.Payload, "previousValues": event.PreviousValues, "snapshot": event.Snapshot,
 		}))
 	})
-	// Notification signals are published by the store that owns the SQL
-	// handle at commit.
 	source.SetRealtimeSink(service.publishRealtime)
-	f.repository.SetRealtimeSink(service.publishRealtime)
-	started := time.Now().UTC()
+	decodes := source.WorkspaceMetadataDecodes()
 	created, err := call(service)
 	source.SetWebhookSink(nil)
 	source.SetRealtimeSink(nil)
-	f.repository.SetRealtimeSink(nil)
 	service.realtime.mu.Lock()
 	for _, event := range service.realtime.history[f.data.Workspace.URLKey] {
 		got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, map[string]any{
@@ -341,21 +285,17 @@ func recurringOccurrenceRun(t *testing.T, f automationCycleScheduleFixture, sour
 			got.Events = append(got.Events, event)
 		}
 	}
-	if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+	if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes {
 		t.Fatal("recurring occurrence retained work or decoded complete metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
 	}
-	return got, started
+	return got
 }
 
 func recurringOccurrenceCall(f automationCycleScheduleFixture, test recurringOccurrenceCase, now time.Time) func(*server) (any, error) {
 	return func(service *server) (any, error) {
 		if test.tick {
-			ctx := context.Background()
-			if service.store.BoundedMetadataEnabled() {
-				var closeOutputs func()
-				ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-				defer closeOutputs()
-			}
+			ctx, closeOutputs := beginIndependentMetadataOutputReads(context.Background())
+			defer closeOutputs()
 			return service.generateWorkspaceRecurringIssues(ctx, f.data.Workspace.URLKey, now)
 		}
 		created, err := service.createRecurringOccurrence(context.Background(), f.data.Workspace.URLKey, f.recurringOccurrenceId("source"), now)
@@ -363,40 +303,210 @@ func recurringOccurrenceCall(f automationCycleScheduleFixture, test recurringOcc
 	}
 }
 
-func recurringOccurrenceDifferential(t *testing.T, f automationCycleScheduleFixture, test recurringOccurrenceCase, now time.Time) recurringOccurrenceOutcome {
+func reopenRecurringFixture(t *testing.T, f automationCycleScheduleFixture) *store.SQLiteStore {
 	t.Helper()
-	var expected string
-	var legacy recurringOccurrenceOutcome
-	for _, mode := range []struct {
-		name            string
-		bounded, reload bool
-	}{{"legacy", false, false}, {"warm", true, false}, {"legacy-reloaded", false, true}, {"reloaded", true, true}} {
-		recurringOccurrenceSeed(t, f, test, now, mode.reload)
-		source := f.repository
-		if mode.bounded {
-			source = f.probe
-			if mode.reload {
-				var err error
-				source, err = f.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		got, started := recurringOccurrenceRun(t, f, source, test, now, recurringOccurrenceCall(f, test, now))
-		normalized := recurringOccurrenceNormalize(t, got, started)
-		if mode.name == "legacy" {
-			expected, legacy = normalized, got
-			continue
-		}
-		if normalized != expected {
-			t.Fatalf("%s: %s differs: %s", test.name, mode.name, policyFirstDifference(expected, normalized))
-		}
+	repo, err := store.OpenDatabaseContext(t.Context(), f.reader.config)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return legacy
+	t.Cleanup(func() { _ = repo.Close() })
+	return repo
 }
 
-func TestRecurringOccurrenceDifferential(t *testing.T) {
+func recurringOccurrenceJournal(t *testing.T, repo *store.SQLiteStore, workspaceID, cursor string) store.CommittedPage {
+	t.Helper()
+	if cursor == "" {
+		var err error
+		cursor, err = repo.RecordJournalHead(t.Context(), workspaceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := repo.ReadCommittedChanges(t.Context(), workspaceID, cursor, 10, store.MetadataRecordPageMaxBytes)
+	if err != nil || page.ResyncRequired || page.HasMore || page.AuthzEpoch == "" {
+		t.Fatalf("recurrence journal page unavailable: resync=%t more=%t err=%v", page.ResyncRequired, page.HasMore, err)
+	}
+	return page
+}
+
+func checkRecurringOccurrence(t *testing.T, f automationCycleScheduleFixture, repo *store.SQLiteStore, spec recurringOccurrenceCase, now time.Time, before discussionWriteRows, sequence [][]any, metadata []metadataRow, journal store.CommittedPage, got recurringOccurrenceOutcome) {
+	t.Helper()
+	if spec.err == nil && got.Error != "" || spec.err != nil && !strings.Contains(got.Error, spec.err.Error()) {
+		t.Fatalf("recurrence error %q, want %v", got.Error, spec.err)
+	}
+	after := recurringOccurrenceJournal(t, repo, f.data.Workspace.ID, journal.Head)
+	if spec.want == 0 {
+		if !reflect.DeepEqual(journal, after) || !reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(sequence, got.Sequence) ||
+			!reflect.DeepEqual(metadata, got.Metadata) || len(got.Events)+len(got.Webhooks)+len(got.Realtime) != 0 {
+			t.Fatal("no-op or refused recurrence changed durable state or published an event")
+		}
+		return
+	}
+	sources := []string{f.recurringOccurrenceId("source")}
+	if spec.tick {
+		// The due index orders ties by issue ID.
+		sources = append([]string{f.recurringOccurrenceId("second-source")}, sources...)
+	}
+	if len(got.Events) != len(sources) || len(got.Webhooks) != len(sources) || after.Head == journal.Head || after.AuthzEpoch != journal.AuthzEpoch {
+		t.Fatalf("recurrence commits=%d hooks=%d head=%s epoch=%s, prior head=%s epoch=%s", len(got.Events), len(got.Webhooks), after.Head, after.AuthzEpoch, journal.Head, journal.AuthzEpoch)
+	}
+	var created []domain.Issue
+	switch result := got.Created.(type) {
+	case *domain.Issue:
+		if result != nil {
+			created = append(created, *result)
+		}
+	case []domain.Issue:
+		created = result
+	}
+	if spec.want > 0 && len(created) != len(sources) || spec.want < 0 && len(created) != 0 {
+		t.Fatalf("created %d instances for %d source schedules", len(created), len(sources))
+	}
+	var expectedLive []string
+	for i, event := range got.Events {
+		aggregate := sources[i]
+		if len(created) > 0 {
+			aggregate = created[i].ID
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(event.Payload, &payload); err != nil || payload["automation"] != "recurring" || payload["sourceIssueId"] != sources[i] ||
+			event.Type != "issue.created" || event.AggregateID != aggregate {
+			t.Fatalf("recurrence event %d type=%s aggregate=%s payload=%s", i, event.Type, event.AggregateID, event.Payload)
+		}
+		seq, err := repo.RecordJournalEventSeq(t.Context(), event.ID)
+		if err != nil || seq == journal.Head || !slices.ContainsFunc(after.Transactions, func(tx store.CommittedChange) bool { return tx.Seq == seq }) {
+			t.Fatalf("recurrence event %d did not commit in the replay window: %s %v", i, seq, err)
+		}
+		var hook struct{ Type, AggregateID string }
+		if err := json.Unmarshal(got.Webhooks[i], &hook); err != nil || hook.Type != event.Type || hook.AggregateID != aggregate {
+			t.Fatalf("recurrence webhook %d has the wrong aggregate: %+v %v", i, hook, err)
+		}
+		createdEvent, sourceEvent := "issue.created:"+aggregate, "issue.updated:"+sources[i]
+		if len(created) > 0 && len(created[i].Description) > domain.MaxRealtimeLivePayloadBytes {
+			createdEvent, sourceEvent = "workspace.resync_required:", "workspace.resync_required:"
+		}
+		expectedLive = append(expectedLive, createdEvent)
+		if len(created) > 0 {
+			expectedLive = append(expectedLive, sourceEvent)
+			for _, id := range created[i].SubIssueIDs {
+				expectedLive = append(expectedLive, "issue.created:"+id)
+			}
+		}
+	}
+	var live []string
+	for _, raw := range got.Realtime {
+		var event struct{ Type, AggregateID string }
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(event.Type, "issue.") || event.Type == "workspace.resync_required" {
+			live = append(live, event.Type+":"+event.AggregateID)
+		}
+	}
+	if !slices.Equal(expectedLive, live) {
+		t.Fatalf("ordered issue publications %v, want %v", live, expectedLive)
+	}
+	decode := func(row any) domain.Issue {
+		var issue domain.Issue
+		if err := json.Unmarshal(row.([]any)[3].(json.RawMessage), &issue); err != nil {
+			t.Fatal(err)
+		}
+		if issue.ID != row.([]any)[0] || int64(issue.Version) != row.([]any)[1] {
+			t.Fatalf("issue SQL columns differ from payload: %s version %d", issue.ID, issue.Version)
+		}
+		return issue
+	}
+	old := make(map[string][]any, len(before.Issues))
+	var oldOrder, retainedOrder, newOrder []string
+	for _, row := range before.Issues {
+		fields := row.([]any)
+		id := fields[0].(string)
+		old[id] = fields
+		oldOrder = append(oldOrder, id)
+	}
+	persisted := map[string]domain.Issue{}
+	for _, row := range got.Rows.Issues {
+		fields := row.([]any)
+		id := fields[0].(string)
+		if prior, ok := old[id]; ok {
+			retainedOrder = append(retainedOrder, id)
+			if !slices.Contains(sources, id) {
+				if fields[1] != prior[1] || !bytes.Equal(fields[3].(json.RawMessage), prior[3].(json.RawMessage)) {
+					t.Fatalf("unrelated issue %s changed", id)
+				}
+				continue
+			}
+			stored, previous := decode(row), decode(prior)
+			if stored.Version != previous.Version+1 || !stored.UpdatedAt.Equal(now) || len(created) != 0 && (stored.Recurrence != "" || stored.NextOccurrenceAt != nil) {
+				t.Fatalf("source %s did not store the expected schedule revision", id)
+			}
+			switch spec.name {
+			case "existing-instance":
+				want := time.Date(2026, 10, 6, 0, 1, 0, 0, time.UTC)
+				if stored.Recurrence != "weekly" || stored.NextOccurrenceAt == nil || !stored.NextOccurrenceAt.Equal(want) || stored.RecurrenceSeriesID != id {
+					t.Fatalf("existing instance persisted schedule=%q next=%v series=%q, want next=%v series=%q", stored.Recurrence, stored.NextOccurrenceAt, stored.RecurrenceSeriesID, want, id)
+				}
+			case "invalid-rule", "retired-team", "missing-team":
+				if stored.Recurrence != "" || stored.NextOccurrenceAt != nil {
+					t.Fatal("invalid schedule stayed due")
+				}
+			}
+			continue
+		}
+		newOrder = append(newOrder, id)
+		persisted[id] = decode(row)
+	}
+	if !slices.Equal(oldOrder, retainedOrder) || len(newOrder) != max(0, spec.want) {
+		t.Fatalf("stored issue order changed: retained=%v created=%v", retainedOrder, newOrder)
+	}
+	if spec.want < 0 {
+		if !reflect.DeepEqual(sequence, got.Sequence) {
+			t.Fatal("source-only recurrence advanced the issue number sequence")
+		}
+		return
+	}
+	startNumber := max(2000, spec.sequence+1)
+	if spec.noSequence && len(sequence) != 0 {
+		if len(sequence) != 1 || fmt.Sprint(sequence[0][0]) != "3000" {
+			t.Fatalf("startup did not recover the workspace's issue high-water mark: %v", sequence)
+		}
+		startNumber = 3001
+	}
+	var familyOrder []string
+	lastNumber := 0
+	for _, result := range created {
+		if len(result.SubIssueIDs) != 0 {
+			startNumber = max(startNumber, 2501)
+		}
+		stored := persisted[result.ID]
+		if stored.Version != 1 || stored.Number != result.Number || stored.Number != startNumber || stored.Title != result.Title || stored.ParentID != nil || !stored.CreatedAt.Equal(now) ||
+			stored.RecurrenceSeriesID != result.RecurrenceSeriesID || stored.RecurrenceOccurrence == "" || stored.NextOccurrenceAt == nil ||
+			!slices.Equal(stored.SubIssueIDs, result.SubIssueIDs) {
+			t.Fatalf("stored instance differs from the returned occurrence %s", result.ID)
+		}
+		if result.Title == "Weekly report" && (stored.DocumentContent == nil || stored.DocumentContent.ID == f.recurringOccurrenceId("content") ||
+			stored.DocumentContent.Version != 1 || stored.DocumentContent.Content != "Copied body" || stored.DocumentContent.ContentState != "") {
+			t.Fatal("recurrence did not persist a new document generation")
+		}
+		family := []string{stored.ID}
+		lastNumber = max(lastNumber, stored.Number)
+		for i, id := range stored.SubIssueIDs {
+			child := persisted[id]
+			if child.Version != 1 || child.ParentID == nil || *child.ParentID != stored.ID || child.Number != stored.Number+i+1 || child.Recurrence != "" {
+				t.Fatalf("sub-issue %s failed its parent, ordering, or sequence contract", id)
+			}
+			family = append(family, id)
+			lastNumber = max(lastNumber, child.Number)
+		}
+		startNumber = lastNumber + 1
+		familyOrder = append(family, familyOrder...)
+	}
+	if !slices.Equal(newOrder, familyOrder) || len(got.Sequence) != 1 || fmt.Sprint(got.Sequence[0][0]) != fmt.Sprint(lastNumber) {
+		t.Fatalf("stored issue order %v, want %v, issue sequence %v, want %d", newOrder, familyOrder, got.Sequence, lastNumber)
+	}
+}
+
+func TestRecurringOccurrenceOutcomes(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -504,7 +614,7 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 			instance := *source(data)
 			instance.ID, instance.Number, instance.Identifier = f.recurringOccurrenceId("existing"), 1500, "REC-1500"
 			instance.Recurrence, instance.NextOccurrenceAt, instance.SubIssueIDs, instance.DocumentContent = "", nil, nil, nil
-			instance.RecurrenceSeriesID, instance.RecurrenceOccurrence = f.recurringOccurrenceId("source"), "2026-09-28"
+			instance.RecurrenceSeriesID, instance.RecurrenceOccurrence = f.recurringOccurrenceId("source"), "2026-10-05"
 			data.Issues = append(data.Issues, instance)
 		}},
 		{name: "invalid-rule", want: -1, edit: func(f automationCycleScheduleFixture, data *domain.Bootstrap, now time.Time) {
@@ -552,37 +662,36 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			legacy := recurringOccurrenceDifferential(t, f, test, now)
-			if test.err != nil && !strings.Contains(legacy.Error, test.err.Error()) {
-				t.Fatalf("legacy error %q, want %v", legacy.Error, test.err)
-			}
-			events := 0
-			if test.want != 0 {
-				events = 1
-				if test.tick {
-					events = 2
-				}
-			}
-			if len(legacy.Events) != events || len(legacy.Webhooks) != events {
-				t.Fatalf("legacy events %d webhooks %d, want %d", len(legacy.Events), len(legacy.Webhooks), events)
-			}
-			if test.want > 0 && !test.tick {
-				created, _ := legacy.Created.(*domain.Issue)
-				if created == nil || len(created.SubIssueIDs) != test.want-1 || len(legacy.Realtime) < 1+test.want {
-					t.Fatalf("legacy did not create its family: %+v realtime=%d", created, len(legacy.Realtime))
-				}
+			for _, mode := range []string{"warm", "reopened"} {
+				t.Run(mode, func(t *testing.T) {
+					recurringOccurrenceSeed(t, f, test, now, false)
+					repo := f.repository
+					if mode == "reopened" {
+						repo = reopenRecurringFixture(t, f)
+					}
+					before := discussionWriteSql(t, f.notificationsFixture)
+					sequence := f.recurringOccurrenceRows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, f.data.Workspace.URLKey)
+					metadata := automationCycleScheduleMetadata(t, f)
+					journal := recurringOccurrenceJournal(t, repo, f.data.Workspace.ID, "")
+					got := recurringOccurrenceRun(t, f, repo, recurringOccurrenceCall(f, test, now))
+					checkRecurringOccurrence(t, f, repo, test, now, before, sequence, metadata, journal, got)
+				})
 			}
 		})
 	}
 	t.Run("concurrent-ticks-create-once", func(t *testing.T) {
-		test := recurringOccurrenceCase{name: "concurrent"}
-		recurringOccurrenceSeed(t, f, test, now, false)
-		want, wantStarted := recurringOccurrenceRun(t, f, f.repository, test, now, recurringOccurrenceCall(f, test, now))
-		want.Created, want.Webhooks, want.Realtime = nil, nil, nil
-		expected := recurringOccurrenceNormalize(t, want, wantStarted)
+		test := recurringOccurrenceCase{name: "concurrent", want: 4}
 		for attempt := range 3 {
 			recurringOccurrenceSeed(t, f, test, now, attempt == 2)
-			got, started := recurringOccurrenceRun(t, f, f.probe, test, now, func(service *server) (any, error) {
+			repo := f.repository
+			if attempt == 2 {
+				repo = reopenRecurringFixture(t, f)
+			}
+			before := discussionWriteSql(t, f.notificationsFixture)
+			sequence := f.recurringOccurrenceRows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, f.data.Workspace.URLKey)
+			metadata := automationCycleScheduleMetadata(t, f)
+			journal := recurringOccurrenceJournal(t, repo, f.data.Workspace.ID, "")
+			got := recurringOccurrenceRun(t, f, repo, func(service *server) (any, error) {
 				var wait sync.WaitGroup
 				results := make([]*domain.Issue, 3)
 				errs := make([]error, 3)
@@ -594,37 +703,34 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 					}()
 				}
 				wait.Wait()
-				created := 0
+				var created *domain.Issue
 				for index, issue := range results {
 					if errs[index] != nil {
 						t.Errorf("concurrent occurrence failed: %v", errs[index])
 					}
 					if issue != nil {
-						created++
+						if created != nil {
+							t.Fatal("concurrent ticks created a second occurrence")
+						}
+						created = issue
 					}
 				}
-				if created != 1 {
-					t.Errorf("concurrent ticks created %d occurrences", created)
-				}
-				return nil, nil
+				return created, nil
 			})
-			got.Created, got.Webhooks, got.Realtime = nil, nil, nil
-			if normalized := recurringOccurrenceNormalize(t, got, started); normalized != expected {
-				t.Fatalf("attempt %d: concurrent ticks differ from one literal tick: %s", attempt, policyFirstDifference(expected, normalized))
-			}
+			checkRecurringOccurrence(t, f, repo, test, now, before, sequence, metadata, journal, got)
 		}
 	})
 	t.Run("stale-image-conflict-retries", func(t *testing.T) {
-		// Another server edits the colliding issue SLA row after the warm view
-		// installed its image. The occurrence edits the same row: its rebase
-		// conflicts, it refreshes and retries, and the result is the literal
-		// sequential order (peer edit, then occurrence).
-		test := recurringOccurrenceCase{name: "conflict", edit: cases[11].edit}
+		// The peer edits a colliding SLA after the serving generation was installed.
+		test := recurringOccurrenceCase{name: "conflict", sequence: 2500, want: 4, edit: cases[11].edit}
+		workspace := f.data.Workspace.URLKey
+		peerDue := now.Add(42 * time.Minute)
 		peer := func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw206_peer", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw206_peer", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.IssueSLAs {
 					if data.IssueSLAs[index].ID == f.recurringOccurrenceId("colliding-later") {
 						data.IssueSLAs[index].RemainingMinutes = 42
+						data.IssueSLAs[index].DueAt = peerDue
 					}
 				}
 				return nil
@@ -632,48 +738,51 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		occurrence := func(service *server) error {
-			_, err := service.createRecurringOccurrence(context.Background(), f.data.Workspace.URLKey, f.recurringOccurrenceId("source"), now)
-			return err
-		}
-		recurringOccurrenceSeed(t, f, test, now, false)
-		want, wantStarted := recurringOccurrenceRun(t, f, f.repository, test, now, func(service *server) (any, error) {
-			peer(t)
-			return nil, occurrence(service)
-		})
-		want.Webhooks, want.Realtime, want.Events = nil, nil, nil
-		expected := recurringOccurrenceNormalize(t, want, wantStarted)
 		for _, reload := range []bool{false, true} {
 			recurringOccurrenceSeed(t, f, test, now, reload)
-			got, started := recurringOccurrenceRun(t, f, f.probe, test, now, func(service *server) (any, error) {
-				peer(t)
-				return nil, occurrence(service)
+			repo := reopenRecurringFixture(t, f)
+			if reload {
+				if err := repo.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			peer(t)
+			f.recurringOccurrenceExec(t, `UPDATE issue_number_sequences SET last_number=2500 WHERE workspace_key=?`, workspace)
+			before := discussionWriteSql(t, f.notificationsFixture)
+			sequence := f.recurringOccurrenceRows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, workspace)
+			metadata := automationCycleScheduleMetadata(t, f)
+			journal := recurringOccurrenceJournal(t, repo, f.data.Workspace.ID, "")
+			got := recurringOccurrenceRun(t, f, repo, recurringOccurrenceCall(f, test, now))
+			checkRecurringOccurrence(t, f, repo, test, now, before, sequence, metadata, journal, got)
+			row := slices.IndexFunc(got.Metadata, func(row metadataRow) bool {
+				return row.Field == "issueSlas" && row.Key == f.recurringOccurrenceId("colliding-later")
 			})
-			got.Webhooks, got.Realtime, got.Events = nil, nil, nil
-			if normalized := recurringOccurrenceNormalize(t, got, started); normalized != expected {
-				t.Fatalf("reload=%t: stale image state differs from the literal order: %s", reload, policyFirstDifference(expected, normalized))
+			var sla domain.IssueSLA
+			if row < 0 || json.Unmarshal(got.Metadata[row].Data, &sla) != nil || !sla.DueAt.Equal(peerDue) || sla.RemainingMinutes != 42 {
+				t.Fatalf("reload=%t: occurrence did not preserve the peer's SLA edit", reload)
 			}
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		test := recurringOccurrenceCase{name: "cancelled"}
-		for _, bounded := range []bool{false, true} {
+		for _, reload := range []bool{false, true} {
 			recurringOccurrenceSeed(t, f, test, now, false)
 			source := f.repository
-			if bounded {
-				source = f.probe
+			if reload {
+				source = reopenRecurringFixture(t, f)
 			}
 			before := discussionWriteSql(t, f.notificationsFixture)
-			got, _ := recurringOccurrenceRun(t, f, source, test, now, func(service *server) (any, error) {
+			journal := recurringOccurrenceJournal(t, source, f.data.Workspace.ID, "")
+			got := recurringOccurrenceRun(t, f, source, func(service *server) (any, error) {
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 				return service.createRecurringOccurrence(ctx, f.data.Workspace.URLKey, f.recurringOccurrenceId("source"), now)
 			})
-			if !strings.Contains(got.Error, context.Canceled.Error()) || len(got.Events) != 0 || len(got.Realtime) != 0 {
-				t.Fatalf("bounded=%t cancelled occurrence: %q events=%d", bounded, got.Error, len(got.Events))
+			if !strings.Contains(got.Error, context.Canceled.Error()) || len(got.Events)+len(got.Realtime)+len(got.Webhooks) != 0 {
+				t.Fatalf("reload=%t cancelled occurrence: %q events=%d", reload, got.Error, len(got.Events))
 			}
-			if recurringOccurrenceNormalize(t, map[string]any{"Rows": before}, time.Now()) != recurringOccurrenceNormalize(t, map[string]any{"Rows": got.Rows}, time.Now()) {
-				t.Fatalf("bounded=%t cancelled occurrence changed rows", bounded)
+			if !reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(journal, recurringOccurrenceJournal(t, source, f.data.Workspace.ID, journal.Head)) {
+				t.Fatalf("reload=%t cancelled occurrence changed rows or journal", reload)
 			}
 		}
 	})
@@ -716,7 +825,7 @@ func TestRecurringOccurrenceOverLimitLeavesScheduleDue(t *testing.T) {
 	}
 	check := func(t *testing.T, call func(*server) (any, error)) {
 		t.Helper()
-		got, _ := recurringOccurrenceRun(t, f, f.repository, test, now, call)
+		got := recurringOccurrenceRun(t, f, f.repository, call)
 		if len(got.Events) != 0 || len(got.Webhooks) != 0 || len(got.Realtime) != 0 ||
 			!reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(metadata, got.Metadata) || !reflect.DeepEqual(sequence, got.Sequence) {
 			t.Fatalf("over-limit family changed persisted state or publications: %s events=%d", got.Error, len(got.Events))

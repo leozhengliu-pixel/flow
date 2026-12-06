@@ -7,10 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,48 +21,7 @@ import (
 	"flow/api/internal/store"
 )
 
-var (
-	loopRunStartClock  = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	loopRunStartMillis = regexp.MustCompile(`"(createdAt|updatedAt|nextAttemptAt|heartbeatAt|leaseUntil|started|finishedAt)":(\d{13})`)
-	leaseTT            = time.Hour
-)
-
-// loopRunStartNormalize replaces generated IDs and clocks in the encoded
-// effects, keeping every other byte (stored JSON keeps its own key order).
-func loopRunStartNormalize(raw []byte, ids map[string]string, started, finished time.Time) string {
-	text := string(raw)
-	keys := make([]string, 0, len(ids))
-	for id := range ids {
-		keys = append(keys, id)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return len(keys[i]) > len(keys[j]) || len(keys[i]) == len(keys[j]) && keys[i] < keys[j]
-	})
-	for _, id := range keys {
-		text = strings.ReplaceAll(text, id, ids[id])
-	}
-	text = loopRunStartClock.ReplaceAllStringFunc(text, func(value string) string {
-		clock, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return value
-		}
-		switch {
-		case !clock.Before(started) && !clock.After(finished):
-			return "<clock>"
-		case !clock.Add(-leaseTT).Before(started) && !clock.Add(-leaseTT).After(finished):
-			return "<clock+lease>"
-		}
-		return value
-	})
-	return loopRunStartMillis.ReplaceAllStringFunc(text, func(value string) string {
-		match := loopRunStartMillis.FindStringSubmatch(value)
-		millis, _ := strconv.ParseInt(match[2], 10, 64)
-		if millis >= started.UnixMilli() && millis <= finished.UnixMilli() {
-			return `"` + match[1] + `":"<ms>"`
-		}
-		return value
-	})
-}
+const leaseTT = time.Hour
 
 type loopRunStartCase struct {
 	name string
@@ -75,7 +33,7 @@ type loopRunStartCase struct {
 	loopID string
 	seed   func(data *domain.Bootstrap)
 	// local runs in process; async marks a local run whose execution
-	// continues after the start, so only start effects are compared.
+	// continues after the start, so the running lease is checked first.
 	local, async                bool
 	agentOff, guard             bool
 	workerBudget, localBudget   bool
@@ -85,7 +43,7 @@ type loopRunStartCase struct {
 	wantVersion                 string
 }
 
-func TestLoopRunStartDifferential(t *testing.T) {
+func TestLoopRunStartOutcomes(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -100,10 +58,6 @@ func TestLoopRunStartDifferential(t *testing.T) {
 	t.Cleanup(host.Close)
 	f := scaleCreateFixture(t, repo, fixtureService, host)
 	workspace, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
-	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reader := &scaleDatabase{config: config}
 	t.Cleanup(func() {
 		if reader.reader != nil {
@@ -160,7 +114,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 	projectLoop := func(id string, config map[string]any) domain.Loop { return loop(id, "project", config) }
 	cases := []loopRunStartCase{
 		{name: "manual-create-v1", mode: "manual", wantRuns: 1, wantVersion: target + "_v1"},
-		{name: "manual-current-version-ties", mode: "manual", wantRuns: 1, seed: func(data *domain.Bootstrap) {
+		{name: "manual-current-version-ties", mode: "manual", wantRuns: 1, wantVersion: target + "-v7-first", seed: func(data *domain.Bootstrap) {
 			data.LoopVersions = versions(target)
 		}},
 		{name: "manual-long-instructions-v1", mode: "manual", wantRuns: 1, wantVersion: target + "_v1", seed: func(data *domain.Bootstrap) {
@@ -237,8 +191,10 @@ func TestLoopRunStartDifferential(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	exec := func(t *testing.T, statement string) {
 		t.Helper()
-		rows := reader.query(t, `SELECT workspace_key FROM workspace_states WHERE workspace_key=?`, workspace)
-		_ = rows.Close()
+		if reader.reader == nil {
+			rows := reader.query(t, `SELECT workspace_key FROM workspace_states WHERE workspace_key=?`, workspace)
+			_ = rows.Close()
+		}
 		if _, err := reader.reader.ExecContext(context.Background(), statement); err != nil {
 			t.Fatal(err)
 		}
@@ -264,9 +220,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 				if (spec.rejectCreate || spec.rejectEnqueue) && config.Driver != "sqlite" {
 					t.Skip("row rejection uses a SQLite trigger; the other cases cover the configured database")
 				}
-				var want string
-				for _, source := range []*store.SQLiteStore{repo, probe} {
-					bounded := source.BoundedMetadataEnabled()
+				{
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
@@ -276,7 +230,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 						}
 					}
 					clearGuards()
-					resetCtx := store.WithMetadataFields(t.Context(), "loops", "loopVersions", "documents", "workspaceSettings")
+					resetCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops", "loopVersions", "documents", "workspaceSettings")
 					if err := repo.MutateWorkspace(resetCtx, workspace, "scale_p21.sw260_reset", "", nil, func(data *domain.Bootstrap) error {
 						big := loop(unrelated, "issue", map[string]any{"event": "comment"})
 						big.Instructions = strings.Repeat("unrelated loop instructions ", 16000)
@@ -294,14 +248,16 @@ func TestLoopRunStartDifferential(t *testing.T) {
 					}); err != nil {
 						t.Fatal(err)
 					}
+					source := repo
 					if reload {
-						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+						source, err = store.OpenDatabaseContext(t.Context(), config)
+						if err != nil {
 							t.Fatal(err)
 						}
+						t.Cleanup(func() { _ = source.Close() })
 					}
-					if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-						t.Fatal(err)
-					}
+					before := loopRunStartRows(t, reader, workspace)
+					journal := recurringOccurrenceJournal(t, source, f.data.Workspace.ID, "")
 					service := &server{store: source, agent: appconfig.AgentConfig{Enabled: !spec.agentOff, Runtime: appconfig.AgentRuntimeWorker,
 						WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: upstream.URL, Model: "flow-test", MaxOutputTokens: 256}, agentClient: upstream.Client()}
 					if spec.local {
@@ -415,7 +371,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 						dropRejection()
 					}
 					if spec.async {
-						if bounded && source.MetadataWorkUsedForTesting() == 0 {
+						if source.MetadataWorkUsedForTesting() == 0 {
 							t.Error("the local run released its captured loop allowance before it finished")
 						}
 						deadline := time.Now().Add(20 * time.Second)
@@ -423,7 +379,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 							loopGuards.mu.Lock()
 							running := loopGuards.inFlight[guardKey]
 							loopGuards.mu.Unlock()
-							if !running && (!bounded || source.MetadataWorkUsedForTesting() == 0) {
+							if !running && source.MetadataWorkUsedForTesting() == 0 {
 								break
 							}
 							if time.Now().After(deadline) {
@@ -450,52 +406,48 @@ func TestLoopRunStartDifferential(t *testing.T) {
 					source.SetWebhookSink(nil)
 					source.SetRealtimeSink(nil)
 					finished := time.Now().UTC()
-
-					ids := map[string]string{service.loopInstanceID(): "<instance>", prefix: "<prefix>-"}
-					type runEffects struct {
-						Runs   []domain.LoopRun
-						Leases [][]any
-						Queue  []store.AgentRun
-					}
-					runs := map[string]runEffects{}
+					runs := map[string]domain.LoopRun{}
 					for _, id := range loopIDs {
-						items, err := repo.ListLoopRuns(t.Context(), workspace, id, 100)
+						items, err := source.ListLoopRuns(t.Context(), workspace, id, 100)
 						if err != nil {
 							t.Fatal(err)
 						}
-						effects := runEffects{Runs: items}
-						for index, item := range items {
-							ids[item.ID] = fmt.Sprintf("<run:%s:%d>", strings.TrimPrefix(id, prefix), index)
-							queued, err := repo.SessionAgentRuns(t.Context(), workspace, item.ID, 100)
-							if err != nil {
-								t.Fatal(err)
-							}
-							for _, agentRun := range queued {
-								ids[agentRun.ID] = fmt.Sprintf("<agent:%s:%d>", strings.TrimPrefix(id, prefix), len(effects.Queue))
-								effects.Queue = append(effects.Queue, agentRun)
-								effects.Leases = append(effects.Leases, []any{"principal", agentRun.Principal})
-							}
+						if len(items) > 1 {
+							t.Fatalf("loop %s started %d runs", id, len(items))
 						}
-						rows := reader.query(t, `SELECT id,loop_id,status,lease_owner,lease_expires_at,heartbeat_at,cancel_requested FROM loop_run_records WHERE workspace_key=? ORDER BY loop_id,started_at,id`, workspace)
-						for rows.Next() {
-							var runID, runLoop, status, owner, expiry, heartbeat string
-							var cancelled int
-							if err := rows.Scan(&runID, &runLoop, &status, &owner, &expiry, &heartbeat, &cancelled); err != nil {
-								t.Fatal(err)
+						if len(items) == 1 {
+							runs[id] = items[0]
+						}
+					}
+					if len(runs) != spec.wantRuns || spec.wantRuns > 0 && runs[target].ID == "" {
+						t.Fatalf("started %d persisted runs, want %d including the target", len(runs), spec.wantRuns)
+					}
+					if spec.wantRuns == 2 && !spec.workerBudget && runs[second].ID == "" {
+						t.Fatal("the second matching loop did not start")
+					}
+					for id, item := range runs {
+						if id == held {
+							if item.ID != prefix+"held-run" || item.Status != "running" {
+								t.Fatal("the budget probe changed the held run")
 							}
-							if runLoop == id {
-								effects.Leases = append(effects.Leases, []any{runID, status, owner, expiry, heartbeat, cancelled})
-							}
+							continue
 						}
-						if err := rows.Err(); err != nil {
-							t.Fatal(err)
+						wantTrigger := spec.mode
+						if wantTrigger == "concurrent" {
+							wantTrigger = "manual"
 						}
-						_ = rows.Close()
-						if spec.async {
-							// The run's own execution updates its record after the handoff.
-							effects = runEffects{Runs: nil, Leases: [][]any{{len(items)}}}
+						if item.LoopID != id || item.StartedAt.Before(started) || item.StartedAt.After(finished) || item.VersionID == "" || item.Trigger != wantTrigger {
+							t.Fatalf("stored run has invalid loop, time, version, or trigger: %+v", item)
 						}
-						runs[strings.TrimPrefix(id, prefix)] = effects
+						if spec.wantVersion != "" && item.VersionID != spec.wantVersion {
+							t.Fatalf("run selected version %s, want %s", item.VersionID, spec.wantVersion)
+						}
+						queued := !(spec.local || spec.workerBudget || spec.rejectEnqueue)
+						checkLoopRunStartLease(t, source, reader, workspace, item, queued, f.data.Viewer.ID)
+						if (spec.workerBudget || spec.localBudget) && (item.Status != "failed" || item.FailureReason != "budget_exhausted") ||
+							spec.rejectEnqueue && (item.Status != "failed" || item.FailureReason != "unavailable") {
+							t.Fatalf("failed start stored the wrong outcome: %+v", item)
+						}
 					}
 					var events []domain.DomainEvent
 					for _, id := range loopIDs {
@@ -507,82 +459,24 @@ func TestLoopRunStartDifferential(t *testing.T) {
 							if prior[event.ID] {
 								continue
 							}
-							ids[event.ID] = fmt.Sprintf("<event:%d>", len(events))
-							var payload struct {
-								RunID string `json:"runId"`
-							}
-							if json.Unmarshal(event.Payload, &payload) == nil && payload.RunID != "" && ids[payload.RunID] == "" {
-								ids[payload.RunID] = fmt.Sprintf("<unpersisted-run:%d>", len(events))
-							}
 							events = append(events, event)
 						}
 					}
 					mu.Lock()
 					hooks, live := slices.Clone(webhooks), slices.Clone(realtime)
 					mu.Unlock()
-					if spec.async {
-						hooks = slices.DeleteFunc(hooks, func(event domain.DomainEvent) bool { return !strings.HasPrefix(event.Type, "loop.") })
-						live = slices.DeleteFunc(live, func(event domain.RealtimeEvent) bool { return !strings.HasPrefix(event.Type, "loop.") })
-					}
-					for index, event := range live {
-						if ids[event.ID] == "" {
-							ids[event.ID] = fmt.Sprintf("<realtime:%d>", index)
+					wants := []string{}
+					for _, id := range []string{target, second} {
+						if runs[id].ID == "" && !(id == target && spec.rejectCreate) {
+							continue
 						}
-					}
-					var metadata []any
-					rows := reader.query(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions','documents') ORDER BY field,collection_order,record_key`, workspace)
-					for rows.Next() {
-						var field, key string
-						var order int
-						var raw []byte
-						if err := rows.Scan(&field, &key, &order, &raw); err != nil {
-							t.Fatal(err)
+						if spec.mode == "schedule" {
+							wants = append(wants, "loop.scheduled:"+id)
 						}
-						metadata = append(metadata, []any{field, key, order, json.RawMessage(raw)})
+						wants = append(wants, "loop.run_started:"+id)
 					}
-					if err := rows.Err(); err != nil {
-						t.Fatal(err)
-					}
-					_ = rows.Close()
-					rows = reader.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
-					for rows.Next() {
-						var raw []byte
-						if err := rows.Scan(&raw); err != nil {
-							t.Fatal(err)
-						}
-						metadata = append(metadata, []any{"root", json.RawMessage(raw)})
-					}
-					if err := rows.Err(); err != nil {
-						t.Fatal(err)
-					}
-					_ = rows.Close()
-					encoded, err := json.Marshal(map[string]any{
-						"results": results, "runs": runs, "events": events, "webhooks": hooks, "realtime": live, "metadata": metadata,
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-					got := loopRunStartNormalize(encoded, ids, started, finished)
-					if !bounded {
-						want = got
-						total := 0
-						for _, effects := range runs {
-							total += len(effects.Runs)
-							if spec.async {
-								total += effects.Leases[0][0].(int)
-							}
-						}
-						if total != spec.wantRuns {
-							t.Fatalf("literal fixture started %d runs, want %d", total, spec.wantRuns)
-						}
-						if spec.wantVersion != "" && !strings.Contains(got, `"versionId":"`+strings.ReplaceAll(spec.wantVersion, prefix, "<prefix>-")+`"`) {
-							t.Fatal("literal fixture did not record the expected version", spec.wantVersion)
-						}
-						continue
-					}
-					if got != want {
-						t.Fatalf("bounded loop run start differs from the literal start\n%s", firstDiff(want, got))
-					}
+					checkLoopRunStartPublications(t, source, f.data.Workspace.ID, journal, wants, events, hooks, live, runs)
+					checkLoopRunStartRows(t, before, loopRunStartRows(t, reader, workspace), wants, runs, started, finished)
 					if used := source.MetadataWorkUsedForTesting(); used != 0 {
 						t.Fatalf("bounded start retained %d bytes of metadata work", used)
 					}
@@ -595,13 +489,194 @@ func TestLoopRunStartDifferential(t *testing.T) {
 	}
 }
 
-// firstDiff shows both texts around their first difference.
-func firstDiff(want, got string) string {
-	index := 0
-	for index < len(want) && index < len(got) && want[index] == got[index] {
-		index++
+type loopRunStartState struct {
+	loops     []domain.Loop
+	versions  []domain.LoopVersion
+	documents []metadataRow
+	root      map[string]json.RawMessage
+	shapes    map[string]string
+}
+
+func loopRunStartRows(t *testing.T, reader *scaleDatabase, workspace string) loopRunStartState {
+	t.Helper()
+	var state loopRunStartState
+	rows := reader.query(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions','documents') ORDER BY field,collection_order,record_key`, workspace)
+	defer rows.Close()
+	for rows.Next() {
+		var row metadataRow
+		var raw []byte
+		if err := rows.Scan(&row.Field, &row.Key, &row.Order, &raw); err != nil {
+			t.Fatal(err)
+		}
+		switch row.Field {
+		case "loops":
+			var loop domain.Loop
+			if err := json.Unmarshal(raw, &loop); err != nil || loop.ID != row.Key {
+				t.Fatalf("invalid canonical loop %s: %v", row.Key, err)
+			}
+			state.loops = append(state.loops, loop)
+		case "loopVersions":
+			var version domain.LoopVersion
+			if err := json.Unmarshal(raw, &version); err != nil || version.ID != row.Key {
+				t.Fatalf("invalid canonical version %s: %v", row.Key, err)
+			}
+			state.versions = append(state.versions, version)
+		case "documents":
+			row.Data = raw
+			state.documents = append(state.documents, row)
+		}
 	}
-	start := max(index-600, 0)
-	end := func(text string) string { return text[start:min(index+600, len(text))] }
-	return fmt.Sprintf("offset %d\nliteral: %s\nbounded: %s", index, end(want), end(got))
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	rows = reader.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("workspace root missing", rows.Err())
+	}
+	var raw []byte
+	if err := rows.Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &state.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(state.root["_flowCollections"], &state.shapes); err != nil {
+		t.Fatal(err)
+	}
+	delete(state.root, "_flowCollections")
+	// Duplicate IDs live inline in the workspace root in native order.
+	for field, target := range map[string]any{"loops": &state.loops, "loopVersions": &state.versions} {
+		if raw := state.root[field]; len(raw) > 0 && string(raw) != "null" && string(raw) != "[]" {
+			if err := json.Unmarshal(raw, target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(state.root, field)
+	}
+	return state
+}
+
+func checkLoopRunStartRows(t *testing.T, before, after loopRunStartState, wants []string, runs map[string]domain.LoopRun, started, finished time.Time) {
+	t.Helper()
+	if !reflect.DeepEqual(before.root, after.root) || !reflect.DeepEqual(before.documents, after.documents) || len(before.loops) != len(after.loops) {
+		t.Fatal("loop start changed the workspace root, documents or loop count")
+	}
+	versions := slices.Clone(before.versions)
+	stamped := map[string]bool{}
+	for i, item := range before.loops {
+		stored := after.loops[i]
+		if !stamped[item.ID] && slices.Contains(wants, "loop.run_started:"+item.ID) {
+			stamped[item.ID] = true
+			if stored.LastRunAt == nil || stored.LastRunAt.Before(started) || stored.LastRunAt.After(finished) {
+				t.Fatalf("loop %s did not persist a start timestamp", item.ID)
+			}
+			if run := runs[item.ID]; run.ID != "" && !stored.LastRunAt.Equal(run.StartedAt) {
+				t.Fatalf("lastRunAt differs from the committed run for %s", item.ID)
+			}
+			item.LastRunAt = stored.LastRunAt
+			if !slices.ContainsFunc(before.versions, func(v domain.LoopVersion) bool { return v.LoopID == item.ID }) {
+				item.Version, item.VersionID = 1, item.ID+"_v1"
+				if len(after.versions) <= len(versions) {
+					t.Fatalf("missing published v1 for %s", item.ID)
+				}
+				v := after.versions[len(versions)]
+				if v.ID != item.VersionID || v.LoopID != item.ID || v.Version != 1 || v.Definition.Name != item.Name || v.Definition.Instructions != item.Instructions {
+					t.Fatalf("invalid appended v1 for %s", item.ID)
+				}
+				before.shapes["loopVersions"] = "array"
+				if slices.ContainsFunc(versions, func(old domain.LoopVersion) bool { return old.ID == v.ID }) {
+					delete(before.shapes, "loopVersions")
+				}
+				versions = append(versions, v)
+			}
+			if slices.Contains(wants, "loop.scheduled:"+item.ID) {
+				if stored.NextRunAt == nil || item.NextRunAt == nil || !stored.NextRunAt.Equal(item.NextRunAt.AddDate(0, 0, 1)) {
+					t.Fatalf("loop %s did not persist the next daily schedule", item.ID)
+				}
+				item.NextRunAt = stored.NextRunAt
+			}
+		}
+		if !reflect.DeepEqual(item, stored) {
+			t.Fatalf("stored loop fields or order changed at position %d (%s)", i, item.ID)
+		}
+	}
+	if !slices.EqualFunc(versions, after.versions, func(a, b domain.LoopVersion) bool { return reflect.DeepEqual(a, b) }) {
+		t.Fatal("loop start changed existing versions or their order")
+	}
+	if !reflect.DeepEqual(before.shapes, after.shapes) {
+		t.Fatal("loop start changed unrelated collection shapes")
+	}
+}
+
+func checkLoopRunStartLease(t *testing.T, repo *store.SQLiteStore, reader *scaleDatabase, workspace string, run domain.LoopRun, queued bool, ownerID string) {
+	t.Helper()
+	items, err := repo.SessionAgentRuns(t.Context(), workspace, run.ID, 100)
+	if err != nil || queued && len(items) != 1 || !queued && len(items) != 0 {
+		t.Fatalf("loop run queue size %d, want queued=%t: %v", len(items), queued, err)
+	}
+	rows := reader.query(t, `SELECT workspace_key,status,lease_owner,lease_expires_at,heartbeat_at,cancel_requested FROM loop_run_records WHERE id=?`, run.ID)
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("run record missing", rows.Err())
+	}
+	var key, status, owner, expiry, heartbeat string
+	var cancelled int
+	if err := rows.Scan(&key, &status, &owner, &expiry, &heartbeat, &cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if key != workspace || status != run.Status || cancelled != 0 {
+		t.Fatalf("run lease status %q cancelled=%d, want %q", status, cancelled, run.Status)
+	}
+	if queued {
+		item := items[0]
+		var principal agentRunPrincipal
+		if err := json.Unmarshal(item.Principal, &principal); err != nil || principal.UserID != ownerID || principal.Mode != agentRunModeUser ||
+			item.Kind != store.AgentRunKindLoop || item.SessionID != run.ID || item.IdempotencyKey != "loop-run:"+run.ID || status != "running" || owner != workerLoopLeaseOwner(item.ID) {
+			t.Fatalf("worker queue or lease did not bind to run %s and its owner: %v", run.ID, err)
+		}
+		until, untilErr := time.Parse(time.RFC3339Nano, expiry)
+		beat, beatErr := time.Parse(time.RFC3339Nano, heartbeat)
+		if untilErr != nil || beatErr != nil || until.Sub(beat) != leaseTT || run.HeartbeatAt == nil || !run.HeartbeatAt.Equal(beat) {
+			t.Fatalf("incorrect queued loop lease expiry (%s) or heartbeat (%s)", expiry, heartbeat)
+		}
+	}
+}
+
+func checkLoopRunStartPublications(t *testing.T, repo *store.SQLiteStore, workspaceID string, before store.CommittedPage, wants []string, events, hooks []domain.DomainEvent, live []domain.RealtimeEvent, runs map[string]domain.LoopRun) {
+	t.Helper()
+	after := recurringOccurrenceJournal(t, repo, workspaceID, before.Head)
+	hooks = slices.DeleteFunc(hooks, func(event domain.DomainEvent) bool { return !strings.HasPrefix(event.Type, "loop.") })
+	live = slices.DeleteFunc(live, func(event domain.RealtimeEvent) bool { return !strings.HasPrefix(event.Type, "loop.") })
+	if after.AuthzEpoch != before.AuthzEpoch || len(wants) != len(events) || len(wants) != len(hooks) || len(wants) != len(live) {
+		t.Fatalf("loop start wanted %d commits at epoch %s, got %d/%d/%d events/hooks/realtime at epoch %s", len(wants), before.AuthzEpoch, len(events), len(hooks), len(live), after.AuthzEpoch)
+	}
+	if len(wants) == 0 && after.Head != before.Head {
+		t.Fatal("refused loop start advanced the journal")
+	}
+	priorIndex := -1
+	for i, want := range wants {
+		event := hooks[i]
+		if want != event.Type+":"+event.AggregateID || live[i].ID != event.ID || live[i].Type != event.Type || live[i].AggregateID != event.AggregateID {
+			t.Fatalf("ordered loop publication %d was %s:%s, want %s", i, event.Type, event.AggregateID, want)
+		}
+		if !slices.ContainsFunc(events, func(stored domain.DomainEvent) bool {
+			return stored.ID == event.ID && stored.Type == event.Type && stored.AggregateID == event.AggregateID && string(stored.Payload) == string(event.Payload)
+		}) {
+			t.Fatalf("published event %s does not match its persisted event", want)
+		}
+		if event.Type == "loop.run_started" {
+			var payload struct{ RunID string }
+			if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.RunID == "" || runs[event.AggregateID].ID != "" && payload.RunID != runs[event.AggregateID].ID {
+				t.Fatalf("invalid run-start event binding: %v", err)
+			}
+		}
+		seq, err := repo.RecordJournalEventSeq(t.Context(), event.ID)
+		index := slices.IndexFunc(after.Transactions, func(tx store.CommittedChange) bool { return tx.Seq == seq })
+		if err != nil || index <= priorIndex {
+			t.Fatalf("loop start event did not advance the replay cursor in order: %d after %d, %v", index, priorIndex, err)
+		}
+		priorIndex = index
+	}
 }

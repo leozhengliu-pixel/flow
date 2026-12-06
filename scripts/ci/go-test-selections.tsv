@@ -326,7 +326,7 @@ dialect	./cmd/server	TestLoopReplyAndTimeoutDifferential
 dialect	./cmd/server	TestLoopRunColdToolWrite
 dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
-dialect	./cmd/server	TestLoopRunStartDifferential
+dialect	./cmd/server	TestLoopRunStartOutcomes
 dialect	./cmd/server	TestLoopSettingsSourceHold
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTextDifferential
@@ -391,8 +391,8 @@ dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
 dialect	./cmd/server	TestRecurringFourMiBDescriptionRequiredSuccess
-dialect	./cmd/server	TestRecurringNormalizationTickerDifferential
-dialect	./cmd/server	TestRecurringOccurrenceDifferential
+dialect	./cmd/server	TestRecurringNormalizationTickerOutcomes
+dialect	./cmd/server	TestRecurringOccurrenceOutcomes
 dialect	./cmd/server	TestRecurringOccurrenceOverLimitLeavesScheduleDue
 dialect	./cmd/server	TestReferenceAuthorizationOutcomes
 dialect	./cmd/server	TestReferenceAuthorizationOutcomesPart2
@@ -1304,11 +1304,11 @@ dialect	./internal/store	TestLargeInlineRootPeerReload
 dialect	./internal/store	TestLargeInlineRootRepeatedRecognizedProperties
 dialect	./internal/store	TestLargeInlineWriteCancellation
 dialect	./internal/store	TestLargeInlineWriteDifferential
-dialect	./internal/store	TestLargeLoopRunStampDifferential
-dialect	./internal/store	TestLargeLoopRunStampDifferentialPart2
-dialect	./internal/store	TestLargeLoopRunStampDifferentialPart2Reloaded
-dialect	./internal/store	TestLargeLoopRunStampDifferentialPart3
-dialect	./internal/store	TestLargeLoopRunStampDifferentialPart4
+dialect	./internal/store	TestLargeLoopRunStampGolden
+dialect	./internal/store	TestLargeLoopRunStampGoldenPart2
+dialect	./internal/store	TestLargeLoopRunStampGoldenPart2Reloaded
+dialect	./internal/store	TestLargeLoopRunStampGoldenPart3
+dialect	./internal/store	TestLargeLoopRunStampGoldenPart4
 dialect	./internal/store	TestLargeRetryRecordDecode
 dialect	./internal/store	TestLargeRowConflictRefreshAndRetry
 dialect	./internal/store	TestLargeRowTypedWork
@@ -1457,7 +1457,7 @@ dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
 dialect	./internal/store	TestLoopRecordExists
-dialect	./internal/store	TestLoopRunStampDifferential
+dialect	./internal/store	TestLoopRunStampOutcomes
 dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
 dialect	./internal/store	TestLoopRunStartReadLifetimes
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation

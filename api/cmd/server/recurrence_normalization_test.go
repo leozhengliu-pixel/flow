@@ -37,7 +37,7 @@ func recurrenceNormalizationRows(t *testing.T, reader *scaleDatabase, workspace 
 	return result
 }
 
-func TestRecurringNormalizationTickerDifferential(t *testing.T) {
+func TestRecurringNormalizationTickerOutcomes(t *testing.T) {
 	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
 		if _, err := time.LoadLocation(zone); err != nil {
 			t.Skip("recurrence fixture requires tzdata", zone)
@@ -45,10 +45,6 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 	}
 	f := newRecurringFixture(t)
 	repo, workspace := f.repository, f.key
-	probe, err := repo.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	reader := &scaleDatabase{config: store.DatabaseConfig{Driver: "sqlite", Path: f.path}}
 	t.Cleanup(func() {
 		if reader.reader != nil {
@@ -105,10 +101,6 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 	}
 	mutate := func(t *testing.T, change func(*domain.Bootstrap)) {
 		t.Helper()
-		for _, source := range []*store.SQLiteStore{repo, probe} {
-			source.SetWebhookSink(nil)
-			source.SetRealtimeSink(nil)
-		}
 		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw156_fixture", "", nil, func(data *domain.Bootstrap) error {
 			change(data)
 			return nil
@@ -116,15 +108,10 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-			t.Fatal(err)
-		}
 	}
-	pairs := 0
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			outcomes := []any{}
-			for _, source := range []*store.SQLiteStore{repo, probe} {
+		for _, reload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reload=%t", test.name, reload), func(t *testing.T) {
 				mutate(t, func(data *domain.Bootstrap) {
 					var restored domain.Bootstrap
 					if err := json.Unmarshal(saved, &restored); err != nil {
@@ -161,6 +148,14 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 						}
 					}
 				})
+				source := repo
+				if reload {
+					source, err = store.OpenSQLiteTestFixture(f.path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = source.Close() })
+				}
 				service := &server{store: source}
 				if test.changeZone {
 					beforeWarm := recurrenceNormalizationRows(t, reader, workspace)
@@ -175,8 +170,13 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 						settings.Timezone = "America/New_York"
 						data.TeamSettings[data.Issues[0].Team.ID] = settings
 					})
+					if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
+						t.Fatal(err)
+					}
 				}
 				before := recurrenceNormalizationRows(t, reader, workspace)
+				journal := recurringOccurrenceJournal(t, source, baseline.Workspace.ID, "")
+				decodes := source.WorkspaceMetadataDecodes()
 				preimage := f.issues()
 				priorIDs := map[string]bool{}
 				for _, issue := range preimage {
@@ -188,22 +188,24 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 						priorIDs[event.ID] = true
 					}
 				}
-				got := discussionWriteOutcome{}
+				var hooks []domain.DomainEvent
+				var live []domain.RealtimeEvent
 				checkPublication := func() {
-					if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
+					if source.MetadataWorkUsedForTesting() == 0 {
 						t.Error("recurrence publication lost mutation output ownership")
 					}
 				}
 				source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 					checkPublication()
-					got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
+					hooks = append(hooks, event)
 				})
 				source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 					checkPublication()
-					got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
+					live = append(live, event)
 				})
+				defer source.SetWebhookSink(nil)
+				defer source.SetRealtimeSink(nil)
 				var output bytes.Buffer
-				started := time.Now().UTC()
 				var callErr error
 				statements := 0
 				measureSQL := test.name == "legacy-without-due"
@@ -230,27 +232,25 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 					}
 					callErr = service.normalizeLegacyRecurringIssues(ctx, key, tick)
 				}()
-				finished := time.Now().UTC()
-				source.SetWebhookSink(nil)
-				source.SetRealtimeSink(nil)
 				if test.cancel && !errors.Is(callErr, context.Canceled) || !test.cancel && callErr != nil {
 					t.Fatal("recurrence ticker error changed", callErr)
 				}
-				got.Rows = recurrenceNormalizationRows(t, reader, workspace)
-				updatedCount := 0
+				after := recurrenceNormalizationRows(t, reader, workspace)
+				updates := map[string]domain.Issue{}
+				eventsByID := map[string]domain.DomainEvent{}
 				for index, previous := range preimage {
 					current := f.issue(previous.ID)
 					expected := previous
 					if index < len(test.schedules) {
 						input := test.schedules[index]
 						if input.changed && !test.missing && !test.cancel {
-							updatedCount++
 							expected.DueDate = nil
 							if input.wantDue != "" {
 								value := input.wantDue
 								expected.DueDate = &value
 							}
 							expected.NextOccurrenceAt, expected.Version, expected.UpdatedAt = instant(input.wantNext), previous.Version+1, tick
+							updates[previous.ID] = expected
 							next := "none"
 							if expected.NextOccurrenceAt != nil {
 								next = expected.NextOccurrenceAt.Format(time.RFC3339)
@@ -274,39 +274,54 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 								!reflect.DeepEqual(notificationsJSON(t, event.Payload), notificationsJSON(t, map[string]string{"automation": "recurring"})) {
 								t.Fatal("normalization changed original event type/aggregate/payload", event)
 							}
-							got.Events = append(got.Events, event)
+							eventsByID[event.ID] = event
 						}
 					}
 				}
-				if len(got.Rows.Issues) != len(before.Issues) || len(got.Events) != updatedCount || len(got.Webhooks) != updatedCount || len(got.Realtime) != updatedCount ||
+				updatedCount := len(updates)
+				if len(after.Issues) != len(before.Issues) || len(eventsByID) != updatedCount || len(hooks) != updatedCount || len(live) != updatedCount ||
 					strings.Count(output.String(), "upgraded:") != updatedCount {
-					t.Fatal("normalization changed issue/event/publication/log count", updatedCount, len(got.Events), len(got.Webhooks), len(got.Realtime), output.String())
+					t.Fatal("normalization changed issue/event/publication/log count", updatedCount, len(eventsByID), len(hooks), len(live), output.String())
 				}
-				if updatedCount == 0 && !reflect.DeepEqual(before, got.Rows) {
-					t.Fatal("no-op/missing/canceled normalization changed issue SQL rows")
+				for index, priorRaw := range before.Issues {
+					prior, row := priorRaw.([]any), after.Issues[index].([]any)
+					id := prior[0].(string)
+					if row[0] != id || row[2] != prior[2] {
+						t.Fatalf("normalization changed the order of issue %s", id)
+					}
+					if want, changed := updates[id]; changed {
+						if row[1] != int64(want.Version) {
+							t.Fatalf("persisted issue %s version=%v, want %d", id, row[1], want.Version)
+						}
+					} else if !reflect.DeepEqual(prior, row) {
+						t.Fatalf("normalization changed unrelated issue %s", id)
+					}
 				}
-				if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+				page := recurringOccurrenceJournal(t, source, baseline.Workspace.ID, journal.Head)
+				if page.AuthzEpoch != journal.AuthzEpoch || (page.Head == journal.Head) != (updatedCount == 0) || len(page.Transactions) != updatedCount {
+					t.Fatal("normalization changed authorization epoch or advanced the wrong number of transactions")
+				}
+				for index, hook := range hooks {
+					event := eventsByID[hook.ID]
+					if _, changed := updates[event.AggregateID]; !changed || hook.Type != event.Type || hook.AggregateID != event.AggregateID ||
+						live[index].ID != event.ID || live[index].Type != event.Type || live[index].AggregateID != event.AggregateID {
+						t.Fatalf("publication %d does not match a committed issue update", index)
+					}
+					seq, err := source.RecordJournalEventSeq(t.Context(), event.ID)
+					if err != nil || seq != page.Transactions[index].Seq {
+						t.Fatalf("publication %d is out of journal order: %s %v", index, seq, err)
+					}
+				}
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes {
 					t.Fatal("normalization retained bounded work or decoded complete metadata")
 				}
 				if measureSQL {
-					t.Logf("representative_recurrence_normalization bounded=%t observed_SQL=%d", source.BoundedMetadataEnabled(), statements)
-				}
-				// The standard logger is process-wide: background schedulers of
-				// servers other tests closed can write to it meanwhile ("sql:
-				// database is closed"). Compare the recurrence ticker's own lines.
-				var recurrenceLog strings.Builder
-				for _, line := range strings.SplitAfter(output.String(), "\n") {
-					if strings.HasPrefix(line, "Recurring issue ") {
-						recurrenceLog.WriteString(line)
+					if statements == 0 || statements > 80 {
+						t.Fatalf("normalization used %d SQL statements, want 1 through 80", statements)
 					}
+					t.Logf("representative recurrence normalization SQL statements=%d", statements)
 				}
-				outcomes = append(outcomes, map[string]any{"effects": discussionWriteNormalized(t, got, before, started, finished), "log": recurrenceLog.String()})
-			}
-			if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-				t.Fatal("actual normalization ticker SQL/event/publication/log differential", policyFirstDifference(outcomes[0], outcomes[1]))
-			}
-			pairs++
-		})
+			})
+		}
 	}
-	t.Logf("actual recurrence-normalization ticker pairs=%d; captured tick clock exact; no occurrence creation invoked", pairs)
 }

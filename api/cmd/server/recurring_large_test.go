@@ -31,73 +31,35 @@ func TestRecurringFourMiBDescriptionRequiredSuccess(t *testing.T) {
 	}
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("sql-reloaded=%t", reload), func(t *testing.T) {
-			var expected string
-			for _, bounded := range []bool{false, true} {
-				recurringOccurrenceSeed(t, f, test, now, false)
-				source := f.repository
-				if reload {
-					advancedScheduleReloadSource(t, f.notificationsFixture, source)
+			recurringOccurrenceSeed(t, f, test, now, false)
+			source := f.repository
+			if reload {
+				source = reopenRecurringFixture(t, f)
+			}
+			before := discussionWriteSql(t, f.notificationsFixture)
+			sequence := f.recurringOccurrenceRows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, f.data.Workspace.URLKey)
+			metadata := automationCycleScheduleMetadata(t, f)
+			journal := recurringOccurrenceJournal(t, source, f.data.Workspace.ID, "")
+			got := recurringOccurrenceRun(t, f, source, recurringOccurrenceCall(f, test, now))
+			checkRecurringOccurrence(t, f, source, test, now, before, sequence, metadata, journal, got)
+			created := got.Created.(*domain.Issue)
+			if created.Description != body {
+				t.Fatal("returned occurrence lost the four MiB description")
+			}
+			checked := 0
+			for _, value := range got.Rows.Issues {
+				row := value.([]any)
+				if row[0] != created.ID && row[0] != f.recurringOccurrenceId("source") {
+					continue
 				}
-				if bounded {
-					source = f.probe
-					if reload {
-						var err error
-						source, err = f.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
-						if err != nil {
-							t.Fatal(err)
-						}
-						// The constructor captures installed native values.
-						// Advance again to force the bounded SQL loader too.
-						advancedScheduleReloadSource(t, f.notificationsFixture, source)
-					}
+				var issue domain.Issue
+				if err := json.Unmarshal(row[3].(json.RawMessage), &issue); err != nil || issue.Description != body {
+					t.Fatalf("persisted description lost for %s: %v", row[0], err)
 				}
-				got, started := recurringOccurrenceRun(t, f, source, test, now, recurringOccurrenceCall(f, test, now))
-				created, ok := got.Created.(*domain.Issue)
-				if got.Error != "" || !ok || created == nil || created.Description != body || len(created.SubIssueIDs) != test.want-1 {
-					t.Fatalf("bounded=%t: required 4 MiB recurring family success failed: error=%q created=%t",
-						bounded, got.Error, ok && created != nil)
-				}
-				if len(got.Events) != 1 || len(got.Webhooks) != 1 || len(got.Realtime) < 1+test.want {
-					t.Fatalf("bounded=%t: required recurring publication missing: events=%d webhooks=%d realtime=%d",
-						bounded, len(got.Events), len(got.Webhooks), len(got.Realtime))
-				}
-				complete := map[string]bool{f.recurringOccurrenceId("source"): false, created.ID: false}
-				for _, value := range got.Rows.Issues {
-					row, ok := value.([]any)
-					if !ok || len(row) != 4 {
-						t.Fatal("unexpected existing SW206 canonical issue tuple")
-					}
-					id, ok := row[0].(string)
-					if !ok {
-						t.Fatal("canonical issue tuple lost its physical ID")
-					}
-					if _, selected := complete[id]; !selected {
-						continue
-					}
-					raw, ok := row[3].(json.RawMessage)
-					if !ok {
-						t.Fatal("canonical issue tuple lost its complete raw body")
-					}
-					var issue domain.Issue
-					if err := json.Unmarshal(raw, &issue); err != nil {
-						t.Fatal(err)
-					}
-					if issue.Description != body {
-						t.Fatalf("bounded=%t: canonical recurring description was lost for %s", bounded, id)
-					}
-					complete[id] = true
-				}
-				for id, found := range complete {
-					if !found {
-						t.Fatalf("bounded=%t: required complete canonical row missing for %s", bounded, id)
-					}
-				}
-				normalized := recurringOccurrenceNormalize(t, got, started)
-				if !bounded {
-					expected = normalized
-				} else if normalized != expected {
-					t.Fatalf("required 4 MiB recurring output/canonical/publication differs: %s", policyFirstDifference(expected, normalized))
-				}
+				checked++
+			}
+			if checked != 2 {
+				t.Fatal("missing source or occurrence row")
 			}
 		})
 	}

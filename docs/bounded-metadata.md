@@ -72,8 +72,7 @@ fleet cutover and rollback.
    enabled, ready record journal` and stays off.
 3. The metadata catalog is complete for every workspace (see below).
 4. Every consumer of whole-workspace data is either migrated to HOT or
-   reviewed as COLD. This is a property of the build, not of your setup; a
-   build that still has unreviewed consumers refuses the flag (see
+   reviewed as COLD. A build with unreviewed consumers refuses startup (see
    [Startup refusals](#startup-refusals)).
 
 Upgrading a database that had journal capture disabled marks each
@@ -233,8 +232,9 @@ reserved from that budget, so a large record waits for or holds back other
 metadata work instead of growing memory past it. The reservation is
 conservative: admitting a workspace with a 24 MB document reserved 384 MB of
 work and peaked at about 52 MB of live heap. A `metadata_work_budget`
-reason without record sizes means the process budget was in use by other work.
-Restart to retry admission. All bounded starts prepare the journal and
+reason without record sizes can also occur when combined reservations exceed
+the available read share. Rehearse with the deployment's limits and raise the
+work budget if admission still fails. Startup prepares the journal and
 catalog before admission. The journal opens checkpoints for new collections
 when their first records are written.
 
@@ -247,7 +247,7 @@ when their first records are written.
    running on older replicas before preparing or activating bounded metadata.
    Capture triggers are shared. Coordinate upgrades of installations that explicitly
    disabled the journal to avoid old writers removing those triggers.
-4. Start the new release with the default flags. Check the aggregate
+4. Start the new release. Check the aggregate
    preparation and admission logs before sending traffic to each replica.
    See the [activation runbook](bounded-metadata-activation.md).
 
@@ -287,13 +287,13 @@ overrides can spend additional headroom. Sizing is per replica.
 | `FLOW_COLD_PROJECTION_CONCURRENCY` | One per 512 MiB, from 2 to 8 | Concurrent COLD projections per replica. Positive integer. |
 | `FLOW_COLD_SLOTS` | One per GiB, from 1 to 4 | Concurrent COLD facades. Each owns a private copy of the decoded workspace. COLD writes still serialize. Positive integer. |
 | `FLOW_COLD_VIEW_LANES` | One per GiB, from 1 to 4 | Concurrent legacy views. Read-only projections clone their output from the shared image. Other views use private copies. Positive integer. |
-| `FLOW_METADATA_READ_CONCURRENCY` | One per 512 MiB, from 4 to 16 | Concurrent issue bootstrap requests on a bounded replica. Readers of one generation share its immutable image and reserve their own projection work. Flag-off defaults to 4. Positive integer. |
+| `FLOW_METADATA_READ_CONCURRENCY` | One per 512 MiB, from 4 to 16 | Concurrent issue bootstrap requests. Readers of one generation share its immutable image and reserve their own projection work. Positive integer. |
 | `FLOW_COLD_DECODE_CACHE_BYTES` | 35% of the target | Budget for decoded workspace images, including record memos and indexes. The cache evicts entire workspaces in least-recently-used order. An image too large for this budget falls back to request-local reads. `0` turns the cache off. |
 | `FLOW_COLD_DECODE_CACHE_IDLE` | `5m` | A cached image unused this long is dropped. Go duration. |
 | Encoded bootstrap cache | 1/16 of the target | Memory shared by retained JSON and the active cache producer. The issue bootstrap reuses encoded project, initiative and document fields for the same generation and visibility scope after computing live authorization and decorations. Fields that depend on file URL signing are encoded per request. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | `268435456` | See [Related settings](#related-settings). |
 | `FLOW_SLOW_MUTATION_MS` | `500` | Threshold for the `slow workspace mutation` log line. `0` disables it. |
-| `FLOW_METADATA_WORK_BYTES` | 25% of the target | Aggregate admission across concurrent metadata operations. One operation, and one record in it, may use up to 256 MiB or the whole budget when it is larger, at startup and in requests alike, so a record that bounded admission accepts can also be read and edited. A bounded start needs at least 194 MiB (one whole-policy admission); with less it falls back to legacy reads with reason `metadata_work_budget`. |
+| `FLOW_METADATA_WORK_BYTES` | 25% of the target | Aggregate admission across concurrent metadata operations. Startup needs at least 194 MiB for one whole-policy admission. A larger database or individual records may require more. Startup exits with `metadata_work_budget` when admission fails. |
 | `FLOW_METADATA_POLICY_BYTES` | 1/16 of the target | Resident policy of all workspaces together, in bytes. One workspace's policy may take at most 192 MiB. |
 | `FLOW_METADATA_SOURCE_BYTES` | 1/32 of the target | Memory budget for installed workspace sources. Each workspace uses a 128 KiB descriptor charge. At startup, 16 MiB must remain free for request work and new workspaces. |
 | `server.database.metadataSpoolBytes` (YAML) | 4 GiB | Temporary-file space budget for workspace sources and logical scratch files. Helm uses `database.metadataSpoolBytes`. Check available disk space for your replica. |
@@ -339,8 +339,7 @@ pattern from the route table. A route that runs COLD is listed there as
 
 ### Summary lines
 
-With the flag on the server also writes two structured lines. There is no
-metrics endpoint.
+The server also writes two structured lines.
 
 **`bounded metadata: catalog`**, once per workspace at startup: `workspace`,
 `complete`, `collections`, `incompleteCollections`. It is `INFO` when the
