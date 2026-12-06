@@ -3045,7 +3045,7 @@
     "TestScaleReloadWaitReturnsTimeoutAndSharedError": 0.01,
     "TestScaleReorderingUsesTransportBudget": 0,
     "TestScaleReplayAndDequeuedBatchStayBudgeted": 0,
-    "TestScaleReplicaWritesSurviveRestart": 0.79,
+    "TestScaleReplicaWritesSurviveRestart": 14.79,
     "TestScaleRequestAttribution": 95.38,
     "TestScaleRequestHandoffOwnership": 0,
     "TestScaleRequestReadCloserRace": 0,
