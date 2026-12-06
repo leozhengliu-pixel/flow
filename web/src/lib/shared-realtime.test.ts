@@ -223,6 +223,8 @@ describe('shared realtime stream', () => {
     const ids = late.messages.map(message => message.lastEventId)
     expect(types(late)).toEqual(['resync', 'presence.updated', 'issue.updated', 'issue.updated'])
     expect(ids).toEqual(['', 'presence_1', 'evt_1', 'evt_2'])
+    expect(late.messages.map(message => message.followerBaseline)).toEqual([true, undefined, undefined, undefined])
+    expect(first.messages.some(message => message.followerBaseline)).toBe(false)
     // The existing leader and followers do not receive the replay twice.
     expect(first.messages.filter(message => message.lastEventId === 'evt_1')).toHaveLength(1)
 

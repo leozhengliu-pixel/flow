@@ -659,7 +659,11 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 	if header.data != nil && int64(len(header.data)) == header.size {
 		return p.projectJSON(ctx, cursor, bytes.NewReader(header.data), header.size)
 	}
-	if err := cursor.reserve(ctx, metadataRecordChunkBytes*4+128<<10); err != nil {
+	// Each SQLite SUBSTR walks the record's overflow pages. Read wide
+	// records in bounded pages to avoid repeating that work for every parser
+	// buffer, while keeping the body out of the directory's retained heap.
+	const pageBytes = MetadataRecordPageMaxBytes
+	if err := cursor.reserve(ctx, pageBytes*4+128<<10); err != nil {
 		return err
 	}
 	spool, err := newMetadataLogicalRecordSpool(s.metadataLogicalScratchContext(ctx, workspace))
@@ -687,7 +691,7 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 		column = "CAST(" + payload + " AS BLOB)"
 	}
 	for offset := int64(0); offset < header.size; {
-		size := min(int64(metadataRecordChunkBytes), header.size-offset)
+		size := min(int64(pageBytes), header.size-offset)
 		var chunk []byte
 		if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN "+cursor.byteLength(payload)+"=? THEN SUBSTR("+column+",?,?) ELSE NULL END FROM "+table+
 			" WHERE workspace_key=? AND field='projects' AND record_key=?", header.size, offset+1, size, workspace, locator).Scan(&chunk); err != nil {

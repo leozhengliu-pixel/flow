@@ -60,6 +60,7 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	}
 	defer tx.Rollback()
 	project.Name = "Committed name"
+	project.Description = strings.Repeat("Body outside the project directory. ", 20000)
 	journalScalePut(t, tx, workspace, "projects", project.ID, project)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -78,7 +79,13 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 				t.Fatal("fixture must be an admin outside the private team")
 			}
 			query := ProjectRecordQuery{Workspace: workspace, AllowedTeamIDs: scope.VisibleTeamIDs, Search: "committed name", IncludeTotal: true}
-			read, err := reader.repo.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+			pages := 0
+			observed := WithSQLStatementObserver(ctx, func(statement string) {
+				if strings.Contains(statement, "SUBSTR(") && strings.Contains(statement, "field='projects' AND record_key=") {
+					pages++
+				}
+			})
+			read, err := reader.repo.BeginProjectDirectoryQueryWithAccess(observed, access, query)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,6 +95,9 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 			}
 			if got := read.Page.Items[0].IssueCount; got != 1 {
 				t.Fatalf("directory issue count = %d, want 1 visible active issue", got)
+			}
+			if pages < 2 || pages > 4 || read.Page.Items[0].Description != "" {
+				t.Fatalf("wide SQL row read in %d pages with description length %d", pages, len(read.Page.Items[0].Description))
 			}
 		})
 	}

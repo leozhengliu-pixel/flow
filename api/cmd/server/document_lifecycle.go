@@ -268,10 +268,13 @@ func (s *server) validateDocumentDetailDelivery(r *http.Request, read *store.Doc
 }
 
 func (s *server) documentDetailRead(r *http.Request, summary, wire bool) (*store.DocumentRead, error) {
+	editor := summary && documentEditorSnapshot(r)
 	return s.beginDocumentDetailRead(r, store.DocumentReadRequest{
 		Ref: r.PathValue("id"), Trash: true, Suffix: summary, ReadOnly: true,
-		Summary:  wire && documentRecordCredential(r) == nil,
-		WireBody: wire && documentEditorSnapshot(r), StreamJSON: s.streamDocumentDetail(r),
+		Summary:    wire && documentRecordCredential(r) == nil,
+		WireBody:   wire && editor,
+		Versioned:  editor && s.store.RecordJournalReady(),
+		StreamJSON: s.streamDocumentDetail(r),
 	})
 }
 

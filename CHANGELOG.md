@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open the project composer with the keyboard while a directory refresh is pending.
+- Check the current resource window when a tab joins the shared stream.
+- Load large inline document editor snapshots with their revision and access epoch.
+- Read wide project rows from a stale directory's SQL snapshot in larger bounded pages.
 - Preserve project relation fields, default workflow states in sync manifests, and visible issue counts on project lists across metadata recovery and upgrades.
 - Resolve legacy document references from the SQL snapshot during concurrent writes, and recheck document and resource-window access before returning content.
 - Accept follow-up replies as soon as a loop run or its previous reply finishes.

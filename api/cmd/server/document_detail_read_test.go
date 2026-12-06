@@ -6,12 +6,90 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestInlineDocumentEditorSnapshot(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	db := newScaleDatabase(t)
+	reader, err := store.OpenDatabase(db.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	if !reader.RecordJournalReady() || reader.DocumentCheckpointRecoveryEnabled() {
+		t.Fatal("test requires an inline document snapshot with a ready journal")
+	}
+	service := &server{store: reader, authDisabled: true}
+	const docID = "inline-editor-document"
+	ctx := t.Context()
+	if err := db.repo.MutateWorkspace(ctx, db.key, "test.inline_editor_seed", docID, nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, domain.Document{ID: docID, Creator: data.Viewer, Content: "Installed body"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"installed", "stale", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			if err := reader.ReloadWorkspace(ctx, db.key); err != nil {
+				t.Fatal(err)
+			}
+			body := "Installed body"
+			if mode != "installed" {
+				body = strings.Repeat(mode+" editor body ", 18000)
+				if err := db.repo.MutateWorkspace(ctx, db.key, "test.inline_editor_update", docID, nil, func(data *domain.Bootstrap) error {
+					for i := range data.Documents {
+						if data.Documents[i].ID == docID {
+							data.Documents[i].Content = body
+							return nil
+						}
+					}
+					return errNotFound
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "unknown" {
+				if err := reader.ForgetInstalledMetadataRevisionForTesting(db.key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			revision, err := db.repo.ResourceWindowRevision(ctx, db.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			epoch, err := db.repo.AuthzEpoch(ctx, db.workspaceID)
+			if err != nil || epoch == "" {
+				t.Fatalf("read authorization epoch: %q, %v", epoch, err)
+			}
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/documents/"+docID+"?history=summary&checkpoint=latest", nil)
+			r.SetPathValue("id", docID)
+			r.Header.Set("X-Workspace-Key", db.key)
+			w := httptest.NewRecorder()
+			service.getDocument(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("editor snapshot returned %d: %.200s", w.Code, w.Body.String())
+			}
+			var got scaleDocumentSnapshot
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != docID || got.Content != body || got.RecordRevision != revision || got.AuthzEpoch != epoch {
+				t.Fatalf("snapshot id=%q body matches=%t revision=%q/%q epoch matches=%t", got.ID, got.Content == body, got.RecordRevision, revision, got.AuthzEpoch == epoch)
+			}
+			if w.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatal("editor snapshot must not be cached")
+			}
+		})
+	}
+}
 
 func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -109,7 +187,11 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 						}
 						changed = true
 					})
-					request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/documents/"+docID, nil)
+					path := "/api/documents/" + docID
+					if !tc.bearer && mode == "off" {
+						path += "?history=summary&checkpoint=latest"
+					}
+					request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 					request.Header.Set("X-Workspace-Key", db.key)
 					w := httptest.NewRecorder()
 					if tc.bearer {

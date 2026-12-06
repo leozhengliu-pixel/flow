@@ -42,6 +42,8 @@ type DocumentReadRequest struct {
 	Summary bool
 	// WireBody selects the streaming body for the editor's log-aware read.
 	WireBody bool
+	// Versioned requires a certified source for the editor's record revision.
+	Versioned bool
 	// StreamJSON is for detail callers that encode one field at a time.
 	StreamJSON bool
 	// SkipProjects leaves out the reciprocal project closure (the projects

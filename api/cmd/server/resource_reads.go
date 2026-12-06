@@ -397,6 +397,13 @@ type scaleDocumentSummary struct {
 	Revisions []scaleRevisionHeader `json:"revisions"`
 }
 
+type scaleDocumentSnapshot struct {
+	scaleDocumentSummary
+	RecordRevision    string `json:"recordRevision,omitempty"`
+	AuthzEpoch        string `json:"authzEpoch,omitempty"`
+	CheckpointReceipt string `json:"checkpointReceipt,omitempty"`
+}
+
 func scaleDocumentJSON(doc domain.Document) scaleDocumentSummary {
 	headers := scaleRevisionHeaders(doc)
 	doc.Revisions = nil
@@ -416,6 +423,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	}
 	_, signed := requestedFileURLLifetime(r)
 	wire := !signed && s.store.DocumentCheckpointRecoveryEnabled()
+	editor := documentEditorSnapshot(r)
 	for attempt := range 3 {
 		read, err := s.documentDetailRead(r, true, wire)
 		if err != nil {
@@ -436,7 +444,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			var packed *store.RecordSpool
 			var err error
 			release := func() {}
-			if !documentEditorSnapshot(r) {
+			if !editor {
 				packed, body.currentRevision, err = s.store.SpoolPackedDocumentSummary(r.Context(), key.workspace, key.id, key.version, key.contentVersion)
 				if errors.Is(err, store.ErrRecordSpoolBudget) {
 					err = nil
@@ -474,7 +482,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				defer packed.Close()
 			}
 			revision, epoch := "", ""
-			if documentEditorSnapshot(r) {
+			if editor {
 				revision, epoch = read.WorkspaceRevision(), read.AuthzEpoch()
 			}
 			writeDocumentWireSummary(w, r, doc, body, packed, revision, epoch, receipt)
@@ -485,7 +493,12 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			writeSyncError(w, err)
 			return true
 		}
-		writeJSON(w, http.StatusOK, scaleDocumentJSON(doc))
+		result := scaleDocumentSnapshot{scaleDocumentSummary: scaleDocumentJSON(doc)}
+		if entry == nil && editor && read.AuthzEpoch() != "" {
+			result.RecordRevision, result.AuthzEpoch = read.WorkspaceRevision(), read.AuthzEpoch()
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		writeJSON(w, http.StatusOK, result)
 		return true
 	}
 	return true
@@ -516,12 +529,11 @@ func writeDocumentWireSummary(w http.ResponseWriter, r *http.Request, doc domain
 		summary.Revisions[0].Current = body.currentRevision
 	}
 	header, err := json.Marshal(struct {
-		scaleDocumentSummary
-		Content           string `json:"content,omitempty"`
-		RecordRevision    string `json:"recordRevision,omitempty"`
-		AuthzEpoch        string `json:"authzEpoch,omitempty"`
-		CheckpointReceipt string `json:"checkpointReceipt,omitempty"`
-	}{scaleDocumentSummary: summary, RecordRevision: revision, AuthzEpoch: epoch, CheckpointReceipt: receipt})
+		scaleDocumentSnapshot
+		Content string `json:"content,omitempty"`
+	}{scaleDocumentSnapshot: scaleDocumentSnapshot{
+		scaleDocumentSummary: summary, RecordRevision: revision, AuthzEpoch: epoch, CheckpointReceipt: receipt,
+	}})
 	if err != nil {
 		writeSyncError(w, err)
 		return

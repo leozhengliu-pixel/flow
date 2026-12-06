@@ -94,7 +94,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
-		"document_detail_read.go": "eb9d8fb32a41def329bd79f50f9902cc4ec8779d870209b2b644793957dc2e1a",
+		"document_detail_read.go": "33ab840c39a8b81f26c0c911178bb986cd389db3db2d8a6e6cd83a2f6886e84a",
 		// Point authorization retains an installed source, and validation drops
 		// any inherited SQL reader before checking the live stamp and epoch.
 		"point_authorization.go":                 "428645cdee3ecc0652de64c34c0dbd4f4db522e4a82c33ff32175e557d4f356b",
@@ -151,7 +151,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
-		"document_read.go":                                    "db0556558976a69eab5865af458fc8de70d781955b93a01be33647b52f378c98",
+		"document_read.go":                                    "4fe093569839e850833b0a07148d3f0e343d5f38c876eba57817197030730932",
 		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
@@ -169,7 +169,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"native_reads.go":             "e32eb162a5c35bf1d68a071cbc2ae05273dfb999d8503408e8dd6adaaa67fcca",
 		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
 		"snapshot_read.go":            "419def9dc6ebd75c4e2c0f98889215dafaa7205f3fea1906a72962a06b4bb401",
-		"project_directory_query.go":  "26e2aadf680acf8552a11971248bd24739d1fdd70bf1da9211062cebabf923ee",
+		"project_directory_query.go":  "b8d91432d6ad5743e7063b702b42936bc26bb5625dd95a59310b5fc502899212",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
 		"project_reads.go": "5aa45b4f0e610a0bc772419853a2ac652c95a5a04858fb9309fcafeaf4dca655",

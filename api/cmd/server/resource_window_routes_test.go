@@ -182,6 +182,7 @@ func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
 			{http.MethodGet, "/api/documents/" + docID + "/history/revision", ""},
 			{http.MethodGet, "/api/documents/" + docID, ""},
 			{http.MethodGet, "/api/documents/" + docID + "?history=summary", ""},
+			{http.MethodGet, "/api/documents/" + docID + "?history=summary&checkpoint=latest", ""},
 			{http.MethodPost, "/api/sync/batch?surface=resource-window", `{"keys":[{"Kind":"documents","ID":"` + docID + `"}],"projection":"detail"}`},
 			{http.MethodGet, "/api/sync/changes?surface=resource-window&after=0", ""},
 		} {

@@ -289,9 +289,17 @@ test('sends small body deltas, converges in two tabs, and reopens the last edit'
     expect(bytes.every(size => size < 512)).toBe(true)
     const second = await page.context().newPage()
     try {
+      const snapshot = second.waitForResponse(response => {
+        const url = new URL(response.url())
+        return response.ok() && url.pathname.startsWith('/api/documents/') && url.searchParams.get('checkpoint') === 'latest'
+      })
+      void snapshot.catch(() => undefined)
       await second.goto(route, { waitUntil: 'domcontentloaded' })
       const other = second.locator('.document-editor .ProseMirror p').first()
       await expect.poll(() => editorText(other)).toBe(expected)
+      expect(await (await snapshot).json()).toMatchObject({
+        id, recordRevision: expect.stringMatching(/^\d+$/), authzEpoch: expect.stringMatching(/.+/),
+      })
       await other.click()
       await second.keyboard.press('End')
       await startOfBody()
