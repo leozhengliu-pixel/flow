@@ -6,7 +6,7 @@ import { askAgentAboutSelection } from '@/components/editor/selection-issue'
 import type { SelectedDescription } from '@/components/issue/editor/structured-blocks'
 import { IssueAgentTasksProvider } from '@/components/agent/issue-agent-tasks'
 import { SelectionIssueProvider } from '@/components/editor/selection-issue-provider'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { hasLoadedRouteDocumentBody } from '@/hooks/use-route-document'
@@ -37,8 +37,8 @@ import './document-print.css'
 import { useRegisterCommandContext } from '@/components/command/command-context'
 import { isActiveSubscription } from '@/lib/subscription-records'
 import {
-  copyDocumentMarkdown, copyDocumentTitle, copyDocumentUrl, DOCUMENT_TEMPLATE_APPLIED_EVENT, documentOwner, renameDocument, toggleDocumentFavorite,
-  type DocumentActionContext, type DocumentTemplateAppliedDetail, type DocumentUiAction,
+  copyDocumentMarkdown, copyDocumentTitle, copyDocumentUrl, DOCUMENT_TEMPLATE_APPLIED_EVENT, documentOwner, documentRichBody, renameDocument, toggleDocumentFavorite,
+  type DocumentActionContext, type DocumentUiAction,
 } from './document-actions'
 import { DocumentAccessDialog, type DocumentAccessChange } from './document-access-dialog'
 import { DocumentAuthorLabels } from './document-author-labels'
@@ -87,11 +87,20 @@ function latestRevision(document: FlowDocument) {
   return latest
 }
 
-export function DocumentPage({ data, document, onReload, onBack, origin, openHistoryRequest, onHistoryRequestHandled, onOpenSidebar, onNavigate, deletedEntry, bodyPending = false }: DocumentPageProps) {
+export function DocumentPage({ data, document: loadedDocument, onReload, onBack, origin, openHistoryRequest, onHistoryRequestHandled, onOpenSidebar, onNavigate, deletedEntry, bodyPending = false }: DocumentPageProps) {
   const { t } = useI18n()
   const deleted = Boolean(deletedEntry)
+  const [written, setWritten] = useState<FlowDocument>()
+  // The write response carries the body and its collaboration state together.
+  const confirmed = !deleted && written?.id === loadedDocument.id && (written.version ?? 0) > (loadedDocument.version ?? 0) ? written : undefined
+  const document = confirmed ?? loadedDocument
+  if (written && !confirmed) setWritten(undefined)
+
+  const { content, contentState } = document
+  const contentData = documentRichBody(document)
+  const projection = useMemo(() => ({ value: content, state: contentData ? JSON.stringify(contentData) : contentState }), [content, contentData, contentState])
   const [title, setTitle] = useState(document.title)
-  const [body, setBody] = useState(() => ({ value: document.content, state: document.contentData ? JSON.stringify(document.contentData) : document.contentState }))
+  const [body, setBody] = useState(projection)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -123,7 +132,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   const peopleScope = JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   const people = useResourcePeople(data.users, ownerOpen || subscribersOpen)
   const pending = useRef<number | undefined>(undefined)
-  const bodyLoaded = hasCreatedDocumentBody(document) || (bodyPending
+  const bodyLoaded = Boolean(confirmed) || hasCreatedDocumentBody(document) || (bodyPending
     ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
     : documentBodyLoaded(data, document))
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
@@ -146,8 +155,10 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   useResetOnChange([document.title], () => {
     if (!titleFocused) setTitle(document.title)
   })
-  useResetOnChange([document.content, document.contentData, document.contentState], () => {
-    setBody({ value: document.content, state: document.contentData ? JSON.stringify(document.contentData) : document.contentState })
+  useResetOnChange([projection.value, projection.state, contentState], () => {
+    setBody(projection)
+    // An unjoined document can be replaced before the server has a Yjs base.
+    if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   useEffect(() => () => window.clearTimeout(pending.current), [])
@@ -239,22 +250,16 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
   }, [openHistoryRequest, onHistoryRequestHandled])
   const restoreRevision = async (revisionId: string) => {
     const restored = await restoreDocumentRevision(document.id, revisionId)
-    setTitle(restored.title)
-    setBody({ value: restored.content, state: restored.contentData ? JSON.stringify(restored.contentData) : restored.contentState })
-    setEditorVersion(value => value + 1)
+    setWritten(restored)
     setHistoryOpen(false)
     refreshAfterConfirmedWrite(() => onReload(restored))
     toast.success(t('Content has been restored.'), { id: 'document-version-restored' })
   }
 
-  // A template applied from the chip, the "…" menu or ⌘K replaces the body: remount the editor on it.
   useEffect(() => {
     const onApplied = (event: Event) => {
-      const { documentId, template } = (event as CustomEvent<DocumentTemplateAppliedDetail>).detail
-      if (documentId !== document.id) return
-      setTitle(template.title ?? '')
-      setBody({ value: template.content ?? '', state: template.contentData ? JSON.stringify(template.contentData) : template.contentState })
-      setEditorVersion(value => value + 1)
+      const saved = (event as CustomEvent<FlowDocument>).detail
+      if (saved.id === document.id) setWritten(saved)
     }
     window.addEventListener(DOCUMENT_TEMPLATE_APPLIED_EVENT, onApplied)
     return () => window.removeEventListener(DOCUMENT_TEMPLATE_APPLIED_EVENT, onApplied)
@@ -410,7 +415,7 @@ export function DocumentPage({ data, document, onReload, onBack, origin, openHis
         {!bodyLoaded || !shouldMountEditor ? editorPlaceholder : <DocumentContentProvider documentId={document.id} content={body.value} contentState={body.state} presence={presence}>
           {deleted || bodyPending
             ? <IssueDescriptionEditor ariaLabel={t('Document content')} className="document-editor" editorRef={setLiveEditor} key={`read-only:${document.id}`} loadingFallback={editorPlaceholder} placeholder="" readOnly state={body.state} users={data.users} value={body.value}/>
-            : <CollaborativeEditor data={data} document={document} value={body.value} state={body.state} editorKey={`${document.id}:${document.collaborationId ?? ''}:${editorVersion}`} className="document-editor" presence={presence} onPresence={setPresence} showPresence={false}
+            : <CollaborativeEditor data={data} document={document} value={projection.value} state={projection.state} editorKey={`${document.collaborationId || document.id}:${editorVersion}`} className="document-editor" presence={presence} onPresence={setPresence} showPresence={false}
               readOnly={!canEdit} editorRef={setLiveEditor} loadingFallback={editorPlaceholder}
               onPersistReady={persist => { persistEditorRef.current = persist }}
               onUploadFile={async file => (await uploadDocumentAttachment(document.id, file)).url}

@@ -193,19 +193,20 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
 
   const collaborationSession = useMemo(() => {
     if (!collaboration) return undefined
-    let document
-    let seededWithoutServerState = false
-    if (collaboration.contentState) {
-      document = new YDoc()
-      try { applyUpdate(document, base64ToBytes(collaboration.contentState)) }
-      catch {
-        document.destroy()
-        document = seededCollaborationDocument(collaboration.documentId, value, state)
-        seededWithoutServerState = true
+    const { contentState } = collaboration
+    let document = contentState ? new YDoc() : seededCollaborationDocument(collaboration.documentId, value, state)
+    let knownContentVersion: number | undefined
+    if (contentState) {
+      try {
+        applyUpdate(document, base64ToBytes(contentState))
+        if (!collaboration.issueId) knownContentVersion = collaboration.documentVersion
       }
-    } else {
-      document = seededCollaborationDocument(collaboration.documentId, value, state)
-      seededWithoutServerState = true
+      catch {
+        // Request the full state on join. Seeding the projection would give
+        // those same blocks different IDs when the server state arrives.
+        document.destroy()
+        document = new YDoc()
+      }
     }
     const provider = new IssueCollaborationProvider({
       document,
@@ -213,8 +214,8 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       issueId: collaboration.issueId,
       documentId: collaboration.documentId,
       viewer: collaboration.viewer,
-      seededWithoutServerState,
-      knownContentVersion: seededWithoutServerState || collaboration.issueId ? undefined : collaboration.documentVersion,
+      seededWithoutServerState: !contentState,
+      knownContentVersion,
       outboxScope,
     })
     return { document, provider, appliedState: collaboration.contentState }

@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentTemplate, FlowDocument } from '@/types/flow'
-import type { DocumentActionContext } from './document-actions'
+import { DOCUMENT_TEMPLATE_APPLIED_EVENT, isEmptyDocumentBody, type DocumentActionContext } from './document-actions'
 import { DocumentTemplateButton } from './document-template-button'
-import { documentTemplateOptions, isEmptyDocumentBody } from './document-template-options'
+import { documentTemplateOptions } from './document-template-options'
 
 const api = vi.hoisted(() => ({ updateDocument: vi.fn() }))
 const picker = vi.hoisted(() => ({ listDocumentTemplateChoices: vi.fn() }))
@@ -99,15 +99,16 @@ describe('DocumentTemplateButton', () => {
   it('applies the picked template (title, icon and body), reloads data and tells the open page to show the new body', async () => {
     const user = userEvent.setup()
     const applied = vi.fn()
-    window.addEventListener('flow:document-template-applied', applied)
+    window.addEventListener(DOCUMENT_TEMPLATE_APPLIED_EVENT, applied, { once: true })
+    const saved = empty({ title: 'Kickoff', content: '# Goals', version: 3, contentVersion: 1, contentState: 'server-state' })
+    api.updateDocument.mockResolvedValue(saved)
     const context = mount(empty())
     await user.click(screen.getByRole('button', { name: 'Template' }))
     await user.click(await screen.findByRole('option', { name: /Workspace kickoff/ }))
     await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', expect.objectContaining({ title: 'Kickoff', icon: 'Page', content: '# Goals' })))
     await waitFor(() => expect(context.reload).toHaveBeenCalled())
     await waitFor(() => expect(applied).toHaveBeenCalled())
-    expect((applied.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ documentId: 'doc-1', template: expect.objectContaining({ name: 'Workspace kickoff' }) })
-    window.removeEventListener('flow:document-template-applied', applied)
+    expect((applied.mock.calls[0][0] as CustomEvent<FlowDocument>).detail).toBe(saved)
   })
 
   it('falls back to the viewer teams when the document has no team', () => {

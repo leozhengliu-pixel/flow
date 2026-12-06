@@ -23,10 +23,10 @@ class Socket {
   constructor() { Socket.instances.push(this) }
   send(value: unknown) { if (value instanceof Uint8Array && value[0] === 1) Socket.queue.push({ from: this, data: value.slice().buffer }) }
   close() { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.() }
-  sync(documentId: string) {
+  sync(documentId: string, contentState?: string) {
     this.readyState = 1
     this.onopen?.()
-    this.onmessage?.({ data: JSON.stringify({ type: 'document.sync', documentId, updates: [] }) })
+    this.onmessage?.({ data: JSON.stringify({ type: 'document.sync', documentId, contentState, updates: [] }) })
   }
   static deliver() {
     for (const frame of Socket.queue.splice(0)) for (const socket of Socket.instances) if (socket !== frame.from) socket.onmessage?.({ data: frame.data })
@@ -114,6 +114,23 @@ describe('collaborative description: rewrites appended to a local text edit', ()
     const [first, second] = await mountPair('Markdown projection', state)
     expect(first.getJSON().content?.[0]).toMatchObject({ type: 'heading', attrs: { level: 3 }, content: [{ text: 'Saved document' }] })
     expect(second.getJSON()).toEqual(first.getJSON())
+  })
+
+  it('waits for server state when the encoded base cannot be read', async () => {
+    const ydoc = new Doc()
+    const paragraph = new XmlElement('paragraph')
+    ydoc.getXmlFragment('prosemirror').push([paragraph])
+    paragraph.push([new XmlText('Saved body')])
+    const contentState = bytesToBase64(encodeStateAsUpdate(ydoc))
+    ydoc.destroy()
+
+    const [first, second] = await mountPair('Saved body', undefined, { ...collab, issueId: undefined, contentState: 'invalid base64!' })
+    expect(first.isEmpty).toBe(true)
+    expect(second.isEmpty).toBe(true)
+    act(() => { for (const socket of Socket.instances) socket.sync(collab.documentId, contentState) })
+    expect(first.getText()).toBe('Saved body')
+    expect(second.getJSON()).toEqual(first.getJSON())
+    expect(Socket.queue).toHaveLength(0)
   })
 
   it('opens an installed standalone snapshot without broadcasting an edit and syncs the first edit and undo', async () => {

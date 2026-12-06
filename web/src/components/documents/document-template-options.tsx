@@ -1,19 +1,10 @@
-/** Which templates a document can start from, and whether it is still a blank new document. */
+/** Which templates a document can start from. */
 import { Building2 } from 'lucide-react'
 
 import { TeamIcon } from '@/components/issue/issue-icons'
 import type { PropertyOption } from '@/components/property/property-menu'
 import type { DocumentTemplate, FlowDocument, Team } from '@/types/flow'
 import { viewerTeams, type DocumentActionContext } from './document-actions'
-
-interface EmptyDocumentShape { title: string; content?: string; contentData?: Record<string, unknown> }
-
-/** A body nobody has typed into (an empty paragraph counts as empty); the title may be set, e.g. by a template that has no body. */
-export function isEmptyDocumentBody(document: Omit<EmptyDocumentShape, 'title'>) {
-  if ((document.content ?? '').trim()) return false
-  const nodes = (document.contentData?.content as Array<{ type?: string; content?: unknown[] }> | undefined) ?? []
-  return nodes.every(node => node.type === 'paragraph' && !(node.content?.length))
-}
 
 /** Teams whose templates apply to the document: its own teams (directly or through projects), else the viewer's. */
 function documentTeams(ctx: DocumentActionContext, document: FlowDocument): Team[] {
