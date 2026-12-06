@@ -193,7 +193,11 @@ func documentReadRank(item domain.Document, request DocumentReadRequest) int {
 // lending a workspace snapshot owns its final live authority revalidation.
 func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (_ *DocumentRead, err error) {
 	if !s.BoundedMetadataEnabled() {
-		data, err := s.SelectedDocumentMetadata(ctx, workspace, userID, key, func(source domain.Bootstrap) (MetadataRecordScope, bool) {
+		collections := []string{"documents", "projects"}
+		if request.Trash {
+			collections = append(collections, "trash")
+		}
+		data, err := s.SelectedDocumentMetadata(ctx, workspace, userID, key, collections, func(source domain.Bootstrap) (MetadataRecordScope, bool) {
 			scope := MetadataRecordScope{Fields: append(slices.Clone(documentReadPolicyFields), "favorites")}
 			best, rank := -1, 0
 			for index, item := range source.Documents {

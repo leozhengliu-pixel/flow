@@ -79,6 +79,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Each read still opens its policy snapshot and validates live authority.
 	// Bootstrap retries retain no snapshot across refresh. The document write
 	// epoch fence retains only a scalar inside the owning transaction.
+	// Legacy selection and resource windows refuse an enclosing SQL reader.
+	// Both release their own reader before projecting or checking live access.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
@@ -130,7 +132,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "e54d65fee0e249008b18183946dcfa13ea03e13fcb1587b012643b2715825ba0",
-		"record_selection.go":                                 "24419d5e0ad3647dc0ecde0c45348b2cbea5d1c63abca063b3065c960c03b39e",
+		"record_selection.go":                                 "8e360c45b341a07f25c07876e08907c104d404faf8666cb6ff318c9ed4831d20",
+		"resource_reads.go":                                   "a08fcfe09547f40d3d74fce414bc3f415f92d2fd51ae34225d6fc6a627c0c32d",
 		"issue_authorization_read.go":                         "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                                "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go":               "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -148,7 +151,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
-		"document_read.go":                                    "3f3bee06edf280da877649878a2e962bdddf74d39255da330296f35579e54f53",
+		"document_read.go":                                    "db0556558976a69eab5865af458fc8de70d781955b93a01be33647b52f378c98",
 		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",

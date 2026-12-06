@@ -17,7 +17,7 @@ func (s *server) streamDocumentDetail(r *http.Request) bool {
 	return !signed && documentPointRead(r) && s.store.DocumentCheckpointsAvailable()
 }
 
-func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, workspace string, doc domain.Document) {
+func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, workspace string, doc domain.Document, validate func() error) {
 	if err := prepareJSONOutput(w, doc); err != nil {
 		return
 	}
@@ -52,6 +52,10 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 		defer release()
 		versionBody = make([]byte, versionSize)
 	}
+	if err := validate(); err != nil {
+		writeSyncError(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	out := bufio.NewWriterSize(w, 64<<10)
@@ -66,7 +70,7 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 				if i > 0 {
 					out.WriteByte(',')
 				}
-				if err := s.encodeDocumentVersion(ctx, out, workspace, revision, versionBody, depth+1); err != nil {
+				if err := s.encodeDocumentVersion(ctx, out, workspace, revision, versionBody, depth+1, validate); err != nil {
 					return err
 				}
 			}
@@ -83,12 +87,15 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 	}
 }
 
-func (s *server) encodeDocumentVersion(ctx context.Context, out *bufio.Writer, workspace string, revision domain.DocumentRevision, body []byte, depth int) error {
+func (s *server) encodeDocumentVersion(ctx context.Context, out *bufio.Writer, workspace string, revision domain.DocumentRevision, body []byte, depth int, validate func() error) error {
 	ref, offloaded := revision.Offloaded["body"]
 	if !offloaded {
 		return encodeHydratedJSON(ctx, out, reflect.ValueOf(revision), depth)
 	}
 	body, err := s.store.ReadDocumentRevisionWireBody(ctx, workspace, ref, body)
+	if accessErr := validate(); accessErr != nil {
+		return accessErr
+	}
 	if err != nil {
 		if err := ctx.Err(); err != nil {
 			return err

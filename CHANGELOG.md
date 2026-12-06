@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Resolve legacy document references from the SQL snapshot during concurrent writes, and recheck document and resource-window access before returning content.
 - Accept follow-up replies as soon as a loop run or its previous reply finishes.
 - Keep member and resource windows available when unrelated writes advance the metadata revision. Bind recovered windows to their SQL snapshot and check the policy epoch before returning them.
 - Keep public saved views available during concurrent edits and recheck the share token and privacy before returning the definition.

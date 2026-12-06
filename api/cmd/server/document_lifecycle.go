@@ -231,25 +231,40 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	data := read.Data
 	filterBootstrapForAPIKey(&data, r)
 	id := r.PathValue("id")
-	if document, err := documentByID(&data, id); err == nil {
-		if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
+	document, lookupErr := documentByID(&data, id)
+	if lookupErr != nil {
+		deleted, entry, ok := trashedDocument(&data, id)
+		if !ok {
 			writeError(w, http.StatusNotFound, "document not found")
 			return
 		}
-		if s.streamDocumentDetail(r) {
-			s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document)
-		} else {
-			writeJSON(w, http.StatusOK, s.withDocumentVersions(r, *document))
-		}
-		return
-	}
-	if document, entry, ok := trashedDocument(&data, id); ok && documentRole(s, data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document) {
 		deletedAt := entry.DeletedAt
-		document.DeletedAt = &deletedAt
-		writeJSON(w, http.StatusOK, s.withDocumentVersions(r, document))
+		deleted.DeletedAt = &deletedAt
+		document = &deleted
+	}
+	if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
+		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	writeError(w, http.StatusNotFound, "document not found")
+	if lookupErr == nil && s.streamDocumentDetail(r) {
+		s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, func() error {
+			return s.validateDocumentDetailDelivery(r, read)
+		})
+		return
+	}
+	result := s.withDocumentVersions(r, *document)
+	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *server) validateDocumentDetailDelivery(r *http.Request, read *store.DocumentRead) error {
+	if err := s.validateReadCredential(r); err != nil {
+		return err
+	}
+	return read.ValidateAuthority(r.Context())
 }
 
 func (s *server) documentDetailRead(r *http.Request, summary, wire bool) (*store.DocumentRead, error) {
@@ -262,10 +277,10 @@ func (s *server) documentDetailRead(r *http.Request, summary, wire bool) (*store
 
 func (s *server) beginDocumentDetailRead(r *http.Request, request store.DocumentReadRequest) (*store.DocumentRead, error) {
 	workspace, userID := workspaceKey(r), authUser(r).ID
-	if s.authDisabled {
-		userID = ""
-	}
 	key := documentRecordCredential(r)
+	if s.authDisabled {
+		userID, key = "", nil
+	}
 	if key != nil {
 		request.RecheckCredential = func(ctx context.Context) (*domain.APIKey, error) {
 			user, checked, currentWorkspace, err := s.apiKeyForRequest(r.WithContext(ctx))

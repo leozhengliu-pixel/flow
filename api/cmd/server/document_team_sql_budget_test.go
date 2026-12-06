@@ -189,6 +189,9 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	budget := 7 // Cookie authentication, sign-in policy, workspace role and team grants.
 	if document {
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
+		if status == http.StatusOK {
+			budget += 3 // Recheck the session, account and policy epoch before delivery.
+		}
 	}
 	wantColdSlots := int64(0)
 	wantWriterMemberships := 0

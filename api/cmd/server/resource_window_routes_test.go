@@ -132,6 +132,176 @@ func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWrit
 	return raw
 }
 
+func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	db := newScaleDatabase(t)
+	data, ok := db.repo.BootstrapFor(db.key)
+	if !ok {
+		t.Fatal("workspace fixture missing")
+	}
+	viewer := data.Viewer
+	const docID, body = "window-delivery-doc", "window-delivery-body"
+	doc := domain.Document{ID: docID, Title: "Window delivery", Content: body, Creator: viewer,
+		Permissions: []domain.DocumentPermission{{ID: docID + "-owner", SubjectType: "user", SubjectID: viewer.ID, Role: "owner"}},
+		Revisions:   []domain.DocumentRevision{{ID: "revision", DocumentID: docID, Content: body, Author: viewer}},
+	}
+	trashed := doc
+	trashed.ID = "window-delivery-deleted"
+	payload, err := json.Marshal(trashed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.window_delivery", docID, nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, doc)
+		data.Trash = append(data.Trash, domain.TrashEntry{ID: "window-delivery-trash", ResourceType: "document", ResourceID: trashed.ID, Payload: payload, DeletedAt: time.Now().UTC()})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, session, err := db.repo.Login(t.Context(), viewer.Email, scalePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: db.repo}
+	mux := http.NewServeMux()
+	service.registerScaleRoutes(mux)
+	service.registerSyncRoutes(mux)
+	mux.HandleFunc("GET /api/sync/changes", service.syncChanges)
+	mux.HandleFunc("GET /api/documents/{id}", service.getDocument)
+	mux.HandleFunc("GET /api/documents/{id}/history", service.documentContentHistory)
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, viewer)
+	ctx = context.WithValue(ctx, authenticatedCredentialKey{}, true)
+	check := func(code int) {
+		t.Helper()
+		for _, route := range []struct{ method, path, input string }{
+			{http.MethodGet, "/api/resource-windows/trash?resourceId=" + trashed.ID, ""},
+			{http.MethodGet, "/api/documents/" + docID + "/history", ""},
+			{http.MethodGet, "/api/documents/" + docID + "/history?projection=summary", ""},
+			{http.MethodGet, "/api/documents/" + docID + "/history/revision", ""},
+			{http.MethodGet, "/api/documents/" + docID, ""},
+			{http.MethodGet, "/api/documents/" + docID + "?history=summary", ""},
+			{http.MethodPost, "/api/sync/batch?surface=resource-window", `{"keys":[{"Kind":"documents","ID":"` + docID + `"}],"projection":"detail"}`},
+			{http.MethodGet, "/api/sync/changes?surface=resource-window&after=0", ""},
+		} {
+			r := httptest.NewRequestWithContext(ctx, route.method, route.path, strings.NewReader(route.input))
+			r.Header.Set("X-Workspace-Key", db.key)
+			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			if w.Code != code || code == http.StatusForbidden && (strings.Contains(w.Body.String(), body) || strings.Contains(w.Body.String(), docID)) {
+				t.Errorf("%s %s returned %d, want %d: %.200s", route.method, route.path, w.Code, code, w.Body.String())
+			}
+		}
+	}
+	check(http.StatusOK)
+	// The routed request already has its authenticated principal when the
+	// credential ends. Even a new resource policy snapshot must refuse it.
+	if err := db.repo.Logout(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusForbidden)
+}
+
+func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+	config.ContentCacheBytes = 1 // Exercise a body load from SQL on every request.
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := newScaleDatabaseForStore(t, repo, config, true)
+	data, ok := db.repo.BootstrapFor(db.key)
+	if !ok {
+		t.Fatal("workspace fixture missing")
+	}
+	viewer := data.Viewer
+	for _, test := range []struct{ name, suffix string }{
+		{"detail", ""}, {"history", "/history"}, {"stream", "/stream"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := "delivery-policy-" + test.name
+			body := strings.Repeat("Old document body for "+test.name+". ", 100)
+			doc := domain.Document{ID: id, Title: "Delivery policy", Creator: viewer, Content: "Current body",
+				Permissions: []domain.DocumentPermission{{ID: id + "-owner", SubjectType: "user", SubjectID: viewer.ID, Role: "owner"}},
+				Revisions: []domain.DocumentRevision{
+					{ID: id + "-current", DocumentID: id, Content: "Current body", Author: viewer},
+					{ID: id + "-older", DocumentID: id, Content: body, Author: viewer},
+				},
+			}
+			if err := db.repo.MutateWorkspace(t.Context(), db.key, "document.created", id, nil, func(data *domain.Bootstrap) error {
+				data.Documents = append(data.Documents, doc)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The writer can keep inline revisions after persisting an offloaded
+			// copy. Reopen so the read starts with the stored references.
+			reader, err := store.OpenDatabase(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			service := &server{store: reader}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/documents/{id}", service.getDocument)
+			mux.HandleFunc("GET /api/documents/{id}/history", service.documentContentHistory)
+			mux.HandleFunc("GET /api/documents/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+				read, err := service.documentDetailRead(r, false, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				if len(read.Data.Documents) != 1 {
+					t.Fatal("stream fixture document missing")
+				}
+				service.writeDocumentDetail(w, r, db.key, read.Data.Documents[0], func() error {
+					return service.validateDocumentDetailDelivery(r, read)
+				})
+			})
+			epoch, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := false
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, viewer)
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				loadsBody := strings.HasPrefix(query, "SELECT blob_key,data FROM metadata_blobs ") || strings.HasPrefix(query, "SELECT SUBSTR(data,?,?) FROM metadata_blobs ")
+				if changed || !loadsBody {
+					return
+				}
+				changed = true
+				if err := db.repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), db.key, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+					data.Teams[0].Private = !data.Teams[0].Private
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/documents/"+id+test.suffix, nil)
+			r.Header.Set("X-Workspace-Key", db.key)
+			w := httptest.NewRecorder()
+			var aborted any
+			func() {
+				defer func() { aborted = recover() }()
+				mux.ServeHTTP(w, r)
+			}()
+			current, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || !changed || current == epoch {
+				t.Fatalf("no policy change during the revision load: changed=%t status=%d aborted=%v err=%v", changed, w.Code, aborted, err)
+			}
+			if strings.Contains(w.Body.String(), body[:100]) || (test.name == "stream" && aborted != http.ErrAbortHandler) ||
+				(test.name != "stream" && (aborted != nil || w.Code != http.StatusForbidden)) {
+				t.Fatalf("revision delivery after policy changed: status=%d aborted=%v", w.Code, aborted)
+			}
+		})
+	}
+}
+
 func TestResourceWindowRoutesDifferential(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")

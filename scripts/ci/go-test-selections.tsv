@@ -205,6 +205,7 @@ dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
+dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
@@ -401,6 +402,7 @@ dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestRequestActorDifferential
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResourceAuthorizationSQL
+dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesDifferential
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
@@ -1391,6 +1393,7 @@ dialect	./internal/store	TestLegacyRecordBaseDifferential
 dialect	./internal/store	TestLegacyRecordNotificationSignalWork
 dialect	./internal/store	TestLegacyRecordPreparedLockOrder
 dialect	./internal/store	TestLegacyRecordPreviousContainerWork
+dialect	./internal/store	TestLegacyRecordSelectionSnapshotAuthorization
 dialect	./internal/store	TestLegacyRecordTenfoldPopulationWork
 dialect	./internal/store	TestLegacyReferencesCancellation
 dialect	./internal/store	TestLegacyReferencesLiteral
@@ -1399,6 +1402,7 @@ dialect	./internal/store	TestLegacyResidentPublication
 dialect	./internal/store	TestLegacyResidentPublicationFailures
 dialect	./internal/store	TestLegacyResourceCounts
 dialect	./internal/store	TestLegacyResourceWindowSnapshotAuthorization
+dialect	./internal/store	TestLegacySelectionsFromInlineSnapshot
 dialect	./internal/store	TestLegacyWebhookAuthoritativeChatFallback
 dialect	./internal/store	TestLegacyWebhookIdentityPinsAndFailures
 dialect	./internal/store	TestLegacyWebhookPredicateDifferential
