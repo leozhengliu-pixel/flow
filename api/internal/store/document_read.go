@@ -226,6 +226,11 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			}
 			return scope, true
 		})
+		if request.ProjectionFallback && errors.Is(err, ErrMetadataPageBudget) {
+			// The scoped read refused an oversized selection. The caller owns
+			// the fallback projection and its authorization.
+			return &DocumentRead{}, errors.Join(ErrResourceAccessChanged, err)
+		}
 		return &DocumentRead{Data: data}, err
 	}
 	if workspace == "" {

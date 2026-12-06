@@ -81,6 +81,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// epoch fence retains only a scalar inside the owning transaction.
 	// Legacy selection and resource windows refuse an enclosing SQL reader.
 	// Both release their own reader before projecting or checking live access.
+	// A legacy document page refusal hands the fallback decision back to the
+	// caller with an empty read.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
@@ -151,7 +153,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
-		"document_read.go":                                    "4fe093569839e850833b0a07148d3f0e343d5f38c876eba57817197030730932",
+		"document_read.go":                                    "b9f2737dbd5900cc84cc2fdcf312e99687ea9fa313fc19b78bf86637fb292671",
 		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
