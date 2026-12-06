@@ -307,7 +307,6 @@
         "server/server.uploadLoopAttachment",
         "server/server.storeLoopContract",
         "server/server.startLoopRun",
-        "server/server.setLoopNextRun",
         "server/server.updateLoopSettings",
         "server/server.restoreLoopVersion",
         "server/server.updateLoop",

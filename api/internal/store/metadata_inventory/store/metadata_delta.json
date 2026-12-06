@@ -77,7 +77,6 @@
         "server/server.startLoopRun",
         "server/loopScope.check",
         "server/loopScope.teamKeyAllowed",
-        "server/server.runDueLoops",
         "server/server.dispatchLoopTriggers",
         "server/server.listLoops",
         "server/server.withLoopRef",

@@ -319,8 +319,8 @@ dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestLogoInputDifferential
 dialect	./cmd/server	TestLoopAttachmentVisibility
 dialect	./cmd/server	TestLoopInstructionTokens
-dialect	./cmd/server	TestLoopNextRunDifferential
-dialect	./cmd/server	TestLoopNextRunReloadedDifferential
+dialect	./cmd/server	TestLoopNextRunOutcomes
+dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
 dialect	./cmd/server	TestLoopReadsDifferential
 dialect	./cmd/server	TestLoopReplyAndTimeoutDifferential
 dialect	./cmd/server	TestLoopRunColdToolWrite
