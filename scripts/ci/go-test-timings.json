@@ -1907,6 +1907,7 @@
     "TestResourceFilterComparators": 0,
     "TestResourceLinkNameMatchesWebClient": 0,
     "TestResourceProjectionHandoffKeepsPrivateTeamsPrivate": 12.39,
+    "TestResourceReadDeliveryRechecksAdmittedAPIKey": 0.48,
     "TestResourceReadsAreBoundedByTheProjectionGate": 6.96,
     "TestResourceWindowDeliveryRechecksCredential": 10.86,
     "TestResourceWindowRoutesDifferential": 138,

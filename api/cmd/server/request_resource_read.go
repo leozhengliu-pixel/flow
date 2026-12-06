@@ -103,12 +103,10 @@ func (r *resourceReadHandoff) release() {
 		r.owner.Close()
 		r.owner = nil
 	}
-	if r.bounded {
-		r.data = domain.Bootstrap{}
-		r.access = store.AccessContext{}
-		r.allowed = false
-		r.released = true
-	}
+	r.data = domain.Bootstrap{}
+	r.access = store.AccessContext{}
+	r.allowed = false
+	r.released = true
 	if r.closeOutputs != nil {
 		r.closeOutputs()
 		r.closeOutputs = nil
@@ -119,7 +117,7 @@ func (r *resourceReadHandoff) release() {
 // release locally instead of leaving an admitted detail in a test or worker
 // context. A later consumer resolves a fresh handoff.
 func (r *resourceReadHandoff) releaseUnscoped() {
-	if r.scope == nil {
+	if r.bounded && r.scope == nil {
 		r.release()
 	}
 }

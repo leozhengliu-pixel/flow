@@ -120,8 +120,8 @@ func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) 
 	if !ok {
 		return store.ErrAuthForbidden
 	}
-	if key := credential.apiKey; key != nil {
-		return s.requestAPIKeyCredentialValid(ctx, r, *key, credential.userID)
+	if credential.apiKey != nil {
+		return s.requestAPIKeyCredentialValid(ctx, r)
 	}
 	valid, err := s.store.SessionValid(ctx, credential.sessionToken, credential.userID)
 	if err != nil {
@@ -146,13 +146,18 @@ func (s *server) validateReadCredential(r *http.Request) error {
 	return nil
 }
 
-func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request, key domain.APIKey, userID string) error {
+func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request) error {
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	key := credential.apiKey
+	if key == nil {
+		return store.ErrAuthForbidden
+	}
 	current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), key.SecretHash, applicationApproved)
 	if err != nil {
 		return err
 	}
-	if current.Key.ID != key.ID || current.Key.Actor != key.Actor || current.User.ID != userID || !apiKeyAllowsRequest(r, current.Key) ||
-		!slices.Equal(current.Key.Scopes, key.Scopes) || apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
+	if current.Key.ID != key.ID || current.Key.Actor != key.Actor || current.User.ID != credential.userID || !apiKeyAllowsRequest(r, current.Key) ||
+		!slices.Equal(current.Key.Scopes, key.Scopes) || apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(*key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
 		return store.ErrAuthForbidden
 	}
 	return nil

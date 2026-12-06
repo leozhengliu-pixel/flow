@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow ticks read the installed journal-backed metadata. Complete `server metadata-prepare` before restarting workflow workers after database recovery.
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Keep authorized project and initiative details available when API key usage updates race a read, and refuse delivery when key permissions change.
 - Keep the document and its Template menu open while a startup timezone save refreshes the workspace's resource windows.
 - Drain credential activity before shared API test fixtures erase their workspaces and accounts.
 - Let the agent attach conversation files to documents the requester can edit and report the actual upload rejection reason.
