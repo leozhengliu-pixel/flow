@@ -290,7 +290,11 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 			data, closeRead = read.Data, read.Close
 		}
 	} else {
-		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
+		collections := []string{"trash"}
+		if !trashOnly {
+			collections = append(collections, "documents", "projects")
+		}
+		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), collections, func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
 			scope := store.MetadataRecordScope{Fields: documentRecordReadFields}
 			if !trashOnly {
 				if doc, err := scaleDocumentByRef(&source, ref); err == nil {
@@ -390,6 +394,13 @@ type scaleDocumentSummary struct {
 	Revisions []scaleRevisionHeader `json:"revisions"`
 }
 
+type scaleDocumentSnapshot struct {
+	scaleDocumentSummary
+	RecordRevision    string `json:"recordRevision,omitempty"`
+	AuthzEpoch        string `json:"authzEpoch,omitempty"`
+	CheckpointReceipt string `json:"checkpointReceipt,omitempty"`
+}
+
 func scaleDocumentJSON(doc domain.Document) scaleDocumentSummary {
 	headers := scaleRevisionHeaders(doc)
 	doc.Revisions = nil
@@ -409,6 +420,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	}
 	_, signed := requestedFileURLLifetime(r)
 	wire := !signed && s.store.DocumentCheckpointRecoveryEnabled()
+	editor := documentEditorSnapshot(r)
 	for attempt := range 3 {
 		read, err := s.documentDetailRead(r, true, wire)
 		if err != nil {
@@ -429,7 +441,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			var packed *store.RecordSpool
 			var err error
 			release := func() {}
-			if !documentEditorSnapshot(r) {
+			if !editor {
 				packed, body.currentRevision, err = s.store.SpoolPackedDocumentSummary(r.Context(), key.workspace, key.id, key.version, key.contentVersion)
 				if errors.Is(err, store.ErrRecordSpoolBudget) {
 					err = nil
@@ -449,7 +461,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				writeSyncError(w, err)
 				return true
 			}
-			if err := read.ValidateDetail(r.Context()); err != nil {
+			if err := s.validateDocumentDetailDelivery(r, read); err != nil {
 				read.Close()
 				release()
 				if packed != nil {
@@ -467,14 +479,23 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 				defer packed.Close()
 			}
 			revision, epoch := "", ""
-			if documentEditorSnapshot(r) {
+			if editor {
 				revision, epoch = read.WorkspaceRevision(), read.AuthzEpoch()
 			}
 			writeDocumentWireSummary(w, r, doc, body, packed, revision, epoch, receipt)
 			return true
 		}
 		defer read.Close()
-		writeJSON(w, http.StatusOK, scaleDocumentJSON(doc))
+		if err := s.validateDocumentDetailDelivery(r, read); err != nil {
+			writeSyncError(w, err)
+			return true
+		}
+		result := scaleDocumentSnapshot{scaleDocumentSummary: scaleDocumentJSON(doc)}
+		if entry == nil && editor && read.AuthzEpoch() != "" {
+			result.RecordRevision, result.AuthzEpoch = read.WorkspaceRevision(), read.AuthzEpoch()
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		writeJSON(w, http.StatusOK, result)
 		return true
 	}
 	return true
@@ -505,12 +526,11 @@ func writeDocumentWireSummary(w http.ResponseWriter, r *http.Request, doc domain
 		summary.Revisions[0].Current = body.currentRevision
 	}
 	header, err := json.Marshal(struct {
-		scaleDocumentSummary
-		Content           string `json:"content,omitempty"`
-		RecordRevision    string `json:"recordRevision,omitempty"`
-		AuthzEpoch        string `json:"authzEpoch,omitempty"`
-		CheckpointReceipt string `json:"checkpointReceipt,omitempty"`
-	}{scaleDocumentSummary: summary, RecordRevision: revision, AuthzEpoch: epoch, CheckpointReceipt: receipt})
+		scaleDocumentSnapshot
+		Content string `json:"content,omitempty"`
+	}{scaleDocumentSnapshot: scaleDocumentSnapshot{
+		scaleDocumentSummary: summary, RecordRevision: revision, AuthzEpoch: epoch, CheckpointReceipt: receipt,
+	}})
 	if err != nil {
 		writeSyncError(w, err)
 		return
@@ -570,11 +590,9 @@ func (s *server) scaleTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := json.Marshal(scaleDocumentJSON(doc))
 	entry.Payload, entry.Links = raw, nil
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
-		return
+	if s.validateResourceWindowAccess(w, r, access) {
+		writeJSON(w, http.StatusOK, entry)
 	}
-	writeJSON(w, http.StatusOK, entry)
 }
 
 func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
@@ -623,11 +641,9 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 			for index, item := range page {
 				headers[index] = scaleRevisionHeader{DocumentRevision: item, BodyOmitted: true, Current: index == 0 && current}
 			}
-			if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-				writeSyncError(w, err)
-				return true
+			if s.validateResourceWindowAccess(w, r, access) {
+				writeSelectedPage(w, headers, min(start, total)+len(page), total)
 			}
-			writeSelectedPage(w, headers, min(start, total)+len(page), total)
 			return true
 		}
 		doc = selected
@@ -646,11 +662,9 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if start > 0 && len(headers) > 0 {
 		headers[0].Current = false
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
-		return true
+	if s.validateResourceWindowAccess(w, r, access) {
+		writeSelectedPage(w, headers, end, total)
 	}
-	writeSelectedPage(w, headers, end, total)
 	return true
 }
 
@@ -674,11 +688,9 @@ func (s *server) scaleRevision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
 		return
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
-		return
+	if s.validateResourceWindowAccess(w, r, access) {
+		writeJSON(w, http.StatusOK, revisions[0])
 	}
-	writeJSON(w, http.StatusOK, revisions[0])
 }
 
 func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store.RecordKey, projection string) bool {
@@ -713,7 +725,9 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		item := store.MetadataRecord{Key: key, Missing: !found}
 		if !found && recorder.code != http.StatusNotFound {
 			closeRead()
-			writeSyncError(w, errors.New("record read unavailable"))
+			if s.validateResourceWindowAccess(w, r, access) {
+				writeSyncError(w, errors.New("record read unavailable"))
+			}
 			return true
 		}
 		if found {
@@ -733,11 +747,11 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		remaining -= len(encoded) + 1
 		batch.Items = append(batch.Items, item)
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
+	current, err := s.store.ResourceWindowRevision(r.Context(), workspaceKey(r))
+	if !s.validateResourceWindowAccess(w, r, access) {
 		return true
 	}
-	if current, err := s.store.ResourceWindowRevision(r.Context(), workspaceKey(r)); err != nil || current != revision {
+	if err != nil || current != revision {
 		writeSyncError(w, store.ErrMetadataCursor)
 		return true
 	}
@@ -778,10 +792,8 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 		writeSyncError(w, store.ErrMetadataCursor)
 		return true
 	}
-	if err := s.store.ValidateAccess(r.Context(), access); err != nil {
-		writeSyncError(w, err)
-		return true
+	if s.validateResourceWindowAccess(w, r, access) {
+		s.writeSyncJSON(w, r, syncV2ChangesResponse{Next: strconv.FormatInt(head, 10), Head: strconv.FormatInt(head, 10), AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}, store.MetadataRecordPageMaxBytes)
 	}
-	s.writeSyncJSON(w, r, syncV2ChangesResponse{Next: strconv.FormatInt(head, 10), Head: strconv.FormatInt(head, 10), AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}, store.MetadataRecordPageMaxBytes)
 	return true
 }

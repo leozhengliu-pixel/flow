@@ -5,10 +5,10 @@
     "beginDocumentDetailRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Shares one installed document selection and live principal policy across full detail, summary and checkpoint preflight in both metadata modes. Rechecks request credentials when a retry crosses an authorization epoch. The selected record owns its read lifetime through response encoding.",
+      "reason": "Shares one document selection and live principal policy across detail, summary, checkpoint preflight and legacy history. Rechecks request credentials when a retry crosses an authorization epoch. The selected record owns its read lifetime through response encoding. Detail and legacy history recheck credentials and the policy epoch after loading bodies.",
       "accessors": ["BeginDocumentDetailRead"],
       "temperature": "hot",
-      "callers": ["documentDetailRead", "documentCheckpointReadBarrier"]
+      "callers": ["documentDetailRead", "documentCheckpointReadBarrier", "documentContentHistory"]
     },
     "changeDocumentSubscribers": {
       "owner": "P17",

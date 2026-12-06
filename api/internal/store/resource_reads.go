@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -25,6 +24,9 @@ func (s *SQLiteStore) ResourceWindowRevision(ctx context.Context, workspace stri
 // Only directory headers are copied; unrelated bodies and restore payloads stay
 // in the canonical records. Membership projection retains the legacy policy.
 func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string) (domain.Bootstrap, string, error) {
+	if held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead); held.database == s.db {
+		return domain.Bootstrap{}, "", ErrMetadataRecordQuery
+	}
 	if s.BoundedMetadataEnabled() {
 		read, err := s.BeginResourceWindowRead(ctx, workspace, userID, key, kind)
 		if err != nil {
@@ -45,11 +47,14 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 	known, exact := s.copyRevisionLocked(workspace)
 	if !exists || !exact || known.workspaceID != stamp.workspaceID || known.revision != stamp.revision {
 		s.mu.RUnlock()
-		data, stamp, epoch, err := s.resourceWindowCanonicalMetadata(ctx, workspace, kind)
+		data, snapshotStamp, epoch, err := s.resourceWindowCanonicalMetadata(ctx, workspace, kind)
 		if err != nil {
 			return domain.Bootstrap{}, "", err
 		}
-		return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, stamp, epoch)
+		if snapshotStamp.workspaceID != stamp.workspaceID {
+			return domain.Bootstrap{}, "", ErrAuthForbidden
+		}
+		return s.resourceWindowProjectAt(ctx, workspace, userID, key, data, snapshotStamp, epoch)
 	}
 	fields := slices.Clone(resourceWindowCoreFields)
 	value := reflect.ValueOf(&source).Elem()
@@ -98,22 +103,9 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 }
 
 func (s *SQLiteStore) resourceWindowProjectAt(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, stamp copyStamp, epoch string) (domain.Bootstrap, string, error) {
-	var err error
-	if userID != "" {
-		data, err = s.projectDocumentRecordMetadata(ctx, workspace, userID, key, data)
-		if err != nil {
-			return domain.Bootstrap{}, "", err
-		}
-	} else {
-		stripTrashLinks(&data)
-		data.ViewerRole = "admin"
-	}
-	current, currentEpoch, err := s.accessStampAndEpoch(ctx, workspace)
+	data, err := s.projectSelectedMetadataAt(ctx, workspace, userID, key, data, stamp, epoch)
 	if err != nil {
 		return domain.Bootstrap{}, "", err
-	}
-	if current.workspaceID != stamp.workspaceID || currentEpoch != epoch || (epoch == "" && current != stamp) {
-		return domain.Bootstrap{}, "", errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return data, strconv.FormatInt(stamp.revision, 10), nil
 }
@@ -137,80 +129,89 @@ func (s *SQLiteStore) resourceWindowCanonicalMetadata(ctx context.Context, works
 }
 
 func (s *SQLiteStore) readResourceWindowMetadata(ctx context.Context, tx *sqlTx, workspace string, collections []string) (domain.Bootstrap, error) {
-	data, err := s.resourceWindowCoreRecords(ctx, tx, workspace)
+	data, split, err := s.resourceWindowCoreRecords(ctx, tx, workspace)
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
+	keep := func(field string) bool {
+		return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
+	}
 	for _, collection := range collections {
-		for offset := 0; ; offset += 128 {
-			rows, err := tx.QueryContext(ctx, `SELECT record_key,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, workspace, collection, offset)
-			if err != nil {
+		if split[collection] == "array" {
+			if err := s.readCanonicalRecordHeaders(ctx, tx, workspace, collection, &data, keep); err != nil {
 				return domain.Bootstrap{}, err
 			}
-			type candidate struct {
-				id   string
-				size int64
-			}
-			candidates := []candidate{}
-			for rows.Next() {
-				var item candidate
-				if err := rows.Scan(&item.id, &item.size); err != nil {
-					rows.Close()
-					return domain.Bootstrap{}, err
-				}
-				candidates = append(candidates, item)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return domain.Bootstrap{}, err
-			}
-			for _, item := range candidates {
-				key := RecordKey{Kind: collection, ID: item.id}
-				var raw json.RawMessage
-				raw, err = s.resourceWindowRecordSummary(ctx, tx, workspace, key, item.size)
-				if err != nil {
-					return domain.Bootstrap{}, err
-				}
-				switch collection {
-				case "documents":
-					var item domain.Document
-					err = json.Unmarshal(raw, &item)
-					data.Documents = append(data.Documents, item)
-				case "projects":
-					var item domain.Project
-					err = json.Unmarshal(raw, &item)
-					data.Projects = append(data.Projects, item)
-				case "initiatives":
-					var item domain.Initiative
-					err = json.Unmarshal(raw, &item)
-					data.Initiatives = append(data.Initiatives, item)
-				case "cycles":
-					var item domain.Cycle
-					err = json.Unmarshal(raw, &item)
-					data.Cycles = append(data.Cycles, item)
-				case "trash":
-					var item domain.TrashEntry
-					err = json.Unmarshal(raw, &item)
-					data.Trash = append(data.Trash, item)
-				}
-				if err != nil {
-					return domain.Bootstrap{}, err
-				}
-			}
-			if len(candidates) < 128 {
-				break
-			}
+			continue
+		}
+		field := s.jsonText("data", collection)
+		var size sql.NullInt64
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+field+`),CASE WHEN LENGTH(`+field+`)<=? THEN `+field+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &raw); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if size.Int64 > MetadataRecordPageMaxBytes {
+			return domain.Bootstrap{}, ErrMetadataPageBudget
+		}
+		if err := readInlineRecordHeaders(raw, collection, &data, keep); err != nil {
+			return domain.Bootstrap{}, err
 		}
 	}
 	normalizeStoredMetadata(&data)
 	return data, nil
 }
 
+func (s *SQLiteStore) readCanonicalRecordHeaders(ctx context.Context, tx *sqlTx, workspace, collection string, data *domain.Bootstrap, keep func(string) bool) error {
+	index, _, ok := metadataLogicalField(collection)
+	if !ok || reflect.TypeFor[domain.Bootstrap]().Field(index).Type.Kind() != reflect.Slice {
+		return ErrMetadataRecordQuery
+	}
+	target := reflect.ValueOf(data).Elem().Field(index)
+	for offset := 0; ; offset += 128 {
+		rows, err := tx.QueryContext(ctx, `SELECT record_key,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, workspace, collection, offset)
+		if err != nil {
+			return err
+		}
+		type candidate struct {
+			id   string
+			size int64
+		}
+		var candidates []candidate
+		for rows.Next() {
+			var item candidate
+			if err := rows.Scan(&item.id, &item.size); err != nil {
+				rows.Close()
+				return err
+			}
+			candidates = append(candidates, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, item := range candidates {
+			reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: collection, ID: item.id}, size: item.size}
+			iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, reader, 4096)
+			raw, err := projectLegacyRecordHeader(iter, reader, keep)
+			if err != nil {
+				return err
+			}
+			value := reflect.New(target.Type().Elem())
+			if err := json.Unmarshal(raw, value.Interface()); err != nil {
+				return err
+			}
+			target.Set(reflect.Append(target, value.Elem()))
+		}
+		if len(candidates) < 128 {
+			return nil
+		}
+	}
+}
+
 // Old roots can contain unrelated inline collections. Extract only the core
 // fields in SQL, then read their split records in bounded batches. This avoids
 // decoding an unsplit legacy workspace just to obtain its directory policy.
-func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, error) {
+func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, map[string]string, error) {
 	root := map[string]json.RawMessage{}
 	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
 	remaining := 2 << 20
@@ -219,10 +220,10 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 		var size sql.NullInt64
 		var value sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+expression+`),CASE WHEN LENGTH(`+expression+`)<=? THEN `+expression+` ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&size, &value); err != nil {
-			return domain.Bootstrap{}, err
+			return domain.Bootstrap{}, nil, err
 		}
 		if size.Valid && size.Int64 > MetadataRecordPageMaxBytes {
-			return domain.Bootstrap{}, ErrMetadataPageBudget
+			return domain.Bootstrap{}, nil, ErrMetadataPageBudget
 		}
 		if !value.Valid {
 			continue
@@ -233,14 +234,14 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 		}
 		remaining -= len(raw)
 		if remaining < 0 {
-			return domain.Bootstrap{}, ErrMetadataPageBudget
+			return domain.Bootstrap{}, nil, ErrMetadataPageBudget
 		}
 		root[field] = raw
 	}
 	var collections map[string]string
 	if raw := root[metadataCollectionsKey]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &collections); err != nil {
-			return domain.Bootstrap{}, err
+			return domain.Bootstrap{}, nil, err
 		}
 	}
 	delete(root, metadataCollectionsKey)
@@ -254,7 +255,7 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 		for offset := 0; ; offset += 128 {
 			rows, err := tx.QueryContext(ctx, `SELECT record_key,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, MetadataRecordPageMaxBytes, workspace, field, offset)
 			if err != nil {
-				return domain.Bootstrap{}, err
+				return domain.Bootstrap{}, nil, err
 			}
 			count := 0
 			for rows.Next() {
@@ -263,12 +264,12 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 				var raw []byte
 				if err := rows.Scan(&id, &size, &raw); err != nil {
 					rows.Close()
-					return domain.Bootstrap{}, err
+					return domain.Bootstrap{}, nil, err
 				}
 				remaining -= size
 				if size > MetadataRecordPageMaxBytes || raw == nil || remaining < 0 {
 					rows.Close()
-					return domain.Bootstrap{}, ErrMetadataPageBudget
+					return domain.Bootstrap{}, nil, ErrMetadataPageBudget
 				}
 				if kind == "array" {
 					array = append(array, raw)
@@ -280,7 +281,7 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 			err = rows.Err()
 			rows.Close()
 			if err != nil {
-				return domain.Bootstrap{}, err
+				return domain.Bootstrap{}, nil, err
 			}
 			if count < 128 {
 				break
@@ -294,16 +295,14 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 	}
 	raw, err := json.Marshal(root)
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, nil, err
 	}
 	var data domain.Bootstrap
 	err = json.Unmarshal(raw, &data)
-	return data, err
+	return data, collections, err
 }
 
-func (s *SQLiteStore) resourceWindowRecordSummary(ctx context.Context, tx *sqlTx, workspace string, key RecordKey, size int64) (json.RawMessage, error) {
-	r := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: key, size: size}
-	iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, r, 4096)
+func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadataReader, keep func(string) bool) (json.RawMessage, error) {
 	used := 0
 	var project func(bool) map[string]json.RawMessage
 	project = func(payload bool) map[string]json.RawMessage {
@@ -316,10 +315,14 @@ func (s *SQLiteStore) resourceWindowRecordSummary(ctx context.Context, tx *sqlTx
 			if field == "payload" && !payload {
 				raw, _ := json.Marshal(project(true))
 				result[field] = raw
-			} else if (metadataSummaryFields[field] || field == "resources") && field != "milestones" {
-				r.boundedCapture, r.captureLeft = true, metadataSummaryMaxBytes-used
+			} else if keep(field) {
+				if reader != nil {
+					reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
+				}
 				raw := iter.SkipAndReturnBytes()
-				r.boundedCapture = false
+				if reader != nil {
+					reader.boundedCapture = false
+				}
 				used += len(raw) + len(field) + 4
 				if used > metadataSummaryMaxBytes {
 					break
@@ -332,7 +335,7 @@ func (s *SQLiteStore) resourceWindowRecordSummary(ctx context.Context, tx *sqlTx
 		return result
 	}
 	result := project(false)
-	if iter.Error != nil || used > metadataSummaryMaxBytes || r.captureExceeded {
+	if iter.Error != nil || used > metadataSummaryMaxBytes || reader != nil && reader.captureExceeded {
 		return nil, ErrMetadataPageBudget
 	}
 	return json.Marshal(result)

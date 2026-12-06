@@ -47,8 +47,16 @@ func (s *server) projectRecordAuthorizationMetadata(r *http.Request, workspace, 
 	}
 	var data domain.Bootstrap
 	var err error
+	collections := []string{"projects", "initiatives"}
+	if len(parts) >= 5 && parts[3] == "relations" {
+		if parts[1] == "projects" {
+			collections = append(collections, "projectRelations")
+		} else {
+			collections = append(collections, "initiativeRelations")
+		}
+	}
 	for attempt := 0; attempt < 3; attempt++ {
-		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspace, userID, documentRecordCredential(r), func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
+		data, err = s.store.SelectedDocumentMetadata(r.Context(), workspace, userID, documentRecordCredential(r), collections, func(source domain.Bootstrap) (store.MetadataRecordScope, bool) {
 			scope := store.MetadataRecordScope{Fields: []string{"teams", "teamSettings", "teamParents", "workspaceSettings"}}
 			project := func(ref string) {
 				for index := range source.Projects {

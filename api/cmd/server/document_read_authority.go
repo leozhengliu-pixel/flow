@@ -218,6 +218,10 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
 		}
+		if err := s.validateReadCredential(r); err != nil {
+			writeSyncError(w, err)
+			return true
+		}
 		if err := authority.ValidateAuthority(r.Context()); err != nil {
 			if errors.Is(err, store.ErrResourceAccessChanged) {
 				authority.Close()

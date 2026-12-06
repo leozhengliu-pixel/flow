@@ -1,6 +1,7 @@
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 
 const transport = vi.hoisted(() => ({
@@ -16,7 +17,7 @@ beforeEach(() => {
   transport.connect.mockReturnValue(transport.disconnect)
   transport.presence.mockResolvedValue([])
 })
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('realtime negotiation', () => {
   it('uses the fresh manifest head, applied delivery, and a separate stream namespace', () => {
@@ -37,5 +38,31 @@ describe('realtime negotiation', () => {
     expect(options.cursor()).toBeUndefined()
     expect(new URL(options.url(options.cursor()), 'http://localhost').searchParams.has('sync')).toBe(false)
     view.unmount()
+  })
+
+  it('checks the follower baseline and still invalidates queries on server resync', async () => {
+    vi.useFakeTimers()
+    const onRemoteSync = vi.fn(async () => {})
+    const invalidation = vi.fn()
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidation)
+    const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', viewerId: 'viewer', route: '/workspace/document/doc', resourceWindow: true, onRemoteSync }))
+    const { onMessage } = transport.connect.mock.calls[0][0]
+    const acknowledge = vi.fn()
+    try {
+      onMessage({ data: JSON.stringify({ id: 'joining', type: 'resync' }), lastEventId: '', followerBaseline: true }, acknowledge)
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(onRemoteSync).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'sync.resource_baseline' }))
+      expect(invalidation).not.toHaveBeenCalled()
+      expect(acknowledge).toHaveBeenCalledTimes(1)
+
+      onMessage({ data: JSON.stringify({ id: 'expired', type: 'workspace.resync_required' }), lastEventId: 'expired' }, acknowledge)
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(onRemoteSync).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'workspace.resync_required' }))
+      expect(invalidation).toHaveBeenCalled()
+      expect(acknowledge).toHaveBeenCalledTimes(2)
+    } finally {
+      view.unmount()
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidation)
+    }
   })
 })

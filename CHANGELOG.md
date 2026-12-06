@@ -18,6 +18,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow ticks read the installed journal-backed metadata. Complete `server metadata-prepare` before restarting workflow workers after database recovery.
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Open the project composer with the keyboard while a directory refresh is pending.
+- Check the current resource window when a tab joins the shared stream.
+- Load large inline document editor snapshots with their revision and access epoch.
+- Read wide project rows from a stale directory's SQL snapshot in larger bounded pages.
+- Preserve project relation fields, default workflow states in sync manifests, and visible issue counts on project lists across metadata recovery and upgrades.
+- Resolve legacy document references from the SQL snapshot during concurrent writes, and recheck document and resource-window access before returning content.
 - Accept follow-up replies as soon as a loop run or its previous reply finishes.
 - Keep member and resource windows available when unrelated writes advance the metadata revision. Bind recovered windows to their SQL snapshot and check the policy epoch before returning them.
 - Keep public saved views available during concurrent edits and recheck the share token and privacy before returning the definition.

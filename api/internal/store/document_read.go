@@ -42,6 +42,8 @@ type DocumentReadRequest struct {
 	Summary bool
 	// WireBody selects the streaming body for the editor's log-aware read.
 	WireBody bool
+	// Versioned requires a certified source for the editor's record revision.
+	Versioned bool
 	// StreamJSON is for detail callers that encode one field at a time.
 	StreamJSON bool
 	// SkipProjects leaves out the reciprocal project closure (the projects
@@ -193,7 +195,11 @@ func documentReadRank(item domain.Document, request DocumentReadRequest) int {
 // lending a workspace snapshot owns its final live authority revalidation.
 func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (_ *DocumentRead, err error) {
 	if !s.BoundedMetadataEnabled() {
-		data, err := s.SelectedDocumentMetadata(ctx, workspace, userID, key, func(source domain.Bootstrap) (MetadataRecordScope, bool) {
+		collections := []string{"documents", "projects"}
+		if request.Trash {
+			collections = append(collections, "trash")
+		}
+		data, err := s.SelectedDocumentMetadata(ctx, workspace, userID, key, collections, func(source domain.Bootstrap) (MetadataRecordScope, bool) {
 			scope := MetadataRecordScope{Fields: append(slices.Clone(documentReadPolicyFields), "favorites")}
 			best, rank := -1, 0
 			for index, item := range source.Documents {
@@ -220,6 +226,11 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			}
 			return scope, true
 		})
+		if request.ProjectionFallback && errors.Is(err, ErrMetadataPageBudget) {
+			// The scoped read refused an oversized selection. The caller owns
+			// the fallback projection and its authorization.
+			return &DocumentRead{}, errors.Join(ErrResourceAccessChanged, err)
+		}
 		return &DocumentRead{Data: data}, err
 	}
 	if workspace == "" {

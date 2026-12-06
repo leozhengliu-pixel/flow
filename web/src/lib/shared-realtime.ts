@@ -25,6 +25,8 @@ import { holdRealtimeLease, storageChannel } from './realtime-storage'
 export interface RealtimeMessage {
   data: string
   lastEventId: string
+  /** Locally generated for a new follower joining the existing stream. */
+  followerBaseline?: true
 }
 
 export type RealtimeAcknowledge = (() => void) & { pending?: () => boolean }
@@ -389,7 +391,7 @@ class SharedRealtime {
       // before acknowledging either, so that a late replay cannot fall behind
       // an already acknowledged live cursor during a subsequent failover.
       const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.initialSince)
-      if (!ownedLeaderBaseline && position?.type !== 'resync' && position?.type !== 'workspace.resync_required') this.accept(this.resyncMessage(), false)
+      if (!ownedLeaderBaseline && position?.type !== 'resync' && position?.type !== 'workspace.resync_required') this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
     else if (position?.type !== 'resync') this.remember(message)
@@ -426,8 +428,8 @@ class SharedRealtime {
     catch { /* An unacknowledged delivery is replayed or recovered, never skipped. */ }
   }
 
-  private resyncMessage(): RealtimeMessage {
-    return { data: JSON.stringify({ id: `resync_${Date.now()}`, type: 'resync', createdAt: new Date().toISOString() }), lastEventId: '' }
+  private resyncMessage(followerBaseline = false): RealtimeMessage {
+    return { data: JSON.stringify({ id: `resync_${Date.now()}`, type: 'resync', createdAt: new Date().toISOString() }), lastEventId: '', ...(followerBaseline ? { followerBaseline: true } : {}) }
   }
 
   private remember(message: RealtimeMessage) {
@@ -474,7 +476,7 @@ class SharedRealtime {
       case 'status':
         if (this.role !== 'leader') {
           this.options.onStatus(wire.connected)
-          if (wire.connected && !this.baselineStarted) this.accept(this.resyncMessage(), false)
+          if (wire.connected && !this.baselineStarted) this.accept(this.resyncMessage(true), false)
         }
         return
       case 'beat':

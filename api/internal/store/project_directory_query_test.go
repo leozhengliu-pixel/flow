@@ -19,9 +19,19 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("project-directory-snapshot-")
-	project := domain.Project{ID: prefix + "project", Name: "Installed name", TeamIDs: []string{f.data.Teams[0].ID}}
+	public := f.data.Teams[0]
+	private := domain.Team{ID: prefix + "private", Key: "PRIVATE", Name: "Private", Private: true}
+	project := domain.Project{ID: prefix + "project", Name: "Installed name", TeamIDs: []string{public.ID, private.ID}}
 	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, private)
+		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
 		data.Projects = []domain.Project{project}
+		archived := time.Now().UTC()
+		data.Issues = []domain.Issue{
+			{ID: prefix + "visible", Identifier: public.Key + "-1", Number: 1, Team: public, Project: &domain.ProjectSummary{ID: project.ID}},
+			{ID: prefix + "hidden", Identifier: private.Key + "-2", Number: 2, Team: private, Project: &domain.ProjectSummary{ID: project.ID}},
+			{ID: prefix + "archived", Identifier: public.Key + "-3", Number: 3, Team: public, Project: &domain.ProjectSummary{ID: project.ID}, ArchivedAt: &archived},
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -47,6 +57,7 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	}
 	defer tx.Rollback()
 	project.Name = "Committed name"
+	project.Description = strings.Repeat("Body outside the project directory. ", 20000)
 	journalScalePut(t, tx, workspace, "projects", project.ID, project)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -57,14 +68,33 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	}{{"literal", f.SQLiteStore}, {"bounded", view}} {
 		t.Run(reader.name, func(t *testing.T) {
 			access := accesses[reader.repo]
-			query := ProjectRecordQuery{Workspace: workspace, Admin: true, Search: "committed name", IncludeTotal: true}
-			read, err := reader.repo.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+			scope, _, err := reader.repo.ProjectDirectoryScope(access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !scope.WorkspaceAdmin || scope.Admin || slices.Contains(scope.VisibleTeamIDs, private.ID) {
+				t.Fatal("fixture must be an admin outside the private team")
+			}
+			query := ProjectRecordQuery{Workspace: workspace, AllowedTeamIDs: scope.VisibleTeamIDs, Search: "committed name", IncludeTotal: true}
+			pages := 0
+			observed := WithSQLStatementObserver(ctx, func(statement string) {
+				if strings.Contains(statement, "SUBSTR(") && strings.Contains(statement, "field='projects' AND record_key=") {
+					pages++
+				}
+			})
+			read, err := reader.repo.BeginProjectDirectoryQueryWithAccess(observed, access, query)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer read.Close()
 			if read.Page.Total != 1 || len(read.Page.Items) != 1 || read.Page.Items[0].ID != project.ID {
 				t.Fatalf("directory did not filter the SQL snapshot: total=%d rows=%d", read.Page.Total, len(read.Page.Items))
+			}
+			if got := read.Page.Items[0].IssueCount; got != 1 {
+				t.Fatalf("directory issue count = %d, want 1 visible active issue", got)
+			}
+			if pages < 2 || pages > 4 || read.Page.Items[0].Description != "" {
+				t.Fatalf("wide SQL row read in %d pages with description length %d", pages, len(read.Page.Items[0].Description))
 			}
 		})
 	}

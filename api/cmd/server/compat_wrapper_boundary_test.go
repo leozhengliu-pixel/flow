@@ -717,7 +717,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 			"listDocuments", "applicationTaskContext", "startCommentActions",
 			"listCommentActions", "connectorForRequest", "filterSuggestions", "readDocumentWorkspaceData",
 			"getNotificationPreferences", "acknowledgeDesktopNotifications", "listProjectRelations",
-			"listInitiativeRelations", "listDocumentDrafts", "documentContentHistory", "updatePresence",
+			"listInitiativeRelations", "listDocumentDrafts", "updatePresence",
 			"listPresence", "listWorkspaceLabels", "listTeamLabels",
 		),
 		cold: workspaceDataCold(),

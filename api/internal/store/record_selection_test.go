@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -192,10 +193,158 @@ func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	if _, err := repo.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='documents' AND record_key='unrelated'`, []byte(`{"id":"unrelated","content":{"invalid":"document body"}}`), key); err != nil {
 		t.Fatal(err)
 	}
-	data, err := repo.SelectedDocumentMetadata(t.Context(), key, "", nil, func(domain.Bootstrap) (MetadataRecordScope, bool) {
+	data, err := repo.SelectedDocumentMetadata(t.Context(), key, "", nil, []string{"documents"}, func(domain.Bootstrap) (MetadataRecordScope, bool) {
 		return MetadataRecordScope{Read: []RecordKey{{Kind: "documents", ID: "target"}}}, true
 	})
 	if err != nil || len(data.Documents) != 1 || data.Documents[0].Content != "complete target" {
 		t.Fatalf("target canonical read decoded an unrelated payload: %v", err)
+	}
+}
+
+func TestLegacyRecordSelectionSnapshotAuthorization(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace, principal := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	at := time.Now().UTC()
+	doc := domain.Document{ID: "selected-document", SlugID: "original-ref", Title: "Original", Content: "Selected body", Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "document.created", doc.ID, nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, doc)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		stale       bool
+		churn       bool
+		policyWrite bool
+	}{
+		{name: "installed revision churn", churn: true},
+		{name: "stale reference", stale: true},
+		{name: "stale reference and revision churn", stale: true, churn: true},
+		{name: "policy change after projection", policyWrite: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := f.ReloadWorkspace(ctx, workspace); err != nil {
+				t.Fatal(err)
+			}
+			stamp, epoch, err := f.accessStampAndEpoch(ctx, workspace)
+			if err != nil || epoch == "" {
+				t.Fatalf("read fixture authority: epoch=%q err=%v", epoch, err)
+			}
+			if test.stale {
+				doc.SlugID += "-updated"
+				doc.Title = "Updated " + doc.Title
+				raw, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='documents' AND record_key=?`, raw, workspace, doc.ID); err != nil {
+					t.Fatal(err)
+				}
+				current, currentEpoch, err := f.accessStampAndEpoch(ctx, workspace)
+				if err != nil || current == stamp || currentEpoch != epoch {
+					t.Fatalf("reference update did not change only the revision: %v -> %v, epoch %q -> %q, err=%v", stamp, current, epoch, currentEpoch, err)
+				}
+			}
+			membersRead, changed := false, false
+			checks := 0
+			readCtx := WithSQLStatementObserver(t.Context(), func(query string) {
+				if !test.churn && !test.policyWrite {
+					return
+				}
+				if strings.HasPrefix(query, workspaceMembersSQL+` ORDER BY`) {
+					membersRead = true
+				}
+				if !membersRead || !strings.HasPrefix(query, "SELECT "+metadataStampColumns) {
+					return
+				}
+				checks++
+				if checks != 2 {
+					return
+				}
+				changed = true
+				if test.policyWrite {
+					if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+						data.Teams[0].Private = true
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := f.db.ExecContext(ctx, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=?`, workspace, cacheKindMetadata); err != nil {
+					t.Fatal(err)
+				}
+			})
+			read, err := f.BeginDocumentRead(readCtx, workspace, principal, nil, DocumentReadRequest{Ref: doc.SlugID})
+			defer read.Close()
+			current, currentEpoch, checkErr := f.accessStampAndEpoch(ctx, workspace)
+			write := test.churn || test.policyWrite
+			if checkErr != nil || changed != write || (current != stamp) != (test.stale || write) || (currentEpoch != epoch) != test.policyWrite {
+				t.Fatalf("write did not interleave as planned: %t, stamp %v -> %v, epoch %q -> %q, err=%v", changed, stamp, current, epoch, currentEpoch, checkErr)
+			}
+			if test.policyWrite {
+				if !errors.Is(err, ErrAuthForbidden) || !errors.Is(err, ErrResourceAccessChanged) || read != nil && len(read.Data.Documents) != 0 {
+					t.Fatalf("document returned after a policy change: %v", err)
+				}
+				return
+			}
+			if err != nil || len(read.Data.Documents) != 1 || read.Data.Documents[0].Title != doc.Title || read.Data.Documents[0].Content != doc.Content {
+				t.Fatalf("document selection after revision churn: count=%d, want title %q, err=%v", len(read.Data.Documents), doc.Title, err)
+			}
+		})
+	}
+}
+
+func TestLegacySelectionsFromInlineSnapshot(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx, workspace, principal := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	doc := domain.Document{ID: "inline-selection", SlugID: "inline-selection-slug", Title: "Inline document", Content: "Inline body", Creator: f.data.Viewer}
+	var raw []byte
+	if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	var collections map[string]string
+	if err := json.Unmarshal(root[metadataCollectionsKey], &collections); err != nil {
+		t.Fatal(err)
+	}
+	delete(collections, "documents")
+	root[metadataCollectionsKey], _ = json.Marshal(collections)
+	root["documents"], _ = json.Marshal([]domain.Document{doc})
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace); err != nil {
+		t.Fatal(err)
+	}
+	read, err := f.BeginDocumentRead(ctx, workspace, principal, nil, DocumentReadRequest{Ref: doc.SlugID})
+	defer read.Close()
+	if err != nil || len(read.Data.Documents) != 1 || read.Data.Documents[0].Content != doc.Content {
+		t.Fatalf("inline document was not selected from SQL: %v", err)
+	}
+	data, stamp, epoch, err := f.resourceWindowCanonicalMetadata(ctx, workspace, "documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err = f.resourceWindowProjectAt(ctx, workspace, principal, nil, data, stamp, epoch)
+	if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID || data.Documents[0].Content != "" {
+		t.Fatalf("historical snapshot did not return the document header: count=%d, err=%v", len(data.Documents), err)
+	}
+	reopened, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	window, err := reopened.BeginResourceWindowRead(ctx, workspace, principal, nil, "documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer window.Close()
+	if got := window.Data.Documents; len(got) != 1 || got[0].ID != doc.ID || got[0].Content != "" {
+		t.Fatalf("inline window did not return the document header: count=%d", len(got))
 	}
 }

@@ -20,7 +20,7 @@ import type { ApiError } from '@/lib/api-client'
 import type { BootstrapData, Presence, RealtimeEvent } from '@/types/flow'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 
-export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -31,6 +31,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   syncCursor?: string
   /** An authorized snapshot's domain-event cursor. It differs from the record-journal cursor. */
   baselineCursor?: string
+  resourceWindow?: boolean
   localWorkspaceId?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
@@ -131,7 +132,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
         schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
         return
       }
-      if (/^(resync$|workspace\.resync_required$|.*permission|issue\.(shared|unshared)$|team_member\.|workspace_member\.|membership\.)/.test(event.type)) {
+      const checkResourceBaseline = resourceWindow && message.followerBaseline
+      if (!checkResourceBaseline && /^(resync$|workspace\.resync_required$|.*permission|issue\.(shared|unshared)$|team_member\.|workspace_member\.|membership\.)/.test(event.type)) {
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is
         // waiting on the network. Reconciliation below remains ordered.
@@ -166,7 +168,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
       journalRef.current?.(viewerId, workspaceKey)
-      schedule(event, message.data.length, acknowledge)
+      schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)
     }
     const disconnect = connectSharedRealtime({
       workspaceKey,
@@ -208,7 +210,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, localWorkspaceId])
+  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

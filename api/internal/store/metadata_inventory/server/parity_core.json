@@ -219,19 +219,6 @@
         "DELETE /api/teams/{id}/resource-sections/{sectionId} (server/main.go)"
       ]
     },
-    "documentContentHistory": {
-      "owner": "P17",
-      "status": "reviewed",
-      "reason": "Plain history authorized from the current installed source decodes only the requested page's revisions from the retained document occurrence. It hydrates the selected bodies and validates the live stamp and epoch before publication, with one retry. Canonical, deleted, development and direct calls use BeginDocumentAuxiliaryRead for ordered live references and typed trash selection. Off mode uses workspaceData. All plain paths hydrate at most 200 revisions per page. The authority and auxiliary route differentials cover reference, permission, credential and installed-source parity. TestDocumentHistoryPageBounds checks the work retained for the same history page as the document grows.",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "GET /api/documents/{id}/history is the document history view; preserves old-client fallback when resource windows history is off.",
-      "callers": [
-        "GET /api/documents/{id}/history (server/main.go)"
-      ]
-    },
     "listAIConversations": {
       "owner": "P21",
       "status": "unmigrated",

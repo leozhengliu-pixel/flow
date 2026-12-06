@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
-import { SyncClient } from '@/lib/sync-client'
+import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
 import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
@@ -314,6 +314,27 @@ describe('resource windows', () => {
     finish({ items: [row('secret')], next: '', hasMore: false, revision: '1', authzEpoch: 'epoch' })
     await expect(loading).rejects.toThrow()
     expect(client.get({ kind: 'document', id: 'secret' })).toBeUndefined()
+  })
+
+  it.each([
+    { head: '1', epoch: 'epoch', reset: false },
+    { head: '2', epoch: 'epoch', reset: true },
+    { head: '1', epoch: 'revoked', reset: true },
+  ])('checks a resource window at head $head and epoch $epoch', async ({ head, epoch, reset }) => {
+    const { client, changes } = fixture()
+    const record = row(document.id, 'detail')
+    client.install([record])
+    changes.mockResolvedValue({ next: head, head, authzEpoch: epoch, transactions: [], hasMore: false, resyncRequired: head !== '1' })
+    if (reset) {
+      await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
+      expect(client.get(record.key)).toBeUndefined()
+    } else {
+      await client.catchUp()
+      expect(client.get(record.key)?.value?.content).toBe(document.content)
+    }
+    expect(changes).toHaveBeenCalledExactlyOnceWith('1', expect.any(AbortSignal))
+    expect(client.disposed).toBe(reset)
+    client.dispose()
   })
 
   it('invalidates complete directory selections when a live row changes membership', async () => {

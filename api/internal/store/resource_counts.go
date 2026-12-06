@@ -17,29 +17,66 @@ func scopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, 
 			counts[issue.Project.ID] = 0
 		}
 	}
+	if err := loadProjectIssueCounts(ctx, tx, IssueRecordQuery{Workspace: workspace}, counts); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
+// Project directory sources can omit the issues used to derive counts.
+// Count the viewer's issues for this page in the same snapshot as its rows.
+func refreshProjectPageIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, projects []domain.Project) error {
+	counts := make(map[string]int, len(projects))
+	for _, project := range projects {
+		if project.ID != "" {
+			counts[project.ID] = 0
+		}
+	}
+	if err := loadProjectIssueCounts(ctx, tx, query, counts); err != nil {
+		return err
+	}
+	for i := range projects {
+		projects[i].IssueCount = counts[projects[i].ID]
+	}
+	return nil
+}
+
+func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, counts map[string]int) error {
 	ids := sortedKeys(counts)
+	prefix, scopeArgs := issueAccessCTE(query)
+	identity := "i.project_id"
+	if tx.dialect == "mysql" {
+		// Retain the indexed predicate and group exact IDs as Go does.
+		identity = "CAST(i.project_id AS BINARY)"
+	}
 	for start := 0; start < len(ids); start += 500 {
-		clause, args := bindList("project_id", ids[start:min(start+500, len(ids))])
-		rows, err := tx.QueryContext(ctx, `SELECT project_id,COUNT(*) FROM issue_records WHERE workspace_key=? AND archived=0 AND `+clause+` GROUP BY project_id`, append([]any{workspace}, args...)...)
+		query.ProjectIDs = ids[start:min(start+500, len(ids))]
+		where, args, err := issueRecordWhere(query)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, prefix+`SELECT `+identity+`,COUNT(*) FROM issue_records i WHERE `+where+` GROUP BY `+identity, append(scopeArgs, args...)...)
+		if err != nil {
+			return err
 		}
 		for rows.Next() {
 			var id string
 			var count int
 			if err := rows.Scan(&id, &count); err != nil {
 				rows.Close()
-				return nil, err
+				return err
 			}
-			counts[id] = count
+			if _, selected := counts[id]; selected {
+				counts[id] = count
+			}
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return counts, nil
+	return nil
 }
 
 func installScopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, issues []domain.Issue) error {

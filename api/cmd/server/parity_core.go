@@ -565,6 +565,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 	}
 	var data domain.Bootstrap
 	var auxiliary *store.DocumentAuxiliaryRead
+	var detail *store.DocumentRead
 	if s.store.BoundedMetadataEnabled() {
 		ctx, userID, credential := r.Context(), authUser(r).ID, documentRecordCredential(r)
 		if s.authDisabled {
@@ -585,11 +586,22 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		data = auxiliary.Data
-		if !s.authDisabled {
-			filterBootstrapForAPIKey(&data, r)
-		}
 	} else {
-		data = s.workspaceData(r)
+		var err error
+		detail, err = s.beginDocumentDetailRead(r, store.DocumentReadRequest{Ref: r.PathValue("id"), ReadOnly: true, Trash: true})
+		if err != nil {
+			if authorizationDenied(err) {
+				writeError(w, http.StatusNotFound, "document not found")
+			} else {
+				writeDocumentHistoryFailure(w, r, "history_selection", err)
+			}
+			return
+		}
+		defer detail.Close()
+		data = detail.Data
+	}
+	if !s.authDisabled {
+		filterBootstrapForAPIKey(&data, r)
 	}
 	var revisions []domain.DocumentRevision
 	if document, err := documentByID(&data, r.PathValue("id")); err == nil && documentRole(s, data, *document) != "none" {
@@ -612,7 +624,21 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 		bodyErr = s.store.LoadDocumentRevisionBodies(r.Context(), data.Workspace.URLKey, page)
 	}
 	if bodyErr != nil {
-		writeDocumentHistoryFailure(w, r, "history_page", bodyErr)
+		if errors.Is(bodyErr, store.ErrAuthForbidden) {
+			writeSyncError(w, bodyErr)
+		} else {
+			writeDocumentHistoryFailure(w, r, "history_page", bodyErr)
+		}
+		return
+	}
+	var accessErr error
+	if detail != nil {
+		accessErr = s.validateDocumentDetailDelivery(r, detail)
+	} else {
+		accessErr = s.validateReadCredential(r)
+	}
+	if accessErr != nil {
+		writeSyncError(w, accessErr)
 		return
 	}
 	writeSelectedPage(w, page, end, len(revisions))

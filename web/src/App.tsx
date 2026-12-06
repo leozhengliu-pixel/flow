@@ -1434,10 +1434,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
         }
       }
-      if (inSequence && sequence.key === "n" && pressed === "p" && data) {
+      // This shortcut only selects a route. The destination still loads its
+      // authorized project data before opening the composer.
+      if (inSequence && sequence.key === "n" && pressed === "p" && requestedWorkspaceKey &&
+          account?.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey)) {
         e.preventDefault();
         shortcutSequence.current = { key: "", at: 0 };
-        navigateTo(`${projectsPath(data.workspace.urlKey)}?create=1`);
+        navigateTo(`${projectsPath(requestedWorkspaceKey)}?create=1`);
         return;
       }
       if (inSequence && sequence.key === "n" && pressed === "r" && data) {
@@ -1601,7 +1604,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [data, navigateTo, openCreateIssue, route]);
+  }, [account, data, navigateTo, openCreateIssue, requestedWorkspaceKey, route]);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (
@@ -2003,6 +2006,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     syncV2: journalRealtime,
     syncCursor: journalRealtime ? syncClient?.manifest.head : undefined,
     baselineCursor: resourceWindowCursor ?? localBaselineCursor,
+    resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
     onStoreOwner: localStoreShadow.owner,
     onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
@@ -2082,6 +2086,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
+          if (event.type === 'sync.resource_baseline') {
+            // The server compares the confirmed snapshot's epoch and head.
+            // Resetting on every follower join would rejoin on each refresh.
+            try { await activeSync.catchUp(); }
+            catch (error) { if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error; }
+            return;
+          }
           if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
             const settings = await fetchUserSettings(workspace);
             setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)

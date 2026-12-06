@@ -157,11 +157,31 @@ test('confirms a new project without reading back empty dependencies', async ({ 
   await setAcceptanceAppearance(page, { locale: 'en-US', colorScheme: 'light' }, workspaceKey)
   await page.goto(`/${workspaceKey}/team/${team.key}/documents`)
   await expect(page.getByRole('button', { name: 'New document', exact: true }).first()).toBeVisible()
-  await page.keyboard.press('n')
-  await page.keyboard.press('p')
-
   const name = 'Launch readiness'
   const dialog = page.getByRole('dialog', { name: 'Create project', exact: true })
+  const refresh = Promise.withResolvers<void>()
+  const manifest = (surface: string) => (url: URL) => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === surface
+  await page.route(manifest('resource-window'), async route => {
+    await refresh.promise
+    await route.continue()
+  })
+  await page.route(manifest('projects-page'), async route => {
+    await refresh.promise
+    await route.continue()
+  })
+  // Hold the sequence clock while the server advances the directory head.
+  await page.clock.setFixedTime(new Date())
+  try {
+    await page.keyboard.press('n')
+    const document = await request.post('/api/documents', { headers: workspaceHeaders(workspaceKey), data: { title: 'Directory refresh', teamIds: [team.id] } })
+    expect(document.status()).toBe(201)
+    await expect(page.locator('.flow-startup')).toBeVisible()
+    await page.keyboard.press('p')
+    await expect(page).toHaveURL(`/${workspaceKey}/projects/all?create=1`)
+    await expect(dialog).toBeHidden()
+  } finally {
+    refresh.resolve()
+  }
   await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill(name)
   const relations: string[] = []
   page.on('request', req => {

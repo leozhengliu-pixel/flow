@@ -858,7 +858,7 @@ func TestDocumentDetailAdmitsRevisionBeforeHeaders(t *testing.T) {
 		Revisions: []domain.DocumentRevision{{
 			ID: "revision_1", Offloaded: domain.OffloadedContent{"body": {Key: "blob", Size: 1 << 30}},
 		}},
-	})
+	}, func() error { return nil })
 	if w.Code != http.StatusServiceUnavailable || !json.Valid(w.Body.Bytes()) {
 		t.Fatalf("revision budget refusal returned %d: %s", w.Code, w.Body.String())
 	}
@@ -874,7 +874,7 @@ func TestDocumentDetailRejectsInvalidRevisionSizes(t *testing.T) {
 			Revisions: []domain.DocumentRevision{{
 				ID: "revision_1", Offloaded: domain.OffloadedContent{"body": {Key: "blob", Size: size}},
 			}},
-		})
+		}, func() error { return nil })
 		if w.Code != http.StatusServiceUnavailable || !json.Valid(w.Body.Bytes()) {
 			t.Fatalf("invalid revision size %d returned status %d or a non-JSON body", size, w.Code)
 		}

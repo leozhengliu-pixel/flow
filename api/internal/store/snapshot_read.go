@@ -27,6 +27,9 @@ var snapshotFields = []string{
 	"invitations",
 }
 
+// Recovery uses workflow states to normalize missing team settings.
+var snapshotRecoveryFields = append(slices.Clone(snapshotFields), "states")
+
 var snapshotInitiativeFields = directoryOutputFields(reflect.TypeFor[domain.Initiative](),
 	"Description", "DescriptionHistory", "Resources", "Comments", "CommentAttachments")
 var snapshotDocumentFields = directoryOutputFields(reflect.TypeFor[domain.Document](),
@@ -126,7 +129,7 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 			}
 			return nil, ErrResourceAccessChanged
 		}
-		if err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, snapshotFields); err != nil {
+		if err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, snapshotRecoveryFields); err != nil {
 			return nil, err
 		}
 	}

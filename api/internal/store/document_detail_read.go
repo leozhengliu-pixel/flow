@@ -232,7 +232,7 @@ func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, u
 	if stamp.workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	if source.behind.Load() || stamp.revision >= 0 && stamp != r.stamp {
+	if source.behind.Load() || stamp != r.stamp && (request.Versioned || stamp.revision >= 0) {
 		return ErrResourceAccessChanged
 	}
 	r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
@@ -284,7 +284,7 @@ func (r *DocumentRead) legacyDocumentDetail(ctx context.Context, workspace, user
 	if !found || data.Workspace.ID != r.stamp.workspaceID {
 		return ErrResourceAccessChanged
 	}
-	if known && installed.revision != r.stamp.revision {
+	if !known && request.Versioned || known && (copyStamp{installed.workspaceID, installed.revision}) != r.stamp {
 		return ErrResourceAccessChanged
 	}
 	return r.selectLegacyDocumentDetail(ctx, userID, key, request, data)

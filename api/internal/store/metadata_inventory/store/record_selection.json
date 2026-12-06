@@ -2,6 +2,14 @@
   "source": "store/record_selection.go",
   "unmigrated": 0,
   "consumers": {
+    "legacyRecordSelectionSnapshot": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "Legacy selection reads reference headers and hydrates only the chosen rows in one SQL snapshot. The transaction closes before projection and live access validation.",
+      "accessors": ["decodeWorkspaceMetadata"],
+      "temperature": "hot",
+      "callers": ["SelectedDocumentMetadata"]
+    },
     "SelectedDocumentMetadata": {
       "owner": "P17",
       "status": "reviewed",
