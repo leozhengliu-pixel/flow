@@ -39,6 +39,7 @@ func platformDatabaseFixtureScaleDatabaseConfig(t *testing.T) store.DatabaseConf
 
 type scaleFixtureResources struct {
 	repo       *store.SQLiteStore
+	stopServer func() error
 	workspaces []string
 	users      []domain.User
 	appUsers   []struct{ workspace, id string }
@@ -68,6 +69,19 @@ func platformDatabaseFixtureScaleTrackResources(t *testing.T, repo *store.SQLite
 	t.Helper()
 	resources := &scaleFixtureResources{repo: repo}
 	t.Cleanup(func() {
+		if resources.stopServer != nil {
+			if err := resources.stopServer(); err != nil {
+				t.Errorf("shut down fixture server before cleanup: %v", err)
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err := repo.DrainCredentialActivity(ctx)
+		cancel()
+		if err != nil {
+			t.Errorf("drain credential activity before cleanup: %v", err)
+			return
+		}
 		run := func(timeout time.Duration, cleanup func(context.Context) error) error {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
@@ -105,10 +119,17 @@ func platformDatabaseFixtureScaleTrackResources(t *testing.T, repo *store.SQLite
 
 func scaleCreateFixture(t *testing.T, repo *store.SQLiteStore, service *server, host *httptest.Server) scalePlatformFixture {
 	t.Helper()
+	resources := platformDatabaseFixtureScaleTrackResources(t, repo)
+	resources.stopServer = func() error {
+		service.drainHTTP(host.Config)
+		host.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), httpDrainTimeout)
+		defer cancel()
+		return service.Shutdown(ctx)
+	}
 	if err := service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	resources := platformDatabaseFixtureScaleTrackResources(t, repo)
 	admin, user := platformDatabaseFixtureScaleRegisteredClient(t, resources, host.URL, "P03 owner", idgen.New("scale-p03-owner-")+"@example.test")
 	data, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), user), "P03 isolated", idgen.New("scale-p03-"), "us")
 	if err != nil {
@@ -157,13 +178,28 @@ func TestScaleFixturePreservesExistingAccountPlatformDatabaseFixture(t *testing.
 			}
 			resources.workspaces = append(resources.workspaces, data.Workspace.URLKey)
 			var owned scalePlatformFixture
+			workerSawWorkspace := make(chan bool, 1)
 			t.Run("isolated-fixture", func(t *testing.T) {
 				owned = resourceAccessScaleFixture(t, repo)
 				if owned.data.Viewer.ID == user.ID || owned.data.Workspace.URLKey == data.Workspace.URLKey {
 					t.Fatal("fixture reused existing identity or workspace")
 				}
 				authRequest[domain.Bootstrap](t, owned.admin, http.MethodGet, owned.host.URL+"/api/bootstrap", nil, owned.data.Workspace.URLKey, http.StatusOK)
+				if !owned.service.goBackground(func(ctx context.Context) {
+					<-ctx.Done()
+					workerSawWorkspace <- repo.HasWorkspace(owned.data.Workspace.URLKey)
+				}) {
+					t.Fatal("fixture worker did not start")
+				}
 			})
+			select {
+			case present := <-workerSawWorkspace:
+				if !present {
+					t.Fatal("fixture erased its workspace before joining the server worker")
+				}
+			default:
+				t.Fatal("fixture cleanup returned before joining the server worker")
+			}
 			if repo.HasWorkspace(owned.data.Workspace.URLKey) {
 				t.Fatal("owned workspace was not cleaned up")
 			}

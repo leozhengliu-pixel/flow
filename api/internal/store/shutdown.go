@@ -91,6 +91,48 @@ func (s *SQLiteStore) RegisterWorkerShutdown(stop func() <-chan struct{}) bool {
 	return true
 }
 
+type credentialActivity[T any] struct {
+	work    T
+	drained chan struct{}
+}
+
+// DrainCredentialActivity waits for queued API key and session writes after
+// callers have stopped sending requests. The store stays open for cleanup or
+// reuse, so the credential workers remain available for later requests.
+func (s *SQLiteStore) DrainCredentialActivity(ctx context.Context) error {
+	s = s.workerOwner()
+	s.workerMu.Lock()
+	keyUses, sessionTouches := s.apiKeyUseQueue, s.sessionTouches
+	s.workerMu.Unlock()
+	lifetime := s.WorkerContext()
+	if err := drainCredentialQueue(ctx, lifetime, keyUses); err != nil {
+		return err
+	}
+	return drainCredentialQueue(ctx, lifetime, sessionTouches)
+}
+
+func drainCredentialQueue[T any](ctx, lifetime context.Context, queue chan credentialActivity[T]) error {
+	if queue == nil {
+		return nil
+	}
+	drained := make(chan struct{})
+	select {
+	case queue <- credentialActivity[T]{drained: drained}:
+	case <-lifetime.Done():
+		return lifetime.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-drained:
+		return nil
+	case <-lifetime.Done():
+		return lifetime.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // GoroutineProfile provides PCs without the arguments or pprof labels that
 // textual runtime dumps and profiles may include.
 func shutdownStacks() string {

@@ -56,13 +56,13 @@ func (s *SQLiteStore) queueSessionTouch(hash, seen string, at time.Time) {
 		return
 	}
 	if s.sessionTouches == nil {
-		s.sessionTouches = make(chan sessionTouch, 256)
+		s.sessionTouches = make(chan credentialActivity[sessionTouch], 256)
 		s.sessionTouchKeys = make(map[string]bool)
 		s.workers.Add(1)
 		go s.runSessionTouches()
 	}
 	select {
-	case s.sessionTouches <- sessionTouch{target, hash, seen, at}:
+	case s.sessionTouches <- credentialActivity[sessionTouch]{work: sessionTouch{target, hash, seen, at}}:
 		s.sessionTouchKeys[hash] = true
 	default:
 	}
@@ -75,7 +75,12 @@ func (s *SQLiteStore) runSessionTouches() {
 		select {
 		case <-ctx.Done():
 			return
-		case pending := <-s.sessionTouches:
+		case activity := <-s.sessionTouches:
+			if activity.drained != nil {
+				close(activity.drained)
+				continue
+			}
+			pending := activity.work
 			pass, cancel := context.WithTimeout(ctx, 2*time.Second)
 			// Always compare the value read by authentication. A delayed touch
 			// must not replace a newer timestamp or recreate a revoked session.

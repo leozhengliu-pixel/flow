@@ -210,7 +210,7 @@ func (s *SQLiteStore) RecordAPIKeyUse(ctx context.Context, workspace, keyID, aut
 	s.apiKeyUseMu.Lock()
 	defer s.apiKeyUseMu.Unlock()
 	if s.apiKeyUseQueue == nil {
-		s.apiKeyUseQueue = make(chan apiKeyUse, 256)
+		s.apiKeyUseQueue = make(chan credentialActivity[apiKeyUse], 256)
 		s.apiKeyUseTimes = map[string]time.Time{}
 		s.workers.Add(1)
 		go s.runAPIKeyUses()
@@ -231,7 +231,7 @@ func (s *SQLiteStore) RecordAPIKeyUse(ctx context.Context, workspace, keyID, aut
 		}
 	}
 	select {
-	case s.apiKeyUseQueue <- apiKeyUse{workspace, keyID, authorizationID, now, target}:
+	case s.apiKeyUseQueue <- credentialActivity[apiKeyUse]{work: apiKeyUse{workspace, keyID, authorizationID, now, target}}:
 		s.apiKeyUseTimes[identity] = now
 	default:
 	}
@@ -245,7 +245,12 @@ func (s *SQLiteStore) runAPIKeyUses() {
 		select {
 		case <-ctx.Done():
 			return
-		case use := <-s.apiKeyUseQueue:
+		case activity := <-s.apiKeyUseQueue:
+			if activity.drained != nil {
+				close(activity.drained)
+				continue
+			}
+			use := activity.work
 			pass, cancel := context.WithTimeout(ctx, 2*time.Second)
 			err := use.target.writeAPIKeyUse(pass, use)
 			cancel()

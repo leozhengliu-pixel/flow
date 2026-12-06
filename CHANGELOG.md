@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Drain credential activity before shared API test fixtures erase their workspaces and accounts.
 - Let the agent attach conversation files to documents the requester can edit and report the actual upload rejection reason.
 - Keep project list issue counts scoped to the page, including checks for inherited issue access.
 - Recover point authorization from SQL during concurrent metadata writes, and recheck live policy and credentials after loading protected content.
