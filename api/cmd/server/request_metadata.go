@@ -19,6 +19,7 @@ type resourceReadHandoff struct {
 	allowed                      bool
 	err                          error
 	owner                        *store.ResourceRead
+	closeOutputs                 func()
 	scope                        *requestResourceReads
 	bounded                      bool
 	released                     bool

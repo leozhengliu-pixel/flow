@@ -67,7 +67,7 @@ func scaleResourceRequestServe(s *server, kind string, w http.ResponseWriter, r 
 
 func scaleResourceRequestReleased(t *testing.T, repo *store.SQLiteStore, handoff *resourceReadHandoff, owner *store.ResourceRead) {
 	t.Helper()
-	if handoff == nil || !handoff.released || handoff.owner != nil || handoff.allowed ||
+	if handoff == nil || !handoff.released || handoff.owner != nil || handoff.closeOutputs != nil || handoff.allowed ||
 		!reflect.DeepEqual(handoff.data, domain.Bootstrap{}) || !reflect.DeepEqual(handoff.access, store.AccessContext{}) {
 		t.Fatal("request retained released detail or authority")
 	}
@@ -232,9 +232,13 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 		t.Run("retry-release", func(t *testing.T) {
 			const principalQuery = "FROM workspace_memberships m JOIN auth_users"
 			const pointStampQuery = "FROM workspace_states CROSS JOIN record_journal_mode"
+			const credentialQuery = "SELECT user_id,expires_at FROM auth_sessions"
+			const maxPeak = 16 << 20
 			mutated, retried := false, false
 			var mutationErr error
 			var resolveBytes, heldBefore, heldAtRetry int
+			beforeRetry := -1
+			f.probe.MetadataWorkPeakForTesting()
 			request := scaleResourceRequest(t, f, f.admin, "projects", projectID)
 			request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 				used := f.probe.MetadataWorkUsedForTesting()
@@ -247,6 +251,9 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 					mutated, heldBefore = true, used
 					mutationErr = repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.principals[4].user.ID, "admin")
 				}
+				if mutated && !retried && strings.Contains(query, credentialQuery) {
+					beforeRetry = used
+				}
 				if mutated && !retried && strings.Contains(query, principalQuery) {
 					retried, heldAtRetry = true, used
 				}
@@ -255,17 +262,24 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 			var owner *store.ResourceRead
 			handler := service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				handoff, _ = r.Context().Value(resourceReadHandoffKey{}).(*resourceReadHandoff)
-				if handoff != nil {
-					owner = handoff.owner
+				scope, _ := r.Context().Value(requestResourceReadsKey{}).(*requestResourceReads)
+				if handoff == nil || handoff.owner == nil || scope == nil || handoff.scope != scope || len(scope.reads) != 1 {
+					t.Fatal("retry did not hand one owned resource read to the handler")
 				}
+				owner = handoff.owner
 				service.getProjectRecord(w, r)
 			}))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, request)
-			// The retry's policy lookup has its own allowance of the same size.
-			// Only that allowance should remain after the point read was closed.
-			if mutationErr != nil || !mutated || !retried || heldBefore < resolveBytes || heldAtRetry != resolveBytes || w.Code != http.StatusOK {
-				t.Fatalf("retry ownership changed: mutation=%v triggered=%t retried=%t bytes=%d/%d resolve=%d status=%d body-bytes=%d", mutationErr, mutated, retried, heldBefore, heldAtRetry, resolveBytes, w.Code, w.Body.Len())
+			peak := f.probe.MetadataWorkPeakForTesting()
+			t.Logf("metadata work bytes: peak=%d before-credential-recheck=%d after-request=%d failed-validation=%d retry-principal=%d", peak, beforeRetry, f.probe.MetadataWorkUsedForTesting(), heldBefore, heldAtRetry)
+			// Snapshot recovery can charge different amounts for each principal lookup.
+			// Between attempts, even the base allowance must have been released.
+			if mutationErr != nil || !mutated || !retried || heldBefore <= resolveBytes || beforeRetry != 0 || heldAtRetry == 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "owned detail ") {
+				t.Fatalf("retry ownership changed: mutation=%v triggered=%t retried=%t resolve=%d status=%d body-bytes=%d", mutationErr, mutated, retried, resolveBytes, w.Code, w.Body.Len())
+			}
+			if peak > maxPeak {
+				t.Fatalf("retried project detail admitted %d bytes, want at most %d", peak, maxPeak)
 			}
 			scaleResourceRequestReleased(t, f.probe, handoff, owner)
 		})

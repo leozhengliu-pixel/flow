@@ -109,6 +109,10 @@ func (r *resourceReadHandoff) release() {
 		r.allowed = false
 		r.released = true
 	}
+	if r.closeOutputs != nil {
+		r.closeOutputs()
+		r.closeOutputs = nil
+	}
 }
 
 // Direct authorization/handler invocations have no outer HTTP owner. They
