@@ -160,7 +160,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const pinned = await click('Add and pin the link', button(/^(Add link|添加链接)$/, dialog), visible(row), { write: post(path), feedback: gone(dialog) })
     await findOne(path, entry => entry.url === url, data => data.resources)
     await twoTabs(overview, tab => visible(tab.locator(`a.team-resource-row[href="${url}"]`))())
-    await act('Open the pinned link context menu', () => row.click({ button: 'right', timeout }), visible(menu(/^(Unpin|取消固定)$/)))
+    await click('Open the pinned link context menu', row, visible(menu(/^(Unpin|取消固定)$/)), {
+      button: 'right', frameFeedback: { selector: '[role=menuitem][data-menu-item="Unpin"]', input: 'contextmenu' },
+    })
     await click('Unpin the team link', menu(/^(Unpin|取消固定)$/), gone(row), { write: remove(`${path}/${pinned.id}`) })
     await twoTabs(overview, async tab => {
       await visible(tab.getByRole('heading', { name: /Team resources|团队资源/ }))()
@@ -491,8 +493,11 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await goto(page, mobile ? overview : issues)
     const menuButton = page.locator('.workspace-menu-trigger:visible').first()
     if (mobile) await click('Open workspace sidebar', button(/Open (workspace )?sidebar|打开(工作区)?侧边栏/), visible(menuButton))
-    const switcher = mobile ? option(/^(Switch workspace|切换工作区)$/) : page.locator('[data-workspace-switch-trigger]').first()
-    await click('Open workspace menu', menuButton, visible(switcher))
+    const switchSelector = '[data-workspace-switch-trigger]'
+    const switcher = mobile ? option(/^(Switch workspace|切换工作区)$/) : page.locator(switchSelector).first()
+    await click('Open workspace menu', menuButton, visible(switcher), mobile ? {} : {
+      frameFeedback: { selector: switchSelector, input: 'pointerdown' },
+    })
     const alternate = page.getByText('Field Office', { exact: true }).filter({ visible: true }).first()
     await act('Open workspace picker', () => mobile ? switcher.tap() : switcher.hover(), visible(alternate))
     await click('Switch to Field Office', alternate, route(page, new RegExp(`/${seed.alternate}(?:/|$)`)))

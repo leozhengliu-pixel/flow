@@ -113,10 +113,9 @@ export function route(page, pattern) {
   return () => page.waitForURL(pattern, { timeout, waitUntil: 'commit' })
 }
 
-export function armVisibleFeedback(trigger, { selector, text, key, path, hidden, limit }) {
+export function armVisibleFeedback(trigger, { selector, text, key, path, hidden, limit, input = key ? 'keydown' : 'click' }) {
   let finish
   const result = new Promise(resolve => { finish = resolve })
-  const input = key ? 'keydown' : 'click'
   let frame, clickAt
   function stop(ms = null) {
     clearTimeout(deadline)
@@ -175,7 +174,7 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
   let journey, actions, lastFailure
   const label = () => `.${actions.length}`
   const short = error => String(error.message ?? error).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' ').slice(0, 500)
-  async function step(name, { click, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
+  async function step(name, { click, button, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
     const entry = { name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }) }
     actions.push(entry)
     const match = write && (item => item.method === write.method && (typeof write.path === 'string' ? item.path === write.path : write.path.test(item.path)))
@@ -198,10 +197,13 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       const sent = write ? responseFor(page, write) : Promise.resolve()
       sent.catch(() => {})
       if (!click) await act()
-      else if (touch) await click.tap({ timeout })
-      else await click.click({ timeout })
+      else if (touch && !button) await click.tap({ timeout })
+      else await click.click({ button, timeout })
       if (handle) clickAt = await page.evaluate(key => window[key], handle).catch(() => undefined)
-      if (frameObserver) clickAt = await frameObserver.evaluate(state => state.clickAt)
+      if (frameObserver) {
+        clickAt = await frameObserver.evaluate(state => state.clickAt)
+        if (clickAt !== undefined) entry.inputDispatchMs = Math.max(0, clickAt - entry.at)
+      }
       const start = clickAt ?? entry.at
       entry.at = start
       const effect = (done?.() ?? Promise.resolve()).then(() => { completeAt = Date.now() })

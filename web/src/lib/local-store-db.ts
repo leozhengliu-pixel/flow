@@ -594,7 +594,8 @@ export class LocalStoreDB {
       edits.onsuccess = () => {
         const checkpoint = read.result as LocalMeta | undefined
         const existing = edits.result as OutboxEdit[]
-        if (!this.valid || !checkpoint?.resume || existing.filter(row => !row.outcome).length >= 1000) return
+        // A read-model rebuild clears resume while preserving authority and the outbox.
+        if (!this.valid || !checkpoint || existing.filter(row => !row.outcome).length >= 1000) return
         const bytes = (checkpoint.outboxBytes ?? 0) + edit.bytes
         if (checkpoint.bytes + (checkpoint.sliceBytes ?? 0) + bytes > budget) {
           fail(new DOMException('Local store budget exceeded', 'QuotaExceededError'))

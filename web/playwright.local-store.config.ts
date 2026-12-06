@@ -14,7 +14,7 @@ const baselineBinary = process.env.FLOW_LOCAL_STORE_BASELINE_API_BIN
 const baselineURL = `http://127.0.0.1:${Number(process.env.FLOW_LOCAL_STORE_BASELINE_API_PORT ?? 43381)}`
 const webURL = dist ? apiURL : `http://127.0.0.1:${webPort}`
 const realAuth = process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1'
-const specs = (process.env.FLOW_LOCAL_STORE_SPEC ?? (dist ? 'shell.spec.ts' : realAuth ? 'authority.spec.ts' : 'shadow.spec.ts')).split(',')
+const specs = (process.env.FLOW_LOCAL_STORE_SPEC ?? (dist ? 'shell.spec.ts,outbox-rebuild.spec.ts' : realAuth ? 'authority.spec.ts' : 'shadow.spec.ts')).split(',')
 const pairedTiming = specs.includes('timing.spec.ts')
 const visualResume = Boolean(process.env.FLOW_LOCAL_STORE_SHOTS && specs.includes('resume.spec.ts'))
 const providerPort = Number(process.env.FLOW_LOCAL_STORE_PROVIDER_PORT ?? 43390)
