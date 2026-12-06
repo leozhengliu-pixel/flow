@@ -9,7 +9,9 @@ import (
 	"flow/api/internal/store"
 )
 
-func (s *server) normalizeLegacyRecurringIssuesBounded(ctx context.Context, key string, now time.Time) error {
+// normalizeLegacyRecurringIssues upgrades old schedules in indexed batches.
+// Each timing change commits once and a later pass skips the upgraded row.
+func (s *server) normalizeLegacyRecurringIssues(ctx context.Context, key string, now time.Time) error {
 	read, err := s.store.BeginRecurringNormalizationRead(ctx, key)
 	if err != nil {
 		return err
@@ -36,7 +38,7 @@ func (s *server) normalizeLegacyRecurringIssuesBounded(ctx context.Context, key 
 				if !normalizeRecurrenceTiming(&candidate, loc) {
 					continue
 				}
-				if err := s.normalizeRecurringIssueTimingBounded(ctx, key, candidate.ID, now); err != nil {
+				if err := s.normalizeRecurringIssueTiming(ctx, key, candidate.ID, now); err != nil {
 					return err
 				}
 			}
@@ -49,7 +51,7 @@ func (s *server) normalizeLegacyRecurringIssuesBounded(ctx context.Context, key 
 	return nil
 }
 
-func (s *server) normalizeRecurringIssueTimingBounded(ctx context.Context, key, id string, now time.Time) error {
+func (s *server) normalizeRecurringIssueTiming(ctx context.Context, key, id string, now time.Time) error {
 	ctx, closeOutputs := beginIndependentMetadataOutputReads(ctx)
 	defer closeOutputs()
 	ctx = store.ContextWithIssueRecurrenceTimingMutation(withIssueScope(ctx, &id))

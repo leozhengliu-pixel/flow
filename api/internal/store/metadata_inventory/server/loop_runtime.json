@@ -68,23 +68,6 @@
         "processDueDeliveries -> runDueLoops -> setLoopNextRun"
       ]
     },
-    "startLoopRun": {
-      "owner": "P18",
-      "status": "reviewed",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "WorkspaceMetadataFields"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Actual HOT ticker and ordinary committed domain events invoke this start boundary when a due schedule or matching event loop is selected.",
-      "reason": "The literal off body (loops/loopVersions/settings/entity WorkspaceMetadataFields read and loop.run_started MutateWorkspace) is unchanged; bounded mode delegates to startBoundedLoopRun, which captures the first native loop, loops flag and entity label from the installed generation, keeps the guard/budget reservation order, version capture, worker handoff, local registration and failure unwinding, and writes the stamp with MutateLoopRunStart (current version or a created v1 in the same transaction). TestLoopRunStartDifferential compares actual manual, due-schedule (one and several loops) and event dispatch starts byte for byte against the literal start on warm and SQL-reloaded installed metadata: create-v1, latest-version ties, a 280 KiB loop, project/team/missing-cycle entity labels, paused/draft/loops-disabled/agent-disabled/missing loop, held guard, worker and local budget exhaustion, local handoff with its execution lease, local run-record failure and worker queue failure unwinding (SQLite), concurrent starts of one loop, duplicate loop occurrences, a v1-ID collision and an earlier nested aggregate. Loops above roughly 400 KiB of instructions are refused by the shared legacy row rebase admission (the reviewed setLoopNextRun already refuses from 256 KiB).",
-      "callers": [
-        "server/server.runLoopNow",
-        "processDueDeliveries -> server/server.runDueLoops -> server/server.startLoopRun",
-        "ordinary issue/project event -> dispatchDomainEvent -> server/server.dispatchLoopTriggers -> server/server.startLoopRun"
-      ]
-    },
     "teamKeyAllowed": {
       "owner": "P18",
       "status": "reviewed",

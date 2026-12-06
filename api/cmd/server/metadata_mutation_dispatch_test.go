@@ -34,7 +34,7 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.setIssueReleases "issue.releases_updated"`:                                "ContextWithIssueReleasesMutation selects the release-link writer.",
 	`server/server.generateCommentActionsBounded "comment.actions_started"`:                  "ContextWithCommentActionProposal and the discussion scope select the proposal writer.",
 	`server/server.generateCommentActionsBounded "comment.actions_updated"`:                  "ContextWithCommentActionProposal and the discussion scope select the proposal writer.",
-	`server/server.normalizeRecurringIssueTimingBounded "issue.updated"`:                     "ContextWithIssueRecurrenceTimingMutation selects the recurrence timing writer.",
+	`server/server.normalizeRecurringIssueTiming "issue.updated"`:                            "ContextWithIssueRecurrenceTimingMutation selects the recurrence timing writer.",
 	`server/server.updateIssueSuggestionStateBounded eventType`:                              "ContextWithIssueSuggestionWrite selects the suggestion writer for accept and dismiss.",
 	`server/server.generateTriageIntelligenceForIssuesBounded "issue.suggestions_generated"`: "ContextWithIssueSuggestionWrite selects the suggestion writer.",
 	`server/server.purgeTeam "team.deleted"`:                                                 "purgeTeam explicitly selects the COLD legacy writer.",

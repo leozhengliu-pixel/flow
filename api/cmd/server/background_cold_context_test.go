@@ -55,7 +55,7 @@ import (
 var reviewed = map[string]string{
 	"server/main -> server/server.runRecurringIssueScheduler: background context.Background()": "HOT ticker on shutdownSignal. " +
 		"Its only store needs are createRecurringOccurrence (issue.created with store.ContextWithRecurringOccurrenceWrite: mutateBoundedRecurringOccurrence) " +
-		"and normalizeRecurringIssueTimingBounded (issue.updated with store.ContextWithIssueRecurrenceTimingMutation: mutateBoundedIssueRecurrenceTiming), " +
+		"and normalizeRecurringIssueTiming (issue.updated with store.ContextWithIssueRecurrenceTimingMutation: mutateBoundedIssueRecurrenceTiming), " +
 		"each with its own metadata output owner; both are selected before the COLD fallback in dispatchMutation.",
 	"server/main -> server/server.runReviewImportScheduler: background context.Background()": "The ticker scans due leases in SQL. " +
 		"runReviewImport wraps the per-workspace context with store.WithColdWork before executing an import.",

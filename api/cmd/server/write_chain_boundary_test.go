@@ -1009,8 +1009,6 @@ type writeChainBoundaryBoundary struct {
 var writeChainBoundaryBoundaries = map[string]writeChainBoundaryBoundary{
 	"server/server.startLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
-	"server/server.startBoundedLoopRun->server/server.executeLoopRun": {mode: "async",
-		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat dispatches to POST /api/agent/sessions/stream"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionMessageStream": {mode: "handler",

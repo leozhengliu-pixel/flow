@@ -445,14 +445,11 @@ func (r *loopRunStampInputs) image(ctx context.Context, source *metadataLogicalS
 	})
 }
 
-// MutateLoopRunStart is the closed loop.run_started transaction of a loop run
-// start: the original MutateWorkspace with its loops/loopVersions callback
-// when bounded metadata is off; otherwise the callback runs on the selected
-// stamp inputs and its result is written as one logical metadata image,
-// with the original event, webhook and realtime publication.
+// MutateLoopRunStart commits the selected loop and version stamp with its
+// event, webhook and realtime publication.
 func (s *SQLiteStore) MutateLoopRunStart(ctx context.Context, workspace, loopID string, payload any, mutate func(*domain.Bootstrap) error) error {
 	if !s.BoundedMetadataEnabled() {
-		return s.MutateWorkspace(WithMetadataFields(ctx, "loops", "loopVersions"), workspace, "loop.run_started", loopID, payload, mutate)
+		return ErrBoundedMetadataCoverage
 	}
 	if !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
