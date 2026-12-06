@@ -296,7 +296,6 @@ func TestDocumentUpdatePermissionDifferential(t *testing.T) {
 
 func documentUpdate(t *testing.T, group string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
@@ -337,7 +336,7 @@ func documentUpdate(t *testing.T, group string) {
 	// Yjs states carry random client IDs: build every fixture state once so
 	// both sources start from the same bytes.
 	retainedState, deletedState := mentioningCollaborationState(formerID), deletedMentionState(formerID)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw480_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw480_seed", "", nil, func(data *domain.Bootstrap) error {
 		// Keep digest delivery in the comparison with a fixed one-hour delay.
 		// The working-hours schedule depends on the day the suite runs.
 		for _, user := range data.Users {
@@ -488,7 +487,7 @@ func documentUpdate(t *testing.T, group string) {
 				}
 				formerSuspended = false
 			}
-			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw480_reset", "", nil, func(data *domain.Bootstrap) error {
+			err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw480_reset", "", nil, func(data *domain.Bootstrap) error {
 				var restored domain.Bootstrap
 				if err := json.Unmarshal(saved, &restored); err != nil {
 					return err
@@ -614,7 +613,7 @@ func documentUpdate(t *testing.T, group string) {
 				if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw480_peer", "", nil, func(data *domain.Bootstrap) error {
+				if err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw480_peer", "", nil, func(data *domain.Bootstrap) error {
 					for index := range data.Documents {
 						if data.Documents[index].ID == documentID {
 							data.Documents[index].Icon = "peer-icon"

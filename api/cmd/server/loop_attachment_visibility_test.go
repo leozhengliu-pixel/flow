@@ -26,7 +26,6 @@ import (
 // uploader. A pending upload stays its uploader's. Legacy and bounded checks
 // answer identically, warm and SQL-reloaded.
 func TestLoopAttachmentVisibility(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -42,7 +41,7 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 		loopAttachment := func(name, loopID string, creator domain.User) domain.LoopAttachment {
 			return domain.LoopAttachment{ID: prefix + name, LoopID: loopID, Name: name + ".txt", ContentType: "text/plain", Size: 4, URL: url(name), CreatorID: creator.ID, CreatedAt: stamp}
 		}
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw291_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw291_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if team.Private && private == "" {
 					private = team.ID

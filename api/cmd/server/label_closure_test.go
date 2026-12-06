@@ -16,7 +16,6 @@ import (
 )
 
 func TestTeamLabelAggregateClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -179,7 +178,6 @@ func TestTeamLabelAggregateClosure(t *testing.T) {
 }
 
 func TestTeamLabelProjectReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

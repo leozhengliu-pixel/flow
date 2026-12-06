@@ -170,7 +170,7 @@ func deliveryOutcomesCases() []deliveryOutcomesCase {
 func deliveryOutcomesSeed(t *testing.T, repo *store.SQLiteStore, workspace, id, connection, replacement, endpoint, other string, test deliveryOutcomesCase) {
 	t.Helper()
 	at := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw510_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw510_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.HIPAACompliance = false
 		data.Webhooks = []domain.Webhook{{ID: id + "-hook", Enabled: true, URL: "https://example.invalid/hook"}}
 		data.Documents = []domain.Document{{ID: id + "-shadow", ContentData: map[string]any{"id": id, "marker": "earlier aggregate"}}}
@@ -211,7 +211,7 @@ func deliveryOutcomesMutate(t *testing.T, repo *store.SQLiteStore, workspace str
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
 	defer cancel()
-	if err := repo.MutateWorkspace(ctx, workspace, "scale_p21.sw510_peer", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p21.sw510_peer", "", nil, func(data *domain.Bootstrap) error {
 		edit(data)
 		return nil
 	}); err != nil {
@@ -225,7 +225,6 @@ func deliveryOutcomesMutate(t *testing.T, repo *store.SQLiteStore, workspace str
 // HMAC/token headers), native and reloaded stored state and published events
 // must be identical for every outcome.
 func TestDeliveryOutcomesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw510-")
@@ -391,7 +390,6 @@ func deliveryOutcomesRun(t *testing.T, repo *store.SQLiteStore, workspace, id, c
 // worker runs to completion (exact literal refusal), and the racing run starts
 // both together (one request and one conflict, in either claim order).
 func TestConcurrentWorkers(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw510-workers-")

@@ -12,24 +12,16 @@ import (
 )
 
 func TestSharedSavedViewReadsThroughRevisionChurn(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
-	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	ctx, workspace := WithColdWork(t.Context(), "shared view fixture"), f.data.Workspace.URLKey
 	shared := domain.SavedView{ID: "shared", Name: "Installed", ShareToken: "fixture-token", Scope: "workspace"}
 	other := domain.SavedView{ID: "other"}
-	if err := f.MutateWorkspace(ctx, workspace, "view.created", shared.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.shared_view_seed", shared.ID, nil, func(data *domain.Bootstrap) error {
 		data.SavedViews = append(data.SavedViews, shared, other)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
 	update := func(item domain.SavedView) {
 		t.Helper()
 		body, err := json.Marshal(item)
@@ -54,7 +46,7 @@ func TestSharedSavedViewReadsThroughRevisionChurn(t *testing.T) {
 			update(other)
 		}
 	})
-	data, release, err := view.BeginSharedSavedViewRead(readCtx, workspace, shared.ShareToken)
+	data, release, err := f.BeginSharedSavedViewRead(readCtx, workspace, shared.ShareToken)
 	if err != nil {
 		t.Fatalf("shared view refused during %d non-policy writes: %v", writes, err)
 	}
@@ -69,7 +61,6 @@ func TestSharedSavedViewReadsThroughRevisionChurn(t *testing.T) {
 }
 
 func TestBoundedSavedViewScopedCascade(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	const target, keep = "p3-cascade", "p3-keep"
@@ -215,7 +206,6 @@ func TestBoundedSavedViewScopedCascade(t *testing.T) {
 }
 
 func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	actor := f.data.Viewer
@@ -271,7 +261,6 @@ func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
 }
 
 func TestBoundedSavedViewSQLiteCredentialChurn(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite policy epoch")
@@ -334,7 +323,6 @@ func TestBoundedSavedViewSQLiteCredentialChurn(t *testing.T) {
 // Reauthorize) instead of failing back to queue for the lock again; a
 // decision that no longer allows it refuses the write without running it.
 func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	actor := f.data.Viewer
@@ -392,7 +380,6 @@ func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
 }
 
 func TestBoundedSavedViewTypedShareHeaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "view.created", "p3-typed-view", nil, func(data *domain.Bootstrap) error {

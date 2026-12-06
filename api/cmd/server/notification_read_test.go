@@ -10,7 +10,6 @@ import (
 )
 
 func TestNotificationReadCallerEffects(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -23,7 +22,7 @@ func TestNotificationReadCallerEffects(t *testing.T) {
 		var expected any
 		for _, source := range []*store.SQLiteStore{repo, view} {
 			for iteration := range 5 {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.caller_reset", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.caller_reset", "", nil, func(data *domain.Bootstrap) error {
 					data.NotificationDeliveries = []domain.NotificationDelivery{
 						{ID: "sw15-failed-email", Channel: "email", Status: "failed", NextAttemptAt: &past, CreatedAt: now, UpdatedAt: now},
 						{ID: "sw15-pending-email", Channel: "email", Status: "pending", CreatedAt: now, UpdatedAt: now},

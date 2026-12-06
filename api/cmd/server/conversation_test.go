@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleAIConversationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	db := newScaleDatabase(t)
 	owner := db.users[0]
 	requestContext := func(user domain.User) context.Context {
@@ -78,7 +77,6 @@ func TestScaleAIConversationGolden(t *testing.T) {
 }
 
 func TestScaleConversationIdentityGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, actor, ctx := costScaleFixture(t)
 	service := &server{store: repo}
 	deleted := time.Now().UTC()

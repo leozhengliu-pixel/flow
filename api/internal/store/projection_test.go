@@ -11,7 +11,6 @@ import (
 )
 
 func TestInstalledProjectionPermissionMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	public, private, child := idgen.New("team_sw28_public_"), idgen.New("team_sw28_private_"), idgen.New("team_sw28_child_")

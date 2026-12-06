@@ -17,7 +17,6 @@ import (
 )
 
 func TestSettingsReadsSQLBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	db := newScaleDatabase(t)
 	seed, found := db.repo.BootstrapFor(db.key)
 	if !found {
@@ -50,7 +49,7 @@ func TestSettingsReadsSQLBudget(t *testing.T) {
 		memberKey           = "settings-read-member-key"
 		revokedKey          = "settings-read-revoked-key"
 	)
-	if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.settings_reads", "", nil, func(data *domain.Bootstrap) error {
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.settings_reads", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: privateTeam, Key: "PRV", Private: true},
 			domain.Team{ID: retiredTeam, Key: "RTD", RetiredAt: &at},
@@ -85,7 +84,7 @@ func TestSettingsReadsSQLBudget(t *testing.T) {
 	for _, size := range []string{"small", "enlarged"} {
 		t.Run(size, func(t *testing.T) {
 			if size == "enlarged" {
-				if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.settings_read_noise", "", nil, func(data *domain.Bootstrap) error {
+				if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.settings_read_noise", "", nil, func(data *domain.Bootstrap) error {
 					body := strings.Repeat("unrelated fixture content ", 256)
 					for i := range 100 {
 						id := fmt.Sprintf("settings-noise-%d", i)

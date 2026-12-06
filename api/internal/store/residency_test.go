@@ -61,10 +61,9 @@ func scaleResidentProbe(repo *SQLiteStore) *SQLiteStore {
 }
 
 func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := 0; i < 300; i++ {
 			id := fmt.Sprintf("p21-policy-%04d", i)
 			data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Private: i%3 == 0})
@@ -148,7 +147,6 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 }
 
 func TestScaleResidentRecoveryRejectsUnknownFieldsAndPreservesInstalledCopy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	probe := scaleResidentProbe(f.SQLiteStore)
 	workspace := f.data.Workspace.URLKey
@@ -179,7 +177,6 @@ func TestScaleResidentRecoveryRejectsUnknownFieldsAndPreservesInstalledCopy(t *t
 }
 
 func TestScalePolicyBudgetIsSharedAcrossWorkspaces(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	other, err := f.CreateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), "P21 additional owned workspace", idgen.New("scale-p21-"), "us")
 	if err != nil {
@@ -211,7 +208,6 @@ func TestScalePolicyBudgetIsSharedAcrossWorkspaces(t *testing.T) {
 }
 
 func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -237,7 +233,6 @@ func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
 }
 
 func TestScaleRecoveryRejectsUnknownPolicySetting(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -255,10 +250,9 @@ func TestScaleRecoveryRejectsUnknownPolicySetting(t *testing.T) {
 }
 
 func TestScalePolicyCopiesDoNotReplaceCanonicalDetails(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-canonical-detail", Name: "Canonical project", Description: "canonical body", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
@@ -319,7 +313,6 @@ func TestScaleInternalWorkAdmissionCancelsAndDoesNotLeak(t *testing.T) {
 }
 
 func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	// Limit this owned fixture to policy collections. Scalar catalog parsing

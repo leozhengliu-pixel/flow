@@ -121,7 +121,6 @@ func TestLargeLoopRunStampDifferentialPart4(t *testing.T) {
 
 func largeLoopRunStamps(t *testing.T, part int, reloads ...bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if metadataWorkBytes() != 256<<20 || f.db.maxTransactionBytes != largeRowWriteTx {
 		t.Fatal("SW420 sizes assume the production work and transaction budgets", f.db.maxTransactionBytes)

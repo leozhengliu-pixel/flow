@@ -39,8 +39,9 @@ func TestCoreManifestGuardCanonicalRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.dropMetadataCache(t.Context(), workspace)
-				want, legacyErr := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
+				// The historical reader still understands split core records.
+				migration := &SQLiteStore{db: f.db}
+				want, legacyErr := migration.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
 				if field != "viewerRole" || !hasRow {
 					if legacyErr != nil {
 						t.Fatal("legacy decoder rejected core fixture", legacyErr)
@@ -94,20 +95,12 @@ func TestCoreManifestGuardInlineParity(t *testing.T) {
 	if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace); err != nil {
 		t.Fatal(err)
 	}
-	f.dropMetadataCache(t.Context(), workspace)
-	want, err := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for pass := range 2 {
 		got, _, _, err := view.readResidentWorkspace(t.Context(), tx, workspace)
-		if err != nil || !reflect.DeepEqual(got.Workspace, want.Workspace) ||
-			!reflect.DeepEqual(got.Viewer, want.Viewer) || got.ViewerRole != want.ViewerRole {
+		if err != nil || !reflect.DeepEqual(got.Workspace, core) ||
+			!reflect.DeepEqual(got.Viewer, viewer) || got.ViewerRole != "guest\x00role" {
 			t.Fatalf("ordinary inline core changed pass=%d error=%v", pass, err)
 		}
-	}
-	if want.Workspace.Name != core.Name || want.Viewer.Name != viewer.Name || want.ViewerRole != "guest\x00role" {
-		t.Fatal("inline adversarial fixture lost its distinguishing values")
 	}
 	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("inline core triggered complete decode or leaked work")

@@ -14,13 +14,12 @@ import (
 )
 
 func TestScalePublicLabelRecordDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("label-record-")
 		at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.UTC)
 		private := ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.label_record_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.label_record_fixture", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
 					private = team.ID

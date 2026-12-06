@@ -19,12 +19,11 @@ import (
 )
 
 func TestProjectTemplateListDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw16-template-signing")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 123, time.FixedZone("source-zone", 7*3600+123))
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "sw16.template_list_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "sw16.template_list_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectTemplates = []domain.ProjectTemplate{
 				{ID: "template-native", Name: "Native\xff", Description: "body <>&\x00\xff /uploads/sw16-native.png",
 					CreatedAt: stamp, UpdatedAt: stamp, TeamIDs: []string{}, LabelIDs: nil,
@@ -149,7 +148,6 @@ func TestProjectTemplateListDifferential(t *testing.T) {
 }
 
 func TestProjectTemplateLegacyLargeBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw16-template-signing")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

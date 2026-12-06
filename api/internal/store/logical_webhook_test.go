@@ -11,7 +11,6 @@ import (
 )
 
 func TestLogicalWebhookPredicates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, item := range []struct {
@@ -54,7 +53,6 @@ func TestLogicalWebhookPredicates(t *testing.T) {
 }
 
 func TestLogicalWebhookWarmLoopProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target, loopID := f.data.Workspace.URLKey, idgen.New("sw29-target_"), idgen.New("loop_")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings", "loops"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {

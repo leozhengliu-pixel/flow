@@ -77,7 +77,6 @@ func writeChainRow(t *testing.T, f scaleFixture, workspace, field, key string) [
 // patched, no row changes) and rows whose minute predicate skips the SQL
 // update while the resident copy still takes the use.
 func TestAPIKeyUseDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
@@ -120,7 +119,7 @@ func TestAPIKeyUseDifferential(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw293_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw293_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.APIKeys, data.OAuthAuthorizations = slices.Clone(test.keys), slices.Clone(test.grants)
 					return nil
 				}); err != nil {
@@ -260,12 +259,11 @@ func peerEditRaw(t *testing.T, f scaleFixture, workspace, field, key string, edi
 // policy copy only through the policy projection; it never copies records
 // into the policy copy and never decodes the workspace.
 func TestConflictRefreshDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	team := f.data.Teams[0]
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw293_refresh_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw293_refresh_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects,
 			domain.Project{ID: "sw293-project-1", Name: "First", TeamIDs: []string{team.ID}, CreatedAt: at},
 			domain.Project{ID: "sw293-project-2", Name: "Second", TeamIDs: []string{team.ID}, CreatedAt: at},
@@ -370,12 +368,11 @@ func TestConflictRefreshDifferential(t *testing.T) {
 // return the same issue; the bounded store's retry base is its refreshed
 // logical generation, never a policy copy with records patched in.
 func TestIssueUpdateConflictRetry(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	var issues []domain.Issue
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw293_retry_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw293_retry_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "sw293-retry-project", Name: "Before", TeamIDs: []string{f.data.Teams[0].ID}, CreatedAt: at})
 		for index := range 2 {
 			issue := domain.Issue{ID: fmt.Sprint("sw293-retry-issue-", index), Identifier: fmt.Sprintf("%s-%d", f.data.Teams[0].Key, index+1), Number: index + 1, Version: 1,

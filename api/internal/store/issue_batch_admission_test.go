@@ -72,7 +72,6 @@ func TestIssueBatchEncodingOwnership(t *testing.T) {
 }
 
 func TestIssueBatchEncodingFlush(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	at := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
 	prefix := idgen.New("sw184-flush-")

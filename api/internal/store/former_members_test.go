@@ -58,7 +58,6 @@ func canonicalFormerResult(repo *SQLiteStore, ctx context.Context, workspace str
 }
 
 func TestFormerMembersDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -280,7 +279,6 @@ func TestFormerMemberDecodeAccounting(t *testing.T) {
 }
 
 func TestFormerMembersRepeatedRoot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -331,7 +329,6 @@ func TestFormerMembersRepeatedRoot(t *testing.T) {
 }
 
 func TestFormerMembersHandleLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())

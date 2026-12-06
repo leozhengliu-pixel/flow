@@ -229,7 +229,6 @@ func TestBoundedMetadataRolloutPrepareMixedCaseCollections(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo = openPreparationDatabase(t, config)
 }
 

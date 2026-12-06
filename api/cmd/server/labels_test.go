@@ -69,7 +69,7 @@ func (f labelsLabels) reset(t *testing.T, group *domain.LabelGroup) {
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "labels", "labelGroups"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "labels", "labelGroups"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = slices.Clone(f.labels)
 		data.LabelGroups = slices.Clone(f.groups)
 		if group != nil {
@@ -98,7 +98,6 @@ func labelsCanonical(t *testing.T, repo *store.SQLiteStore, workspace string, ke
 }
 
 func TestLabelCreationMeasurement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		sources := []*store.SQLiteStore{repo, f.probe}
@@ -128,7 +127,6 @@ func TestLabelCreationMeasurement(t *testing.T) {
 }
 
 func TestTeamLabelCreationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -257,7 +255,6 @@ func TestTeamLabelCreationDifferential(t *testing.T) {
 }
 
 func TestTeamLabelCreationBoundaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := labelSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -268,7 +265,7 @@ func TestTeamLabelCreationBoundaries(t *testing.T) {
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
 		foreignTeam, foreignGroup := idgen.New("team_sw15_other_"), idgen.New("sw15-other-group-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "labelGroups"), foreign.Workspace.URLKey, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "labelGroups"), foreign.Workspace.URLKey, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: foreignTeam, Key: "SW15"})
 			data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: foreignGroup, Name: "Other", Scope: "Workspace", ResourceType: "issue", CreatedAt: group.CreatedAt})
 			return nil

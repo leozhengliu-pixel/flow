@@ -474,7 +474,6 @@ func scaleTeamCreateRecords(t *testing.T, outcome scaleTeamCreateOutcome, field,
 }
 
 func TestScaleTeamCreateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
 	workspaceID := f.data.Workspace.ID
@@ -685,7 +684,6 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 }
 
 func TestScaleTeamCreateConcurrentDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(nil)
 	for _, test := range []struct {
@@ -777,7 +775,6 @@ func (c scaleTeamCreateCoordinator) WithWorkspaceLock(_ context.Context, _ strin
 // first take the other server's committed teams, statuses and keys (peer
 // refresh by metadata revision), as the legacy writer's copy refresh does.
 func TestScaleTeamCreatePeerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(nil)
 	var expected string

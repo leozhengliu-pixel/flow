@@ -27,7 +27,7 @@ func teamScopedSeed(t *testing.T, repo *store.SQLiteStore) teamScopedFixture {
 	f := setupPolicyDifferential(t, repo)
 	result := teamScopedFixture{policyDifferentialFixture: f, teams: map[string]string{"ws": "", "pub": f.public}}
 	at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "team_scoped.seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "team_scoped.seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			switch {
 			case strings.HasPrefix(team.ID, "m2-private-"):
@@ -229,7 +229,6 @@ func teamScopedBootstrap(t *testing.T, f teamScopedFixture, source *store.SQLite
 // reads off and on) projects the team-scoped settings and content collections
 // by the viewer's team access and the key's teams, identically.
 func TestTeamScopedCollectionsBootstrap(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)
 		credentials := []struct {
@@ -285,7 +284,6 @@ func TestTeamScopedCollectionsBootstrap(t *testing.T) {
 // the documents of its teams' issues and projects that no private team
 // outside the key scopes. The bounded reads answer the same.
 func TestKeyTeamScopeWorkspaceDocuments(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)

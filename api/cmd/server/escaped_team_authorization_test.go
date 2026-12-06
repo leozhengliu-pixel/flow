@@ -17,7 +17,6 @@ import (
 )
 
 func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repository := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -43,7 +42,7 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				t.Fatal("fixture lacks private and inherited team boundaries")
 			}
 			at := time.Date(2026, 11, 17, 1, 2, 3, 0, time.UTC)
-			err := repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw330_seed", "", nil, func(data *domain.Bootstrap) error {
+			err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw330_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index, row := range []struct {
 					id      string
 					private bool

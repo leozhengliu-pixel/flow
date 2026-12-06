@@ -11,12 +11,11 @@ import (
 )
 
 func TestAggregateCollisionEvidence(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		ids := []string{"migration_sw25_collision", "review_event_sw25_collision", "release_pipeline_sw25_collision"}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw25.collisions", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw25.collisions", "", nil, func(data *domain.Bootstrap) error {
 			data.Drafts = nil
 			for _, id := range ids {
 				data.Drafts = append(data.Drafts, domain.Draft{

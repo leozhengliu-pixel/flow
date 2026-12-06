@@ -34,7 +34,7 @@ func documentPointProjects(count, history int, clock time.Time) []domain.Project
 
 func seedDocumentPointDocuments(t *testing.T, f scaleFixture, clock time.Time) {
 	t.Helper()
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 20 {
 			id := fmt.Sprintf("document_point_%02d", i)
 			data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: "slug-" + id, Title: "Other " + id,
@@ -175,7 +175,6 @@ func documentPointStats() (made, fallbacks int64) {
 // decode (#284). TestScaleDocumentPatchHTTPBudget also covers the API with
 // 300-point histories.
 func TestScaleDocumentPointWriteBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	counts := CountMetadataReadsForTesting()
 	type cost struct {
@@ -285,7 +284,6 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 }
 
 func TestDocumentPointWriteGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	edits := []documentPointEdit{
 		{ref: "document_point_03", content: "A new body"},
@@ -304,7 +302,7 @@ func TestDocumentPointWriteGolden(t *testing.T) {
 		f := journalScaleDatabase(t)
 		workspace := f.data.Workspace.URLKey
 		seedTime := clock.Add(-2 * time.Hour)
-		if err := f.MutateWorkspace(t.Context(), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document_point.seed", "", nil, func(data *domain.Bootstrap) error {
 			projects := documentPointProjects(40, 30, seedTime)
 			project := &projects[1]
 			// The document's first edit must remove this resource even

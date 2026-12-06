@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +146,6 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 }
 
 func TestScaleHotLoopTickTriggerSelection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +159,7 @@ func TestScaleHotLoopTickTriggerSelection(t *testing.T) {
 	}
 	prefix, private := idgen.New("hot-loop-event-"), idgen.New("hot-loop-private-")
 	now := time.Now().UTC()
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.loop_trigger_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.loop_trigger_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Name: "Private", Private: true})
 		settings := data.TeamSettings[private]
 		settings.TeamID, settings.Access, settings.TriageEnabled = private, "private", true

@@ -109,7 +109,6 @@ func TestCandidateSpoolOwnership(t *testing.T) {
 }
 
 func TestIssueSuggestionTransitionBatchesRowsAndJournal(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	f.db.boundedCatalog.Store(true)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID

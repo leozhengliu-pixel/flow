@@ -24,7 +24,6 @@ import (
 // before the first-byte bound, and the slow-request telemetry names the
 // cache outcome, the build role, the refusal and the path that served.
 func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(256<<20, 10))
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	// Any workspace image is larger than 4 KiB.

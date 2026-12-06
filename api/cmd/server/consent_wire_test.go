@@ -65,12 +65,11 @@ func consentWireCompareWith(t *testing.T, oracle, service *server, request *http
 }
 
 func TestConsentWireMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw24-consent-wire-")
 		at := time.Date(2026, 11, 1, 1, 30, 0, 123456789, time.FixedZone("source wire zone", -4*3600))
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw24.consent_wire", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw24.consent_wire", "", nil, func(data *domain.Bootstrap) error {
 			for index := range 75 {
 				team := domain.Team{
 					ID: id + "-" + strconv.Itoa(index), Name: "Name<&>\x00" + string([]byte{0xff, 0xfe}),
@@ -130,12 +129,11 @@ func TestConsentWireMatrix(t *testing.T) {
 }
 
 func TestConsentWireTimestampErrors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw24-consent-time-")
 		base := time.Date(2026, 11, 1, 6, 30, 0, 123456789, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw24.consent_times", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw24.consent_times", "", nil, func(data *domain.Bootstrap) error {
 			a, b, c, d := base, base, base, base
 			data.Teams = append(data.Teams, domain.Team{ID: id, Name: "Time wire", Key: "TIME", RetiredAt: &a, ArchivedAt: &b, CreatedAt: &c, UpdatedAt: &d})
 			return nil
@@ -212,12 +210,11 @@ func TestConsentWireTimestampErrors(t *testing.T) {
 }
 
 func TestConsentWireShapes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		for _, teams := range [][]domain.Team{nil, {}, {{}, {ID: "duplicate"}, {ID: "duplicate", Name: "\x00" + string([]byte{0xff})}}} {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw24.consent_shapes", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw24.consent_shapes", "", nil, func(data *domain.Bootstrap) error {
 				data.Teams = teams
 				return nil
 			}); err != nil {

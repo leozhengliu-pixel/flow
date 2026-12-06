@@ -88,7 +88,6 @@ func TestDocumentAuxiliaryTrashJSONHeaders(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw129-")
 	stamp := time.Date(2026, time.November, 15, 3, 4, 5, 123, time.UTC)
@@ -248,7 +247,6 @@ func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryTypedTrashAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-typed-trash-")
 	count := resourceWindowMaxWork/(int(reflect.TypeFor[domain.DocumentRevision]().Size())*2+128) + 1
@@ -374,7 +372,6 @@ func TestDocumentAuxiliaryInstalledLifetimeAndGrowth(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryCallerAndOutputOwner(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-caller-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.sw129_caller", "", nil, func(data *domain.Bootstrap) error {

@@ -23,11 +23,10 @@ func aliasValue(document domain.Document) documentAliasHeaderAliases {
 }
 
 func TestDocumentAliasHeaderDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw168-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw168_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw168_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public}, domain.Team{ID: private, Private: true}, domain.Team{ID: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -41,7 +40,7 @@ func TestDocumentAliasHeaderDifferential(t *testing.T) {
 	guest := bootstrapProjectionReadJoin(t, f, "guest", []string{public})
 	inherited := bootstrapProjectionReadJoin(t, f, "member", []string{private})
 	orderedAliases := []string{prefix + "second", prefix + "first", prefix + "second", " Old alias "}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw168_documents", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw168_documents", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{
 			{ID: prefix + "public-doc", SlugID: prefix + "current", PreviousSlugIDs: orderedAliases, Title: "Public aliases", Creator: admin, TeamIDs: []string{public}},
 			{ID: prefix + "private-doc", PreviousSlugIDs: []string{prefix + "hidden-alias"}, Title: "Private aliases", Creator: admin, TeamIDs: []string{private},
@@ -139,14 +138,13 @@ func TestDocumentAliasHeaderDifferential(t *testing.T) {
 }
 
 func TestDocumentAliasHeaderAdmissionAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("sw168-large-")
 	aliases := make([]string, 4096)
 	for i := range aliases {
 		aliases[i] = fmt.Sprint(strings.Repeat("alias", 16), "-", i)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw168_large", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw168_large", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: target, Title: "Large alias header", Creator: data.Viewer, PreviousSlugIDs: aliases}}
 		return nil
 	}); err != nil {

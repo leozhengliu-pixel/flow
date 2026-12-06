@@ -73,7 +73,6 @@ func TestInstalledViewerOwnershipAndAdmission(t *testing.T) {
 }
 
 func TestInstalledViewerSourceLifecycle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	expected := f.data.Viewer
@@ -116,7 +115,7 @@ func TestInstalledViewerSourceLifecycle(t *testing.T) {
 	}
 	// A true cold load is separately compared against its own installed
 	// source. It must not be used to normalize away the warm comparison.
-	cold, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	cold, _, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil || reflect.DeepEqual(cold.Viewer, expected) {
 		t.Fatal("full-write warm/cold fixture lost its difference", err)
 	}

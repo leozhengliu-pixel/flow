@@ -21,12 +21,10 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
-// Two cached replicas and uncached references in both flag modes compare
-// search, viewer policy and sync against one database and one Redis.
+// Two cached replicas and an uncached replica check search, viewer policy
+// and sync against one database and one Redis.
 func TestSharedCacheDifferential(t *testing.T) {
-	for _, flag := range []string{"off", "on"} {
-		t.Run("bounded-"+flag, func(t *testing.T) { testSharedCacheDifferential(t, flag) })
-	}
+	testSharedCacheDifferential(t)
 }
 
 type sharedCacheReplica struct {
@@ -34,36 +32,19 @@ type sharedCacheReplica struct {
 	store *store.SQLiteStore
 }
 
-func sharedCacheReplicas(t *testing.T, flag string, opTimeout time.Duration) (*miniredis.Miniredis, []sharedCacheReplica, string) {
+func sharedCacheReplicas(t *testing.T, opTimeout time.Duration) (*miniredis.Miniredis, []sharedCacheReplica, string) {
 	t.Helper()
-	// A complete legacy seed, as bounded startup requires (rtSeed sets the
-	// journal environment).
 	seed := rtSeed(t)
 	path := filepath.Join(t.TempDir(), "shared-cache.db")
 	rtCopy(t, seed, path)
-	t.Setenv("FLOW_BOUNDED_METADATA", flag)
 	redisServer := miniredis.RunT(t)
 	uploads := t.TempDir()
-	count := 3
-	if flag == "on" {
-		// Compare both readers against writes that maintain bounded coverage.
-		count++
-	}
-	replicas := make([]sharedCacheReplica, count)
+	replicas := make([]sharedCacheReplica, 3)
 	for index := range replicas {
-		wantBounded := flag == "on"
-		if index == 3 {
-			wantBounded = false
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-		}
-		repository, err := store.OpenDatabase(rtConfig(path))
+		repository, err := store.OpenDatabaseContext(t.Context(), rtConfig(path))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repository.BoundedMetadataEnabled() != wantBounded {
-			t.Fatalf("replica %d: bounded mode = %v, want %v", index, repository.BoundedMetadataEnabled(), wantBounded)
-		}
-		// Both flag states have an uncached reference.
 		coordinator, err := coordination.Open(context.Background(), coordination.Config{Mode: "standalone", Addrs: []string{redisServer.Addr()}, Prefix: "shared-cache", ConnectTimeout: time.Second, LockTTL: 5 * time.Second, LockWait: 5 * time.Second, Cache: coordination.SharedCacheConfig{Disabled: index >= 2, Viewer: true, SyncPage: true, OpTimeout: opTimeout}})
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +61,6 @@ func sharedCacheReplicas(t *testing.T, flag string, opTimeout time.Duration) (*m
 		})
 		replicas[index] = sharedCacheReplica{url: httpServer.URL, store: repository}
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", flag)
 	return redisServer, replicas, path
 }
 
@@ -172,8 +152,8 @@ func sharedCacheReplayWithoutHistory(t *testing.T, path, workspaceID, after stri
 	}
 }
 
-func testSharedCacheDifferential(t *testing.T, flag string) {
-	redisServer, replicas, dbPath := sharedCacheReplicas(t, flag, time.Second)
+func testSharedCacheDifferential(t *testing.T) {
+	redisServer, replicas, dbPath := sharedCacheReplicas(t, time.Second)
 	first, second, reference := replicas[0].url, replicas[1].url, replicas[2].url
 	admin := peerAdmin(t, first)
 	teams := first + "/api/workspaces/test-workspace/teams"
@@ -224,9 +204,6 @@ func testSharedCacheDifferential(t *testing.T, flag string) {
 		t.Fatalf("expected two cacheable issue edits, got %d transactions (err=%v)", len(page.Transactions), err)
 	}
 	refs := []string{first, second, reference}
-	if len(replicas) > 3 {
-		refs = append(refs, replicas[3].url)
-	}
 	compare := func(phase string, hasHistory, memberInVault bool) {
 		t.Helper()
 		for _, who := range principals {
@@ -350,7 +327,7 @@ func testSharedCacheDifferential(t *testing.T, flag string) {
 // Search pages read through a cache whose Redis is gone compute locally and
 // return the same result.
 func TestSharedCacheSearchWithoutRedis(t *testing.T) {
-	redisServer, replicas, _ := sharedCacheReplicas(t, "off", 50*time.Millisecond)
+	redisServer, replicas, _ := sharedCacheReplicas(t, 50*time.Millisecond)
 	admin := peerAdmin(t, replicas[0].url)
 	authRequest[domain.Project](t, admin, http.MethodPost, replicas[0].url+"/api/projects", map[string]any{"name": "Zephyr offline", "teamIds": []string{}}, "test-workspace", http.StatusCreated)
 	ctx := context.Background()

@@ -21,7 +21,6 @@ import (
 // test's callback capture, exact generated-value normalization and stack
 // attribution helpers; no conflict or refusal is manufactured by the callback.
 func TestIssueMetadataLargeConflictRetryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {
 			peer, owner := pair[0], pair[1]
@@ -84,7 +83,7 @@ func TestIssueMetadataLargeConflictRetryDifferential(t *testing.T) {
 					if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw258_seed", "", nil, func(current *domain.Bootstrap) error {
+					if err := peer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw258_seed", "", nil, func(current *domain.Bootstrap) error {
 						for _, team := range []domain.Team{destination, peerTeam} {
 							if !slices.ContainsFunc(current.Teams, func(item domain.Team) bool { return item.ID == team.ID }) {
 								current.Teams = append(current.Teams, team)

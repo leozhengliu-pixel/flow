@@ -12,11 +12,10 @@ import (
 )
 
 func TestAuthenticationPolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw2.auth", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw2.auth", "", nil, func(data *domain.Bootstrap) error {
 			data.IdentityProviders = make([]domain.IdentityProvider, 75)
 			for i := range data.IdentityProviders {
 				data.IdentityProviders[i] = domain.IdentityProvider{ID: fmt.Sprintf("sw2-provider-%d", i), Enabled: true, Enforced: true, Issuer: fmt.Sprintf("https://idp.example.test/%d///", i)}

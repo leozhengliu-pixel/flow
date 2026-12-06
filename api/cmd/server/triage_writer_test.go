@@ -53,7 +53,7 @@ func scaleTriageWriterSetup(t *testing.T) scaleTriageWriterFixture {
 		t.Fatal(err)
 	}
 	stamp := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_writer_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_writer_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: "triage-l-public", Name: "Preview crash", Description: "Marketplace image preview crash", Scope: "workspace"},
 			domain.IssueLabel{ID: "triage-l-private", Name: "Private", Scope: f.private})
 		for _, extra := range []domain.IssueSuggestion{
@@ -105,7 +105,7 @@ func (f *scaleTriageWriterFixture) reset(t *testing.T, source string) *server {
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_writer_reset", "", nil, func(next *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_writer_reset", "", nil, func(next *domain.Bootstrap) error {
 		*next = data
 		return nil
 	})
@@ -268,7 +268,6 @@ func (f *scaleTriageWriterFixture) stateRequest(service *server, user domain.Use
 }
 
 func TestScaleTriageSuggestionStateWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -324,7 +323,6 @@ func TestScaleTriageSuggestionStateWriterDifferential(t *testing.T) {
 }
 
 func TestScaleTriagePruneWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	for _, test := range []struct {
 		name  string
@@ -358,7 +356,6 @@ func TestScaleTriagePruneWriterDifferential(t *testing.T) {
 // Concurrent writers on one issue serialize: the bounded outcome equals one of
 // the legacy sequential orders, with no lost suggestion or activity update.
 func TestScaleTriageWriterConcurrentSameIssue(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	owner := f.data.Viewer
 	first := func(service *server) *httptest.ResponseRecorder {
@@ -406,7 +403,6 @@ func TestScaleTriageWriterConcurrentSameIssue(t *testing.T) {
 // dismissed rows and new suggestions, while other scoped issues' rows keep
 // their positions. Generated IDs are fixed so stored rows compare exactly.
 func TestScaleTriageRegenerationWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	at := time.Date(2026, 4, 5, 6, 7, 8, 9, time.UTC)
 	generated := func(issueID, prefix string) []domain.IssueSuggestion {
@@ -447,7 +443,7 @@ func TestScaleTriageRegenerationWriterDifferential(t *testing.T) {
 			f.prepare = nil
 			if test.auto {
 				f.prepare = func(t *testing.T) {
-					if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.triage_writer_auto", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.triage_writer_auto", "", nil, func(data *domain.Bootstrap) error {
 						settings := &data.WorkspaceSettings.FeatureSettings.TriageIntelligence
 						settings.LabelAction, settings.RelatedAction, settings.AssigneeAction, settings.ProjectAction = "auto", "auto", "auto", "auto"
 						return nil
@@ -499,12 +495,11 @@ func TestScaleTriageRegenerationWriterDifferential(t *testing.T) {
 // projects, labels and users inside the bounded write. Titles share words so
 // candidate search finds the related issue.
 func TestScaleTriageGenerateWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
 	triage := func(settings func(*domain.TriageIntelligenceSettings), triaged ...string) func(*testing.T) {
 		return func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_generate_settings", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_generate_settings", "", nil, func(data *domain.Bootstrap) error {
 				settings(&data.WorkspaceSettings.FeatureSettings.TriageIntelligence)
 				data.Projects = append(data.Projects, domain.Project{ID: "triage-p-vehicle", Name: "Vehicle marketplace", Summary: "Marketplace image preview work", TeamIDs: []string{f.public}})
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: "triage-l-preview", Name: "Image preview", Description: "Vehicle marketplace image preview"})
@@ -593,12 +588,11 @@ func TestScaleTriageGenerateWriterDifferential(t *testing.T) {
 // write the same rows, order, events and publications. The model receives a
 // byte-identical prompt from every source.
 func TestScaleTriageRunWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
 	setup := func(settings func(*domain.TriageIntelligenceSettings), triaged bool) func(*testing.T) {
 		return func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_run_settings", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_run_settings", "", nil, func(data *domain.Bootstrap) error {
 				settings(&data.WorkspaceSettings.FeatureSettings.TriageIntelligence)
 				return nil
 			}); err != nil {

@@ -225,7 +225,6 @@ func oauthClientLookupResponse(name string, w *httptest.ResponseRecorder) string
 }
 
 func TestOAuthApplicationByClientIDRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})

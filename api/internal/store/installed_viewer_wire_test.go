@@ -231,7 +231,6 @@ func TestInstalledViewerWireGenerationAndCost(t *testing.T) {
 }
 
 func TestInstalledViewerWirePersistent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	when := time.Date(2026, 11, 1, 1, 30, 0, 123456789, time.FixedZone("source-viewer-zone", -4*3600))

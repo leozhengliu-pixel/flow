@@ -12,7 +12,6 @@ import (
 )
 
 func TestTimeInputTeamLabelHTTP(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("label_time_input_")

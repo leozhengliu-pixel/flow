@@ -15,12 +15,11 @@ import (
 )
 
 func TestCandidateRowsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	prefix, workspace := idgen.New("sw192-"), f.data.Workspace.URLKey
 	projectID, labelID, stateID := prefix+"project", prefix+"label", prefix+"state"
 	project := domain.Project{ID: projectID, Name: "Installed project", Description: strings.Repeat("unloaded project body ", 1<<16)}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw192.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw192.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		data.States = append(data.States, domain.WorkflowState{ID: stateID, Name: "Canonical state", Type: "backlog"})
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Canonical label", Description: "Full canonical label", Scope: "workspace"})

@@ -112,7 +112,6 @@ func issueMetadataRetryNormalized(t *testing.T, value any, replacements map[stri
 }
 
 func TestIssueMetadataConflictRetryGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {
 			peer, owner := pair[0], pair[1]
@@ -162,7 +161,7 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 				if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw239_seed", "", nil, func(current *domain.Bootstrap) error {
+				if err := peer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw239_seed", "", nil, func(current *domain.Bootstrap) error {
 					for _, team := range []domain.Team{destination, peerTeam} {
 						if !slices.ContainsFunc(current.Teams, func(item domain.Team) bool { return item.ID == team.ID }) {
 							current.Teams = append(current.Teams, team)

@@ -50,7 +50,8 @@ func TestColdFacadeCopyRevisionSkipsCurrentReload(t *testing.T) {
 	}
 	// A peer's commit the replica has not reloaded: the write reloads first
 	// and its result carries the peer's change.
-	if err := f.MutateWorkspace(t.Context(), workspace, "api_key.updated", "", nil, func(data *domain.Bootstrap) error {
+	ctx := WithColdWork(t.Context(), "peer revision fixture")
+	if err := f.MutateWorkspace(ctx, workspace, "api_key.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.APIKeys[0].Name = "peer rename"
 		return nil
 	}); err != nil {

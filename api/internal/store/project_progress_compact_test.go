@@ -355,7 +355,7 @@ func TestProjectProgressStoreAuthorization(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	public, private := f.data.Teams[0].ID, "progress-private"
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.progress_access", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.progress_access", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PPH", Private: true})
 		for id, teams := range map[string][]string{"public": {public}, "private": {private}, "shared": {public, private}} {
 			data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: teams, ProgressHistory: []domain.ProjectProgressHistoryPoint{{Date: utcDay(time.Now()), Value: 1}}})

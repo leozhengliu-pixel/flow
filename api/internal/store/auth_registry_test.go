@@ -81,12 +81,11 @@ func TestWorkspaceByIDActualInstalledSource(t *testing.T) {
 }
 
 func TestWorkspaceByIDAuthorizationCallers(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw17-auth-registry-")
 	parent, child, public := prefix+"-private", prefix+"-child", prefix+"-public"
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.sw17.auth_registry", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.sw17.auth_registry", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: parent, Private: true}, domain.Team{ID: child, Private: true}, domain.Team{ID: public})
 		data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: parent, Access: "private"}

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"flow/api/internal/objectstore"
@@ -395,11 +394,6 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 }
 
 func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
-	// Older writer fixtures still construct a decoded owner directly. Keep
-	// their open separate from the serving entry point during conversion.
-	if testing.Testing() && !boundedMetadataFixtureRequested(normalizeDatabaseDriver(config.Driver)) {
-		return openDatabase(WithColdWork(context.Background(), "database fixture startup"), config, openDatabaseFixture)
-	}
 	return OpenDatabaseContext(context.Background(), config)
 }
 
@@ -414,7 +408,6 @@ type databaseOpenPurpose uint8
 const (
 	openDatabaseServing databaseOpenPurpose = iota
 	openDatabaseMaintenance
-	openDatabaseFixture
 )
 
 func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOpenPurpose) (*SQLiteStore, error) {
@@ -529,9 +522,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
-	if purpose != openDatabaseFixture {
-		s.db.boundedCatalog.Store(true)
-	}
+	s.db.boundedCatalog.Store(true)
 	if driver == "sqlite" {
 		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
 		if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
@@ -590,9 +581,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureWorkspaceKeyRenames", s.ensureWorkspaceKeyRenames},
 		{"migrateStoredTimes", s.migrateStoredTimes},
 		{"loadWorkspaceMetadata", func(ctx context.Context) error {
-			if purpose == openDatabaseFixture {
-				return s.loadMigrationWorkspaceImages(ctx)
-			}
 			pending, err := s.historicalStartupPending(ctx)
 			if err != nil {
 				return err

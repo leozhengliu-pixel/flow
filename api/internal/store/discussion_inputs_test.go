@@ -47,7 +47,6 @@ func discussionInputsPreference(value domain.NotificationPreferences) domain.Not
 }
 
 func TestDiscussionInputsLiteralReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, actorID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -56,7 +55,7 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	at := time.Now()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw61_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw61_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = []domain.User{
 			{ID: actorID, Name: "Stored actor", JobTitle: "Full stored actor"},
 			{ID: "duplicate", Name: "First duplicate", JobTitle: "First full body"},

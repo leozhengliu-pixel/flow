@@ -30,7 +30,7 @@ type issueLabelDirectorySize struct {
 func seedIssueLabelDirectory(t *testing.T, f policyDifferentialFixture, size issueLabelDirectorySize, at time.Time) {
 	t.Helper()
 	prefix := idgen.New("label-directory-")
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "issue_label_directory.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "issue_label_directory.seed", "", nil, func(data *domain.Bootstrap) error {
 		scopes := []string{"workspace", f.public, " WorkSpace ", ""}
 		for _, team := range data.Teams {
 			if strings.HasPrefix(team.ID, "m2-private-") || strings.HasPrefix(team.ID, "m2-child-") {
@@ -115,7 +115,6 @@ func seedIssueLabelDirectory(t *testing.T, f policyDifferentialFixture, size iss
 // ceiling instead of the host's physical memory.
 func issueLabelDirectoryEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 }
 

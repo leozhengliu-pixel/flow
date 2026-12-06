@@ -14,7 +14,6 @@ import (
 )
 
 func TestNativeSearchRepairDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-search-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21_sw17.search", "", nil, func(data *domain.Bootstrap) error {

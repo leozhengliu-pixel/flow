@@ -179,7 +179,6 @@ func TestSessionRowHookContract(t *testing.T) {
 }
 
 func TestSessionFullFieldSmallRowRebase(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	first := domain.AgentSession{ID: "session", Title: "before", UpdatedAt: at}

@@ -16,7 +16,6 @@ import (
 )
 
 func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	expected, _ := f.WorkspaceMetadata(workspace)
@@ -43,11 +42,10 @@ func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
 }
 
 func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scope := MetadataRecordScope{Write: []RecordKey{{"settings", "p21-target"}}}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["p21-target"] = map[string]any{"name": "before"}
 		data.Settings["p21-unrelated"] = map[string]any{"body": strings.Repeat("unrelated ", 40000)}
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "p21-hook", Enabled: true, URL: "https://example.test/hook"})
@@ -137,10 +135,9 @@ func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 }
 
 func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {
 		data.Trash = append(data.Trash, domain.TrashEntry{ID: "p21-linked-trash", ResourceID: "p21-deleted", Payload: json.RawMessage(`{}`), Links: &domain.TrashLinks{}})
 		return nil
 	}); err != nil {
@@ -199,10 +196,9 @@ func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
 }
 
 func TestScaleScopedMetadataScanBoundsAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.scan", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.scan", "", nil, func(data *domain.Bootstrap) error {
 		for i := 0; i < 121; i++ {
 			raw, _ := json.Marshal(i)
 			data.CustomEmojis = append(data.CustomEmojis, domain.CustomEmoji{ID: "p21-emoji-" + string(raw), Name: "emoji"})

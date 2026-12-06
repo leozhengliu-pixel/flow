@@ -8,7 +8,7 @@ import (
 )
 
 func TestSelectedCallbackPersistsDeclaredFieldsAndResponse(t *testing.T) {
-	f := servingJournalScaleDatabase(t)
+	f := journalScaleDatabase(t)
 	ctx := WithColdWork(t.Context(), "selected mutation fixture")
 	workspace := f.data.Workspace
 	if err := f.MutateWorkspace(ctx, workspace.URLKey, "test.callback_seed", "p04-guard", nil, func(data *domain.Bootstrap) error {

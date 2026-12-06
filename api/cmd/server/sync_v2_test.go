@@ -463,7 +463,6 @@ func TestScaleRevokeWhileDeltaReadAndDurableReplay(t *testing.T) {
 }
 
 func TestSyncClassicWireWithRequiredJournal(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		request := f.principals[0].request(f.data.Workspace.URLKey)
@@ -481,7 +480,6 @@ func TestSyncClassicWireWithRequiredJournal(t *testing.T) {
 }
 
 func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		access, err := repo.ResolveEventAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil)
@@ -555,7 +553,6 @@ func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 }
 
 func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	dbPath := t.TempDir() + "/sync-v2-large-org.db"
 	seedRepo, err := store.OpenSQLite(dbPath)
 	if err != nil {
@@ -595,7 +592,6 @@ func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	boundedRepo, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)

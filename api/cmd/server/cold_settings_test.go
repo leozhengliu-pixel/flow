@@ -170,7 +170,6 @@ func coldSettingsServe(t *testing.T, source *store.SQLiteStore, workspace, viewe
 }
 
 func TestColdSettingsRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
@@ -187,7 +186,7 @@ func TestColdSettingsRoutesDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw207_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw207_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectStatuses = []domain.ProjectStatus{
 				{ID: a, Name: "Planned\x00 A", Type: "planned", Color: "#123456", Position: 0},
 				{ID: b, Name: "Planned B", Type: "planned", Color: "#123456", Position: 1},

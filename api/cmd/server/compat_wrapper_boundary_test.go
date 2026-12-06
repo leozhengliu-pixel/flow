@@ -21,7 +21,7 @@ import (
 // The server compatibility wrapper guard closes the server compatibility wrappers by reachability,
 // not by names or comments. It parses every non-test file of this package,
 // resolves each direct call and function-value reference, and decides for
-// each reference whether a request with FLOW_BOUNDED_METADATA on can execute
+// each reference whether a request on the serving path can execute
 // it. A reference is flag-off-only when it is
 //   - inside the then-branch of an if whose condition is false whenever the
 //     flag is on (for example !s.store.BoundedMetadataEnabled() && ...),

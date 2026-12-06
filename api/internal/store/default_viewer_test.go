@@ -56,7 +56,6 @@ func assertViewer(t *testing.T, got, want domain.User) {
 }
 
 func TestDefaultViewerLiteralOracle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -100,7 +99,6 @@ func TestDefaultViewerLiteralOracle(t *testing.T) {
 }
 
 func TestDefaultViewerWarmReloadAndRevocation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	native := defaultViewerNativeViewer("warm")
@@ -150,7 +148,6 @@ func TestDefaultViewerWarmReloadAndRevocation(t *testing.T) {
 }
 
 func TestDefaultViewerShallowOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	viewer := defaultViewerNativeViewer("ownership")
 	viewer.AppScopes = append(make([]string, 0, 16), viewer.AppScopes...)
@@ -205,7 +202,6 @@ func TestDefaultViewerNoSQLOrWork(t *testing.T) {
 }
 
 func TestDefaultViewerConcurrentReplacement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	first, second := defaultViewerNativeViewer("concurrent-first"), defaultViewerNativeViewer("concurrent-second")
 	first.Active, second.Active = true, false

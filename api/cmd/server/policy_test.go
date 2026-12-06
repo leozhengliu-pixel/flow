@@ -229,7 +229,6 @@ func policyFirstDifference(before, after any) string {
 }
 
 func TestScalePolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -268,7 +267,7 @@ func TestScalePolicyDifferential(t *testing.T) {
 						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset", "", nil, func(data *domain.Bootstrap) error {
 							data.WorkspaceInviteLink = &domain.WorkspaceInviteLink{Token: "m2-original", Enabled: true}
 							data.OAuthSyncGroupRequests = []domain.OAuthSyncGroupRequest{{ID: "m2-request", ApplicationID: "m2-app", Status: "pending"}, {ID: "m2-other-request", ApplicationID: "other", Status: "pending"}}
 							return nil
@@ -351,7 +350,6 @@ func TestScalePolicyDifferential(t *testing.T) {
 }
 
 func TestScaleSCIMProfileAndAudit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -360,7 +358,7 @@ func TestScaleSCIMProfileAndAudit(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_profile", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_profile", "", nil, func(data *domain.Bootstrap) error {
 				data.UserSettings[userID] = domain.UserSettings{UserID: userID, JobTitle: "Before"}
 				return nil
 			}); err != nil {
@@ -423,7 +421,6 @@ func TestScaleSCIMProfileAndAudit(t *testing.T) {
 }
 
 func TestScaleCredentialsAndUploadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		var results []any
@@ -486,7 +483,7 @@ func TestScaleCredentialsAndUploadDifferential(t *testing.T) {
 		}
 		// Oversized policy is rejected before the invite callback can replace
 		// the link. This is an explicit budget error, with no full-read fallback.
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_m2.large_policy", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21_m2.large_policy", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.TrustedSourcesAllowlist = []string{strings.Repeat("x", 300<<10)}
 			return nil
 		}); err != nil {

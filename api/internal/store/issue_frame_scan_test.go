@@ -81,7 +81,6 @@ func issueFrameScanWire(t *testing.T, issue domain.Issue) []byte {
 }
 
 func TestIssueFrameScanOracleAndPhysicalOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	records := make([]issueFrameScanRow, 0, 126)
 	for index := range 62 {
@@ -187,7 +186,6 @@ func TestIssueFrameScanOracleAndPhysicalOrder(t *testing.T) {
 }
 
 func TestIssueImageUsesStreamedRawReceipts(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	records := []issueFrameScanRow{
 		{physical: "physical-first", raw: []byte(` {"id":"embedded-other","description":"first","labels":null} `), order: 0},
@@ -265,7 +263,6 @@ func TestIssueImageUsesStreamedRawReceipts(t *testing.T) {
 }
 
 func TestHybridBatchBytesAndThreshold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	sized := func(size int) []byte {
 		const prefix, suffix = `{"id":"embedded","description":"`, `"}`
@@ -330,7 +327,6 @@ func TestHybridBatchBytesAndThreshold(t *testing.T) {
 }
 
 func TestIssueFrameScanSupportedEditorRow(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	raw, requestBytes, stateBytes := editorProducerRow(t)
 	records := []issueFrameScanRow{
@@ -416,7 +412,6 @@ func TestIssueFrameScanSupportedEditorRow(t *testing.T) {
 }
 
 func TestIssueFrameScanCancellationIOAndChangedSize(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	raw := []byte(`{"id":"embedded","description":"` + strings.Repeat("large body ", 100000) + `"}`)
 	view := issueFrameScanView(f)

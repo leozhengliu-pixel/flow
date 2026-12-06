@@ -283,7 +283,6 @@ func TestComparisonCloneReleasedAfterMerge(t *testing.T) {
 }
 
 func TestIntegrationProfileNearLimitSourceModes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	plain := strings.Repeat("<>&", ((16<<20)-(64<<10))/18)
@@ -300,7 +299,7 @@ func TestIntegrationProfileNearLimitSourceModes(t *testing.T) {
 					Payload: payload, PreviousValues: json.RawMessage(`{"n":9007199254740993}`),
 					CreatedAt: at, UpdatedAt: at,
 				}
-				err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw228_fixture", "", nil, func(data *domain.Bootstrap) error {
+				err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw228_fixture", "", nil, func(data *domain.Bootstrap) error {
 					data.IntegrationDeliveries = []domain.IntegrationDelivery{want}
 					if shape == "duplicate-inline" {
 						data.IntegrationDeliveries = append(data.IntegrationDeliveries, domain.IntegrationDelivery{ID: want.ID, Status: "failed"})

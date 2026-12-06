@@ -104,7 +104,6 @@ func TestColdProjectionMemoryConcurrency(t *testing.T) {
 
 func TestScaleRecordReadsBypassSaturatedProjectionGate(t *testing.T) {
 	// Point reads and the project list bypass the full projection gate in legacy mode.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := admissionScaleFixture(t)
 
 	gate := f.service.projectionGate

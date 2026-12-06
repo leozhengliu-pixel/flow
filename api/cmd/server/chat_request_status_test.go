@@ -19,7 +19,6 @@ import (
 )
 
 func TestScaleChatRequestStatusDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{47}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -104,7 +103,7 @@ func TestScaleChatRequestStatusDifferential(t *testing.T) {
 						askID = ""
 					}
 					if source == repo {
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.request_status_seed", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_status_seed", "", nil, func(data *domain.Bootstrap) error {
 							unused := strings.Repeat("Unused ask body or approval ", 15000)
 							ask := domain.Ask{ID: askID, Status: "rejected", Body: unused, Approvals: []domain.AskApproval{
 								{Decision: "rejected", Note: unused}, {Decision: "rejected", Note: "\t\u2003Current final reason \x00 "},

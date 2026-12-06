@@ -18,7 +18,6 @@ import (
 )
 
 func TestNotificationPointDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{61}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -109,7 +108,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw42_notification_fixture", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw42_notification_fixture", "", nil, func(data *domain.Bootstrap) error {
 						data.UserSettings[actor.ID] = domain.UserSettings{Language: "system", Timezone: "UTC"}
 						notification := domain.Notification{ID: notificationID, RecipientID: actor.ID, IssueID: issue.ID, Type: "assignment",
 							Title: "Exact notification title", Text: "Exact notification text", Actor: f.data.Viewer, CreatedAt: at, UpdatedAt: at}

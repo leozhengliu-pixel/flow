@@ -72,7 +72,6 @@ func authTestFixtureClear(t *testing.T, repo *SQLiteStore) {
 // wins, inactive and mixed-case users, several teams, the populated no-op and
 // the missing-password refusal. The bounded seed decodes no workspace.
 func TestAuthTestFixtureDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, inline := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inline=%t", inline), func(t *testing.T) {
 			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
@@ -156,12 +155,12 @@ func TestAuthTestFixtureDifferential(t *testing.T) {
 	}
 }
 
-// TestAuthTestFixtureCallset proves the fixture is a constructor-only seed:
+// TestAuthTestFixtureConstructorCallers proves the fixture is a constructor-only seed:
 // its single reference is the seedWorkspaceOwners stage under the "test"
 // fixture profile. No request handler or ticker calls the constructor.
-func TestAuthTestFixtureCallset(t *testing.T) {
+func TestAuthTestFixtureConstructorCallers(t *testing.T) {
 	references := authTestFixtureReferences(t, ".", "ensureAuthTestFixture")
-	if !reflect.DeepEqual(references, []string{"database.go:OpenDatabaseContext"}) {
+	if !reflect.DeepEqual(references, []string{"database.go:openDatabase"}) {
 		t.Fatalf("ensureAuthTestFixture references=%v", references)
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "database.go", nil, 0)
@@ -201,7 +200,7 @@ func TestAuthTestFixtureCallset(t *testing.T) {
 	// Constructors close transitively over wrappers: every caller is a
 	// constructor wrapper, the process entry point or a CLI subcommand that
 	// only main dispatches, never a handler or ticker.
-	constructors := map[string]bool{"OpenDatabaseContext": true}
+	constructors := map[string]bool{"openDatabase": true, "OpenDatabaseForInspection": true}
 	allowed := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
@@ -212,12 +211,8 @@ func TestAuthTestFixtureCallset(t *testing.T) {
 		callers := append(authTestFixtureReferences(t, ".", names...), authTestFixtureReferences(t, "../../cmd/server", names...)...)
 		for _, caller := range callers {
 			switch caller {
-			// metadataPrepare is `server metadata-prepare`: its only caller
-			// is runMetadataPrepareCommand, which only main dispatches; it
-			// opens the database flag-off once and exits.
-			// recordJournalCaptureCommand is `server record-journal-capture`,
-			// reached only through runRecordJournalCaptureCommand from main.
-			case "database.go:OpenDatabase", "sqlite.go:OpenSQLite", "sqlite.go:OpenSQLiteTestFixture", "audit_log.go:runAuditVerifyCommand",
+			case "database.go:OpenDatabase", "database.go:OpenDatabaseContext",
+				"database_maintenance.go:OpenDatabaseForMaintenance", "sqlite.go:OpenSQLite", "sqlite.go:OpenSQLiteTestFixture", "audit_log.go:runAuditVerifyCommand",
 				"metadata_prepare.go:metadataPrepare", "metadata_prepare.go:runMetadataPrepareCommand",
 				"record_journal_capture.go:recordJournalCaptureCommand", "record_journal_capture.go:runRecordJournalCaptureCommand":
 				function := caller[strings.Index(caller, ":")+1:]

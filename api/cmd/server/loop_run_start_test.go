@@ -86,7 +86,6 @@ type loopRunStartCase struct {
 }
 
 func TestLoopRunStartDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -122,7 +121,7 @@ func TestLoopRunStartDifferential(t *testing.T) {
 	daily := map[string]any{"unit": "day", "interval": 1, "time": "09:00", "timezone": "UTC"}
 
 	// Teams, projects and the issue are not written by a run start.
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw260_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw260_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "SWP", Name: "Private loops", Private: true})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.Projects = append([]domain.Project{

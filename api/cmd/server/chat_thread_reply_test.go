@@ -13,7 +13,6 @@ import (
 )
 
 func TestChatThreadReplyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw176-")
@@ -76,7 +75,7 @@ func TestChatThreadReplyDifferential(t *testing.T) {
 					resetSource.SetWebhookSink(nil)
 					resetSource.SetRealtimeSink(nil)
 				}
-				err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw176_fixture", "", nil, func(data *domain.Bootstrap) error {
+				err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw176_fixture", "", nil, func(data *domain.Bootstrap) error {
 					var restored domain.Bootstrap
 					if err := json.Unmarshal(saved, &restored); err != nil {
 						return err

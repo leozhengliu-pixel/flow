@@ -8,7 +8,6 @@ import (
 )
 
 func TestReviewSourceTrustedMutationHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -28,7 +27,7 @@ func TestReviewSourceTrustedMutationHold(t *testing.T) {
 		{"status", "github", "dis\x00connected", true, false},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.trusted_source", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw19.trusted_source", "", nil, func(data *domain.Bootstrap) error {
 				data.IntegrationConnections = []domain.IntegrationConnection{{ID: "sw19-trusted-source", Provider: spec.provider, Status: spec.status}}
 				return nil
 			}); err != nil {

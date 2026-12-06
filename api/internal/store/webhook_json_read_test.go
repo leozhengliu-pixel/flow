@@ -269,7 +269,6 @@ func TestScaleWebhookJSONFreshObjectTraversalAndLargeValues(t *testing.T) {
 }
 
 func TestScaleWebhookJSONWarmReloadAndBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-json-target-")
 	for _, reload := range []bool{false, true} {

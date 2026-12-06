@@ -13,10 +13,9 @@ import (
 )
 
 func TestScaleResidentPointWriterMatchesLegacyRowsAndHooks(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-edit", Name: "Before", Description: "kept", TeamIDs: []string{data.Teams[0].ID}}, domain.Project{ID: "p21-unrelated", Description: strings.Repeat("unrelated", 100000)})
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "p21-hook", URL: "https://example.test/hook", Enabled: true})
 		return nil
@@ -105,10 +104,9 @@ func TestScaleResidentPointWriterMatchesLegacyRowsAndHooks(t *testing.T) {
 }
 
 func TestScaleConversationReadsAndBackgroundWritesShareAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.AIConversations = append(data.AIConversations,
 			domain.AIConversation{ID: "p21-conversation", UserID: f.data.Viewer.ID, Title: "Before"},
 			domain.AIConversation{ID: "p21-large-context", UserID: f.data.Viewer.ID, Context: map[string]any{"text": strings.Repeat("x", 500000)}})

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -66,7 +67,7 @@ func TestCycleCapacityMatrixLifecycle(t *testing.T) {
 	}
 	if memberID == "" {
 		memberID = bootstrap.Viewer.ID
-		if err := repository.MutateWorkspace(t.Context(), bootstrap.Workspace.URLKey, "test.cycle_member", cycle.TeamID, nil, func(data *domain.Bootstrap) error {
+		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), bootstrap.Workspace.URLKey, "test.cycle_member", cycle.TeamID, nil, func(data *domain.Bootstrap) error {
 			data.TeamMembers = append(data.TeamMembers, domain.TeamMember{TeamID: cycle.TeamID, UserID: memberID, Role: "member", JoinedAt: time.Now().UTC()})
 			return nil
 		}); err != nil {

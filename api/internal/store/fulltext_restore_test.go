@@ -19,7 +19,6 @@ import (
 // (issueSearchRestoreMigrationVersion, metadataSearchRestoreMigrationVersion)
 // and every document is found again; a later startup rebuilds nothing.
 func TestStartupRestoresLostFullTextEntries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
 		t.Skip("the restore rebuilds MySQL FULLTEXT indexes only")

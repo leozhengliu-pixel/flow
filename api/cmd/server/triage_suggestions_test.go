@@ -92,7 +92,7 @@ func scaleTriageSeed(t *testing.T, m2 policyDifferentialFixture) scaleTriageFixt
 		return item
 	}
 	f.projects = []string{"triage-p-public", "triage-p-private", "triage-p-child", "triage-p-mixed", "triage-p-unscoped", "triage-p-archived", "triage-p-ghost", "m2-unrelated"}
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_seed", "", nil, func(data *domain.Bootstrap) error {
 		if data.WorkspaceSettings.FeatureFlags == nil {
 			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 		}
@@ -142,7 +142,7 @@ func scaleTriageSeed(t *testing.T, m2 policyDifferentialFixture) scaleTriageFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), f.triage.ID), workspace, "scale_p21.triage_seed_issue", f.triage.ID, nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), f.triage.ID), workspace, "scale_p21.triage_seed_issue", f.triage.ID, nil, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, f.triage.ID)
 		if err != nil {
 			return err
@@ -176,7 +176,6 @@ func (f scaleTriageFixture) services(agent bool) []*server {
 }
 
 func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -272,7 +271,6 @@ func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 // replace: all states, duplicates and order of one issue's suggestions, and
 // the paged projection's team rows and project filter for every principal.
 func TestScaleTriageSuggestionPrimitivesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -375,12 +373,11 @@ func scaleTriageJSON(t *testing.T, value any) string {
 // application key without initiative scope; the AI prompt and the preview
 // response built from it are byte-identical.
 func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
 		at := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_projection_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_projection_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureSettings.TriageIntelligence.WorkspaceGuidance = "Route preview work to the marketplace project."
 			data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "triage-g-private", Name: "Private group", Scope: f.private})
 			data.Labels = append(data.Labels,

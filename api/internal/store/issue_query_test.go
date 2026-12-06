@@ -15,7 +15,6 @@ import (
 )
 
 func TestBoundedIssueScanIgnoresUnrelatedProjectBodies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	ctx := t.Context()
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {

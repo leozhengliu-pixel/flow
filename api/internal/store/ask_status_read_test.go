@@ -140,7 +140,6 @@ func TestScaleAskStatusSelectedNoteBudget(t *testing.T) {
 }
 
 func TestScaleAskStatusWarmReloadAndPin(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, askID := f.data.Workspace.URLKey, "ask-status-source"
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

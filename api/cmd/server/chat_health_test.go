@@ -14,7 +14,6 @@ import (
 )
 
 func TestChatHealthMutationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, target := f.data.Workspace.URLKey, idgen.New("sw46-chat-health-")
@@ -68,7 +67,7 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 					if err := func() error {
-						return repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw46_seed", "", nil, func(data *domain.Bootstrap) error {
+						return repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw46_seed", "", nil, func(data *domain.Bootstrap) error {
 							data.Documents = nil
 							if test.nested {
 								data.Documents = []domain.Document{{

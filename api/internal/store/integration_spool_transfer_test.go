@@ -15,7 +15,6 @@ import (
 )
 
 func TestIntegrationSpoolTransfer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	repo := scaleResidentProbe(f.SQLiteStore)
 	disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()

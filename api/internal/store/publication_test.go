@@ -11,7 +11,6 @@ import (
 )
 
 func TestAggregateLateCancellationRetainsPublicationWork(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("nested_sw28_publication_")
 	body := strings.Repeat("legal publication winner ", 18000)

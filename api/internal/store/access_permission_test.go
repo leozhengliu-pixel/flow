@@ -14,11 +14,10 @@ import (
 // recovery. This certifies the native project/initiative read boundary only;
 // it does not bypass the application's incomplete activation coverage.
 func TestScaleResidentPolicyPermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	public, private, child := "p21-public", "p21-private", "p21-child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}

@@ -13,7 +13,6 @@ import (
 )
 
 func TestLogicalExternalHydrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	warm, found := f.storedWorkspace(workspace)
@@ -121,7 +120,6 @@ func TestLogicalExternalHydrationDifferential(t *testing.T) {
 }
 
 func TestLogicalExternalUnrelatedInputError(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(ctx, nil)

@@ -90,7 +90,6 @@ func TestApplicationIdentityIDsSource(t *testing.T) {
 			// The bounded lookup reads the application from canonical SQL,
 			// so the stub shares a database holding the nameless application
 			// under the installed workspace.
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			if err := f.MutateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), workspace, "scale_p21_sw24.nameless", "", nil, func(data *domain.Bootstrap) error {
@@ -211,7 +210,6 @@ func TestApplicationIdentityIDsAllocations(t *testing.T) {
 }
 
 func TestApplicationIdentityIDsProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, client, appID := f.data.Workspace.URLKey, idgen.New("sw24-client-"), idgen.New("sw24-application-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw24.identity_seed", "", nil, func(data *domain.Bootstrap) error {

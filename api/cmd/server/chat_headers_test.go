@@ -87,7 +87,6 @@ func chatHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Contex
 }
 
 func TestChatBootstrapHeadersGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{70}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -96,7 +95,7 @@ func TestChatBootstrapHeadersGolden(t *testing.T) {
 		}
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw170-headers-")
 		at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw170_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw170_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
 				domain.Team{ID: prefix + "archived", Name: "Archived must stay absent", Key: "ARCH", ArchivedAt: &at},
 				domain.Team{ID: prefix + "retired", Name: "Retired must stay absent", Key: "RET", RetiredAt: &at})
@@ -236,7 +235,7 @@ func TestChatBootstrapHeadersGolden(t *testing.T) {
 		})
 		// The handed SQL snapshot must remain the metadata source; the new
 		// helper must not silently swap to its installed generation.
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw170_new_generation", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw170_new_generation", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Projects {
 				if data.Projects[index].ID == prefix+"project" {
 					data.Projects[index].Name = "New handed generation must beat old installed metadata"

@@ -376,113 +376,34 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	return s.reloadWorkspaceCopy(ctx, workspaceKey)
 }
 
-// ReloadAllWorkspaces reads and replaces all copies under writeMu so a local
-// write cannot be overwritten by the earlier catalog snapshot. Copies at
-// the stored metadata revision are kept without decoding them again.
+// ReloadAllWorkspaces installs the journal-backed catalog under writeMu so
+// a local write cannot be overwritten by the earlier catalog snapshot.
 func (s *SQLiteStore) ReloadAllWorkspaces(ctx context.Context) error {
-	if s.metadataResidency != nil {
-		reload := func() error {
-			ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
-			if err != nil {
-				return err
-			}
-			defer release()
-			s.writeMu.Lock()
-			defer s.writeMu.Unlock()
-			return s.loadResidentWorkspaces(ctx)
-		}
-		err := reload()
-		if !errors.Is(err, ErrBoundedMetadataCoverage) || s.startupLock == nil {
-			return err
-		}
-		// A legacy peer can create a whole workspace without catalog
-		// checkpoints. Repair it outside the read snapshot and write lock.
-		if err := s.WithStartupLock(ctx, "metadata reload repair", func(ctx context.Context) error {
-			ready, err := s.prepareStartupMetadata(ctx)
-			if err != nil || !ready {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return ErrBoundedMetadataCoverage
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		return reload()
+	if s.metadataResidency == nil {
+		return ErrBoundedMetadataCoverage
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	type kept struct {
-		data     domain.Bootstrap
-		revision copyRevision
-	}
-	current := map[string]kept{}
-	s.mu.RLock()
-	for key, data := range s.workspaces {
-		if revision, ok := s.copyRevisions[key]; ok {
-			current[key] = kept{data, revision}
-		}
-	}
-	s.mu.RUnlock()
-	rows, err := tx.QueryContext(ctx, `SELECT workspace_key,workspace_id,(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=workspace_states.workspace_key AND r.kind=?) FROM workspace_states`, cacheKindMetadata)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	workspaces := map[string]domain.Bootstrap{}
-	stamps := map[string]copyStamp{}
-	for rows.Next() {
-		var key string
-		var stamp copyStamp
-		if err := rows.Scan(&key, &stamp.workspaceID, &stamp.revision); err != nil {
-			return err
-		}
-		stamps[key] = stamp
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for key, stamp := range stamps {
-		if held, ok := current[key]; ok && held.revision.workspaceID == stamp.workspaceID && held.revision.revision == stamp.revision {
-			workspaces[key] = held.data
-			continue
-		}
-		var raw []byte
-		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, key).Scan(&raw); err != nil {
-			return err
-		}
-		if len(raw) > s.maxStateBytes {
-			return fmt.Errorf("workspace %q state exceeds %d bytes", key, s.maxStateBytes)
-		}
-		data, err := s.decodeWorkspaceMetadata(ctx, key, raw, tx)
+	reload := func() error {
+		ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
 		if err != nil {
 			return err
 		}
-		normalizeStoredMetadata(&data)
-		domain.RebuildTeamDirectory(&data)
-		workspaces[key] = data
+		defer release()
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer s.writeMu.Unlock()
+		return s.loadResidentWorkspaces(ctx)
 	}
-	if err := tx.Commit(); err != nil {
+	err := reload()
+	if !errors.Is(err, ErrBoundedMetadataCoverage) || s.startupLock == nil {
 		return err
 	}
-	s.mu.Lock()
-	s.workspaces = workspaces
-	s.copyRevisions = nil
-	for key, stamp := range stamps {
-		s.setCopyRevisionLocked(key, stamp)
+	// A legacy peer can create a workspace without catalog checkpoints.
+	// Repair it outside the read snapshot and write lock.
+	if err := s.WithStartupLock(ctx, "metadata reload repair", s.requireStartupMetadata); err != nil {
+		return err
 	}
-	if _, ok := workspaces[s.lastWorkspaceKey]; !ok {
-		s.lastWorkspaceKey = firstWorkspaceKey(workspaces)
-	}
-	s.mu.Unlock()
-	return nil
+	return reload()
 }
 
 func (s *SQLiteStore) loadWorkspaceState(ctx context.Context, workspaceKey string) (domain.Bootstrap, error) {
@@ -1862,13 +1783,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if s.coordinator != nil {
-			if s.coldWrite != nil {
-				if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
-					return fmt.Errorf("reload workspace before mutation: %w", err)
-				}
-			} else if err := s.checkMutationCopy(ctx, workspaceKey); err != nil {
-				return err
+		if s.coordinator != nil && s.coldWrite != nil {
+			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}
 		current, ok := s.storedWorkspace(workspaceKey)
@@ -2055,7 +1972,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMutationCopy(ctx, workspaceKey))
+	}, s.refreshConflictedMetadata(ctx, workspaceKey))
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil
@@ -2491,8 +2408,11 @@ type WorkspaceSeed func(data *domain.Bootstrap) error
 // add starter content in the same write, so a workspace never exists without
 // it (or with half of it).
 func (s *SQLiteStore) CreateWorkspaceWith(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed) (domain.Bootstrap, error) {
+	if s.metadataResidency == nil {
+		return domain.Bootstrap{}, ErrBoundedMetadataCoverage
+	}
 	if s.coordinator == nil {
-		return s.createWorkspace(ctx, name, urlKey, region, seed)
+		return s.createResidentWorkspace(ctx, name, urlKey, region, seed)
 	}
 	var created domain.Bootstrap
 	err := s.coordinator.WithWorkspaceLock(ctx, "__workspace_catalog__", func() error {
@@ -2500,7 +2420,7 @@ func (s *SQLiteStore) CreateWorkspaceWith(ctx context.Context, name, urlKey, reg
 			return err
 		}
 		var err error
-		created, err = s.createWorkspace(ctx, name, urlKey, region, seed)
+		created, err = s.createResidentWorkspace(ctx, name, urlKey, region, seed)
 		return err
 	})
 	if err == nil {
@@ -2509,20 +2429,9 @@ func (s *SQLiteStore) CreateWorkspaceWith(ctx context.Context, name, urlKey, reg
 	return created, err
 }
 
-func (s *SQLiteStore) createWorkspace(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed) (domain.Bootstrap, error) {
-	if s.metadataResidency != nil {
-		return s.createResidentWorkspace(ctx, name, urlKey, region, seed)
-	}
-	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	defer s.unlockWorkspaceWrites()
-	return s.createWorkspaceLocked(ctx, name, urlKey, region, seed, nil)
-}
-
 // createWorkspaceLocked is the workspace creation write. The caller holds the
-// workspace write locks. persisted, when set, reports whether the workspace's
-// metadata committed (the later membership writes can still fail).
+// workspace write locks. persisted reports whether the workspace's metadata
+// committed (the later membership writes can still fail).
 func (s *SQLiteStore) createWorkspaceLocked(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed, persisted *bool) (domain.Bootstrap, error) {
 	if _, exists := s.workspaces[urlKey]; exists {
 		return domain.Bootstrap{}, ErrWorkspaceKeyTaken
@@ -2554,17 +2463,7 @@ func (s *SQLiteStore) createWorkspaceLocked(ctx context.Context, name, urlKey, r
 	if err := s.persistWorkspace(ctx, urlKey, data, event); err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if persisted != nil {
-		*persisted = true
-	}
-	if s.metadataResidency == nil {
-		// A bounded store installs the workspace's resident image from SQL
-		// once the write is done (createResidentWorkspace).
-		stored := collectionMetadata(data)
-		domain.RebuildTeamDirectory(&stored)
-		s.setWorkspaceLocked(urlKey, stored)
-		s.lastWorkspaceKey = urlKey
-	}
+	*persisted = true
 	now := formatStoredTime(time.Now())
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,display_name=excluded.display_name,active=excluded.active,updated_at=excluded.updated_at`, viewer.ID, nullableString(viewer.Email), viewer.Name, viewer.DisplayName, viewer.AvatarURL, "", nullableTime(viewer.EmailVerified, time.Now().UTC()), boolInt(viewer.Active), now, now); err != nil {
 		return domain.Bootstrap{}, fmt.Errorf("auth user: %w", err)

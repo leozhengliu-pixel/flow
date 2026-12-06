@@ -21,7 +21,6 @@ type chatInboundHeadersRequest struct {
 }
 
 func TestChatInboundWorkflowHeaderDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw175-")

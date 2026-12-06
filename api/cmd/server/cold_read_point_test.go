@@ -78,12 +78,11 @@ func TestPointDeletesSurvivesReload(t *testing.T) {
 }
 
 func TestForeignDraftAndPointBudgets(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		foreignID := idgen.New("sw4-foreign-owner-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw4.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw4.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Drafts = []domain.Draft{{ID: "sw4-foreign", UserID: foreignID, Body: "Private draft"}}
 			return nil
 		}); err != nil {
@@ -104,7 +103,7 @@ func TestForeignDraftAndPointBudgets(t *testing.T) {
 			}
 		})
 		large := strings.Repeat("large target ", 30000)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw4.large", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw4.large", "", nil, func(data *domain.Bootstrap) error {
 			data.Drafts = []domain.Draft{{ID: "sw4-large-draft", UserID: f.data.Viewer.ID, Body: large}}
 			data.ProjectTemplates = []domain.ProjectTemplate{{ID: "sw4-large-template", Description: large}}
 			data.CustomerRequests = []domain.CustomerRequest{{ID: "sw4-large-request", Body: large, Attachments: []domain.Attachment{{ID: "sw4-large-attachment"}}}}

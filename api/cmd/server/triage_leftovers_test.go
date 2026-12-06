@@ -23,7 +23,7 @@ import (
 func (f scaleIssueUpdateFixture) reassign(t *testing.T, writer *store.SQLiteStore, team string) {
 	t.Helper()
 	at := time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)
-	if err := writer.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw441_conflict", "", nil, func(data *domain.Bootstrap) error {
+	if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw441_conflict", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Documents {
 			if document := &data.Documents[index]; document.ID == "sw440-doc" {
 				document.IssueTeamID, document.UpdatedAt = team, at
@@ -139,7 +139,6 @@ func triageLeftoversCompare(t *testing.T, sources []string, fresh bool, run func
 // the installed documents and suggestions), and their images differ from the
 // SQL reload only by that document.
 func TestTriageUntouchedPeerWriteMatchesLegacyServer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID})
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
@@ -238,7 +237,7 @@ func uniqueTriageSuggestions(list []domain.IssueSuggestion) []domain.IssueSugges
 func triageLeftoversSeed(t *testing.T, f *scaleIssueUpdateFixture, ids []string, existing int) {
 	t.Helper()
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
-	if err := f.repository.MutateWorkspace(ctx, workspace, "scale_p21.sw461_suggestions", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p21.sw461_suggestions", "", nil, func(data *domain.Bootstrap) error {
 		data.IssueSuggestions = uniqueTriageSuggestions(data.IssueSuggestions)
 		return nil
 	}); err != nil {
@@ -369,7 +368,6 @@ func TestTriageSuggestionListReorderBulkReloadedDifferential(t *testing.T) {
 
 func reorder(t *testing.T, bulk bool, source string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	existing := triageLeftoversExisting(t)
 	measure := os.Getenv("FLOW_SW461_MEASURE") != ""
@@ -460,12 +458,11 @@ func reorder(t *testing.T, bulk bool, source string) {
 // and only moves the edited one. The bounded warm and SQL-reloaded views
 // equal that legacy server byte for byte.
 func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	workspace := f.data.Workspace.URLKey
 	// The peer case observes the installed legacy image before it reloads
 	// from SQL, so seed it through the writer to keep the literal values.
-	if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw461_suggestions", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw461_suggestions", "", nil, func(data *domain.Bootstrap) error {
 		suggestions, err := triageLeftoversSuggestions(data, ids, 400)
 		data.IssueSuggestions = suggestions
 		return err
@@ -489,7 +486,7 @@ func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer other.Close()
-		if err := other.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw462_peer", "", nil, func(data *domain.Bootstrap) error {
+		if err := other.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw462_peer", "", nil, func(data *domain.Bootstrap) error {
 			kept := data.IssueSuggestions[:0]
 			for _, item := range data.IssueSuggestions {
 				switch item.ID {
@@ -534,7 +531,6 @@ func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 // a second copy of every result), and the bounded warm and SQL-reloaded views equal that legacy
 // server byte for byte, the moved document included.
 func TestTriageRerunReturnsOneResultPerIssue(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"

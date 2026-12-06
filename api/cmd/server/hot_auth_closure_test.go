@@ -19,7 +19,6 @@ import (
 )
 
 func TestHotAuthorizationClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Run("finite-registered-shapes-and-literal-decisions", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			if !membershipAuthorizationRequest(httptest.NewRequest(method, "/api/files/sign?url=/uploads/image.png", nil)) {
@@ -180,7 +179,7 @@ func TestHotAuthorizationClosure(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
 			workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw323-")
 			project, initiative := prefix+"project", prefix+"initiative"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw323_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw323_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects,
 					domain.Project{ID: project, SlugID: prefix + "project-current", PreviousSlugIDs: []string{prefix + "project-old"}, TeamIDs: []string{f.public}},
 					domain.Project{ID: prefix + "unscoped-project", TeamIDs: []string{}},

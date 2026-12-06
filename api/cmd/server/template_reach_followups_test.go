@@ -74,11 +74,10 @@ func TestRealtimeIssueTemplateEventsFollowTemplateTeams(t *testing.T) {
 // A team's default templates name only templates the viewer sees, in the
 // bootstrap and the team settings read, with the bounded reads off and on.
 func TestTeamDefaultTemplatesFollowTemplateVisibility(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := teamScopedSeed(t, repo)
 		at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "team_defaults.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "team_defaults.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectTemplates = append(data.ProjectTemplates, domain.ProjectTemplate{ID: "tsc-ptpl-priv", Name: "Private project template", TeamIDs: []string{f.teams["priv"]}, CreatedAt: at, UpdatedAt: at})
 			settings := data.TeamSettings[f.public]
 			settings.TeamID = f.public
@@ -159,7 +158,6 @@ func TestTeamDefaultTemplatesFollowTemplateVisibility(t *testing.T) {
 // members); the team template routes and the document template check apply
 // that same default, and a stored permission keeps applying as stored.
 func TestTeamTemplatePermissionDefault(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, bounded := range []bool{false, true} {
 		for _, repo := range scaleServerTestStores(t) {
 			f := setupPolicyDifferential(t, repo)

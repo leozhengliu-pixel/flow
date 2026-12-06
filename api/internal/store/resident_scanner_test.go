@@ -30,7 +30,6 @@ func (r *residentScannerReader) QueryContext(ctx context.Context, query string, 
 
 func residentScannerFixture(t *testing.T) (scaleFixture, *SQLiteStore, *sqlTx) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	options := *metadataReadOptions(f.dialect)

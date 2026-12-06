@@ -346,7 +346,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 					metadata.Members, metadata.TeamMembers, err = inputs.issueMoveSnapshotAudience(ctx, users)
 				}
 				if err != nil {
-					return err
+					return PreWriteDatabaseError(err)
 				}
 				storedMetadata.Members, storedMetadata.TeamMembers = slices.Clone(metadata.Members), slices.Clone(metadata.TeamMembers)
 			}

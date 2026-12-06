@@ -161,7 +161,6 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 
 func TestScaleReadSnapshotReleasedBeforeSocket(t *testing.T) {
 	// This exercises the legacy bootstrap serializer and SQL read snapshot.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)

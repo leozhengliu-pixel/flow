@@ -35,7 +35,6 @@ func TestBoundedMetadataSearchRepairKeepsDocumentsFindable(t *testing.T) {
 }
 
 func metadataSearchRepair(t *testing.T, bounded bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw467-")
 	var keys []string

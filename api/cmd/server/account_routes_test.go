@@ -204,7 +204,6 @@ func accountRoutesServe(t *testing.T, source *store.SQLiteStore, path string, co
 }
 
 func TestAccountRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, config, keys := accountRoutesFixture(t)
 	pairs := 0
 	for _, phase := range []struct {
@@ -285,7 +284,6 @@ func TestAccountRoutesDifferential(t *testing.T) {
 }
 
 func TestAccountNativeIconProducerWitness(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _, keys := accountRoutesFixture(t)
 	service := &server{store: repo, authDisabled: true}
 	request := httptest.NewRequest(http.MethodPatch, "/api/workspaces/"+keys[0], strings.NewReader(`{"icon":"native\u0000icon"}`))

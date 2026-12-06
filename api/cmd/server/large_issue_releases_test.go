@@ -22,7 +22,6 @@ import (
 // after the copies were installed (merged, or conflicting and retried).
 func largeIssueReleasesRun(t *testing.T, names ...string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, seed := issueReleasesSetup(t)
 	owner := f.principals[0].user
 	issue := f.triage.ID
@@ -128,7 +127,7 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 					if end == test.links {
 						end = len(links)
 					}
-					if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw422_grow", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw422_grow", "", nil, func(data *domain.Bootstrap) error {
 						editLarge(data, func(release *domain.Release) {
 							describe(release)
 							release.IssueIDs = append(release.IssueIDs, links[start:end]...)

@@ -28,7 +28,6 @@ func teamSettingsReadHandler(s *server) http.Handler {
 }
 
 func TestTeamSettingsRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})

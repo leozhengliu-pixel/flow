@@ -207,7 +207,6 @@ func TestTeamProjectionLargeIgnoredAndAdmission(t *testing.T) {
 }
 
 func TestTeamProjectionCanonicalReader(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -262,12 +261,11 @@ func TestTeamProjectionCanonicalReader(t *testing.T) {
 }
 
 func TestTeamProjectionOrdinaryTyped(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("sw23-typed-projection-")
 	when := time.Date(2026, 11, 13, 1, 2, 3, 123456789, time.FixedZone("source-offset", 5*3600+45*60))
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw23.typed_projection", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw23.typed_projection", id, nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{
 			ID: id, Key: "\u212a\\\"<", Name: strings.Repeat("ignored", 400000), Color: "red", Icon: "circle",
 			Private: true, ExternalSource: "source", ArchivedAt: &when, RetiredAt: &when,

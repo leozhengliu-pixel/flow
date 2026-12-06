@@ -243,12 +243,11 @@ func TestDocumentLegacyBoundary(t *testing.T) {
 }
 
 func TestDocumentEventSourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw104-document-")
 		at := time.Date(2026, 11, 15, 1, 2, 3, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw104_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw104_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, principal := range f.principals {
 				for _, key := range []domain.APIKey{
 					{Scopes: []string{"read", "write", "admin"}, TeamRestriction: "all"},

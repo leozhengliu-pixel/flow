@@ -9,7 +9,6 @@ import (
 )
 
 func TestContentRecordGroupedOrderDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	ctx := t.Context()

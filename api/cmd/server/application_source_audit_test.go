@@ -17,11 +17,10 @@ import (
 // These ordinary-producer witnesses distinguish installed native values from
 // canonical reloads and verify that bounded test views preserve that source.
 func TestApplicationConsentSourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, teamID := f.data.Workspace.URLKey, idgen.New("sw24-consent-source-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw24.consent_source", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw24.consent_source", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: teamID, Name: "Consent before\x00after", Key: "SW24"})
 			return nil
 		}); err != nil {
@@ -77,7 +76,6 @@ func TestApplicationConsentSourceDifferential(t *testing.T) {
 }
 
 func TestApplicationDefaultSourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -135,7 +133,6 @@ func TestApplicationDefaultSourceDifferential(t *testing.T) {
 }
 
 func TestWorkerDefinitionSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		service := &server{store: repo, authDisabled: true}
@@ -199,7 +196,6 @@ func TestWorkerDefinitionSourceHold(t *testing.T) {
 }
 
 func TestExportNamespaceSourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {

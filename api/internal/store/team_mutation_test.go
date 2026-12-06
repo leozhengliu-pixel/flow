@@ -173,7 +173,6 @@ func TestTeamSettingsNoopDoesNotWrite(t *testing.T) {
 }
 
 func TestScopedTeamSettingsPatchRollbackPreservesCycleSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +434,6 @@ func TestTeamMetadataWriteCountStaysConstantAsWorkspaceGrows(t *testing.T) {
 func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
 	// This budget is for mutateTeamMetadata's installed legacy collection.
 	// The production bounded writer has its own team creation differential.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	if testing.Short() {
 		t.Skip("seeds thousands of teams")
 	}
@@ -550,7 +548,6 @@ func TestOrgTeamImportWriteCountStaysConstantAsWorkspaceGrows(t *testing.T) {
 
 func TestOrgTeamImportStaysFastWithLargeCatalog(t *testing.T) {
 	// Measure the legacy scoped importer with an already decoded catalog.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "import-hotpath.db"))
 	if err != nil {
 		t.Fatal(err)

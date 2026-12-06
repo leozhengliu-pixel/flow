@@ -18,12 +18,11 @@ import (
 // waits, the edit is made (200); when the budget stays held past the wait,
 // the answer is the retryable 503 + Retry-After and nothing is written.
 func TestScaleDocumentUpdateWorkBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("work-budget-document-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.work_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.work_budget_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Before", Content: strings.Repeat("body ", 2000), Creator: data.Viewer, Version: 1, TeamIDs: []string{f.public}})
 			return nil
 		}); err != nil {

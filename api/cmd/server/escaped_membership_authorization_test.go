@@ -21,7 +21,6 @@ import (
 )
 
 func TestEscapedMembershipAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Run("finite-opaque-post-boundary", func(t *testing.T) {
 		for _, path := range []string{
 			"/api/agent/sessions/a%2Fb/messages/stream",
@@ -142,7 +141,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 		if privateTeam == "" {
 			t.Fatal("M private team missing")
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw332_aliases", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw332_aliases", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Teams {
 				switch data.Teams[index].ID {
 				case f.public:
@@ -221,7 +220,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw332_policy", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw332_policy", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.TeamCreatePermission = "members"
 					if row.gate == "team-admins" {
 						data.WorkspaceSettings.TeamCreatePermission = "admins"

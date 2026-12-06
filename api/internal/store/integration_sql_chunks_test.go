@@ -24,7 +24,6 @@ func integrationSqlChunksTarget(workspace, workspaceID, field string, size int) 
 }
 
 func TestIntegrationSQLChunks(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	const large = 256 << 10

@@ -14,7 +14,6 @@ import (
 )
 
 func TestIntegrationPeerShapeTransitions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	view := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes, metadataResidency: newMetadataResidency()}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)

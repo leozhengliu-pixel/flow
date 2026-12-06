@@ -121,7 +121,6 @@ func TestIssueBootstrapGateSharesDeadlineWithProjectionBudget(t *testing.T) {
 // inside the browser's 30 s deadline, and the stage that delayed the first
 // byte reaches the slow-request telemetry.
 func TestIssueBootstrapFirstByteBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(256<<20, 10))
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	const budget = 1500 * time.Millisecond

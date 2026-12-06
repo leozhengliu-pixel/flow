@@ -12,12 +12,11 @@ import (
 )
 
 func TestDocumentDirectorySigningFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "document-directory-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.document_signing", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.document_signing", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{
 				ID: idgen.New("signed-document-"), Title: "/uploads/title.png",
 				Content: "![before](/uploads/before.png) " + strings.Repeat("large legal body ", 10000) + " /uploads/after.png",

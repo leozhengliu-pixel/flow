@@ -35,7 +35,6 @@ func (body scaleSlackPostBody) Close() error {
 }
 
 func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{53}, 32)))
 	t.Setenv("FLOW_APP_URL", "https://flow.example.test/")
 	t.Setenv("FLOW_SLACK_API_URL", "https://slack-p21.example.test/api")
@@ -119,7 +118,7 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 		}
 		for _, test := range cases {
 			t.Run(test.name, func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.slack_notification_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.slack_notification_seed", "", nil, func(data *domain.Bootstrap) error {
 					unused := strings.Repeat("Ignored Slack metadata ", 15000)
 					data.IntegrationConnections = []domain.IntegrationConnection{
 						{ID: prefix + "wrong-provider", Provider: "Slack", Status: "connected", OAuthAuthorized: true, Config: map[string]string{"unused": unused}},

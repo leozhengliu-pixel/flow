@@ -18,7 +18,6 @@ import (
 )
 
 func TestApplicationWebhookCount(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	client := idgen.New("sw22-client-")
@@ -106,10 +105,9 @@ func TestApplicationWebhookCount(t *testing.T) {
 }
 
 func TestImportIssuesIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw22.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw22.seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range 70 {
 			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("sw22-project-%d", index)})
 		}
@@ -207,7 +205,6 @@ func TestImportIssuesIdentityDifferential(t *testing.T) {
 }
 
 func TestIssueSequenceMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

@@ -10,7 +10,6 @@ import (
 )
 
 func TestSettingsPropertiesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	original := f.data.WorkspaceSettings
@@ -33,7 +32,7 @@ func TestSettingsPropertiesDifferential(t *testing.T) {
 	ctx := WithMetadataFields(t.Context(), "workspaceSettings")
 	reset := func() {
 		t.Helper()
-		if err := f.MutateWorkspace(ctx, workspace, "scale_p21_sw0.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "scale_p21_sw0.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings = original
 			return nil
 		}); err != nil {

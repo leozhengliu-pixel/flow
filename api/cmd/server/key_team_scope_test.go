@@ -100,7 +100,6 @@ func keyTeamScopeServe(f policyDifferentialFixture, source *store.SQLiteStore, t
 // workspace admin, team member), while the owner's session and an unrestricted
 // key keep every grant. The flag-off and bounded paths answer identically.
 func TestKeyTeamScopeDocuments(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -111,7 +110,7 @@ func TestKeyTeamScopeDocuments(t *testing.T) {
 		// Every principal created one document in the private team (and one
 		// that was then deleted); the key is restricted to the public team.
 		seed := func() {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.seed", "", nil, func(data *domain.Bootstrap) error {
 				private := ""
 				for _, team := range data.Teams {
 					if strings.HasPrefix(team.ID, "m2-private-") {
@@ -218,12 +217,11 @@ func TestKeyTeamScopeDocuments(t *testing.T) {
 // TestKeyTeamScopeIssues: the same rule for issues, whose person-level grants
 // are the creator, workspace admins and team owners.
 func TestKeyTeamScopeIssues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keyissue-")
 		seed := func() {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.issue_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.issue_seed", "", nil, func(data *domain.Bootstrap) error {
 				var private domain.Team
 				for _, team := range data.Teams {
 					if strings.HasPrefix(team.ID, "m2-private-") {
@@ -314,12 +312,11 @@ func TestKeyTeamScopeIssues(t *testing.T) {
 // routes answered 403. Real ids are never re-used, so that was a harness
 // artifact; these documents are never deleted.)
 func TestKeyTeamScopeDocumentSubRoutesParity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keysub-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.sub_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.sub_seed", "", nil, func(data *domain.Bootstrap) error {
 			private := ""
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
@@ -413,13 +410,12 @@ func TestKeyTeamScopeDocumentSubRoutesParity(t *testing.T) {
 // personal view bound to a project outside the key's teams. The owner's
 // session and an unrestricted key keep it; both stores answer alike.
 func TestKeyTeamScopeViews(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keyview-")
 		private := ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.view_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.view_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
 					private = team.ID
@@ -502,12 +498,11 @@ func TestKeyTeamScopeViews(t *testing.T) {
 }
 
 func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keylegacy-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.legacy_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.legacy_seed", "", nil, func(data *domain.Bootstrap) error {
 			private := ""
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {

@@ -153,7 +153,6 @@ func TestProjectVisibilityBoundary(t *testing.T) {
 }
 
 func TestProjectVisibilityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw84-project-")
@@ -169,7 +168,7 @@ func TestProjectVisibilityDifferential(t *testing.T) {
 			{"previous-slug-only", prefix + "previous-slug"},
 			{"slug-collision-exact-id", prefix + "collision"},
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw84_project_visibility", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw84_project_visibility", "", nil, func(data *domain.Bootstrap) error {
 			for _, project := range data.Projects {
 				if project.ID == "m2-unrelated" && len(project.TeamIDs) > 0 {
 					private = project.TeamIDs[0]

@@ -57,7 +57,6 @@ func messageFields(before, after domain.AgentMessage) []string {
 }
 
 func TestWorkerReplyGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

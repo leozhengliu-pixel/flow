@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleHotDeliveryEmailDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	repo, err := store.OpenDatabase(config)
@@ -36,7 +35,7 @@ func TestScaleHotDeliveryEmailDifferential(t *testing.T) {
 		for _, phase := range phases {
 			var wantMail, wantEffects any
 			for _, bounded := range []bool{false, true} {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_delivery_email_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.hot_delivery_email_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = phase == "hipaa"
 					data.Projects = []domain.Project{{ID: "delivery-unrelated-project", Description: strings.Repeat("unrelated body ", 100000)}}
 					data.Reviews = []domain.CodeReview{
@@ -160,12 +159,13 @@ func TestScaleHotDeliveryEmailDifferential(t *testing.T) {
 
 func scaleHotDeliveryEffects(t *testing.T, repo *store.SQLiteStore, workspace string) map[string]any {
 	t.Helper()
-	data, err := repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"pending", "pending-disabled", "delivering", "delivered", "failed", "digest"}}, time.Now().UTC().Add(48*time.Hour))
+	read, err := repo.BeginDueNotificationDeliveryRead(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"pending", "pending-disabled", "delivering", "delivered", "failed", "digest"}}, time.Now().UTC().Add(48*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer read.Close()
 	result := map[string]any{}
-	for _, delivery := range data.NotificationDeliveries {
+	for _, delivery := range read.Deliveries {
 		delay := time.Duration(0)
 		if delivery.NextAttemptAt != nil {
 			delay = delivery.NextAttemptAt.Sub(delivery.UpdatedAt)

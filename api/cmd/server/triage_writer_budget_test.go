@@ -41,7 +41,7 @@ func triageWriterBudgetSetup(t *testing.T, size int) (scaleIssueUpdateFixture, [
 	at := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
 	member := f.principals[2].user
 	trashed := "sw440-trashed"
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw440_history", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw440_history", "", nil, func(data *domain.Bootstrap) error {
 		plain := domain.Team{ID: "sw440-plain", Name: "No triage", Key: "SWP"}
 		data.Teams = append(data.Teams, plain)
 		data.TeamSettings[plain.ID] = domain.TeamSettings{TeamID: plain.ID}
@@ -217,7 +217,6 @@ func TestThousandIssueTriageTeamAutoMoveGolden(t *testing.T) {
 
 func triageWriterBudgetRun(t *testing.T, name string, actions func(*domain.TriageIntelligenceSettings), moved bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	if moved {
 		grantTriageBudgetPrivateTeam(t, f)
@@ -267,7 +266,7 @@ const triageWriterBudgetMoved = "sw400-bulk-0040"
 func attach(f scaleIssueUpdateFixture, base func(*testing.T)) func(*testing.T) {
 	return func(t *testing.T) {
 		base(t)
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw441_attach", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw441_attach", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Documents {
 				if document := &data.Documents[index]; document.ID == "sw440-doc" {
 					document.IssueID, document.IssueTeamID = triageWriterBudgetMoved, triageBatchTeam
@@ -294,7 +293,6 @@ func attach(f scaleIssueUpdateFixture, base func(*testing.T)) func(*testing.T) {
 // kept it as before the other server's write until its peer event. Legacy
 // does the same on a second server; triage leftovers proves that equality.)
 func TestThousandIssueTriageConflictingWrite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	grantTriageBudgetPrivateTeam(t, f)
 	f.prepareTriageReset(t, attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
@@ -353,7 +351,6 @@ func TestThousandIssueTriageReloadedBudgetRefusal(t *testing.T) {
 
 func budgetCeiling(t *testing.T, source string, below bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	f.prepareTriageReset(t, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"

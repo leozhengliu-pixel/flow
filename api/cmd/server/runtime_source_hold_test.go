@@ -12,7 +12,6 @@ import (
 // These ordinary typed producer states are accepted by the legacy store.
 // Keep the consumer pending until its bounded predicate preserves them.
 func TestRuntimeTypedSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw16-runtime-source-")

@@ -505,12 +505,11 @@ func TestTriageIntelligenceRegeneratesAfterMaterialEdits(t *testing.T) {
 }
 
 func TestScaleTriageRefreshUsesProviderForRestrictedMember(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
 		member := f.principals[2].user // member of the public team only
-		if err := repo.MutateWorkspace(t.Context(), workspace, "test.triage_large_projects", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_large_projects", "", nil, func(data *domain.Bootstrap) error {
 			history := make([]domain.ProjectProgressHistoryPoint, 30)
 			for i := range history {
 				history[i] = domain.ProjectProgressHistoryPoint{Date: time.Now().UTC().AddDate(0, 0, -i), Value: float64(i)}

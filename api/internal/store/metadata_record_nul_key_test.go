@@ -11,7 +11,6 @@ import (
 // collection must still delete that row (as on SQLite and MySQL), or it
 // reappears after a reload.
 func TestMetadataRecordNULKeyIsReplaced(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func(sessions ...domain.AgentSession) {

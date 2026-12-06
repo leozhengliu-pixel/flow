@@ -17,7 +17,6 @@ import (
 // Project summaries and their versions come from the same snapshot even if
 // a content edit publishes a newer installed generation during selection.
 func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw576-")
 	snapshotReadSeed(t, f, prefix, "Excluded P19 body.")
@@ -28,7 +27,7 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	project := prefix + "project"
 	rename := func(name string) {
-		if err := f.MutateWorkspace(context.Background(), workspace, "scale_p21.sw576_rename", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(context.Background(), "workspace fixture"), workspace, "scale_p21.sw576_rename", "", nil, func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == project })
 			if index < 0 {
 				return fmt.Errorf("project %s missing", project)
@@ -97,7 +96,6 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 }
 
 func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("mcp-project-snapshot-")
@@ -118,7 +116,7 @@ func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
 			}
 			name, description := reader.name+" project", reader.name+" description"
 			teamName, teamID := reader.name+" renamed team", f.data.Teams[0].ID
-			if err := f.MutateWorkspace(ctx, workspace, "test.project_page_edit", prefix+"project", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_page_edit", prefix+"project", nil, func(data *domain.Bootstrap) error {
 				data.Teams[0].Name = teamName
 				data.Projects[0].Name, data.Projects[0].Description = name, description
 				data.Projects[0].Resources = []domain.ProjectResource{{ID: prefix + "document", Type: "document"}}

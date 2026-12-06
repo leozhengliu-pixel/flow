@@ -16,7 +16,6 @@ import (
 )
 
 func TestImportMultipartSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		var upload bytes.Buffer
@@ -94,7 +93,6 @@ func TestImportMultipartSourceHold(t *testing.T) {
 }
 
 func TestImportHandoffSource(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		service := &server{store: repo}

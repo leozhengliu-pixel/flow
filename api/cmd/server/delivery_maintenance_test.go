@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -15,12 +14,12 @@ import (
 
 // Exercise the serving store and scheduler, without any HTTP request to advance time.
 func TestDeliverySweepMaintainsAdvancedSchedules(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Minute)
 			previousBreach := now.Add(-time.Hour)
 			var workspace, other, viewer string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				initial := seed.Bootstrap()
 				workspace, other, viewer = initial.Workspace.URLKey, "other-scheduled", initial.Viewer.ID
 				if _, err := seed.CreateWorkspaceWith(store.ContextWithActor(t.Context(), initial.Viewer), "Other scheduled", other, "us", func(data *domain.Bootstrap) error {
@@ -30,7 +29,7 @@ func TestDeliverySweepMaintainsAdvancedSchedules(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.advanced_sweep_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.advanced_sweep_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.Settings["projectUpdates"] = map[string]any{"cadenceDays": 1}
 					data.Settings["sla"] = map[string]any{"enabled": true}
 					data.Projects = append(data.Projects, deliveryMaintenanceProject("missing-project", data.Viewer, now.Add(-48*time.Hour)))
@@ -101,13 +100,13 @@ func TestDeliverySweepMaintainsAdvancedSchedules(t *testing.T) {
 }
 
 func TestStorageSweepPurgesTrashWithoutReads(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Now().UTC()
 			var workspace string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				workspace = seed.Bootstrap().Workspace.URLKey
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.expired_trash", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.expired_trash", "", nil, func(data *domain.Bootstrap) error {
 					data.Trash = append(data.Trash,
 						domain.TrashEntry{ID: "expired", DeletedAt: now.Add(-2 * trashRetention), ExpiresAt: now.Add(-trashRetention)},
 						domain.TrashEntry{ID: "retained", DeletedAt: now, ExpiresAt: now.Add(trashRetention)},
@@ -136,14 +135,14 @@ func deliveryMaintenanceProject(id string, lead domain.User, created time.Time) 
 }
 
 func TestDeliverySweepMaintainsTeamSettings(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Minute)
 			old := now.AddDate(0, -3, 0)
 			var workspace string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				workspace = seed.Bootstrap().Workspace.URLKey
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.team_maintenance", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.team_maintenance", "", nil, func(data *domain.Bootstrap) error {
 					team := data.Teams[0]
 					settings := teamSettings(data, team.ID)
 					settings.AutoCloseStale, settings.StaleMonths, settings.AutoArchiveMonths = true, 1, 2
@@ -187,14 +186,14 @@ func TestDeliverySweepMaintainsTeamSettings(t *testing.T) {
 }
 
 func TestPersonalRemindersBecomeVisibleAtTheirDeadline(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Now().UTC()
 			var workspace, user string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				initial := seed.Bootstrap()
 				workspace, user = initial.Workspace.URLKey, initial.Viewer.ID
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.reminder_schedule", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.reminder_schedule", "", nil, func(data *domain.Bootstrap) error {
 					for i, at := range []time.Time{now.Add(-time.Minute), now.Add(time.Hour)} {
 						data.Notifications = append(data.Notifications, domain.Notification{ID: fmt.Sprintf("reminder-%d", i),
 							RecipientID: user, IssueID: data.Issues[0].ID, Type: "issueReminder", SnoozedUntil: &at, CreatedAt: now})
@@ -215,13 +214,13 @@ func TestPersonalRemindersBecomeVisibleAtTheirDeadline(t *testing.T) {
 }
 
 func TestRecurringSweepRunsWithoutReads(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
 			var workspace, sourceID string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				workspace = seed.Bootstrap().Workspace.URLKey
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.recurring_sweep", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.recurring_sweep", "", nil, func(data *domain.Bootstrap) error {
 					source := &data.Issues[0]
 					sourceID = source.ID
 					due := "2026-11-30"
@@ -257,33 +256,25 @@ func TestRecurringSweepRunsWithoutReads(t *testing.T) {
 	}
 }
 
-func deliveryMaintenanceStore(t *testing.T, bounded bool, seed func(*store.SQLiteStore)) *store.SQLiteStore {
+func deliveryMaintenanceStore(t *testing.T, reload bool, seed func(*store.SQLiteStore)) *store.SQLiteStore {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "delivery.db")
-	repo, err := store.OpenSQLiteTestFixture(path)
+	repo, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
 	seed(repo)
-	if !bounded {
+	if !reload {
 		return repo
-	}
-	if report, err := repo.PrepareBoundedMetadata(context.Background()); err != nil || !report.Ready {
-		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	serving, err := store.OpenSQLiteTestFixture(path)
+	serving, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = serving.Close() })
-	if !serving.BoundedMetadataEnabled() {
-		t.Fatal("bounded metadata is off")
-	}
 	return serving
 }

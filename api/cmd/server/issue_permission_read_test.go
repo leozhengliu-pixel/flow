@@ -170,7 +170,6 @@ func serveMethod(t *testing.T, f policyDifferentialFixture, source *store.SQLite
 }
 
 func TestIssuePermissionGETMiddlewareDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

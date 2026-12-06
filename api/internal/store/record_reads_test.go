@@ -24,13 +24,12 @@ func scaleCursorKey(t *testing.T) {
 func TestScaleRecordPermissionDifferential(t *testing.T) {
 	// Compare the shadow adapter against the legacy policy and verify that
 	// a shadow-only catalog cannot back public reads.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	scaleCursorKey(t)
 	for name, fixture := range resourceAccessScaleStores(t) {
 		t.Run(name, func(t *testing.T) {
 			s, base := fixture.SQLiteStore, fixture.data
 			workspace := base.Workspace.URLKey
-			if err := s.MutateWorkspace(t.Context(), workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
+			if err := s.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
 				data.Teams = append(data.Teams, domain.Team{ID: "p10-public", Key: "P10"}, domain.Team{ID: "p10-private", Key: "P10P", Private: true}, domain.Team{ID: "p10-child", Key: "P10C"})
 				data.TeamSettings["p10-public"] = domain.TeamSettings{TeamID: "p10-public", Access: "public"}
 				data.TeamSettings["p10-private"] = domain.TeamSettings{TeamID: "p10-private", Access: "private"}

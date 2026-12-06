@@ -19,7 +19,6 @@ import (
 )
 
 func TestProducerUploadBasenameAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Run("producer-prefix-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, path := range []string{
@@ -65,7 +64,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 		workspace, requestID := f.data.Workspace.URLKey, idgen.New("producer-upload-request-")
 		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 			map[string]any{"title": "Producer upload auth", "teamId": f.public}, workspace, http.StatusCreated)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.producer_upload_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.producer_upload_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: requestID, Body: "Producer upload auth", Creator: f.data.Viewer})
 			return nil
 		}); err != nil {

@@ -10,13 +10,12 @@ import (
 )
 
 func TestScaleMigrateOAuthIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	appID, clientID := idgen.New("p21-app-"), idgen.New("p21-client-")
 	publicID, publicClient := idgen.New("p21-app-"), idgen.New("p21-client-")
 	secret := "p21-fixture-secret"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.oauth_identity", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.oauth_identity", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications,
 			domain.OAuthApplication{ID: appID, ClientID: clientID, Name: "P21 confidential", ClientSecret: secret, Description: strings.Repeat("unrelated application body ", 30000)},
 			domain.OAuthApplication{ID: publicID, ClientID: publicClient, Name: "P21 public"})
@@ -34,7 +33,7 @@ func TestScaleMigrateOAuthIdentityDifferential(t *testing.T) {
 		}
 	})
 	otherApp, otherClient := idgen.New("p21-app-"), idgen.New("p21-client-")
-	if err := f.MutateWorkspace(t.Context(), other.Workspace.URLKey, "scale_p21.oauth_other", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), other.Workspace.URLKey, "scale_p21.oauth_other", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: otherApp, ClientID: otherClient, Name: "P21 other workspace application", ClientSecret: "p21-other-fixture-secret"})
 		return nil
 	}); err != nil {
@@ -83,7 +82,7 @@ func TestScaleMigrateOAuthIdentityDifferential(t *testing.T) {
 	}
 	compare()
 	secret = "p21-rotated-fixture-secret"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.oauth_rotation", appID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.oauth_rotation", appID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.OAuthApplications {
 			if data.OAuthApplications[i].ID == appID {
 				data.OAuthApplications[i].ClientSecret = secret
@@ -100,7 +99,7 @@ func TestScaleMigrateOAuthIdentityDifferential(t *testing.T) {
 	}
 	for _, value := range []string{"null", strings.Repeat("\u4e2d", 200000)} {
 		secret = value
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.oauth_scalar", appID, nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.oauth_scalar", appID, nil, func(data *domain.Bootstrap) error {
 			for i := range data.OAuthApplications {
 				if data.OAuthApplications[i].ID == appID {
 					data.OAuthApplications[i].ClientSecret = secret
@@ -112,7 +111,7 @@ func TestScaleMigrateOAuthIdentityDifferential(t *testing.T) {
 		}
 		compare()
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.oauth_remove", appID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.oauth_remove", appID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.OAuthApplications {
 			if data.OAuthApplications[i].ID == appID {
 				data.OAuthApplications = append(data.OAuthApplications[:i], data.OAuthApplications[i+1:]...)

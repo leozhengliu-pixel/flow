@@ -45,16 +45,7 @@ func journalScaleDatabaseConfig(t *testing.T) DatabaseConfig {
 
 func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture {
 	t.Helper()
-	repo, err := OpenDatabase(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return seedJournalScaleDatabase(t, repo)
-}
-
-func servingJournalScaleDatabase(t *testing.T) scaleFixture {
-	t.Helper()
-	repo, err := OpenDatabaseContext(t.Context(), journalScaleDatabaseConfig(t))
+	repo, err := OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +654,7 @@ func TestScaleMySQLStaleSessionToken(t *testing.T) {
 		t.Skip("application capture without triggers sets no session token")
 	}
 	const teamID, projectID = "p09-session-team", "p09-session-project"
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p09.seeded", projectID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p09.seeded", projectID, nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "P9S", Name: "Session policy"})
 		data.TeamSettings[teamID] = domain.TeamSettings{TeamID: teamID, Access: "public"}
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, TeamIDs: []string{teamID}})

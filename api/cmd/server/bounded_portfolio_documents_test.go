@@ -61,12 +61,12 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 		}
 		return string(raw)
 	}
-	w, timedOut := x.call(x.legacy.handler, http.MethodPost, "/api/issue-records", body(map[string]any{"title": "Child issue", "teamId": child}), inherited, false)
+	w, timedOut := x.call(x.warm.handler, http.MethodPost, "/api/issue-records", body(map[string]any{"title": "Child issue", "teamId": child}), inherited, false)
 	var childIssue domain.Issue
 	if timedOut || w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &childIssue) != nil || childIssue.ID == "" {
 		t.Fatalf("child issue fixture status=%d timeout=%t", w.Code, timedOut)
 	}
-	if err := x.legacy.store.MutateWorkspace(t.Context(), x.workspace, "portfolio.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := x.warm.store.MutateWorkspace(workspaceFixtureContext(t.Context()), x.workspace, "portfolio.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: secondProject, Name: "Other project", TeamIDs: []string{public}})
 		data.DocumentTemplates = append(data.DocumentTemplates, domain.DocumentTemplate{
 			ID: templateID, Name: "Team template", Title: "Team notes", TeamID: child, Content: "Template content", Creator: owner.user, CreatedAt: at, UpdatedAt: at,
@@ -143,10 +143,10 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.legacy.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+	if err := x.warm.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 		t.Fatal(err)
 	}
-	data, found := x.legacy.store.BootstrapFor(x.workspace)
+	data, found := x.warm.store.BootstrapFor(x.workspace)
 	if !found {
 		t.Fatal("missing document fixture")
 	}
@@ -268,7 +268,7 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 				t.Errorf("SQL reload changed %s", kind)
 			}
 			// The MCP tool still reads its legacy projection for lookup and receipt.
-			if slots != x.totalSlots || tc.request.path != "/mcp" && views != x.totalViews || x.bounded.store.MetadataWorkUsedForTesting() != 0 {
+			if slots != x.totalSlots || tc.request.path != "/mcp" && views != x.totalViews || x.reloaded.store.MetadataWorkUsedForTesting() != 0 {
 				t.Error("document route used the COLD lane or left metadata work admitted")
 			}
 		})
@@ -280,10 +280,10 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 			if got.Status != http.StatusNoContent {
 				t.Fatalf("%s delete status=%d", source, got.Status)
 			}
-			if err := x.legacy.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+			if err := x.warm.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 				t.Fatal(err)
 			}
-			deleted, _ := x.legacy.store.BootstrapFor(x.workspace)
+			deleted, _ := x.warm.store.BootstrapFor(x.workspace)
 			index := slices.IndexFunc(deleted.Trash, func(entry domain.TrashEntry) bool {
 				return entry.ResourceType == "document" && entry.ResourceID == docID
 			})
@@ -301,11 +301,11 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 					t.Errorf("trash lost the resource or team pins in project %s", projectID)
 				}
 			}
-			w, timedOut := x.call(x.legacy.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
+			w, timedOut := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
 			if timedOut || w.Code != http.StatusOK {
 				t.Fatalf("%s restore status=%d timeout=%t", source, w.Code, timedOut)
 			}
-			restored, _ := x.legacy.store.BootstrapFor(x.workspace)
+			restored, _ := x.warm.store.BootstrapFor(x.workspace)
 			p, err := fullProjectByID(&restored, project)
 			if err != nil || !slices.ContainsFunc(p.Resources, func(r domain.ProjectResource) bool {
 				return r.ID == docID && r.ProjectID == project && slices.Equal(r.PinnedTeamIDs, []string{public})

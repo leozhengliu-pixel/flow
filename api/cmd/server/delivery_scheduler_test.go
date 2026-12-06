@@ -15,8 +15,8 @@ import (
 )
 
 func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "idle.db"))
+	path := filepath.Join(t.TempDir(), "idle.db")
+	repo, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,16 +44,18 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 		}
 	}
 	keys := repo.WorkspaceKeys()
-	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []struct {
-		name string
-		repo *store.SQLiteStore
-	}{{"legacy", repo}, {"bounded", view}} {
-		t.Run(mode.name, func(t *testing.T) {
-			s := &server{store: mode.repo}
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			source := repo
+			if phase == "reopened" {
+				var err error
+				source, err = openServingSQLiteFixture(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = source.Close() })
+			}
+			s := &server{store: source}
 			var installationQueries, memberQueries int
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				if strings.Contains(query, "FROM application_installations") {
@@ -77,14 +79,14 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 			if installationQueries != 0 || memberQueries != len(keys) {
 				t.Errorf("idle Pulse sweep made %d installation queries and %d member queries for %d workspaces", installationQueries, memberQueries, len(keys))
 			}
-			if used := mode.repo.MetadataWorkUsedForTesting(); used != 0 {
+			if used := source.MetadataWorkUsedForTesting(); used != 0 {
 				t.Errorf("idle sweeps retained %d bytes of metadata work", used)
 			}
 		})
 	}
 
 	t.Run("chat", func(t *testing.T) {
-		s := &server{store: view}
+		s := &server{store: repo}
 		var selections, claims atomic.Int32
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 			switch {
@@ -125,9 +127,8 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 }
 
 func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
-	for _, mode := range []string{"legacy", "bounded"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			config.MaxOpenConns = 1
 			repo, err := store.OpenDatabase(config)
@@ -139,7 +140,7 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 			key, user := fixture.data.Workspace.URLKey, fixture.data.Viewer
 			now := time.Now().UTC().Truncate(time.Minute).Add(5 * time.Second)
 			later := now.Add(time.Hour)
-			err = repo.MutateWorkspace(t.Context(), key, "test.delivery_scan", "", nil, func(data *domain.Bootstrap) error {
+			err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.delivery_scan", "", nil, func(data *domain.Bootstrap) error {
 				for i := range 100 {
 					data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
 						ID: fmt.Sprintf("desktop-%03d", i), RecipientID: user.ID, Channel: "desktop", Status: "pending", CreatedAt: now, UpdatedAt: now,
@@ -163,11 +164,12 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := repo
-			if mode == "bounded" {
-				source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), key)
+			if phase == "reopened" {
+				source, err = store.OpenDatabaseContext(t.Context(), config)
 				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = source.Close() })
 			}
 			mailer, sink := newSinkMailer(t)
 			s := &server{store: source, mailer: mailer}

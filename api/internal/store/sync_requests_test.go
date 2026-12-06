@@ -13,7 +13,6 @@ import (
 )
 
 func TestTypedSyncRequestVisitor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	syncManifest(t, f)
@@ -135,7 +134,6 @@ func TestTypedSyncRequestVisitor(t *testing.T) {
 }
 
 func TestSyncRequestSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	syncManifest(t, f)

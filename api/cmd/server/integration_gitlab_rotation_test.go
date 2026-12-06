@@ -28,8 +28,7 @@ import (
 // loaded from SQL). Each must present the same tokens to GitLab in the same
 // order, store the same credentials and leave the same connection configs
 // (rotation times masked).
-func TestGitLabRotationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestGitLabRotationOutcomes(t *testing.T) {
 	enableConnectorSecrets(t)
 	// Servers below disable auth, which lets them reach the loopback fake.
 	fake := newFakeGitLab(t)
@@ -57,23 +56,15 @@ func TestGitLabRotationDifferential(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	seed := filepath.Join(dir, "seed.db")
-	open := func(path string, bounded bool) *store.SQLiteStore {
+	open := func(path string) *store.SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
-		repo, err := store.OpenSQLiteTestFixture(path)
+		repo, err := openServingSQLiteFixture(ctx, path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repo.BoundedMetadataEnabled() != bounded {
-			t.Fatalf("store opened with bounded=%v, want %v", repo.BoundedMetadataEnabled(), bounded)
-		}
 		return repo
 	}
-	repo := open(seed, false)
+	repo := open(seed)
 	later := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
 	gitlab := func(id string, config map[string]string) domain.IntegrationConnection {
 		merged := map[string]string{"host": fake.URL, "canSelfRotate": "true", "rotationEnabled": "true", "nextRotationAt": later, "tokenHint": id[len(id)-2:]}
@@ -82,7 +73,7 @@ func TestGitLabRotationDifferential(t *testing.T) {
 		}
 		return domain.IntegrationConnection{ID: id, Provider: "gitlab", Name: id, Status: "connected", Config: merged}
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(ctx, "integrationConnections"), workspace, "scale_p21_sw559.gitlab_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(ctx), "integrationConnections"), workspace, "scale_p21_sw559.gitlab_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = append(data.IntegrationConnections,
 			domain.IntegrationConnection{ID: "sw559-other", Provider: "github", Name: "other", Config: map[string]string{"rotationEnabled": "true", "canSelfRotate": "true", "nextRotationAt": "2020-01-01T00:00:00Z"}},
 			gitlab("sw559-due-a", nil),
@@ -100,9 +91,6 @@ func TestGitLabRotationDifferential(t *testing.T) {
 		if err := seeder.putGitLabCredential(ctx, workspace, id, gitlabCredential{Token: token, URL: fake.URL, TokenID: 7}, nil); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := repo.CompleteMetadataCatalogForTesting(ctx); err != nil {
-		t.Fatal(err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
@@ -127,22 +115,18 @@ func TestGitLabRotationDifferential(t *testing.T) {
 		t.Helper()
 		path := filepath.Join(dir, mode+".db")
 		copyDatabase(t, seed, path)
-		bounded := mode != "legacy"
-		work := ctx
-		if bounded {
-			work = store.WithColdWork(ctx, "sw559")
-		}
-		if mode == "bounded-reloaded" {
-			legacy := open(path, false)
-			makeDue(ctx, &server{store: legacy, authDisabled: true})
-			if err := legacy.Close(); err != nil {
+		work := store.WithColdWork(ctx, "gitlab rotation fixture")
+		if mode == "reopened" {
+			writer := open(path)
+			makeDue(work, &server{store: writer, authDisabled: true})
+			if err := writer.Close(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		repo := open(path, bounded)
+		repo := open(path)
 		defer repo.Close()
 		s := &server{store: repo, authDisabled: true}
-		if mode != "bounded-reloaded" {
+		if mode == "warm" {
 			makeDue(work, s)
 		}
 		reset()
@@ -184,19 +168,20 @@ func TestGitLabRotationDifferential(t *testing.T) {
 		result.Connections = string(raw)
 		return result
 	}
-	legacy := run("legacy")
-	if !reflect.DeepEqual(legacy.Presented, []string{"glpat-sw559-a"}) || legacy.Credentials["sw559-due-a"] != "glpat-fake-rotated-a" ||
-		!strings.Contains(legacy.Connections, "Last rotation failed") {
-		t.Fatalf("legacy rotation did not renew the due connection and record the revoked one: %+v", legacy)
+	wantTokens := map[string]string{}
+	for id, token := range tokens {
+		wantTokens[id] = token
 	}
-	for _, mode := range []string{"bounded-warm", "bounded-reloaded"} {
-		got := run(mode)
-		if !reflect.DeepEqual(got.Presented, legacy.Presented) || !reflect.DeepEqual(got.Credentials, legacy.Credentials) {
-			t.Errorf("%s rotation renewed %v / stored %v; legacy renewed %v / stored %v", mode, got.Presented, got.Credentials, legacy.Presented, legacy.Credentials)
+	wantTokens["sw559-due-a"] = "glpat-fake-rotated-a"
+	warm, reopened := run("warm"), run("reopened")
+	for mode, got := range map[string]outcome{"warm": warm, "reopened": reopened} {
+		if !reflect.DeepEqual(got.Presented, []string{tokens["sw559-due-a"]}) || !reflect.DeepEqual(got.Credentials, wantTokens) ||
+			!strings.Contains(got.Connections, "Last rotation failed") {
+			t.Errorf("%s rotation did not renew the due connection and record the revoked one", mode)
 		}
-		if got.Connections != legacy.Connections {
-			t.Errorf("%s connections differ\n%s\nlegacy:\n%s", mode, got.Connections, legacy.Connections)
-		}
+	}
+	if warm.Connections != reopened.Connections {
+		t.Error("rotation wrote different connection settings after reopening")
 	}
 }
 

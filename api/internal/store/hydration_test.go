@@ -18,11 +18,10 @@ import (
 )
 
 func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace := initial.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p15-read", Name: "Read only", Description: "keep read body"}, domain.Project{ID: "p15-write", Name: "Editable", Description: "clear this body"})
 		data.Settings["p15"] = "before"
 		return nil
@@ -305,7 +304,7 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 func TestScaleCanonicalLargeRecordStream(t *testing.T) {
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p15-stream", Description: strings.Repeat("x", 3<<20)})
 		return nil
 	}); err != nil {

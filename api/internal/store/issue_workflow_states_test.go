@@ -143,13 +143,12 @@ func TestScaleIssueWorkflowStatesInstalledSnapshotChoice(t *testing.T) {
 }
 
 func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	team := f.data.Teams[0]
 	state := domain.WorkflowState{ID: "state_p21_issue_workflow", TeamID: team.ID, Name: "Done", Type: "completed"}
 	issue := domain.Issue{ID: "issue_p21_workflow", Identifier: team.Key + "-1", Number: 1, Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.workflow_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.workflow_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.States = append(data.States, state)
 		data.Issues = append(data.Issues, issue)
 		return nil

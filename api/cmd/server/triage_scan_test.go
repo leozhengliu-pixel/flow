@@ -168,7 +168,7 @@ func triageScanSize(t *testing.T) int {
 func triageScanTitles(t *testing.T, f scaleIssueUpdateFixture) {
 	t.Helper()
 	at := time.Date(2026, 1, 6, 7, 8, 9, 0, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw465_titles", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw465_titles", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			issue := &data.Issues[index]
 			if strings.HasPrefix(issue.ID, "sw400-open-") {
@@ -215,7 +215,6 @@ func triageScanTitles(t *testing.T, f scaleIssueUpdateFixture) {
 // event, publication and installed image. Each run logs its generation time.
 // FLOW_SW465_SIZE sets the batch; FLOW_SW465_SCAN=0 skips the literal scans.
 func TestLowScoreTriageGenerationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, triageScanSize(t))
 	triageScanTitles(t, f)

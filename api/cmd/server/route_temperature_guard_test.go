@@ -255,16 +255,14 @@ func TestDefaultColdRouteTable(t *testing.T) {
 
 // TestColdRoutingFollowsTheTable sends every registered pattern
 // through the production route classifier (withColdMetadataRouteMux) of a
-// bounded server: a HOT route runs without a COLD scope, every other route
-// with one; flag off no route does.
+// serving store and its SQL-reloaded view. HOT routes need no COLD scope.
 func TestColdRoutingFollowsTheTable(t *testing.T) {
 	f, workspace := routeTemperatureGuardFixture(t)
-	for _, bounded := range []bool{false, true} {
-		repo := f.repository
-		if bounded {
-			repo = f.probe
-		}
-		s := &server{store: repo}
+	for _, phase := range []struct {
+		name string
+		repo *store.SQLiteStore
+	}{{"warm", f.repository}, {"reloaded", f.probe}} {
+		s := &server{store: phase.repo}
 		mux := http.NewServeMux()
 		seen := map[string]bool{}
 		for _, pattern := range authFallbackClosurePatterns(t) {
@@ -295,9 +293,9 @@ func TestColdRoutingFollowsTheTable(t *testing.T) {
 			if !ran {
 				t.Fatalf("SW550 %s did not reach its handler", pattern)
 			}
-			wantCold := bounded && scaleRouteTemperature[pattern] != "hot"
+			wantCold := scaleRouteTemperature[pattern] != "hot"
 			if scoped != wantCold {
-				t.Errorf("SW550 bounded=%v %s: COLD scope %v, want %v (table %q)", bounded, pattern, scoped, wantCold, scaleRouteTemperature[pattern])
+				t.Errorf("SW550 %s %s: COLD scope %v, want %v (table %q)", phase.name, pattern, scoped, wantCold, scaleRouteTemperature[pattern])
 			}
 		}
 	}
@@ -310,11 +308,10 @@ type routeTemperatureGuardStores struct {
 	repository, probe *store.SQLiteStore
 }
 
-// routeTemperatureGuardFixture opens a flag-off store with one workspace and a
-// bounded view of it.
+// routeTemperatureGuardFixture opens a serving workspace and loads a second
+// view of its persisted metadata.
 func routeTemperatureGuardFixture(t *testing.T) (routeTemperatureGuardStores, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)

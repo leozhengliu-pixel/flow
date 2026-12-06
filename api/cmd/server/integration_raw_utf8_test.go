@@ -20,7 +20,7 @@ import (
 func integrationRawUTF8AcceptedPayload(t *testing.T, repo *store.SQLiteStore, f scalePlatformFixture, connection string) json.RawMessage {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw345_producer_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw345_producer_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = []domain.IntegrationConnection{
 			{ID: connection, Provider: "fixture", Status: "configured", Scopes: []string{"events:write"}},
 		}

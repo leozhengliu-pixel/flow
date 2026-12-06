@@ -13,7 +13,6 @@ import (
 )
 
 func TestMetadataCommitStampPublication(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	base, err := readMetadataStamp(t.Context(), f.db, workspace)
@@ -90,7 +89,6 @@ func TestMetadataCommitStampPublication(t *testing.T) {
 }
 
 func TestMetadataCommitStampGuard(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	base, err := readMetadataStamp(t.Context(), f.db, workspace)
@@ -148,7 +146,6 @@ func TestMetadataCommitStampGuard(t *testing.T) {
 }
 
 func TestMetadataCommitStampFailures(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	original, err := readMetadataStamp(t.Context(), f.db, workspace)

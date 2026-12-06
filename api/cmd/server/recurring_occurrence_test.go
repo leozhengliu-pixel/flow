@@ -108,7 +108,7 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 	if err := f.repository.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw206_fixture", "", nil, func(data *domain.Bootstrap) error {
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw206_fixture", "", nil, func(data *domain.Bootstrap) error {
 		base := recurringOccurrenceClone(t, f.base)
 		*data = base
 		data.Issues, data.Activities, data.Comments = []domain.Issue{}, map[string][]domain.ActivityEvent{}, map[string][]domain.Comment{}
@@ -375,7 +375,6 @@ func recurringOccurrenceDifferential(t *testing.T, f automationCycleScheduleFixt
 }
 
 func TestRecurringOccurrenceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -600,7 +599,7 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 		// sequential order (peer edit, then occurrence).
 		test := recurringOccurrenceCase{name: "conflict", edit: cases[11].edit}
 		peer := func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw206_peer", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw206_peer", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.IssueSLAs {
 					if data.IssueSLAs[index].ID == f.recurringOccurrenceId("colliding-later") {
 						data.IssueSLAs[index].RemainingMinutes = 42
@@ -666,7 +665,6 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 // changes and all admitted work is released, while the literal writer creates
 // the instance numbered from every issue.
 func TestRecurringOccurrenceFullFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)

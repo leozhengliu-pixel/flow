@@ -90,7 +90,6 @@ func TestScaleTeamsRetainLegacyInputs(t *testing.T) {
 
 func TestScaleCallbacksOwnSnapshots(t *testing.T) {
 	// These callbacks compare against the installed legacy snapshot.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo := mutationInputsScaleStore(t)
 	fixture := repo.Bootstrap()
 	key, issue := fixture.Workspace.URLKey, fixture.Issues[0]

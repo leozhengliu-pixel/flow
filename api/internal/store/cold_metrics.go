@@ -13,10 +13,8 @@ import (
 	"time"
 )
 
-// Operator visibility of the bounded-metadata COLD path (FLOW_BOUNDED_METADATA
-// on): a periodic summary of the process-wide COLD counters and a startup
-// report of each workspace's metadata catalog. No endpoint is involved; both
-// are structured slog lines.
+// Structured logs report the process-wide COLD counters periodically and
+// each workspace's metadata catalog at startup.
 
 // ColdMetricsSnapshot reports the process-wide bounded-metadata counters:
 // COLD slot use and waits, legacy-view lane refusals, COLD facade and

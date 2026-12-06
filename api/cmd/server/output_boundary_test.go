@@ -21,11 +21,10 @@ func scaleCallWithOutputOwner(s *server, w http.ResponseWriter, r *http.Request,
 }
 
 func TestScaleRequestStoreOutputOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, project := f.data.Workspace.URLKey, idgen.New("request-output-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.request_output", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_output", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{ID: project, Description: "owned output", TeamIDs: []string{data.Teams[0].ID}})
 			return nil
 		}); err != nil {

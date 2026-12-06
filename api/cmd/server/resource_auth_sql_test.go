@@ -17,7 +17,6 @@ import (
 )
 
 func TestResourceAuthorizationSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -27,7 +26,7 @@ func TestResourceAuthorizationSQL(t *testing.T) {
 			}
 			workspace := f.data.Workspace.URLKey
 			project := idgen.New("sw309-project-")
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw309_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw309_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects, domain.Project{ID: project, TeamIDs: []string{f.public}})
 				return nil
 			}); err != nil {

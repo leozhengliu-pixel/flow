@@ -57,7 +57,6 @@ func legacyStart(s *server, r *http.Request, issueID string, comment domain.Comm
 }
 
 func TestCommentActionReadRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {

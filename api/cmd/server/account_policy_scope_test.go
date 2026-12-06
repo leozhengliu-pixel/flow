@@ -134,7 +134,6 @@ func TestFilesFollowTheirWorkspaceAuthenticationPolicy(t *testing.T) {
 // The bounded and the original attachment reads skip a workspace whose policy
 // the session does not satisfy, and read the others as before.
 func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -173,7 +172,6 @@ func TestAttachmentVisibilitySkipsWorkspacesOutsideThePolicy(t *testing.T) {
 }
 
 func TestSessionPolicyAnswersMatchOnBoundedMetadata(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -286,52 +284,47 @@ func TestAccountFactorChangesNeedRecentVerification(t *testing.T) {
 }
 
 func TestEnforcedSSOCrossWorkspaceHeaderSpoofingAndPolicyChanges(t *testing.T) {
-	for _, bounded := range []string{"off", "on"} {
-		t.Run("bounded="+bounded, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			f := newPolicyScopeFixture(t)
-			// Create a second workspace without forced SSO.
-			plain := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Plain", "urlKey": "plain-sso-test"}, "", http.StatusCreated)
-			// Pre-existing password session works before SSO is enforced.
-			f.signIn(t, "password", "", false)
-			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
-			// Enable invite links and enforced SSO on test-workspace.
-			f.mutate(t, func(data *domain.Bootstrap) {
-				data.WorkspaceSettings.InviteLinksEnabled = true
-				data.WorkspaceSettings.DisableAdminBypass = true
-				data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
-			})
-			// Pre-existing password session is blocked on reads, writes, and policy changes.
-			for _, tc := range []struct {
-				method, path, header string
-				body                 any
-			}{
-				{http.MethodGet, "/api/bootstrap", "test-workspace", nil},
-				{http.MethodPatch, "/api/workspace/preferences", "test-workspace", map[string]any{"disableAdminBypass": false}},
-				// Cross-workspace header spoofing: X-Workspace-Key names plain workspace while URL targets SSO workspace.
-				{http.MethodGet, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, nil},
-				{http.MethodPost, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, map[string]any{}},
-			} {
-				blocked := authRequest[map[string]string](t, f.admin, tc.method, f.baseURL+tc.path, tc.body, tc.header, http.StatusForbidden)
-				if blocked["code"] != "authentication_method_required" {
-					t.Fatalf("%s %s (header=%s): got %#v, want authentication_method_required", tc.method, tc.path, tc.header, blocked)
-				}
-			}
-			// Plain workspace without forced SSO remains accessible to the password session.
-			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, plain.Workspace.URLKey, http.StatusOK)
-			// Empty issuer must never satisfy an enforced provider with empty issuer.
-			if allowedAuthenticationMethod(domain.Bootstrap{
-				WorkspaceSettings: domain.WorkspaceSettings{DisableAdminBypass: true, EmailAuthEnabled: true, GoogleAuthEnabled: true},
-				IdentityProviders: []domain.IdentityProvider{{ID: "blank-issuer", Issuer: "", Enabled: true, Enforced: true}},
-			}, "member", store.SessionAuthentication{Provider: "oidc", Issuer: ""}) {
-				t.Fatal("empty OIDC issuer matched enforced provider with empty issuer")
-			}
-			// Compliant IdP session succeeds on reads and writes, even with a different header.
-			f.signIn(t, "enterprise:idp", "https://sso.example.test", false)
-			authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
-			authRequest[domain.WorkspaceInviteLink](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces/test-workspace/invite-link", map[string]any{}, plain.Workspace.URLKey, http.StatusOK)
-		})
+	f := newPolicyScopeFixture(t)
+	// Create a second workspace without forced SSO.
+	plain := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Plain", "urlKey": "plain-sso-test"}, "", http.StatusCreated)
+	// Pre-existing password session works before SSO is enforced.
+	f.signIn(t, "password", "", false)
+	authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
+	// Enable invite links and enforced SSO on test-workspace.
+	f.mutate(t, func(data *domain.Bootstrap) {
+		data.WorkspaceSettings.InviteLinksEnabled = true
+		data.WorkspaceSettings.DisableAdminBypass = true
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+	})
+	// Pre-existing password session is blocked on reads, writes, and policy changes.
+	for _, tc := range []struct {
+		method, path, header string
+		body                 any
+	}{
+		{http.MethodGet, "/api/bootstrap", "test-workspace", nil},
+		{http.MethodPatch, "/api/workspace/preferences", "test-workspace", map[string]any{"disableAdminBypass": false}},
+		// Cross-workspace header spoofing: X-Workspace-Key names plain workspace while URL targets SSO workspace.
+		{http.MethodGet, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, nil},
+		{http.MethodPost, "/api/workspaces/test-workspace/invite-link", plain.Workspace.URLKey, map[string]any{}},
+	} {
+		blocked := authRequest[map[string]string](t, f.admin, tc.method, f.baseURL+tc.path, tc.body, tc.header, http.StatusForbidden)
+		if blocked["code"] != "authentication_method_required" {
+			t.Fatalf("%s %s (header=%s): got %#v, want authentication_method_required", tc.method, tc.path, tc.header, blocked)
+		}
 	}
+	// Plain workspace without forced SSO remains accessible to the password session.
+	authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, plain.Workspace.URLKey, http.StatusOK)
+	// Empty issuer must never satisfy an enforced provider with empty issuer.
+	if allowedAuthenticationMethod(domain.Bootstrap{
+		WorkspaceSettings: domain.WorkspaceSettings{DisableAdminBypass: true, EmailAuthEnabled: true, GoogleAuthEnabled: true},
+		IdentityProviders: []domain.IdentityProvider{{ID: "blank-issuer", Issuer: "", Enabled: true, Enforced: true}},
+	}, "member", store.SessionAuthentication{Provider: "oidc", Issuer: ""}) {
+		t.Fatal("empty OIDC issuer matched enforced provider with empty issuer")
+	}
+	// Compliant IdP session succeeds on reads and writes, even with a different header.
+	f.signIn(t, "enterprise:idp", "https://sso.example.test", false)
+	authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
+	authRequest[domain.WorkspaceInviteLink](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces/test-workspace/invite-link", map[string]any{}, plain.Workspace.URLKey, http.StatusOK)
 }
 
 func TestMFAPolicyPasskeyRegistrationIsolationAndNoElevation(t *testing.T) {

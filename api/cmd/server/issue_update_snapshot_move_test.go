@@ -105,7 +105,7 @@ func issueUpdateSnapshotMovePrepare(t *testing.T, f scaleIssueUpdateFixture) {
 	t.Helper()
 	owner, recipient := f.data.Viewer, f.principals[2].user
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw214_snapshots", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw214_snapshots", "", nil, func(data *domain.Bootstrap) error {
 		data.NextIssueNumber = 9000
 		state := domain.WorkflowState{ID: "sw214-source-todo", TeamID: f.public, Name: "Todo", Type: "unstarted", Position: 2}
 		data.States = append(data.States, state)
@@ -143,7 +143,6 @@ func TestIssueUpdateStoredMoveAudienceDifferential(t *testing.T) {
 }
 
 func storedMoveDifferential(t *testing.T, reload bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, recipient := f.data.Viewer, f.principals[2].user
 	test := scaleIssueUpdateCase{
@@ -257,7 +256,6 @@ func TestIssueUpdateStalePeerRouteDifferential(t *testing.T) {
 }
 
 func stalePeerRouteDifferential(t *testing.T, reload bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	prepare := f.prepare(scaleIssueUpdateCase{
 		opts:  scaleTeamMoveOptions{project: "tm-p-cross"},

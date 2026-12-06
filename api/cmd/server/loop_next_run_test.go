@@ -68,7 +68,6 @@ func TestLoopNextRunReloadedDifferential(t *testing.T) {
 
 func loopNextRun(t *testing.T, reload bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -98,7 +97,7 @@ func loopNextRun(t *testing.T, reload bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw421_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw421_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: prefix + "hook", Enabled: true, URL: "https://example.test/sw421"})
 		return nil
 	}); err != nil {

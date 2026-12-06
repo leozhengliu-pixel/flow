@@ -80,7 +80,7 @@ func scaleIssueUpdateSetup(t *testing.T) scaleIssueUpdateFixture {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.issue_update_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.issue_update_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Cycles = append(data.Cycles,
 			domain.Cycle{ID: "iu-cycle-public", TeamID: f.public, Number: 1, Name: "Public", Status: "current", StartsAt: at, EndsAt: at.AddDate(1, 0, 0), CreatedAt: at, UpdatedAt: at},
 			domain.Cycle{ID: "iu-cycle-private", TeamID: f.private, Number: 1, Name: "Private", Status: "current", StartsAt: at, EndsAt: at.AddDate(1, 0, 0), CreatedAt: at, UpdatedAt: at},
@@ -613,7 +613,6 @@ func scaleIssueUpdateNotifications(outcome scaleIssueUpdateOutcome) map[string]b
 }
 
 func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -701,7 +700,6 @@ func TestScaleIssueUpdateFieldsGolden(t *testing.T) {
 }
 
 func TestScaleIssueUpdateTeamMoveDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -723,7 +721,7 @@ func TestScaleIssueUpdateTeamMoveDifferential(t *testing.T) {
 	// SLA the issue holds: no breach is recorded for the moved issue.
 	sla := func(t *testing.T) {
 		due := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_update_sla", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_update_sla", "", nil, func(data *domain.Bootstrap) error {
 			data.Settings["sla"] = map[string]any{"enabled": true}
 			data.SLARules = append(data.SLARules,
 				domain.SLARule{ID: "iu-sla-parent", Name: "Parent", Enabled: true, TeamIDs: []string{"tm-parent"}, TargetMinutes: 60},
@@ -800,7 +798,6 @@ func TestScaleIssueUpdateTeamMoveDifferential(t *testing.T) {
 // is refused before any change, with a typed error. Cancellation writes
 // nothing in either mode.
 func TestScaleIssueUpdateStoreBoundaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	state := mentioningCollaborationState(f.principals[2].user.ID)
 	f.runCases(t, []scaleIssueUpdateCase{
@@ -835,13 +832,12 @@ func TestScaleIssueUpdateStoreBoundaries(t *testing.T) {
 // state change, activity and subscriber notifications, the closed issue's
 // project progress and the archive read the same closure as a typed update.
 func TestScaleIssueUpdateSchedulerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
 	old := time.Date(2026, 1, 5, 6, 7, 8, 0, time.UTC)
 	settings := func(stale bool) func(*testing.T) {
 		return func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_update_automation", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_update_automation", "", nil, func(data *domain.Bootstrap) error {
 				current := data.TeamSettings[f.public]
 				current.TeamID, current.AutoCloseStale, current.StaleMonths, current.AutoArchiveMonths = f.public, stale, 1, 1
 				data.TeamSettings[f.public] = current
@@ -902,13 +898,12 @@ func TestScaleIssueUpdateSchedulerDifferential(t *testing.T) {
 // Concurrent updates of one issue serialize: each bounded outcome equals
 // one sequential legacy order.
 func TestScaleIssueUpdateConcurrentSameIssue(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member := f.data.Viewer, f.principals[1].user, f.principals[2].user
 	// The triage run after each response reads the issue as the other
 	// write left it; this test compares the writers alone.
 	triageOff := func(t *testing.T) {
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_update_triage_off", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_update_triage_off", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 			return nil
 		}); err != nil {
@@ -977,12 +972,11 @@ func TestScaleIssueUpdateConcurrentSameIssue(t *testing.T) {
 // IDs): a move remaps labels by first match and re-derives every copy of
 // the attached documents' scope, persisting the inline fields exactly.
 func TestScaleIssueUpdateInlineCollections(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	inline := func(t *testing.T) {
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_update_inline", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_update_inline", "", nil, func(data *domain.Bootstrap) error {
 			// Duplicate IDs keep both fields inline.
 			data.Labels = append(data.Labels,
 				domain.IssueLabel{ID: "iu-dup-label", Name: "crash", Scope: "tm-parent", CreatedAt: at},
@@ -1014,7 +1008,6 @@ func TestScaleIssueUpdateInlineCollections(t *testing.T) {
 // unprojected workspace: the bounded handler looks the IDs up in the
 // installed collections.
 func TestScaleIssueUpdateWithoutAuthDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
 	for _, test := range []scaleIssueUpdateCase{

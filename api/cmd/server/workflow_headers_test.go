@@ -139,7 +139,6 @@ func workflowHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Co
 }
 
 func TestWorkflowHeadersGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -166,7 +165,7 @@ func TestWorkflowHeadersGolden(t *testing.T) {
 	creator, guest := f.principals[1].user, f.principals[3].user
 	body := strings.Repeat("Unrelated legal workflow bootstrap body <>&. ", 50000)
 	at := time.Date(2026, 11, 15, 1, 2, 3, 456, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw174_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw174_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: prefix + "fallback", Name: "Global workflow fallback"})
 		data.TeamSettings[f.public] = domain.TeamSettings{
 			TeamID: f.public, Access: "public", DefaultStateID: prefix + "reserved",

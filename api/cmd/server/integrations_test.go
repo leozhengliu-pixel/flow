@@ -19,7 +19,6 @@ import (
 )
 
 func TestScaleIntegrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -31,7 +30,7 @@ func TestScaleIntegrationDifferential(t *testing.T) {
 						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_integration", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_integration", "", nil, func(data *domain.Bootstrap) error {
 							data.IntegrationConnections = []domain.IntegrationConnection{{ID: "m2-connection", Provider: "gitlab", Status: "connected", Config: map[string]string{"sentinel": "retain"}}, {ID: "m2-other", Provider: "github", Config: map[string]string{"sentinel": "other"}}}
 							data.ProjectDisplayDefault = json.RawMessage(`{"layout":"list"}`)
 							return nil
@@ -96,7 +95,6 @@ func TestScaleIntegrationDifferential(t *testing.T) {
 }
 
 func TestScaleConnectorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	var calls, tools atomic.Int32
 	tools.Store(2)
@@ -111,7 +109,7 @@ func TestScaleConnectorDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_connectors", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_connectors", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.MCPConnectorsEnabled = true
 				setApplicationPolicies(data, []applicationPolicy{policy})
 				return nil
@@ -166,11 +164,10 @@ func TestScaleConnectorDifferential(t *testing.T) {
 }
 
 func TestScaleAgentWebhookScanDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.hooks", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.hooks", "", nil, func(data *domain.Bootstrap) error {
 			for i := 0; i < 121; i++ {
 				data.Webhooks = append(data.Webhooks, domain.Webhook{ID: fmt.Sprintf("m2-hook-%03d", i), ManagedBy: "application", ApplicationClientID: fmt.Sprint(i), Enabled: true, URL: "https://example.test/events", ResourceTypes: []string{"agent_session_events"}})
 			}
@@ -191,7 +188,7 @@ func TestScaleAgentWebhookScanDifferential(t *testing.T) {
 		if _, err := (&server{store: f.probe}).agentSessionTarget(ctx, domain.ApplicationInstallation{WorkspaceKey: workspace}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("scan cancellation: %v", err)
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.large_hook", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.large_hook", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks[0].Name = strings.Repeat("x", store.MetadataRecordPageMaxBytes+1)
 			return nil
 		}); err != nil {

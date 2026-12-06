@@ -122,10 +122,9 @@ func TestDocumentProfileNativeMerge(t *testing.T) {
 }
 
 func TestDocumentCapturedConflictOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, documentID := f.data.Workspace.URLKey, "sw481-"+f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw481_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw481_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: documentID, Title: "Current", Version: 4, ContentData: map[string]any{"native": int64(1<<53 + 1)}}}
 		return nil
 	}); err != nil {

@@ -103,7 +103,6 @@ func issueCollabRun(t *testing.T, selected *store.SQLiteStore, f policyDifferent
 }
 
 func TestScaleIssueCollaborationJoinDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -113,7 +112,7 @@ func TestScaleIssueCollaborationJoinDifferential(t *testing.T) {
 		custom := authRequest[domain.Issue](t, client, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Collaborative description", "teamId": f.public}, workspace, http.StatusCreated)
 		generation := idgen.New("document_content_generation_")
 		state := base64.StdEncoding.EncodeToString([]byte("collaborative description base"))
-		err := repo.MutateWorkspace(t.Context(), workspace, "issue_collab.seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "issue_collab.seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ID == custom.ID {
 					data.Issues[index].DocumentContent = &domain.DocumentContent{ID: generation, Version: 3, ContentState: state, Content: strings.Repeat("body ", 100)}

@@ -20,7 +20,6 @@ import (
 )
 
 func TestLoopRunReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, loopID := f.data.Workspace.URLKey, idgen.New("sw23-loop-")
@@ -155,7 +154,6 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 }
 
 func TestInternalConversationIdentityGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, sessionID := f.data.Workspace.URLKey, idgen.New("sw23-session-")
@@ -276,7 +274,6 @@ func (f *readsCodingStore) SessionsForChangeRequest(context.Context, string, str
 }
 
 func TestCodingSettingsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fake := &readsCodingStore{fakeCodingStore: newFakeCodingStore()}
 	previous := codingTriggerStore
 	codingTriggerStore = func(*server) any { return fake }

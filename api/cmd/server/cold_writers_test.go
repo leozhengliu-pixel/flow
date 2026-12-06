@@ -148,7 +148,6 @@ func (f scaleTeamCreateFixture) coldWritersDifferential(t *testing.T, name strin
 }
 
 func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	repo, workspace, user := f.repository, f.data.Workspace.URLKey, f.data.Viewer
 	if len(f.data.Teams) == 0 {
@@ -182,7 +181,7 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 	setup := func(schedule string) func(*testing.T) {
 		return func(t *testing.T) {
 			installApplication(t)
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.cold_writers_pulse", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.cold_writers_pulse", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.FeatureFlags["pulse"] = true
 				data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule = "daily"
 				settings := data.UserSettings[user.ID]
@@ -242,7 +241,6 @@ func TestScaleColdWritersPulseSchedulerWithApplicationMembers(t *testing.T) {
 }
 
 func TestScaleColdWritersLoopContractStore(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	// Stored contracts carry UTC times, as the server writes them.
 	scaleColdWritersLoopContractStore(t, scaleTeamCreateSetup(t), time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC))
 }
@@ -251,7 +249,6 @@ func TestScaleColdWritersLoopContractStore(t *testing.T) {
 // database driver's rendering) decodes on the COLD facade as the legacy
 // decode reads it: the contract store reads the person contract's time.
 func TestScaleColdWritersLoopContractStoreOffsetTimes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	for _, offset := range []int{0, 8 * 3600, -(3*3600 + 30*60), 5*3600 + 45*60} {
 		t.Run(strconv.Itoa(offset), func(t *testing.T) {
@@ -271,7 +268,7 @@ func scaleColdWritersLoopContractStore(t *testing.T, f scaleTeamCreateFixture, e
 	person := &domain.LoopOutputContract{Source: loopContractPerson, InstructionsHash: "older", Outputs: []domain.LoopContractOutput{}, ExtractedAt: &extracted}
 	setup := func(loop domain.Loop, versions ...domain.LoopVersion) func(*testing.T) {
 		return func(t *testing.T) {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.cold_writers_loop", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.cold_writers_loop", "", nil, func(data *domain.Bootstrap) error {
 				drop := func(id string) bool { return id == loopID || id == otherID }
 				data.Loops = slices.DeleteFunc(data.Loops, func(item domain.Loop) bool { return drop(item.ID) })
 				data.LoopVersions = slices.DeleteFunc(data.LoopVersions, func(item domain.LoopVersion) bool { return drop(item.LoopID) })

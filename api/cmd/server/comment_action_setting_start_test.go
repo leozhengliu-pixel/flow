@@ -11,6 +11,7 @@ import (
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -20,7 +21,6 @@ import (
 func TestScaleCommentActionSettingStartDifferential(t *testing.T) {
 	for _, mode := range []string{"off", "on-warm", "on-reloaded"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			path := filepath.Join(t.TempDir(), "flow.db")
 			if mode != "off" {
 				// Seed the fixture flag off, then start the bounded store on it.
@@ -34,7 +34,6 @@ func TestScaleCommentActionSettingStartDifferential(t *testing.T) {
 				if err := seed.Close(); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("FLOW_BOUNDED_METADATA", "on")
 			}
 			calls := &atomic.Int32{}
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

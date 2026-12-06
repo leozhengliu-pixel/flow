@@ -77,7 +77,7 @@ func issueRelationRoutesSetup(t *testing.T) (scaleTriageWriterFixture, string) {
 	parentID := prefix + "old-parent"
 	owner := f.principals[0].user
 	stamp := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw210_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw210_seed", "", nil, func(data *domain.Bootstrap) error {
 		parent := f.visible
 		parent.ID, parent.Identifier, parent.Title = parentID, prefix+"OLD", "Previous relation parent"
 		parent.Relations, parent.ParentID, parent.SubIssueIDs = nil, nil, []string{f.visible.ID, f.visible.ID}
@@ -112,7 +112,6 @@ func issueRelationRoutesSetup(t *testing.T) (scaleTriageWriterFixture, string) {
 }
 
 func TestIssueRelationRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	// Reloaded oracle views live until their owning fixture closes. Keep each
 	// scenario group's cleanup ahead of the next group's source allocations.
 	for _, alias := range []bool{false, true} {
@@ -180,7 +179,7 @@ func TestIssueRelationRoutesDifferential(t *testing.T) {
 		f, _ := issueRelationRoutesSetup(t)
 		owner := f.principals[0].user
 		f.prepare = func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw210_cycle", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw210_cycle", "", nil, func(data *domain.Bootstrap) error {
 				issue, err := issueByID(data, f.triage.ID)
 				if err != nil {
 					return err
@@ -204,7 +203,7 @@ func TestIssueRelationRoutesDifferential(t *testing.T) {
 		f, _ := issueRelationRoutesSetup(t)
 		owner := f.principals[0].user
 		f.prepare = func(t *testing.T) {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw210_large", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw210_large", "", nil, func(data *domain.Bootstrap) error {
 				issue, err := issueByID(data, f.triage.ID)
 				if err != nil {
 					return err
@@ -238,7 +237,7 @@ func TestIssueRelationRoutesDifferential(t *testing.T) {
 			f, prefix := issueRelationRoutesSetup(t)
 			owner := f.principals[0].user
 			f.prepare = func(t *testing.T) {
-				if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw210_ancestors", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw210_ancestors", "", nil, func(data *domain.Bootstrap) error {
 					source, err := issueByID(data, f.triage.ID)
 					if err != nil {
 						return err

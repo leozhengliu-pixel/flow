@@ -86,13 +86,12 @@ func scaleIssueEditorMembers(t *testing.T, f scaleFixture, count int) []string {
 }
 
 func TestScaleIssueEditorFormerSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 			ids := scaleIssueEditorMembers(t, f, 84)
 			workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.editor_sql_authority", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.editor_sql_authority", "", nil, func(data *domain.Bootstrap) error {
 				data.Members = append(data.Members, domain.WorkspaceMember{User: domain.User{ID: "stale-native-former"}, Status: "suspended"})
 				return nil
 			}); err != nil {
@@ -129,7 +128,6 @@ func TestScaleIssueEditorFormerSQL(t *testing.T) {
 }
 
 func TestScaleIssueEditorFormerNative(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			var held int
@@ -139,7 +137,7 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 				if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.editor_members", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.editor_members", "", nil, func(data *domain.Bootstrap) error {
 					data.Members = []domain.WorkspaceMember{{User: domain.User{ID: ""}, Status: "suspended"}}
 					for index := range 82 {
 						id := fmt.Sprint("native-former-", index)
@@ -183,7 +181,6 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 }
 
 func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -218,7 +215,6 @@ func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
 }
 
 func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -249,7 +245,6 @@ func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
 }
 
 func TestScaleIssueEditorCollaboration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint("explicit=", explicit), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -305,7 +300,6 @@ func TestScaleIssueEditorCollaboration(t *testing.T) {
 }
 
 func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{"empty-workspace", "no-updates", "foreign-document", "sql-failure", "former-quota", "updates-quota", "former-cancel", "updates-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -373,7 +367,6 @@ func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
 }
 
 func TestScaleIssueEditorLookupLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	ids := scaleIssueEditorMembers(t, f, 3)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID

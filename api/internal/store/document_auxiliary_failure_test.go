@@ -12,7 +12,6 @@ import (
 )
 
 func TestDocumentAuxiliaryFailureAfterCapture(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-late-")
 	app, err := f.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{

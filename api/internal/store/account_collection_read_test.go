@@ -225,7 +225,6 @@ func TestAccountCollectionAdmission(t *testing.T) {
 }
 
 func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("sw122-")
@@ -238,7 +237,7 @@ func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
 	at := time.Date(2026, 11, 15, 12, 0, 0, 123, time.UTC)
 	for _, size := range []int{2000, 20000} {
 		unused := strings.Repeat("Unrelated account content. ", size)
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw122_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw122_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.UserSettings[user] = domain.UserSettings{UserID: user, AgentInstructions: "selected", EnabledCodingTools: []string{}, UpdatedAt: at,
 				CommitSigningKey: &domain.CommitSigningKey{Name: "selected", Type: "ssh", AddedAt: at}}
 			data.UserSettings[prefix+"other"] = domain.UserSettings{UserID: prefix + "other", AgentInstructions: unused, UpdatedAt: at}

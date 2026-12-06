@@ -12,7 +12,6 @@ import (
 )
 
 func TestGitLabRotationSnapshotCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)

@@ -94,7 +94,6 @@ func TestProjectDisplayFieldsClosed(t *testing.T) {
 }
 
 func TestProjectDisplayLegacyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

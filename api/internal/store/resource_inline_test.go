@@ -15,13 +15,12 @@ import (
 // answer exactly as the hydrated literal copy, also on their canonical
 // (non-resident) path.
 func TestResourceReadInlineCollections(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw540-")
 	public, private := prefix+"public", prefix+"private"
 	project, initiative := prefix+"project", prefix+"initiative"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw540_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw540_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public}, domain.Team{ID: private, Private: true})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -130,7 +129,7 @@ func TestResourceReadInlineCollections(t *testing.T) {
 			// Another writer moves the stored revision on: the view's
 			// installed source is stale, so its point readers take their
 			// canonical SQL path while the literal copy stays current.
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw540_unrelated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw540_unrelated", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label", Name: "Unrelated"})
 				return nil
 			}); err != nil {

@@ -20,7 +20,6 @@ import (
 )
 
 func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -39,7 +38,7 @@ func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
 			t.Run(test.name, func(t *testing.T) {
 				teamID := idgen.New("chat-team-")
 				owner := f.principals[2].user
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_source_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.chat_source_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = test.name == "hipaa"
 					team := domain.Team{ID: teamID, Private: test.name == "private-lead"}
 					if test.name == "retired-lead" {
@@ -126,7 +125,6 @@ func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
 }
 
 func TestScaleHotChatSourcesRenderingDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -171,7 +169,7 @@ func TestScaleHotChatSourcesRenderingDifferential(t *testing.T) {
 		} {
 			t.Run(test.kind+"/"+test.variant, func(t *testing.T) {
 				notificationID := idgen.New("chat-notification-")
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_render_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.chat_render_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = test.variant == "hipaa"
 					for index := range data.Users {
 						if data.Users[index].ID == actor.ID {

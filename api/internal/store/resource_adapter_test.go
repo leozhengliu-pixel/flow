@@ -20,7 +20,6 @@ func scaleResourceOutputContext(t *testing.T) context.Context {
 }
 
 func TestScaleResourceReadMetadataAdapter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	project, initiative := idgen.New("resource-adapter-project-"), idgen.New("resource-adapter-initiative-")

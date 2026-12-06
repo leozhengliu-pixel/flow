@@ -17,7 +17,6 @@ import (
 // start repairs a stale and a missing document, the next start (flag off and
 // bounded) rewrites none.
 func TestMetadataSearchRepairKeepsApplicationText(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
 		t.Skip("SQLite and PostgreSQL repairs keep their database text")

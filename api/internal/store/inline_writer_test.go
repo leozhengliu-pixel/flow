@@ -60,7 +60,6 @@ func inlineWriterField(t *testing.T, repo *SQLiteStore, workspace, name string) 
 }
 
 func TestPulseInlineSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	candidates := scalePulseSummaryCandidates(idgen.New("sw193-pulse-"), 2, true)
 	for _, large := range []bool{false, true} {
 		var expected any
@@ -176,7 +175,6 @@ func TestPulseInlineSettings(t *testing.T) {
 }
 
 func TestPulseInlineCancellationAndBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, cut := range []int{0, 1, 10} {
 		t.Run(fmt.Sprint(cut), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -232,7 +230,6 @@ func TestPulseInlineCancellationAndBudget(t *testing.T) {
 }
 
 func TestDiscussionInlinePostimage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	stamp := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
 	for _, kind := range []string{"thread-occurrences", "discussion-occurrences", "point", "complete", "split-point", "split-complete"} {
 		for _, large := range []bool{false, true} {

@@ -181,7 +181,6 @@ func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 func TestIssueTeamMoveKeepsADocumentEditFromAnotherServer(t *testing.T) {
 	// The legacy callback can change scope to an unregistered team. The
 	// bounded API uses its own authorized team-move writer.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)

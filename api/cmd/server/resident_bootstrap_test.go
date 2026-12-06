@@ -23,7 +23,6 @@ type bootstrapBudgetWriter struct {
 func (w *bootstrapBudgetWriter) WriteHeader(status int) { w.status = status }
 
 func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "bootstrap.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +31,7 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 	f := issueBootstrapRoutesSeed(t, repo)
 	workspace := f.data.Workspace.URLKey
 	const bodyBytes = 8 << 20
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 8 {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: fmt.Sprintf("budget-project-%d", i), TeamIDs: []string{f.public},
@@ -108,14 +107,13 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 // generation keeps it after a write installs the next one; and a write's
 // generation is served at once (the image follows it).
 func TestScaleResidentBootstrapImage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := scaleBootstrapHistorySeed(t, repo)
 			workspace := f.data.Workspace.URLKey
 			// The projects and documents contain upload links. Add an
 			// independent, cacheable field to exercise hits on the route.
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.bootstrap_encoding_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.bootstrap_encoding_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Initiatives = []domain.Initiative{{ID: "resident-initiative", Name: "Resident initiative", LeadTeamID: f.public}}
 				return nil
 			}); err != nil {

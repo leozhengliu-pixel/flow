@@ -19,12 +19,11 @@ import (
 // storage services and non-coding task resource contexts retain their own
 // inventory entries; this fixture does not certify those downstream paths.
 func TestApplicationIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		archived := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw20.app_teams", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw20.app_teams", "", nil, func(data *domain.Bootstrap) error {
 			for index := range 75 {
 				data.Teams = append(data.Teams, domain.Team{ID: fmt.Sprintf("sw20-team-%d", index), Key: fmt.Sprintf("sw20-%d", index), Private: index%2 == 0, ArchivedAt: &archived})
 			}
@@ -153,7 +152,6 @@ func TestApplicationIdentityDifferential(t *testing.T) {
 }
 
 func TestApplicationTaskIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

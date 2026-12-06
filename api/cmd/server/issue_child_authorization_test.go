@@ -174,7 +174,6 @@ func issueChildAuthorizationCall(t *testing.T, source *store.SQLiteStore, reques
 }
 
 func TestIssueChildAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -17,7 +17,6 @@ import (
 )
 
 func TestScalePulseRemainingChildDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -27,7 +26,7 @@ func TestScalePulseRemainingChildDifferential(t *testing.T) {
 		project, initiative := prefix+"project", prefix+"initiative"
 		at := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 		body := strings.Repeat("Complete selected child. ", 14000)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.remaining_child_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.remaining_child_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectUpdates[project] = []domain.ProjectUpdate{
 				{ID: "selected", ProjectID: project, Body: body, CreatedAt: at, User: data.Viewer,
 					BodyData: map[string]any{"type": "doc", "content": []any{map[string]any{"text": "Native body"}}},
@@ -105,7 +104,6 @@ func TestScalePulseRemainingChildDifferential(t *testing.T) {
 }
 
 func TestScalePulseRemainingRequestDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -114,7 +112,7 @@ func TestScalePulseRemainingRequestDifferential(t *testing.T) {
 		workspace, project, initiative := f.data.Workspace.URLKey, idgen.New("remaining-project-"), idgen.New("remaining-initiative-")
 		at := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 		start, target, milestoneDate := "2026-01-01", "2027-01-01", "2026-12-01"
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.remaining_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.remaining_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			data.Projects = append(data.Projects, domain.Project{
 				ID: project, Name: "First project", TeamIDs: []string{f.public}, Lead: &data.Viewer,

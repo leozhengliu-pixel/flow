@@ -28,7 +28,6 @@ func webhooksEffects(t *testing.T, webhooks []domain.DomainEvent, realtime []dom
 }
 
 func TestApplicationWebhookDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -230,7 +229,6 @@ func TestApplicationWebhookDifferential(t *testing.T) {
 }
 
 func TestCodingArtifactWorkspaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

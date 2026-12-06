@@ -12,10 +12,9 @@ import (
 )
 
 func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, unrelated := f.data.Workspace.URLKey, idgen.New("hot-webhook-unrelated-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_webhook_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_webhook_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: unrelated, Description: strings.Repeat("unrelated body ", 30000)})
 		return nil
 	}); err != nil {
@@ -278,7 +277,6 @@ func TestScaleHotWebhookRetainedTraversal(t *testing.T) {
 }
 
 func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-webhook-target-")
 	loop := idgen.New("hot-webhook-loop-")
@@ -356,7 +354,6 @@ func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
 }
 
 func TestScaleHotWebhookMissingApplicationFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if err := f.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)

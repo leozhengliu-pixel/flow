@@ -14,7 +14,6 @@ import (
 )
 
 func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -71,7 +70,6 @@ func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
 }
 
 func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -108,7 +106,6 @@ func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
 }
 
 func TestScopedIdentityNULPhysicalWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("Postgres text storage excludes physical NUL keys")

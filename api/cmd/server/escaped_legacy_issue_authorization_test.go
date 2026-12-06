@@ -14,7 +14,6 @@ import (
 )
 
 func TestEscapedLegacyIssueAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	t.Run("escaped-shape-and-decoded-precedence", func(t *testing.T) {
 		for _, row := range []struct {
@@ -90,7 +89,7 @@ func TestEscapedLegacyIssueAuthorization(t *testing.T) {
 			if private.ID == "" {
 				t.Fatal("existing explicit private guest grant missing")
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw331_feature", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw331_feature", "", nil, func(data *domain.Bootstrap) error {
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 				}

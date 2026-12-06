@@ -16,7 +16,6 @@ import (
 )
 
 func TestErasureIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -122,7 +121,6 @@ func TestErasureIdentityDifferential(t *testing.T) {
 }
 
 func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	logs := captureServerLogs(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -167,7 +165,6 @@ func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
 }
 
 func TestErasureIdentityBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		run := func(source *store.SQLiteStore) {

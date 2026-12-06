@@ -96,38 +96,33 @@ func TestScaleEpochAuthorityMatchesSeparateReads(t *testing.T) {
 }
 
 func TestScaleStaleSourceBuildSkipsProjection(t *testing.T) {
-	for _, bounded := range []string{"off", "on"} {
-		t.Run(bounded, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			for _, repo := range scaleServerTestStores(t) {
-				f := resourceAccessScaleFixture(t, repo)
-				workspace := f.data.Workspace.URLKey
-				issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
-					map[string]string{"title": "Before source changed", "teamId": f.data.Teams[0].ID}, workspace, http.StatusCreated)
-				event := domain.RealtimeEvent{ID: "p12-source-build", Type: "issue.updated", AggregateID: issue.ID, Payload: json.RawMessage(`{}`)}
-				s := &server{store: repo, realtime: newRealtimeHub()}
-				authority, err := s.readEventAuthority(t.Context(), workspace)
-				if err != nil {
-					t.Fatal(err)
-				}
-				authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+issue.ID,
-					map[string]string{"title": "After source changed"}, workspace, http.StatusOK)
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		workspace := f.data.Workspace.URLKey
+		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			map[string]string{"title": "Before source changed", "teamId": f.data.Teams[0].ID}, workspace, http.StatusCreated)
+		event := domain.RealtimeEvent{ID: "p12-source-build", Type: "issue.updated", AggregateID: issue.ID, Payload: json.RawMessage(`{}`)}
+		s := &server{store: repo, realtime: newRealtimeHub()}
+		authority, err := s.readEventAuthority(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+issue.ID,
+			map[string]string{"title": "After source changed"}, workspace, http.StatusOK)
 
-				statements := 0
-				ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
-				source, err := s.eventSourceForAuthority(ctx, workspace, event, authority)
-				if source != nil || !errors.Is(err, errRealtimeProjectionStale) || statements != 1 {
-					t.Fatalf("stale source returned source=%t, err=%v, SQL=%d; want one version check", source != nil, err, statements)
-				}
+		statements := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+		source, err := s.eventSourceForAuthority(ctx, workspace, event, authority)
+		if source != nil || !errors.Is(err, errRealtimeProjectionStale) || statements != 1 {
+			t.Fatalf("stale source returned source=%t, err=%v, SQL=%d; want one version check", source != nil, err, statements)
+		}
 
-				request := scaleRequest(workspace, f.data.Viewer)
-				scaleEqualEvent(t, s, request, event)
-				projected, visible, err := s.pagedRealtimeEvent(request, event)
-				if err != nil || !visible || !strings.Contains(string(projected.Payload), "After source changed") {
-					t.Fatalf("fresh source did not project the updated issue: visible=%v err=%v", visible, err)
-				}
-			}
-		})
+		request := scaleRequest(workspace, f.data.Viewer)
+		scaleEqualEvent(t, s, request, event)
+		projected, visible, err := s.pagedRealtimeEvent(request, event)
+		if err != nil || !visible || !strings.Contains(string(projected.Payload), "After source changed") {
+			t.Fatalf("fresh source did not project the updated issue: visible=%v err=%v", visible, err)
+		}
 	}
 }
 

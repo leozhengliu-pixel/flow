@@ -27,7 +27,6 @@ func TestWorkspaceAuthorizationEpochScope(t *testing.T) {
 }
 
 func TestMySQLAuthorizationEpochTriggerUpgrade(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{RecordJournalCaptureTriggers, RecordJournalCaptureApplication} {
 		t.Run(mode, func(t *testing.T) {
 			schema := newCaptureSchema(t, false)

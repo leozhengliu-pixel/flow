@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleRecordWritesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -42,7 +41,7 @@ func TestScaleRecordWritesDifferential(t *testing.T) {
 							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 								t.Fatal(err)
 							}
-							if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_records", "", nil, func(data *domain.Bootstrap) error {
+							if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_records", "", nil, func(data *domain.Bootstrap) error {
 								data.CustomerRequests = []domain.CustomerRequest{{ID: "m2-target"}, {ID: "m2-other"}}
 								data.ReleaseNotes = []domain.ReleaseNote{{ID: "m2-note", ReleaseID: "m2-target", Title: "Before"}, {ID: "m2-other-note", ReleaseID: "other"}}
 								data.TeamResourceSections = []domain.TeamResourceSection{{ID: "m2-section", TeamID: "m2-target", Name: "Before"}, {ID: "m2-other-section", TeamID: "other"}}
@@ -96,7 +95,7 @@ func TestScaleRecordWritesDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_hook", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_hook", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks[0].DisabledReason = ""
 				return nil
 			}); err != nil {
@@ -119,7 +118,6 @@ func TestScaleRecordWritesDifferential(t *testing.T) {
 }
 
 func TestScaleWebhookDeliveryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) }))
 	defer host.Close()
 	for _, repo := range scaleServerTestStores(t) {
@@ -131,7 +129,7 @@ func TestScaleWebhookDeliveryDifferential(t *testing.T) {
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.delivery_hook", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.delivery_hook", "", nil, func(data *domain.Bootstrap) error {
 					data.Webhooks[0].Enabled, data.Webhooks[0].URL = mode != "disabled", host.URL
 					return nil
 				}); err != nil {
@@ -177,7 +175,6 @@ func TestScaleWebhookDeliveryDifferential(t *testing.T) {
 }
 
 func TestScaleLoopFeedbackDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

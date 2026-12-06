@@ -21,7 +21,6 @@ import (
 )
 
 func TestTeamMembershipAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	t.Run("four-family-boundary-and-literal-resolver", func(t *testing.T) {
 		for _, row := range []struct{ method, path string }{
@@ -126,7 +125,7 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 			if private == "" || child == "" || private == child || publicKey == f.public {
 				t.Fatal("membership fixture lost private/inherited/ID-key distinctions")
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw315_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw315_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Teams {
 					if data.Teams[index].ID == f.public {
 						data.Teams[index].Key = publicKey

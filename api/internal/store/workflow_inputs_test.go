@@ -375,11 +375,10 @@ func TestWorkflowDueRead(t *testing.T) {
 }
 
 func TestWorkflowRunFailureBoundaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "sw201-" + f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw201_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw201_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowDefinitions = []domain.WorkflowDefinition{{ID: workflowID, Enabled: true, Name: "Before"}}
 		data.WorkflowRuns = []domain.WorkflowRun{}
 		return nil
@@ -455,11 +454,10 @@ func TestWorkflowRunFailureBoundaries(t *testing.T) {
 }
 
 func TestWorkflowCallbackNativeOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "sw201-native-" + f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw201_native_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw201_native_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowDefinitions = []domain.WorkflowDefinition{{ID: workflowID, Enabled: true}}
 		data.WorkflowRuns = []domain.WorkflowRun{}
 		return nil

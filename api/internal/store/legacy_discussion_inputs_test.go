@@ -543,7 +543,7 @@ func TestLegacyDiscussionInputsWarmReloadBodyBound(t *testing.T) {
 	for _, size := range []int{1000, 10000} {
 		f.db.SetMaxOpenConns(4)
 		seed := legacyDiscussionInputsData(f.data.Workspace, size)
-		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw91_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw91_seed", "", nil, func(data *domain.Bootstrap) error {
 			*data = cloneBootstrap(collectionMetadata(seed))
 			return nil
 		})

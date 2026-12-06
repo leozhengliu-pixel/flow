@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,6 @@ import (
 )
 
 func TestLegacyResourceWindowSnapshotAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	for _, test := range []struct {
@@ -42,15 +40,10 @@ func TestLegacyResourceWindowSnapshotAuthorization(t *testing.T) {
 					t.Fatalf("advance metadata revision: rows=%d err=%v", count, err)
 				}
 			}
-			if test.cold {
-				advanceRevision()
-			}
-			stamp, epoch, err := f.accessStampAndEpoch(t.Context(), workspace)
-			if err != nil || epoch == "" {
-				t.Fatalf("read window authority: epoch=%q err=%v", epoch, err)
-			}
 			membersRead, changed := false, false
 			checks := 0
+			var stamp copyStamp
+			var epoch string
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 				if strings.HasPrefix(query, workspaceMembersSQL+` ORDER BY`) {
 					membersRead = true
@@ -69,14 +62,29 @@ func TestLegacyResourceWindowSnapshotAuthorization(t *testing.T) {
 					advanceRevision()
 					return
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+				teamID := f.data.Teams[0].ID
+				scope := MetadataRecordScope{Write: []RecordKey{{Kind: "teams", ID: teamID}}}
+				if err := f.MutateWorkspaceScoped(t.Context(), workspace, "team.updated", teamID, nil, scope, func(data *domain.Bootstrap) error {
 					data.Teams[0].Private = true
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
 			})
-			data, revision, readErr := f.ResourceWindowMetadata(ctx, workspace, principal, nil, "members")
+			var data domain.Bootstrap
+			var revision string
+			readErr := f.withColdMetadataRead(ctx, func(ctx context.Context, facade *SQLiteStore) error {
+				if test.cold {
+					advanceRevision()
+				}
+				var err error
+				stamp, epoch, err = f.accessStampAndEpoch(t.Context(), workspace)
+				if err != nil || epoch == "" {
+					t.Fatalf("read window authority: epoch=%q err=%v", epoch, err)
+				}
+				data, revision, err = facade.ResourceWindowMetadata(ctx, workspace, principal, nil, "members")
+				return err
+			})
 			current, currentEpoch, err := f.accessStampAndEpoch(t.Context(), workspace)
 			if err != nil || !changed || current == stamp || (currentEpoch != epoch) != test.policyWrite {
 				t.Fatalf("write did not interleave as planned: %t, stamp %v -> %v, epoch %q -> %q, err=%v", changed, stamp, current, epoch, currentEpoch, err)

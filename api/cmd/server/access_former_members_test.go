@@ -17,7 +17,6 @@ import (
 )
 
 func TestFormerMemberRequestMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := f.principals[2].user
@@ -61,7 +60,6 @@ func TestFormerMemberRequestMatrix(t *testing.T) {
 }
 
 func TestFormerMemberCollaborationLease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, f.principals[2].user.ID); err != nil {

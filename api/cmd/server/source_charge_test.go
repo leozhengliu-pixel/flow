@@ -40,7 +40,6 @@ func TestCreatedWorkspacesHoldOneSourceCharge(t *testing.T) {
 	baseline := (&store.SQLiteStore{}).InstalledSourceChargeForTesting().Process
 	st := chargeOpen(t, config, seeded)
 	defer st.close()
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	peer, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +196,6 @@ func scratchWorkspaceMySQLURL(t *testing.T, purpose string) string {
 // fixture admin, or as an owner it registers on an empty database.
 func chargeOpen(t *testing.T, config store.DatabaseConfig, seeded int) *rtStack {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatalf("open bounded: %v", err)

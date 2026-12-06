@@ -43,7 +43,7 @@ func scaleBootstrapHistorySeed(t *testing.T, repo *store.SQLiteStore) issueBoots
 	t.Helper()
 	f := issueBootstrapRoutesSeed(t, repo)
 	stamp := time.Date(2026, time.November, 19, 9, 10, 11, 0, time.UTC)
-	err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.bootstrap_history_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.bootstrap_history_seed", "", nil, func(data *domain.Bootstrap) error {
 		private := ""
 		for _, team := range data.Teams {
 			if team.Private {
@@ -105,7 +105,6 @@ func scaleBootstrapHistoryServeWith(t *testing.T, f issueBootstrapRoutesFixture,
 // principal shape and projection: the bounded read answers the same bytes
 // instead of refusing, and releases all of its work.
 func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := scaleBootstrapHistorySeed(t, repo)
@@ -194,7 +193,6 @@ func TestScaleIssueBootstrapLargeProjectHistory(t *testing.T) {
 // reads again and answers the same bytes. Authorization that keeps changing
 // under every read is a retryable 503, never a 403.
 func TestScaleIssueBootstrapAccessChangedDuringRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := issueBootstrapRoutesSeed(t, repo)
@@ -275,7 +273,6 @@ func TestScaleIssueBootstrapAccessChangedDuringRead(t *testing.T) {
 }
 
 func TestScaleIssueBootstrapRetryWithCurrentSource(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := issueBootstrapRoutesSeed(t, repo)

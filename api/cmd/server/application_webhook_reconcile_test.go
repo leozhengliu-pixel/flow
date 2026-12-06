@@ -97,7 +97,6 @@ func (f scaleTeamCreateFixture) settle(t *testing.T, before string) {
 }
 
 func TestApplicationWebhookReconcileDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	// Queued deliveries stay queued: no background attempt races the state.
 	oldSlots := webhookDeliverySlots
@@ -118,7 +117,7 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 		defer cancel()
 		_ = f.repository.DeleteWorkspace(ctx, other.Workspace.URLKey)
 	})
-	if err := f.repository.MutateWorkspace(t.Context(), other.Workspace.URLKey, "scale_p21_sw295.other_app", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), other.Workspace.URLKey, "scale_p21_sw295.other_app", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "sw295-app-shadow", ClientID: "sw295-shared", Name: "Shared elsewhere", WebhookEnabled: true, WebhookURL: "https://hooks.example.test/elsewhere", WebhookResourceTypes: []string{"Issue"}, CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at})
 		return nil
 	}); err != nil {
@@ -279,7 +278,6 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 // workspace in key order, a client ID in several workspaces mapping to the
 // last, missing client IDs absent, with the fields the reconcile reads.
 func TestApplicationWebhookClients(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	owner := f.data.Viewer
 	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
@@ -295,7 +293,7 @@ func TestApplicationWebhookClients(t *testing.T) {
 			defer cancel()
 			_ = f.repository.DeleteWorkspace(ctx, workspace)
 		})
-		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21_sw295.index", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw295.index", "", nil, func(data *domain.Bootstrap) error {
 			data.OAuthApplications = append(data.OAuthApplications,
 				domain.OAuthApplication{ID: fmt.Sprint("sw295-index-shared-", index), ClientID: "sw295-index-shared", Name: fmt.Sprint("Shared ", index), ClientSecret: "hidden", Description: strings.Repeat("unread ", 2000), WebhookEnabled: index == 1, WebhookURL: fmt.Sprint("https://hooks.example.test/index/", index), WebhookResourceTypes: []string{"Issue", fmt.Sprint("Type", index)}, CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at},
 				domain.OAuthApplication{ID: fmt.Sprint("sw295-index-own-", index), ClientID: fmt.Sprint("sw295-index-own-", index), Name: "Own", CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at},

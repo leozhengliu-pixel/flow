@@ -32,7 +32,6 @@ import (
 func TestMCPToolsColdPerOperation(t *testing.T) {
 	// A production bounded store requires both flags. The test view
 	// bypasses activation, so set them before creating the fixture.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	if scaleRouteHot("POST /mcp") || scaleRouteTemperature["POST /mcp"] == "cold: unresolved-handler" {
 		t.Fatalf("SW556 POST /mcp is %q", scaleRouteTemperature["POST /mcp"])
 	}

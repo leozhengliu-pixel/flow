@@ -68,7 +68,6 @@ func TestPayloadWorkEncodingBounds(t *testing.T) {
 }
 
 func TestPayloadWorkProducerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, payload := range []any{
 		map[string]any{"escaped": strings.Repeat("\x00", 128000)},
 		json.RawMessage(densePayload(10000)),
@@ -192,7 +191,6 @@ func TestPayloadWorkShapeCompatibility(t *testing.T) {
 }
 
 func TestPayloadWorkPreflight(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	repo, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

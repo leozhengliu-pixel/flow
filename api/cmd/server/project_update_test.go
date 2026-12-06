@@ -242,7 +242,6 @@ func scaleProjectUpdateRows(t *testing.T, reader *scaleDatabase, workspace strin
 // on a shared and a private-team project and for an outsider. With the flag
 // on, no edit takes the COLD slot or a legacy view.
 func TestScaleProjectUpdateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	testStarted := time.Now().UTC()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -269,7 +268,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Project update suggestion", "teamId": f.public}, workspace, http.StatusCreated)
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	privateTeam := ""
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.project_update_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.project_update_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			if team.Private && strings.HasPrefix(team.ID, "m2-private-") {
 				privateTeam = team.ID
@@ -441,7 +440,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				formerSuspended = false
 			}
-			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.project_update_reset", "", nil, func(data *domain.Bootstrap) error {
+			err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.project_update_reset", "", nil, func(data *domain.Bootstrap) error {
 				var restored domain.Bootstrap
 				if err := json.Unmarshal(saved, &restored); err != nil {
 					return err

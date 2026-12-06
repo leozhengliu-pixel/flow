@@ -19,7 +19,6 @@ import (
 )
 
 func TestEmptyLegacyIssueAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	type outcome struct {
 		Allowed bool
@@ -61,7 +60,7 @@ func TestEmptyLegacyIssueAuthorization(t *testing.T) {
 			if private.ID == "" {
 				t.Fatal("M2 explicit private issue grant missing")
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw318_feature", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw318_feature", "", nil, func(data *domain.Bootstrap) error {
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 				}

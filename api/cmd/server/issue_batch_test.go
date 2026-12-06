@@ -118,7 +118,6 @@ func (f scaleIssueUpdateFixture) runBatchCases(t *testing.T, cases []scaleIssueB
 }
 
 func TestScaleIssueBatchDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member, guest, sub := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user, f.principals[4].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -131,7 +130,7 @@ func TestScaleIssueBatchDifferential(t *testing.T) {
 	// numbered 3) and triage on the public team.
 	sla := func(t *testing.T) {
 		at := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_batch_sla", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_batch_sla", "", nil, func(data *domain.Bootstrap) error {
 			data.Settings["sla"] = map[string]any{"enabled": true}
 			data.SLARules = append(data.SLARules,
 				domain.SLARule{ID: "ib-sla-public", Name: "Public", Enabled: true, TeamIDs: []string{f.public}, TargetMinutes: 60, PauseStatuses: []string{"backlog"}},
@@ -228,7 +227,6 @@ func TestScaleIssueBatchDifferential(t *testing.T) {
 }
 
 func TestScaleIssueBatchContentStateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	state := mentioningCollaborationState(f.principals[2].user.ID)
 	f.runBatchCases(t, []scaleIssueBatchCase{
@@ -239,11 +237,10 @@ func TestScaleIssueBatchContentStateDifferential(t *testing.T) {
 // Concurrent batches over overlapping issues serialize: each bounded
 // outcome equals one sequential legacy order.
 func TestScaleIssueBatchConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner, admin, member := f.data.Viewer, f.principals[1].user, f.principals[2].user
 	triageOff := func(t *testing.T) {
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_batch_triage_off", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_batch_triage_off", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 			return nil
 		}); err != nil {
@@ -303,12 +300,11 @@ func TestScaleIssueBatchConcurrent(t *testing.T) {
 // Inline labels and documents (duplicate IDs): a batch move remaps labels
 // by first match and rescopes every attached copy.
 func TestScaleIssueBatchInlineCollections(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner := f.data.Viewer
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	inline := func(t *testing.T) {
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_batch_inline", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_batch_inline", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels = append(data.Labels,
 				domain.IssueLabel{ID: "ib-dup-label", Name: "crash", Scope: "tm-parent", CreatedAt: at},
 				domain.IssueLabel{ID: "ib-dup-label", Name: "Crash copy", Scope: "tm-parent", CreatedAt: at})
@@ -341,7 +337,7 @@ func scaleIssueBatchBulk(t *testing.T, f scaleIssueUpdateFixture, size int) []st
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	ids := []string{f.triage.ID, f.visible.ID}
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_batch_bulk", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.issue_batch_bulk", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 		team := domain.Team{ID: f.public, Key: f.public}
 		for _, existing := range data.Teams {
@@ -390,7 +386,6 @@ func scaleIssueBatchArchive(f scaleIssueUpdateFixture, id string) func(*testing.
 // A 500-issue batch commits, and one failing issue rolls the whole batch
 // back, byte for byte like the legacy writer.
 func TestScaleIssueBatchLarge(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	ids := scaleIssueBatchBulk(t, f, 500)
 	f.runBatchCases(t, []scaleIssueBatchCase{
@@ -401,7 +396,6 @@ func TestScaleIssueBatchLarge(t *testing.T) {
 
 // A full 1000-issue request preserves legacy commit and rollback behavior.
 func TestScaleIssueBatchThousandAtomic(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	ids := scaleIssueBatchBulk(t, f, 1000)
 	f.runBatchCases(t, []scaleIssueBatchCase{

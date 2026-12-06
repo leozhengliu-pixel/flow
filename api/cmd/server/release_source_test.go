@@ -17,7 +17,6 @@ import (
 // This preserves evidence for an activation blocker, not migration approval:
 // the accepted trusted writer retains NUL in warm state but strips it in SQL.
 func TestReleaseKeySourceCompatibilityHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

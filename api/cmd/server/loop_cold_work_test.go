@@ -24,7 +24,6 @@ import (
 // GET /api/loops/{id}/runs (this harness disables authentication; bounded
 // metadata needs record hydration on, as production activation requires).
 func TestLoopRunColdToolWrite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	provider := &fakeLoopProvider{}
 	upstream := httptest.NewServer(http.HandlerFunc(provider.serve))
 	t.Cleanup(upstream.Close)

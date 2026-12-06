@@ -22,11 +22,10 @@ import (
 
 func warmLogicalFixture(t *testing.T) (scaleFixture, domain.Bootstrap, copyStamp) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 11, 13, 12, 34, 56, 789, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw27.source_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw27.source_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = []domain.IntegrationConnection{{
 			ID: idgen.New("sw27-connection-"), Provider: "git\x00hub",
 			Name: string([]byte{'n', 0xff, 'm'}), Status: "configured",
@@ -110,7 +109,7 @@ func TestLiteralLogicalLifecycleBaseline(t *testing.T) {
 	if canonical.Provider != "github" || canonical.Name == warm.IntegrationConnections[0].Name {
 		t.Fatal("fixture no longer distinguishes accepted typed state from canonical JSON")
 	}
-	cold, coldStamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	cold, coldStamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil || coldStamp != stamp {
 		t.Fatal("literal cold load", coldStamp, stamp, err)
 	}
@@ -198,7 +197,7 @@ func cancelledContext(t *testing.T) context.Context {
 func TestCapturedLogicalSourceWarmAndReloaded(t *testing.T) {
 	f, warm, stamp := warmLogicalFixture(t)
 	workspace := f.data.Workspace.URLKey
-	cold, coldStamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	cold, coldStamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +351,6 @@ func TestLogicalSourceIntegratedWarmHandoff(t *testing.T) {
 	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("integrated logical source decoded full metadata or leaked request admission")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	offExpected, found := f.WorkspaceMetadata(workspace)
 	if !found {
 		t.Fatal("old store lost workspace")
@@ -574,7 +572,6 @@ func TestRawLogicalRecoveryMatchesLegacyRows(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryRepeatedInlineAndUpdates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -657,7 +654,6 @@ func TestRawLogicalRecoveryCancellationAndQuotas(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, size := range []int{5 << 20, 8 << 20} {
@@ -710,7 +706,6 @@ func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	if driver := normalizeDatabaseDriver(os.Getenv("FLOW_TEST_DATABASE_DRIVER")); driver != "sqlite" {
 		t.Skip("mixed TEXT/BLOB physical record identities are a SQLite storage case")
 	}
@@ -754,7 +749,6 @@ func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -795,7 +789,6 @@ func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryJSONFixedZones(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)

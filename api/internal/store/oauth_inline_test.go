@@ -15,7 +15,6 @@ import (
 // what the literal one does. Here settings hold an over-long key, which keeps
 // the map inline.
 func TestOAuthRecordWriterInlineSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	type outcome struct {
 		Inline   bool
 		Physical scaleIssuePhysicalField
@@ -25,7 +24,7 @@ func TestOAuthRecordWriterInlineSettings(t *testing.T) {
 	for _, bounded := range []bool{false, true} {
 		f := journalScaleDatabase(t)
 		workspace := f.data.Workspace.URLKey
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw542_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw542_seed", "", nil, func(data *domain.Bootstrap) error {
 			if data.Settings == nil {
 				data.Settings = map[string]any{}
 			}

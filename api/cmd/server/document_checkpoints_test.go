@@ -42,7 +42,6 @@ func TestScaleDocumentPackedCheckpointWebhook(t *testing.T) {
 
 func testDocumentPackedCheckpointFold(t *testing.T, webhook, inline bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	if inline {
 		// Budget the two full writes separately from the cold fold below.
 		t.Setenv("FLOW_METADATA_WORK_BYTES", "1610612736")
@@ -343,7 +342,6 @@ func (f *checkpointHTTPFixture) seed(t *testing.T, title string) (domain.Documen
 }
 
 func TestScaleDocumentCheckpointHTTP(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 
 	run := func(name string, test func(*testing.T, *checkpointHTTPFixture)) {
 		t.Run(name, func(t *testing.T) {
@@ -749,16 +747,13 @@ func checkpointTestText(doc *ygo.Doc) string {
 }
 
 func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "402653184")
-	// An edit can take the scoped writer when no resident image is available.
-	t.Cleanup(store.SetResidentWritesForTesting(false))
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "sqlite" {
 		config.DocumentCheckpoints = new(true)
 	}
 	config.MaxTransactionBytes = 128 << 20
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -845,7 +840,6 @@ func TestScaleDocumentCheckpointFoldBudget(t *testing.T) {
 }
 
 func TestDocumentDetailAdmitsRevisionBeforeHeaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "402653184")
 	repo, err := store.OpenDatabase(store.DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "document.db"),

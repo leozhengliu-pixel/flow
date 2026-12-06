@@ -49,7 +49,6 @@ func legacyActorDirectoryCompare(t *testing.T, ctx context.Context, legacy, boun
 }
 
 func TestLegacyActorDirectoryDatabase(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	bounded, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

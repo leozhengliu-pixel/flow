@@ -91,7 +91,6 @@ func commentActionIssueHeadersRead(t *testing.T, view *SQLiteStore, f scaleFixtu
 }
 
 func TestCommentActionIssueHeaderMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	member := issuePermissionValueMember(t, f)
 	workspace := f.data.Workspace.URLKey
@@ -159,7 +158,6 @@ func TestCommentActionIssueHeaderMatrix(t *testing.T) {
 }
 
 func TestCommentActionIssueHeaderCodecAndBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace := f.data.Workspace.URLKey
 	base, err := f.IssueRecord(t.Context(), workspace, f.child)
@@ -231,7 +229,6 @@ func TestCommentActionIssueHeaderCodecAndBounds(t *testing.T) {
 }
 
 func TestCommentActionIssueHeaderOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	workspace := f.data.Workspace.URLKey

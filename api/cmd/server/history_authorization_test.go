@@ -16,7 +16,6 @@ import (
 )
 
 func TestHistoryAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	foreign := resourceAccessScaleFixture(t, repo)
@@ -36,7 +35,7 @@ func TestHistoryAuthorizationDifferential(t *testing.T) {
 	if privateTeam == "" {
 		t.Fatal("existing M2 private-team control missing")
 	}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw350_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw350_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{
 			ID: projectID, SlugID: prefix + "project-current", PreviousSlugIDs: []string{oldProject}, Name: "History project", TeamIDs: []string{f.public},
 		})

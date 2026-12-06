@@ -14,9 +14,10 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 func TestScaleActivateAOldAndNewBinariesShareCanonicalRecords(t *testing.T) {

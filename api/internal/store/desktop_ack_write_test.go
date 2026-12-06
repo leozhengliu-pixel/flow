@@ -79,7 +79,7 @@ func desktopAckWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at ti
 	if mode == "large-unrelated" {
 		deliveries[2].Error = strings.Repeat("Unrelated legal delivery detail. ", 10000)
 	}
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw134_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.sw134_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = deliveries
 		return nil
 	}); err != nil {
@@ -95,7 +95,6 @@ func desktopAckWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at ti
 }
 
 func TestDesktopAcknowledgementDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{"selected", "empty-input", "nil-input", "empty-id", "duplicate-input", "duplicate-native", "large-unrelated", "empty-viewer", "canonical-merge", "retry", "noop", "cancel-before", "cancel-callback", "cancel-persist", "callback-error", "audit", "audit-cancel-persist"} {
 			t.Run(fmt.Sprintf("reload=%t/%s", reload, mode), func(t *testing.T) {
@@ -357,7 +356,6 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 }
 
 func TestDesktopAcknowledgementRequiresOptIn(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)

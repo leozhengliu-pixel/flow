@@ -13,7 +13,6 @@ import (
 )
 
 func TestMetadataSearchCacheRetiresOnIndexOnlyRepair(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "search.db"))
 	if err != nil {
 		t.Fatal(err)

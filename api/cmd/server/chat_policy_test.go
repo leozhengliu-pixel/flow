@@ -20,12 +20,11 @@ import (
 )
 
 func TestChatPolicyBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		manageable := []string{}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_baseline", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_baseline", "", nil, func(data *domain.Bootstrap) error {
 			for i := range 75 {
 				id := fmt.Sprintf("sw19-chat-baseline-%03d", i)
 				data.Teams = append(data.Teams, domain.Team{ID: id, Name: strings.Repeat("name ", 800)})
@@ -68,14 +67,13 @@ func TestChatPolicyBaseline(t *testing.T) {
 }
 
 func TestChatBindablePolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		private := "sw19-chat-private"
 		excluded := []string{"sw19-chat-archived", "sw19-chat-retired", "sw19-chat-archived-child", "sw19-chat-missing-parent", "sw19-chat-cycle-a", "sw19-chat-cycle-b"}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range []domain.Team{
 				{ID: private, Private: true},
 				{ID: "sw19-chat-access-private"},
@@ -238,7 +236,6 @@ func (w *chatWriter) Write(body []byte) (int, error) {
 }
 
 func TestChatPolicyHTTPAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -324,7 +321,6 @@ func TestChatPolicyHTTPAdmission(t *testing.T) {
 }
 
 func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	dst, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +331,7 @@ func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
 		workspace := f.data.Workspace.URLKey
 		ids := []string{}
 		times := map[string]*time.Time{}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_timestamp_presence", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_timestamp_presence", "", nil, func(data *domain.Bootstrap) error {
 			for index, zone := range zones {
 				archived, retired := time.Date(2026, 7, 1, 12, 0, 0, 0, zone), time.Date(2026, 1, 1, 12, 0, 0, 0, zone)
 				base := fmt.Sprintf("sw19-zone-%d", index)

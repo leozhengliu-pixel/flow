@@ -67,8 +67,8 @@ type documentPatchBudgetWorkspace struct {
 
 // TestScaleDocumentPatchHTTPBudget saves a team document's body, renames it,
 // links it to a project and unlinks it through the authenticated API, with
-// bounded metadata on and off, in workspaces holding 1, 400 and 2,000
-// projects with 300-point progress and scope histories. Before each PATCH the
+// workspaces holding 1, 400 and 2,000 projects with 300-point progress and
+// scope histories. Before each PATCH the
 // decoded image of the workspace is dropped, as it is for a generation
 // another write installed: each PATCH issues the same SQL statements, reads
 // and decodes no more metadata and takes about the same time at every size.
@@ -77,32 +77,19 @@ type documentPatchBudgetWorkspace struct {
 // decode, then wrote through the scoped writer (about 10 s with a few
 // thousand projects in production, #284).
 func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
-	// The budget measures the production path, not the reference run the
-	// tests otherwise make of every resident write.
-
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
-	open := func(mode string) *store.SQLiteStore {
-		t.Setenv("FLOW_BOUNDED_METADATA", mode)
-		repo, err := store.OpenDatabase(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = repo.Close() })
-		if repo.BoundedMetadataEnabled() != (mode == "on") {
-			t.Fatalf("bounded metadata is %v with mode %s", repo.BoundedMetadataEnabled(), mode)
-		}
-		return repo
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Open both stores before importing the shared SQL fixtures. The legacy
-	// store reloads each workspace after the bounded requests finish.
-	bounded, legacy := open("on"), open("off")
-	owner := (&scaleDatabase{repo: bounded}).register(t, "Document budget owner")
+	t.Cleanup(func() { _ = repo.Close() })
+	owner := (&scaleDatabase{repo: repo}).register(t, "Document budget owner")
 	sharedDatabase := os.Getenv("FLOW_TEST_DATABASE_DRIVER") != ""
 	if sharedDatabase {
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := bounded.EraseAccount(ctx, owner.ID); err != nil {
+			if err := repo.EraseAccount(ctx, owner.ID); err != nil {
 				t.Errorf("clean up fixture owner: %v", err)
 			}
 		})
@@ -119,7 +106,7 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 			return fixture
 		}
 		key := idgen.New("patch-budget-")
-		data, err := bounded.CreateWorkspace(store.ContextWithActor(test.Context(), owner), "Document budget", key, "us")
+		data, err := repo.CreateWorkspace(store.ContextWithActor(test.Context(), owner), "Document budget", key, "us")
 		if err != nil {
 			test.Fatal(err)
 		}
@@ -127,7 +114,7 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
-				if err := bounded.DeleteWorkspace(ctx, key); err != nil {
+				if err := repo.DeleteWorkspace(ctx, key); err != nil {
 					t.Errorf("clean up fixture workspace: %v", err)
 				}
 			})
@@ -141,38 +128,24 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 				Resources: []domain.ProjectResource{{ID: id + "-link", ProjectID: id, Type: "link", Title: "Link", URL: "https://example.com/" + id, PinnedTeamIDs: []string{}}}}
 		}
 		seedStarted := time.Now()
-		if err := bounded.SeedDocumentBudgetProjectsForTesting(test.Context(), key, projects); err != nil {
+		if err := repo.SeedDocumentBudgetProjectsForTesting(test.Context(), key, projects); err != nil {
 			test.Fatal(err)
 		}
 		test.Logf("project fixture imported in %s", time.Since(seedStarted).Round(time.Millisecond))
 		workspaces[index] = documentPatchBudgetWorkspace{key, team, projects[0].ID}
 		return workspaces[index]
 	}
-	for _, mode := range []struct {
-		name string
-		repo *store.SQLiteStore
-	}{{"on", bounded}, {"off", legacy}} {
-		t.Run("bounded-"+mode.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", mode.name)
-			handler := (&scaleDatabase{repo: mode.repo, users: []domain.User{owner}}).handler(t, true)
-			testDocumentPatchHTTPBudget(t, mode.repo, handler, sizes, workspace)
-		})
-	}
+	handler := (&scaleDatabase{repo: repo, users: []domain.User{owner}}).handler(t, true)
+	testDocumentPatchHTTPBudget(t, repo, handler, sizes, workspace)
 }
 
 func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler http.Handler, sizes []int, workspace func(*testing.T, int) documentPatchBudgetWorkspace) {
-	bounded := repo.BoundedMetadataEnabled()
 	counts := store.CountMetadataReadsForTesting()
 	steps := []string{"body save", "title edit", "project link", "project unlink"}
 	// Check deterministic counts on every sample and compare median times.
 	const samples = 3
 	measure := func(t *testing.T, index int) map[string][]documentPatchCost {
 		fixture := workspace(t, index)
-		if !bounded {
-			if err := repo.ReloadWorkspace(t.Context(), fixture.key); err != nil {
-				t.Fatal(err)
-			}
-		}
 		target := fixture.project
 		call := func(method, path string, input any, output any) documentPatchCost {
 			t.Helper()
@@ -257,6 +230,14 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 				}
 			}
 		}
+		if err := repo.ReloadWorkspace(t.Context(), fixture.key); err != nil {
+			t.Fatal(err)
+		}
+		var persisted domain.Document
+		call(http.MethodGet, "/api/documents/"+document.ID, nil, &persisted)
+		if persisted.Content != fmt.Sprintf("Saved body %d", samples) || persisted.Title != fmt.Sprintf("Renamed %d", samples) || len(persisted.ProjectIDs) != 0 {
+			t.Fatalf("persisted document after reload has title %q, body %q, projects %v", persisted.Title, persisted.Content, persisted.ProjectIDs)
+		}
 		var project domain.Project
 		call(http.MethodGet, "/api/projects/"+target, nil, &project)
 		if slices.ContainsFunc(project.Resources, func(resource domain.ProjectResource) bool { return resource.ID == document.ID }) {
@@ -290,7 +271,7 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 		t.Logf("%s%s", step, line.String())
 		for index, size := range sizes {
 			for sample, cost := range results[index][step] {
-				if bounded && (cost.resident != 1 || cost.fallbacks != 0) {
+				if cost.resident != 1 || cost.fallbacks != 0 {
 					t.Errorf("%s sample %d with %d projects: resident writes %d, fallbacks %d", step, sample+1, size, cost.resident, cost.fallbacks)
 				}
 				if cost.imageBuilt != 0 {

@@ -19,7 +19,6 @@ import (
 // These witnesses retain the exact source/atomicity contracts required before
 // the customer taxonomy consumers can leave the activation guard.
 func TestCustomerTaxonomySourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, itemID := f.data.Workspace.URLKey, idgen.New("sw22-status-")
@@ -120,7 +119,6 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 }
 
 func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

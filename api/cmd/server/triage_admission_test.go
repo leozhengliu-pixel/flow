@@ -16,7 +16,6 @@ import (
 )
 
 func TestTriageAccumulatedCandidateOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	var seed domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &seed); err != nil {
@@ -86,7 +85,6 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 }
 
 func TestTriageScoringProjection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	var data domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &data); err != nil {
@@ -158,7 +156,6 @@ func TestTriageThousandGenerationDifferential(t *testing.T) {
 }
 
 func largeGeneration(t *testing.T, sizes ...int) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
 	for _, count := range sizes {
@@ -168,7 +165,7 @@ func largeGeneration(t *testing.T, sizes ...int) {
 				ids[index] = fmt.Sprintf("sw185-issue-%04d", index)
 			}
 			f.prepare = func(t *testing.T) {
-				if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw185_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw185_seed", "", nil, func(data *domain.Bootstrap) error {
 					settings := &data.WorkspaceSettings.FeatureSettings.TriageIntelligence
 					settings.AssigneeAction, settings.ProjectAction, settings.LabelAction = "suggest", "suggest", "suggest"
 					settings.DuplicateAction, settings.RelatedAction, settings.TeamAction = "hide", "hide", "hide"

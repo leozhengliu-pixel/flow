@@ -118,7 +118,6 @@ func issuePermissionValueMember(t *testing.T, f scaleIssueAuthorizationFixture) 
 }
 
 func TestIssuePermissionValueMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	member := issuePermissionValueMember(t, f)
 	workspace := f.data.Workspace.URLKey
@@ -213,7 +212,6 @@ func TestIssuePermissionValueMatrix(t *testing.T) {
 }
 
 func TestIssuePermissionBodyAndListBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	workspace := f.data.Workspace.URLKey
@@ -272,7 +270,6 @@ func TestIssuePermissionBodyAndListBounds(t *testing.T) {
 }
 
 func TestIssuePermissionOwnershipAndScope(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	workspace := f.data.Workspace.URLKey

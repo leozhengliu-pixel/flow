@@ -11,13 +11,12 @@ import (
 )
 
 func TestLoopTeamKeyDispatchDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repository := range scaleServerTestStores(t) {
 		fixture := setupPolicyDifferential(t, repository)
 		workspace := fixture.data.Workspace.URLKey
 		first, later, unicode := idgen.New("sw23-first-"), idgen.New("sw23-later-"), idgen.New("sw23-unicode-")
 		largeName := strings.Repeat("legal installed team name ", 5000)
-		if err := repository.MutateWorkspace(t.Context(), workspace, "scale_p21_sw23.loop_key_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw23.loop_key_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
 				domain.Team{ID: first, Key: "DUP", Name: "First alias", Private: true},
 				domain.Team{ID: later, Key: "dup", Name: largeName},

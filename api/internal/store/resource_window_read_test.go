@@ -111,7 +111,7 @@ func resourceWindowReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	at := time.Date(2026, 11, 15, 12, 13, 14, 15, time.UTC)
 	actor := f.data.Viewer
 	actor.Via = &domain.ActorBot{ID: prefix + "actor", Type: "oauthApplication", Name: "Native actor"}
-	if err := f.MutateWorkspace(ContextWithActor(t.Context(), actor), f.data.Workspace.URLKey, "scale_p21.sw121_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(ContextWithActor(WithColdWork(t.Context(), "workspace fixture"), actor), f.data.Workspace.URLKey, "scale_p21.sw121_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0].ID
 		data.NextIssueNumber = 73
 		data.Projects = []domain.Project{{ID: prefix + "project", Name: "Native\x00project", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"},
@@ -189,7 +189,6 @@ func resourceWindowReadCompare(t *testing.T, want domain.Bootstrap, revision str
 }
 
 func TestWindowNativeSourceAndPayload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-native-")
 	resourceWindowReadSeed(t, f, prefix, strings.Repeat("Excluded payload and body. ", 1000))
@@ -307,7 +306,6 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 }
 
 func TestWindowBodyBoundAndCanonical(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	held := map[string]int{}
 	auxiliary := map[string]uint64{}
 	for _, size := range []int{1000, 10000} {
@@ -378,12 +376,11 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 }
 
 func TestWindowPermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw121-policy-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -430,7 +427,7 @@ func TestWindowPermissionDifferential(t *testing.T) {
 		{"guest-explicit-grant", guest}, {"sub-team-inheritance", inherited},
 	}
 	keys := map[string][]domain.APIKey{}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_policy", "", nil, func(data *domain.Bootstrap) error {
 		at := time.Date(2026, 11, 15, 12, 13, 14, 15, time.UTC)
 		for _, principal := range principals {
 			data.UserSettings[principal.user.ID] = defaultUserSettings(principal.user.ID)
@@ -563,7 +560,6 @@ func TestWindowPermissionDifferential(t *testing.T) {
 }
 
 func TestWindowCancellationBudgetAndRevision(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-budget-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
@@ -633,7 +629,7 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_large_aux", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_large_aux", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings[prefix+"selected"] = strings.Repeat("Selected auxiliary field. ", 150000)
 		return nil
 	}); err != nil {
@@ -652,7 +648,6 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 }
 
 func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("PostgreSQL/MySQL enforce the 191-character/byte key schema before this oversized-key witness")

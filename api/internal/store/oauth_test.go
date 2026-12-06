@@ -16,7 +16,6 @@ import (
 )
 
 func TestOAuthClientSkipsUnloadedWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	prefix := idgen.New("sw17-client-")
@@ -98,7 +97,6 @@ func TestOAuthClientSkipsUnloadedWorkspace(t *testing.T) {
 }
 
 func TestNativeOAuthDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	same := func(left, right any) bool {
 		leftJSON, leftErr := json.Marshal(left)

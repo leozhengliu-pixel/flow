@@ -246,7 +246,6 @@ func TestAdvancedScheduleTickerLargeInlineReloadedGolden(t *testing.T) {
 }
 
 func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -322,7 +321,7 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							target.SetWebhookSink(nil)
 							target.SetRealtimeSink(nil)
 						}
-						err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
+						err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
 							// Replace the state: unmarshalling into it would merge maps
 							// and keep an earlier case's rows (its 5 MiB project updates
 							// stayed in every later case's metadata root).

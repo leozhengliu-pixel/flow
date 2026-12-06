@@ -14,7 +14,6 @@ import (
 
 func inlineRootSpoolFixture(t *testing.T, raw string) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

@@ -14,7 +14,6 @@ import (
 )
 
 func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "issues.db"))
 	if err != nil {
 		t.Fatal(err)

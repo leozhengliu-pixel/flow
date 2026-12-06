@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 )
 
 func TestTeamResourceRouteDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -48,7 +46,7 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 			}
 			empty := prefix + "empty"
 			at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("sw307-native", 7*3600+123))
-			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw307_seed", "", nil, func(data *domain.Bootstrap) error {
+			err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw307_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Teams {
 					if data.Teams[index].ID == f.public {
 						data.Teams[index].Key = publicKey
@@ -98,16 +96,21 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 				body string
 				sql  int
 			}
-			totalPairs, legacySQL, boundedSQL, successes := 0, 0, 0, 0
+			warm := map[string]outcome{}
+			var queries [2]int
+			successes := 0
+			head, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, reload := range []bool{false, true} {
+				source, phase := repo, 0
 				if reload {
-					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+					phase = 1
+					source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace, f.foreign)
+					if err != nil {
 						t.Fatal(err)
 					}
-				}
-				view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace, f.foreign)
-				if err != nil {
-					t.Fatal(err)
 				}
 				for _, principal := range f.principals {
 					for _, credential := range f.credentials[principal.user.ID] {
@@ -125,100 +128,93 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 							{"default-workspace", f.public, "", false},
 						} {
 							for _, method := range []string{http.MethodGet, http.MethodHead} {
-								name := fmt.Sprintf("reload=%t/%s/%s/%s/%s", reload, principal.name, credential.name, row.name, method)
-								t.Run(name, func(t *testing.T) {
-									var want outcome
-									for _, source := range []*store.SQLiteStore{repo, view} {
-										service := &server{store: source}
-										mux := http.NewServeMux()
-										var scope *requestResourceReads
-										var handoff teamResourcesRead
-										mux.HandleFunc("GET /api/teams/{id}/resources", func(w http.ResponseWriter, r *http.Request) {
-											if source.BoundedMetadataEnabled() {
-												scope, _ = r.Context().Value(requestResourceReadsKey{}).(*requestResourceReads)
-												handoff, _ = r.Context().Value(teamResourcesReadKey{}).(teamResourcesRead)
-												if method == http.MethodHead && handoff.TeamID != "" {
-													t.Fatal("HEAD acquired GET resource output")
-												}
-											}
-											service.listTeamResources(w, r)
-										})
-										request := httptest.NewRequest(method, "/api/teams/"+row.ref+"/resources", nil)
-										request.Header.Set("X-Workspace-Key", row.workspace)
-										if credential.session != "" {
-											request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: credential.session})
-										} else {
-											request.Header.Set("Authorization", "Bearer "+credential.bearer)
+								name := fmt.Sprintf("%s/%s/%s/%s", principal.name, credential.name, row.name, method)
+								t.Run(fmt.Sprintf("reload=%t/%s", reload, name), func(t *testing.T) {
+									before := source.WorkspaceMetadataDecodes()
+									service := &server{store: source}
+									mux := http.NewServeMux()
+									var scope *requestResourceReads
+									var handoff teamResourcesRead
+									mux.HandleFunc("GET /api/teams/{id}/resources", func(w http.ResponseWriter, r *http.Request) {
+										scope, _ = r.Context().Value(requestResourceReadsKey{}).(*requestResourceReads)
+										handoff, _ = r.Context().Value(teamResourcesReadKey{}).(teamResourcesRead)
+										if method == http.MethodHead && handoff.TeamID != "" {
+											t.Fatal("HEAD acquired GET resource output")
 										}
-										statements, resourceRows, discussionRows := 0, 0, 0
-										request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
-											statements++
-											if strings.Contains(query, "field='teamResourceSections'") || strings.Contains(query, "field='teamPinnedResources'") {
-												resourceRows++
-											}
-											if strings.Contains(query, "FROM issue_records") || strings.Contains(query, "FROM workspace_content_records") {
-												discussionRows++
-											}
-										}))
-										recorder := httptest.NewRecorder()
-										outputChecks := 0
-										writer := &coldOutputWriter{ResponseRecorder: recorder, check: func() {
-											outputChecks++
-											if source.BoundedMetadataEnabled() && handoff.TeamID != "" &&
-												(scope == nil || scope.closed || source.MetadataWorkUsedForTesting() == 0) {
-												t.Error("team resource output outlived its complete owner")
-											}
-										}}
-										service.authenticate(mux).ServeHTTP(writer, request)
-										got := outcome{recorder.Code, recorder.Body.String(), statements}
-										if outputChecks == 0 {
-											t.Fatal("actual route did not encode an outcome")
+										service.listTeamResources(w, r)
+									})
+									request := httptest.NewRequest(method, "/api/teams/"+row.ref+"/resources", nil)
+									request.Header.Set("X-Workspace-Key", row.workspace)
+									if credential.session != "" {
+										request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: credential.session})
+									} else {
+										request.Header.Set("Authorization", "Bearer "+credential.bearer)
+									}
+									statements, resourceRows, discussionRows := 0, 0, 0
+									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
+										statements++
+										if strings.Contains(query, "field='teamResourceSections'") || strings.Contains(query, "field='teamPinnedResources'") {
+											resourceRows++
 										}
-										if method == http.MethodHead || row.denied || credential.name == "selected-empty" ||
-											credential.name == "selected-set" && row.ref != f.public {
-											if got.code == http.StatusOK {
-												t.Fatal("literal denied route became successful", got.code)
-											}
+										if strings.Contains(query, "FROM issue_records") || strings.Contains(query, "FROM workspace_content_records") {
+											discussionRows++
 										}
+									}))
+									recorder := httptest.NewRecorder()
+									outputChecks := 0
+									writer := &coldOutputWriter{ResponseRecorder: recorder, check: func() {
+										outputChecks++
+										if handoff.TeamID != "" &&
+											(scope == nil || scope.closed || source.MetadataWorkUsedForTesting() == 0) {
+											t.Error("team resource output outlived its complete owner")
+										}
+									}}
+									service.authenticate(mux).ServeHTTP(writer, request)
+									got := outcome{recorder.Code, recorder.Body.String(), statements}
+									if outputChecks == 0 {
+										t.Fatal("actual route did not encode an outcome")
+									}
+									if method == http.MethodHead || row.denied || credential.name == "selected-empty" ||
+										credential.name == "selected-set" && row.ref != f.public {
 										if got.code == http.StatusOK {
-											successes++
-											var rows teamResourcesRead
-											if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
-												t.Fatal(err)
+											t.Fatal("denied route returned success", got.code)
+										}
+									}
+									if got.code == http.StatusOK {
+										successes++
+										var rows teamResourcesRead
+										if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
+											t.Fatal(err)
+										}
+										if rows.Sections == nil || rows.Resources == nil {
+											t.Fatal("empty resources lost array shape")
+										}
+										if row.ref == f.public {
+											if !slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "public-project" }) {
+												t.Fatal("public project link did not appear in its team's resources")
 											}
-											if rows.Sections == nil || rows.Resources == nil {
-												t.Fatal("empty resources lost array shape")
-											}
-											if row.ref == f.public {
-												if !slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "public-project" }) {
-													t.Fatal("public project link did not appear in its team's resources")
-												}
-												if (principal.name == "sql-admin-private-outsider" || credential.name == "selected-set") && slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "private-project" }) {
-													t.Fatal("public team pin exposed a private project link")
-												}
-											}
-											if len(rows.Sections) != 0 && (rows.Sections[0].Name != "first tie" || rows.Sections[1].Name != "second tie" ||
-												rows.Resources[0].Title != "first tie" || rows.Resources[1].Title != "second tie") {
-												t.Fatal("inline duplicate order changed")
+											if (principal.name == "sql-admin-private-outsider" || credential.name == "selected-set") && slices.ContainsFunc(rows.Resources, func(pin domain.TeamPinnedResource) bool { return pin.Title == "private-project" }) {
+												t.Fatal("public team pin exposed a private project link")
 											}
 										}
-										if !source.BoundedMetadataEnabled() {
-											want = got
-										} else {
-											totalPairs++
-											legacySQL, boundedSQL = legacySQL+want.sql, boundedSQL+got.sql
-											if want.code != got.code || !bytes.Equal([]byte(want.body), []byte(got.body)) {
-												t.Fatalf("actual route differs: legacy=%d/%s bounded=%d/%s", want.code, want.body, got.code, got.body)
-											}
-											if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 || scope != nil && !scope.closed ||
-												resourceRows != 0 || discussionRows != 0 {
-												t.Fatal("actual route retained output/source/work or decoded whole metadata")
-											}
-											for _, section := range handoff.Sections {
-												if section.Name != "" {
-													t.Fatal("request handoff retained owned strings after response close")
-												}
-											}
+										if len(rows.Sections) != 0 && (rows.Sections[0].Name != "first tie" || rows.Sections[1].Name != "second tie" ||
+											rows.Resources[0].Title != "first tie" || rows.Resources[1].Title != "second tie") {
+											t.Fatal("inline duplicate order changed")
+										}
+									}
+									queries[phase] += got.sql
+									if !reload {
+										warm[name] = got
+									} else if want := warm[name]; want.code != got.code || want.body != got.body {
+										t.Fatalf("reloaded route returned %d/%s, warm returned %d/%s", got.code, got.body, want.code, want.body)
+									}
+									if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != before || scope != nil && !scope.closed ||
+										resourceRows != 0 || discussionRows != 0 {
+										t.Fatal("route retained output/source/work or decoded whole metadata")
+									}
+									for _, section := range handoff.Sections {
+										if section.Name != "" {
+											t.Fatal("request handoff retained owned strings after response close")
 										}
 									}
 								})
@@ -230,29 +226,31 @@ func TestTeamResourceRouteDifferential(t *testing.T) {
 			if successes == 0 {
 				t.Fatal("M route matrix contained no successful owned resource output")
 			}
-			t.Logf("actual team-resource route pairs=%d SQL legacy/bounded=%d/%d", totalPairs, legacySQL, boundedSQL)
+			if after, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID); err != nil || after != head {
+				t.Fatalf("resource reads moved the journal head from %q to %q: %v", head, after, err)
+			}
+			t.Logf("team resource routes=%d SQL warm/reloaded=%d/%d", len(warm), queries[0], queries[1])
 		})
 	}
 }
 
 func TestAuthorizationCancellationAndBoundaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		cancelled, cancel := context.WithCancel(t.Context())
 		cancel()
-		request := httptest.NewRequest(http.MethodGet, "/api/teams/"+f.public+"/resources", nil).WithContext(cancelled)
-		request, release := beginRequestResourceReads(request)
-		if _, handled := (&server{store: repo}).boundedTeamResourceAuthorization(request, f.data.Workspace.URLKey, f.data.Viewer.ID); handled {
-			t.Fatal("team authorization helper changed the literal flag-off path")
-		}
-		if allowed, handled := (&server{store: f.probe}).boundedTeamResourceAuthorization(request, f.data.Workspace.URLKey, f.data.Viewer.ID); allowed || !handled {
-			t.Fatal("cancelled team authorization succeeded or escaped its route boundary")
-		}
-		release()
-		release()
-		if f.probe.MetadataWorkUsedForTesting() != 0 || request.Context().Value(teamResourcesReadKey{}) != nil {
-			t.Fatal("cancelled team authorization retained a partial output")
+		for _, source := range []*store.SQLiteStore{repo, f.probe} {
+			request := httptest.NewRequest(http.MethodGet, "/api/teams/"+f.public+"/resources", nil).WithContext(cancelled)
+			request, release := beginRequestResourceReads(request)
+			allowed, handled := (&server{store: source}).boundedTeamResourceAuthorization(request, f.data.Workspace.URLKey, f.data.Viewer.ID)
+			release()
+			release()
+			if allowed || !handled {
+				t.Fatal("cancelled team authorization succeeded or escaped its route boundary")
+			}
+			if source.MetadataWorkUsedForTesting() != 0 || request.Context().Value(teamResourcesReadKey{}) != nil {
+				t.Fatal("cancelled team authorization retained a partial output")
+			}
 		}
 		for _, path := range []string{"/api/teams", "/api/teams/x/members", "/api/teams/x/resource-sections", "/api/teams/x/resources/y"} {
 			if _, selected := teamResourceAuthorizationRequest(httptest.NewRequest(http.MethodGet, path, nil)); selected {

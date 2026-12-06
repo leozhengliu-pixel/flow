@@ -28,7 +28,7 @@ func recordKindAuthorizationTable(t *testing.T, part, parts int) {
 	privateClient := &http.Client{Jar: jar}
 	publicIssue := authRequest[domain.Issue](t, fx.f.admin, http.MethodPost, fx.f.host.URL+"/api/issue-records", map[string]any{"title": "SW494 public", "teamId": fx.public}, workspace, http.StatusCreated)
 	privateIssue := authRequest[domain.Issue](t, privateClient, http.MethodPost, fx.f.host.URL+"/api/issue-records", map[string]any{"title": "SW494 private", "teamId": fx.privateTeam}, workspace, http.StatusCreated)
-	if err := fx.repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw494_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fx.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw494_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Reviews = append(data.Reviews,
 			domain.CodeReview{ID: p + "rev-public", SlugID: p + "rev-public-slug", Provider: "github", Title: "a", IssueIDs: []string{publicIssue.ID}},
 			domain.CodeReview{ID: p + "rev-private", Provider: "github", Title: "b", IssueIDs: []string{privateIssue.ID}},
@@ -198,12 +198,12 @@ func recordKindAuthorizationTable(t *testing.T, part, parts int) {
 
 // The record kind authorization table runs in 3 top-level tests (every third row each) so the
 // CI shards spread it: on PostgreSQL and MySQL the whole table took 15-21 minutes.
-func TestRecordKindAuthorizationDifferential(t *testing.T) { recordKindAuthorizationTable(t, 0, 3) }
+func TestRecordKindAuthorizationOutcomes(t *testing.T) { recordKindAuthorizationTable(t, 0, 3) }
 
-func TestRecordKindAuthorizationDifferentialPart2(t *testing.T) {
+func TestRecordKindAuthorizationOutcomesPart2(t *testing.T) {
 	recordKindAuthorizationTable(t, 1, 3)
 }
 
-func TestRecordKindAuthorizationDifferentialPart3(t *testing.T) {
+func TestRecordKindAuthorizationOutcomesPart3(t *testing.T) {
 	recordKindAuthorizationTable(t, 2, 3)
 }

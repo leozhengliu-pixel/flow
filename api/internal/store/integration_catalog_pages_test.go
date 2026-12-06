@@ -14,7 +14,6 @@ import (
 )
 
 func TestIntegrationCatalogPages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	foreign := journalScaleDatabase(t)
 	view := scaleResidentProbe(f.SQLiteStore)

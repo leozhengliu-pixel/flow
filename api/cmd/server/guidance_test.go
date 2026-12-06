@@ -13,7 +13,6 @@ import (
 )
 
 func TestGuidanceProperties(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -24,7 +23,7 @@ func TestGuidanceProperties(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw0.guidance", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw0.guidance", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.AgentInstructions = "before"
 				data.WorkspaceSettings.AgentInstructionsEditedByID = ""
 				data.WorkspaceSettings.AgentInstructionsEditedAt = nil

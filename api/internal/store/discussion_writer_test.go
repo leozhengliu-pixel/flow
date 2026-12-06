@@ -155,7 +155,7 @@ func discussionWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at t
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw63_fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw63_fixture", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
 				data.Issues[index] = issue
@@ -184,7 +184,6 @@ func discussionWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at t
 }
 
 func TestDiscussionWriterGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{"changed", "deleted", "noop", "retry"} {
 			t.Run(fmt.Sprintf("reload=%t/%s", reload, mode), func(t *testing.T) {
@@ -394,7 +393,6 @@ func checkDiscussionWriterRows(t *testing.T, repo *SQLiteStore, workspace, issue
 }
 
 func TestDiscussionWriterRollbackAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{"missing-owner", "canceled-before", "canceled-callback", "callback-error"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)

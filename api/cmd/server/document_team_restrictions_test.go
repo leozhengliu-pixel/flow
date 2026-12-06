@@ -28,7 +28,6 @@ type teamDocumentReader struct {
 }
 
 func TestScaleTeamDocumentRestrictions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		for _, mode := range []string{"legacy", "bounded"} {
 			t.Run(driver+"/"+mode, func(t *testing.T) { checkTeamDocumentRestrictions(t, repo, mode == "bounded") })
@@ -42,7 +41,7 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 	workspace := f.data.Workspace.URLKey
 	filing, sharing := idgen.New("filing-"), idgen.New("sharing-")
 	projectID := idgen.New("project-")
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.team_restrictions", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.team_restrictions", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: filing, Key: "FILE", Name: "Filing", Private: true}, domain.Team{ID: sharing, Key: "SHARE", Name: "Sharing"})
 		data.TeamSettings[filing] = domain.TeamSettings{TeamID: filing, Access: "private"}
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Linked project", TeamIDs: []string{filing}})

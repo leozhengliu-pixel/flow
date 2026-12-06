@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -25,7 +26,6 @@ func (w *scaleNotificationWriter) Write(data []byte) (int, error) {
 }
 
 func TestScaleHotNotificationHandler(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestScaleHotNotificationHandler(t *testing.T) {
 	fixture := apiKeyScopeFixture(t, repo)
 	workspace, user := fixture.data.Workspace.URLKey, fixture.data.Viewer
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.notification_handler_seed", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.notification_handler_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, item := range []domain.Notification{
 			{ID: "handler-visible", IssueID: "scope-issue"},
 			{ID: "handler-hidden", IssueID: "scope-hidden-issue"},

@@ -37,7 +37,6 @@ type issueAttachmentWriteOutcome struct {
 
 func issueAttachmentWriteSetup(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 }
 
 func issueAttachmentWriteIssue(issue domain.Issue, at time.Time, mode string) domain.Issue {

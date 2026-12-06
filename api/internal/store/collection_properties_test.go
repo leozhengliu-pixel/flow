@@ -11,12 +11,11 @@ import (
 )
 
 func TestCollectionStampAndProperties(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	set := func(value bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.collection_properties", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.collection_properties", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.ReviewThirdPartyApplications = value
 			return nil
 		}); err != nil {

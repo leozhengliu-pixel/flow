@@ -16,7 +16,6 @@ import (
 )
 
 func TestWorkerDefinitionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID, trustedID := f.data.Workspace.URLKey, idgen.New("sw24-worker-loop-"), idgen.New("sw24-trusted-loop-")
@@ -172,7 +171,6 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 }
 
 func TestWorkerContextPreconditions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, loopID := f.data.Workspace.URLKey, idgen.New("sw24-precondition-loop-")

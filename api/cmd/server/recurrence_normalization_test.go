@@ -38,7 +38,6 @@ func recurrenceNormalizationRows(t *testing.T, reader *scaleDatabase, workspace 
 }
 
 func TestRecurringNormalizationTickerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
 		if _, err := time.LoadLocation(zone); err != nil {
 			t.Skip("recurrence fixture requires tzdata", zone)
@@ -110,7 +109,7 @@ func TestRecurringNormalizationTickerDifferential(t *testing.T) {
 			source.SetWebhookSink(nil)
 			source.SetRealtimeSink(nil)
 		}
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw156_fixture", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw156_fixture", "", nil, func(data *domain.Bootstrap) error {
 			change(data)
 			return nil
 		})

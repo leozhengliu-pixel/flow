@@ -13,7 +13,6 @@ import (
 )
 
 func TestScaleOAuthDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -29,7 +28,7 @@ func TestScaleOAuthDifferential(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_authorizations", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_authorizations", "", nil, func(data *domain.Bootstrap) error {
 						data.OAuthAuthorizations = []domain.OAuthAuthorization{{ID: "m2-authorization", ClientID: "m2-client", ClientName: "M2", UserID: f.data.Viewer.ID, Scopes: []string{"read"}}, {ID: "m2-other", ClientID: "other-client", UserID: f.data.Viewer.ID}}
 						return nil
 					}); err != nil {

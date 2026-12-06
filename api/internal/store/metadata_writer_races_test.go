@@ -64,7 +64,6 @@ func storedState(t *testing.T, repo *SQLiteStore, workspace string) domain.Boots
 // all kept: updates are merged per update, comments by id and reactions key
 // by key.
 func TestProjectUpdateCommentsAndReactionsFromTwoServersAreKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -127,7 +126,6 @@ func TestProjectUpdateCommentsAndReactionsFromTwoServersAreKept(t *testing.T) {
 // An import job's progress written on one server survives another server's
 // edit of the job from an older copy, and the job keeps its input rows.
 func TestImportJobProgressFromAnotherServerIsKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -174,7 +172,6 @@ func TestImportJobProgressFromAnotherServerIsKept(t *testing.T) {
 // A project field both servers changed is not overwritten silently: the
 // write from the older copy fails with ErrConcurrentWrite.
 func TestStaleWriteOfAFieldAnotherServerChangedConflicts(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -205,7 +202,6 @@ func TestStaleWriteOfAFieldAnotherServerChangedConflicts(t *testing.T) {
 // Two servers adding different keys to one nested map (a team's chat
 // notification switches) keep both.
 func TestNestedMapKeysAddedOnTwoServersAreBothKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
@@ -240,7 +236,6 @@ func TestNestedMapKeysAddedOnTwoServersAreBothKept(t *testing.T) {
 // A team rename loads the team, another server's unlocked write changes the
 // team's color, then the rename writes: both changes are kept.
 func TestTeamRenameKeepsAColorChangedMeanwhile(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
@@ -313,7 +308,6 @@ func TestMigrationRerunsInsteadOfOverwritingAnotherServersValue(t *testing.T) {
 // The legacy issue writer retries a callback that edits a stale attached
 // document. Bounded team moves update inherited scope from the current rows.
 func TestIssueRecordWriteRerunsOnAMetadataConflict(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)

@@ -15,9 +15,10 @@ import (
 	"time"
 
 	"flow/api/internal/coordination"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 // healthLog captures the default slog output for one test.

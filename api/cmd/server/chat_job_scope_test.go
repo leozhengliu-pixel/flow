@@ -267,7 +267,6 @@ func chatJobScopeRun(t *testing.T, mode string, bounded bool, jobs int) []chatRe
 }
 
 func TestChatClaimedJobScopeLifecycle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{"success", "retry", "platform-final", "processing-final", "exhausted", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			jobs := 1

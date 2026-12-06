@@ -18,7 +18,6 @@ func integrationStagePagesTarget(workspace, workspaceID, field string, size int)
 }
 
 func TestIntegrationStagePages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view := scaleResidentProbe(f.SQLiteStore)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID

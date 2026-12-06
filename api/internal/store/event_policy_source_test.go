@@ -15,7 +15,6 @@ import (
 )
 
 func TestEventPolicySourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	credentials := []struct {
@@ -364,7 +363,7 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 	}
 	budgetTeamID := f.data.Teams[0].ID
 	oversizedKey := strings.Repeat("required policy key ", 18000)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw73_source_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw73_source_budget", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			if data.Teams[index].ID == budgetTeamID {
 				data.Teams[index].Key = oversizedKey
@@ -401,7 +400,6 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 }
 
 func TestEventPolicySourceSupportsLargeOrganizationDirectory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const totalExtraTeams = 500

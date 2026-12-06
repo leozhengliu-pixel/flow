@@ -15,7 +15,6 @@ import (
 )
 
 func TestTeamPolicyNativeTypedFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -70,7 +69,6 @@ func TestTeamPolicyNativeTypedFallback(t *testing.T) {
 }
 
 func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -118,10 +116,9 @@ func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
 }
 
 func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw23.installed_recovery_control", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw23.installed_recovery_control", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "installed-control", Name: "must stay installed", Key: "key", Color: "red", Icon: "circle", ArchivedByID: "actor"})
 		return nil
 	}); err != nil {
@@ -173,7 +170,6 @@ func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
 }
 
 func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	f.db.SetMaxOpenConns(1)
@@ -221,7 +217,6 @@ func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
 }
 
 func TestTeamPolicyNativePagesUsePerPageBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(2<<30, 10))
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

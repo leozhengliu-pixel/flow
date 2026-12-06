@@ -33,7 +33,6 @@ func scaleTeamMemberRequestOutcome(t *testing.T, service *server, request *http.
 }
 
 func TestScaleHotTeamMemberRequestVisibilityAndCallers(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +40,14 @@ func TestScaleHotTeamMemberRequestVisibilityAndCallers(t *testing.T) {
 	t.Cleanup(func() { _ = repo.Close() })
 	f := setupPolicyDifferential(t, repo)
 	workspace := f.data.Workspace.URLKey
+	installed, err := repo.InstallApplication(store.ContextWithActor(t.Context(), f.data.Viewer), workspace, domain.ApplicationInstallation{
+		ClientID: idgen.New("team-request-client-"), Name: "Team request app", InstalledBy: f.data.Viewer.ID,
+		Active: true, AllPublicTeams: true, TeamIDs: []string{f.public}, Scopes: []string{"read"},
+	}, "team-request-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, installed.UserID})
 	prefix := idgen.New("team_request_")
 	private, child := "", ""
 	policy, ok := repo.IssueAccessMetadata(t.Context(), workspace)
@@ -65,7 +72,7 @@ func TestScaleHotTeamMemberRequestVisibilityAndCallers(t *testing.T) {
 		{ID: prefix + "-archived", Key: "ARCHIVED-REQUEST", ArchivedAt: &at},
 		{ID: prefix + "-external", Key: "EXTERNAL-REQUEST", ExternalSource: "hr:org:node:request"},
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings", "teamMembers"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings", "teamMembers"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, targets...)
 		data.TeamSettings[targets[1].ID] = domain.TeamSettings{AgentGuidance: strings.Repeat("ignored guidance ", 50000)}
 		data.TeamMembers = append(data.TeamMembers, domain.TeamMember{TeamID: targets[2].ID, UserID: "native\x00member", Role: "owner", Origin: "sync", Managed: true, JoinedAt: at})
@@ -113,15 +120,9 @@ func TestScaleHotTeamMemberRequestVisibilityAndCallers(t *testing.T) {
 			}
 		}
 	}
-	installed, err := repo.InstallApplication(store.ContextWithActor(t.Context(), f.data.Viewer), workspace, domain.ApplicationInstallation{
-		ClientID: idgen.New("team-request-client-"), Name: "Team request app", InstalledBy: f.data.Viewer.ID,
-		Active: true, AllPublicTeams: true, TeamIDs: []string{f.public}, Scopes: []string{"read"},
-	}, "team-request-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, installed.UserID})
-	appUser, err := repo.UserByID(t.Context(), installed.UserID)
+	ctx, closeApp := beginMetadataOutputReads(t.Context())
+	appUser, err := repo.UserByID(ctx, installed.UserID)
+	defer closeApp()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +205,6 @@ func TestScaleHotTeamMemberRequestVisibilityAndCallers(t *testing.T) {
 }
 
 func TestScaleHotTeamMemberRequestDevelopmentAndErrors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestScaleHotTeamMemberRequestDevelopmentAndErrors(t *testing.T) {
 	workspace, target := f.data.Workspace.URLKey, idgen.New("team_request_development_")
 	when := time.Date(2026, 11, 14, 1, 2, 3, 456789123, time.FixedZone("native development zone", 7*3600+123))
 	archived := when.UTC()
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamMembers"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamMembers"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: target, Key: "DEV\x00KEY", ArchivedAt: &archived})
 		data.TeamMembers = append(data.TeamMembers,
 			domain.TeamMember{TeamID: target, UserID: "native\x00user", Role: "owner", Origin: "sync", Managed: true, JoinedAt: when},

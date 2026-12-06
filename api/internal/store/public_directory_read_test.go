@@ -11,7 +11,6 @@ import (
 )
 
 func TestScalePublicDirectoryPageBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -113,7 +112,6 @@ func TestScalePublicDirectoryPageBudget(t *testing.T) {
 }
 
 func TestScalePublicDirectoryUserOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -181,7 +179,6 @@ func TestScalePublicDirectoryUserOrder(t *testing.T) {
 }
 
 func TestScalePublicDirectoryLiveAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -211,7 +208,6 @@ func TestScalePublicDirectoryLiveAuthority(t *testing.T) {
 }
 
 func TestScaleIssueLabelPageCountIndex(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID

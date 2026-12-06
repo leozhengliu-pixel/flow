@@ -11,7 +11,7 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
+func (s *SQLiteStore) requireStartupMetadata(ctx context.Context) error {
 	ready, err := s.prepareStartupMetadata(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -22,6 +22,13 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 		}
 		boundedAdmissionFailure("startup metadata preparation failed", err)
 		return fmt.Errorf("startup metadata preparation: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
+	if err := s.requireStartupMetadata(ctx); err != nil {
+		return err
 	}
 	if err := checkMetadataSpoolSpace(0); err != nil {
 		return err
@@ -39,7 +46,7 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 	}
 	// One operation (and one record) may use the whole work budget.
 	setMetadataOperationWork(budget.limit)
-	err = telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
+	err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
 		if err := s.loadResidentWorkspaces(ctx); err != nil {
 			return err
 		}
@@ -209,10 +216,10 @@ type RecordJournalPendingScope struct {
 const uncoveredReportLimit = 20
 
 // PrepareBoundedMetadata runs, once and to the end, the maintenance a
-// bounded (FLOW_BOUNDED_METADATA=on) start needs: the record journal repair
+// serving startup needs: the record journal repair
 // over every workspace that still needs it, then the metadata catalog over
 // every collection, in bounded, checkpointed transactions. It is safe on a
-// database that flag-off replicas are serving, idempotent, and resumable
+// database that older replicas are serving, idempotent, and resumable
 // after an interruption. Rows it cannot catalog are reported, not fatal.
 func (s *SQLiteStore) PrepareBoundedMetadata(ctx context.Context) (BoundedMetadataPreparation, error) {
 	var result BoundedMetadataPreparation

@@ -37,7 +37,6 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 		{name: "full-peer-deletion-skipped-install", deleted: true, full: true, calls: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			stamp := time.Date(2026, 11, 13, 10, 20, 30, 0, time.UTC)

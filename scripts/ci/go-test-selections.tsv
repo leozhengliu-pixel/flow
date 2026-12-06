@@ -1,5 +1,5 @@
 # Named CI suites. Each row is <suite> <package> <top-level test>.
-bounded-activation	./cmd/server	TestAllRoutesFlagOnDifferential
+bounded-activation	./cmd/server	TestAllRouteOutcomes
 bounded-activation	./cmd/server	TestDesktopAcknowledgementRoutesDifferential
 bounded-activation	./cmd/server	TestDocumentUpdateCollaborationDifferential
 bounded-activation	./cmd/server	TestDocumentUpdateDifferential
@@ -13,7 +13,7 @@ bounded-activation	./cmd/server	TestIssueBootstrapFirstByteBound
 bounded-activation	./cmd/server	TestIssueBootstrapLegacyBoundaries
 bounded-activation	./cmd/server	TestIssueBootstrapOversizeResidentImage
 bounded-activation	./cmd/server	TestIssueBootstrapRegisteredRoutes
-bounded-activation	./cmd/server	TestPeerJournalOldWriterAndTombstone
+bounded-activation	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 bounded-activation	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 bounded-activation	./cmd/server	TestPeerServerAcceptsInvitationToAWorkspaceCreatedOnAnotherServer
 bounded-activation	./cmd/server	TestPeerServerServesChangesMadeOnAnotherServer
@@ -51,7 +51,7 @@ bounded-activation	./cmd/server	TestScaleHotPulseSeenDifferential
 bounded-activation	./cmd/server	TestScaleIssueBootstrapAccessChangedDuringRead
 bounded-activation	./cmd/server	TestScaleIssueBootstrapLargeProjectHistory
 bounded-activation	./cmd/server	TestScaleIssueBootstrapRetryWithCurrentSource
-bounded-activation	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
+bounded-activation	./cmd/server	TestScaleLargeCollectionRecoversInOrder
 bounded-activation	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 bounded-activation	./cmd/server	TestScaleOffFreshnessDuringRedisOutage
 bounded-activation	./cmd/server	TestScaleOffKeepsLegacyQueue
@@ -99,7 +99,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixSweep
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAggregateCollisionEvidence
-dialect	./cmd/server	TestAllRoutesFlagOnDifferential
+dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultSourceDifferential
 dialect	./cmd/server	TestApplicationIdentityDifferential
@@ -117,9 +117,9 @@ dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork
 dialect	./cmd/server	TestBackgroundOutputScope
-dialect	./cmd/server	TestBodyAuthorizationDifferential
-dialect	./cmd/server	TestBodyAuthorizationDifferentialPart2
-dialect	./cmd/server	TestBodyAuthorizationDifferentialPart3
+dialect	./cmd/server	TestBodyAuthorizationOutcomes
+dialect	./cmd/server	TestBodyAuthorizationOutcomesPart2
+dialect	./cmd/server	TestBodyAuthorizationOutcomesPart3
 dialect	./cmd/server	TestBootstrapDerivedLiteralMarker
 dialect	./cmd/server	TestBootstrapLoopFailures
 dialect	./cmd/server	TestBootstrapLoopTextScratchBound
@@ -184,7 +184,7 @@ dialect	./cmd/server	TestCreationProjectionScope
 dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
-dialect	./cmd/server	TestCycleAuthorizationDifferential
+dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
@@ -233,10 +233,10 @@ dialect	./cmd/server	TestEscapedTeamAuthorizationDifferential
 dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
-dialect	./cmd/server	TestFallbackAuthorizationDifferential
+dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationDifferential
-dialect	./cmd/server	TestFlagOffAccessorCallers
+dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
 dialect	./cmd/server	TestFormerMemberDocumentDifferential
@@ -246,7 +246,7 @@ dialect	./cmd/server	TestGeneralBootstrapHTTP
 dialect	./cmd/server	TestGitHubIdentityDifferential
 dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceHold
-dialect	./cmd/server	TestGitLabRotationDifferential
+dialect	./cmd/server	TestGitLabRotationOutcomes
 dialect	./cmd/server	TestGitLabRotationSnapshotCancellation
 dialect	./cmd/server	TestGroupToolRequestDifferential
 dialect	./cmd/server	TestGuardDetectsFlagOnReach
@@ -357,7 +357,7 @@ dialect	./cmd/server	TestOAuthMetadataDifferential
 dialect	./cmd/server	TestOAuthRequestUserLiteralDifferential
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
-dialect	./cmd/server	TestPeerJournalOldWriterAndTombstone
+dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalNotificationCardDifferential
@@ -384,15 +384,15 @@ dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
-dialect	./cmd/server	TestRecordKindAuthorizationDifferential
-dialect	./cmd/server	TestRecordKindAuthorizationDifferentialPart2
-dialect	./cmd/server	TestRecordKindAuthorizationDifferentialPart3
+dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
+dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
+dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
 dialect	./cmd/server	TestRecurringFourMiBDescriptionRequiredSuccess
 dialect	./cmd/server	TestRecurringNormalizationTickerDifferential
 dialect	./cmd/server	TestRecurringOccurrenceDifferential
 dialect	./cmd/server	TestRecurringOccurrenceFullFallback
-dialect	./cmd/server	TestReferenceAuthorizationDifferential
-dialect	./cmd/server	TestReferenceAuthorizationDifferentialPart2
+dialect	./cmd/server	TestReferenceAuthorizationOutcomes
+dialect	./cmd/server	TestReferenceAuthorizationOutcomesPart2
 dialect	./cmd/server	TestReferenceLastOwnerCanLeaveAndWorkspaceAdminCanManageTeam
 dialect	./cmd/server	TestReferencePrivateTeamDisappearsFromDirectoriesWhenAdminLeaves
 dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership
@@ -429,7 +429,7 @@ dialect	./cmd/server	TestScaleActivationPulseReplaysCommittedUpdate
 dialect	./cmd/server	TestScaleActivationRealtimeReplaysDelayedAndMissingHints
 dialect	./cmd/server	TestScaleActivationViewCreateAuthorizationBudget
 dialect	./cmd/server	TestScaleAdvancedPointSurvivesReload
-dialect	./cmd/server	TestScaleAgentReplyNotificationsDifferential
+dialect	./cmd/server	TestScaleAgentReplyNotificationOutcomes
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextDifferential
@@ -474,9 +474,9 @@ dialect	./cmd/server	TestScaleCodingSettingsSurvivesReload
 dialect	./cmd/server	TestScaleColdWritersLoopContractStore
 dialect	./cmd/server	TestScaleColdWritersLoopContractStoreOffsetTimes
 dialect	./cmd/server	TestScaleColdWritersPulseSchedulerWithApplicationMembers
-dialect	./cmd/server	TestScaleCommentActionClaimRaceDifferential
-dialect	./cmd/server	TestScaleCommentActionGenerationDifferential
-dialect	./cmd/server	TestScaleCommentActionResolutionDifferential
+dialect	./cmd/server	TestScaleCommentActionClaimRaceOutcomes
+dialect	./cmd/server	TestScaleCommentActionGenerationOutcomes
+dialect	./cmd/server	TestScaleCommentActionResolutionOutcomes
 dialect	./cmd/server	TestScaleCommentActionSettingStartDifferential
 dialect	./cmd/server	TestScaleCommitBeforePublishKill
 dialect	./cmd/server	TestScaleCommitChild
@@ -617,7 +617,7 @@ dialect	./cmd/server	TestScaleJiraLinkSurvivesReload
 dialect	./cmd/server	TestScaleJournalGapPreservesLiveRevocation
 dialect	./cmd/server	TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounded
 dialect	./cmd/server	TestScaleAIConversationGolden
-dialect	./cmd/server	TestScaleLargeCollectionKeepsExactFallback
+dialect	./cmd/server	TestScaleLargeCollectionRecoversInOrder
 dialect	./cmd/server	TestScaleLargestLegalCollaborationUpdateReconnect
 dialect	./cmd/server	TestScaleLegacyCollaborativeDocumentSaveBudget
 dialect	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
@@ -781,7 +781,7 @@ dialect	./cmd/server	TestScalePortfolioUpdateNotificationsGolden
 dialect	./cmd/server	TestScaleWebhookDeliveryDifferential
 dialect	./cmd/server	TestScaleWebhookJSONRoutingDifferential
 dialect	./cmd/server	TestScaleWorkReservationsReleaseOnPanic
-dialect	./cmd/server	TestScaleWorkerChatSweepDifferential
+dialect	./cmd/server	TestScaleWorkerChatSweepOutcomes
 dialect	./cmd/server	TestScaleWriteAndFlushDeadline
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
@@ -853,8 +853,8 @@ dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
-dialect	./cmd/server	TestViewDashboardAuthorizationDifferential
-dialect	./cmd/server	TestViewDashboardAuthorizationDifferentialPart2
+dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
+dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
@@ -952,7 +952,7 @@ dialect	./internal/store	TestAttributeMigrationRollback
 dialect	./internal/store	TestAttributeMigrationTypedRows
 dialect	./internal/store	TestAuditNativeAggregateID
 dialect	./internal/store	TestAuditSynchronousSinkMutation
-dialect	./internal/store	TestAuthTestFixtureCallset
+dialect	./internal/store	TestAuthTestFixtureConstructorCallers
 dialect	./internal/store	TestAuthTestFixtureDifferential
 dialect	./internal/store	TestAuthenticationProviderPolicy
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
@@ -1034,7 +1034,7 @@ dialect	./internal/store	TestCodingMigrationMeasurement
 dialect	./internal/store	TestCodingMigrationZeroCreatedAt
 dialect	./internal/store	TestColdDispatchCancellationAndLifetime
 dialect	./internal/store	TestColdDispatchNestedAndPublication
-dialect	./internal/store	TestColdDispatchOffAndRegistration
+dialect	./internal/store	TestColdDispatchRegistrationAndCancellation
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
 dialect	./internal/store	TestColdGenericIndependentOfHotQuota
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
@@ -1481,7 +1481,7 @@ dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled
 dialect	./internal/store	TestNormalizerLargeDependencyUsesParentCredit
 dialect	./internal/store	TestNormalizerTypedDependencyNativeOffset
 dialect	./internal/store	TestNotificationReadDefaultSwitch
-dialect	./internal/store	TestNotificationReadDueDifferential
+dialect	./internal/store	TestNotificationReadDueOutcomes
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
@@ -1741,7 +1741,7 @@ dialect	./internal/store	TestScaleChatEventPolicyWarmReloadAndPin
 dialect	./internal/store	TestScaleColdFullWriteConflictRefresh
 dialect	./internal/store	TestScaleColdFullWriteDefaultCoordinatorBinding
 dialect	./internal/store	TestScaleColdFullWriteNativePublication
-dialect	./internal/store	TestScaleColdFullWriteOffAndMutex
+dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock

@@ -12,7 +12,6 @@ import (
 )
 
 func TestIntegrationProbeWithoutConnectionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	host := newFakeGitLab(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

@@ -14,7 +14,6 @@ import (
 )
 
 func TestChatGroupBindingsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -23,7 +22,7 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw51_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw51_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
 				domain.Team{ID: "sw51-public"},
 				domain.Team{ID: "sw51-public", ArchivedAt: &stamp},
@@ -116,7 +115,7 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 				}
 				if test.hipaa {
 					chatID = "allowed"
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw51_hipaa", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw51_hipaa", "", nil, func(data *domain.Bootstrap) error {
 						data.WorkspaceSettings.HIPAACompliance = true
 						return nil
 					}); err != nil {

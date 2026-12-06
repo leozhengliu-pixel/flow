@@ -181,7 +181,6 @@ func retryAdversariesConflict(t *testing.T, owner *SQLiteStore, workspace, field
 }
 
 func TestSharedRetryFramingAdversaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	if metadataWorkBytes() != 256<<20 {
 		t.Fatal("retry adversaries changed the production work allowance")
 	}

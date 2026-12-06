@@ -24,11 +24,10 @@ func scaleDirectoryJSON(t *testing.T, value any) string {
 }
 
 func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-")
 	at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.FixedZone("directory", 8*3600))
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{
 			{ID: target, Title: "Boundary", Content: "Start " + strings.Repeat("x", 32761) + "\u03a9 \u1e9e\xff", ContentState: "state-only", ContentData: map[string]any{"native": int64(7)}, Creator: data.Viewer, UpdatedAt: at, Revisions: []domain.DocumentRevision{{ID: "history", Content: "Full history", Author: data.Viewer}}},
 			{ID: target + "-second", Title: "Second", Content: "second body", Creator: data.Viewer, UpdatedAt: at},
@@ -124,12 +123,11 @@ func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryBodyGrowthAndFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-growth-")
 	held := 0
 	for _, size := range []int{16 << 10, 160 << 10} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_growth", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_growth", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: target, Title: "Stable", Content: strings.Repeat("x", size), ContentState: strings.Repeat("y", size), ContentData: map[string]any{"body": strings.Repeat("z", size)}, Creator: data.Viewer, Revisions: []domain.DocumentRevision{{ID: "history", Content: strings.Repeat("h", size), Author: data.Viewer}}}}
 			return nil
 		}); err != nil {
@@ -188,7 +186,6 @@ func TestScaleDocumentDirectoryBodyGrowthAndFailure(t *testing.T) {
 func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 	for _, mode := range []string{"large", "missing", "invalid-json", "bad-gzip", "empty-key", "cache"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-revisions-")
 			key := target + "-body"
@@ -211,7 +208,7 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 			if mode == "cache" {
 				f.db.content.cache.put(workspace+"/"+key, body)
 			}
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_revisions", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_revisions", "", nil, func(data *domain.Bootstrap) error {
 				data.Documents = []domain.Document{{ID: target, Creator: data.Viewer, Revisions: []domain.DocumentRevision{
 					{ID: "inline", Content: "Original", Author: data.Viewer},
 					{ID: "offloaded", Author: data.Viewer, Offloaded: domain.OffloadedContent{"body": {Key: key, Size: 1}}},
@@ -270,10 +267,9 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-snapshot-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: target, Title: "Original", Creator: data.Viewer}}
 		return nil
 	}); err != nil {
@@ -308,7 +304,7 @@ func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
 	f.mu.Lock()
 	f.workspaces[workspace] = originalSource
 	f.mu.Unlock()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents[0].Title = "Later"
 		return nil
 	}); err != nil {

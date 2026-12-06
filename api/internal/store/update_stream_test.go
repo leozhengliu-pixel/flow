@@ -133,7 +133,6 @@ func updateRun(t *testing.T, fixture scaleFixture, bounded *SQLiteStore, before,
 }
 
 func TestProjectUpdateStreamDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

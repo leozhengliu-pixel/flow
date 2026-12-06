@@ -16,7 +16,6 @@ import (
 )
 
 func TestProjectTemplateInstalledWireRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 6, time.FixedZone(strings.Repeat("private-zone", 5000), 7*3600+123))
@@ -122,7 +121,6 @@ func TestProjectTemplateNativeTimeWire(t *testing.T) {
 }
 
 func TestProjectTemplateAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(t.Context(), workspace, "sw16.template_budget", "", nil, func(data *domain.Bootstrap) error {
@@ -167,7 +165,6 @@ func TestProjectTemplateAdmission(t *testing.T) {
 }
 
 func TestProjectTemplateBootstrapErrorBoundary(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	issueID := "sw16-template-error-issue"
@@ -197,7 +194,6 @@ func TestProjectTemplateBootstrapErrorBoundary(t *testing.T) {
 }
 
 func TestProjectTemplateContentValidation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, kind := range []string{"import_input", "migration_input", "activity", "comment", "notification", "delivery"} {
@@ -236,7 +232,6 @@ func TestProjectTemplateContentValidation(t *testing.T) {
 }
 
 func TestProjectTemplateLogicalWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const issueID = "sw16-template-logical-issue"
@@ -279,7 +274,6 @@ func TestProjectTemplateLogicalWorkspace(t *testing.T) {
 }
 
 func TestProjectTemplateLifecycleOracle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projectTemplates"), workspace, "scale_p21_sw16.template_nil", "", nil, func(data *domain.Bootstrap) error {

@@ -59,7 +59,6 @@ func TestRecordCaptureConcurrentWritersInCursorOrder(t *testing.T) {
 	default:
 		t.Skip("exercises concurrent external database writers")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	f := journalScaleDatabase(t)
 	t.Logf("dialect=%s capture=%s", f.dialect, f.RecordJournalCapture())
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -472,7 +471,6 @@ func scaleHeadOf(t *testing.T, repo *SQLiteStore, workspaceID string) string {
 // without losing a transaction in flight, drops its triggers only through
 // the explicit command, and can return to triggers.
 func TestRecordCaptureTriggerMigrationAndRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	schema := newCaptureSchema(t, false)
 	ctx := t.Context()
 

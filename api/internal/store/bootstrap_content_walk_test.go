@@ -24,7 +24,6 @@ type bootstrapContentWalkRow struct {
 
 func bootstrapContentWalkFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	workspace := idgen.New("sw163-")
 	t.Cleanup(func() {

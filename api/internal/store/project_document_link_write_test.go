@@ -48,7 +48,6 @@ func projectLinkWrite(t *testing.T, write func(context.Context) error) projectLi
 }
 
 func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
@@ -104,7 +103,6 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires read-committed MySQL transactions")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
@@ -205,7 +203,6 @@ func projectLinkDelete(repo *SQLiteStore, workspace, id string, at time.Time) fu
 // a progress rebuild that rebuilt nothing (10-28 s with about 4,600
 // projects on MySQL).
 func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() { metadataLogicalSpoolCounting.Store(false) })
 	type costs struct {
@@ -278,7 +275,6 @@ func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
 // point plans the fast path refuses (the write runs again completely). The
 // installed images, stored rows, domain events and realtime events agree.
 func TestProjectLinkedDocumentPointWriteDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Cleanup(func() {
 		legacyMetadataPointPlansOff.Store(false)
 		legacyMetadataPointRefusedForTesting.Store(false)

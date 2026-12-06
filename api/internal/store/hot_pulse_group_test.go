@@ -229,7 +229,6 @@ func TestScaleHotPulseGroupScheduleProjection(t *testing.T) {
 }
 
 func TestScaleHotPulseGroupWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("pulse-group-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "projectUpdates", "userSettings"), workspace, "scale_p21.pulse_group_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -371,7 +370,6 @@ func TestScaleHotPulseGroupUpdateBodyScaling(t *testing.T) {
 }
 
 func TestScaleHotPulseGroupWireTimestamps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, project, initiative := f.data.Workspace.URLKey, idgen.New("pulse-wire-project-"), idgen.New("pulse-wire-initiative-")
 	at := time.Date(2026, 11, 14, 9, 17, 33, 987654321, time.FixedZone(strings.Repeat("detached-pulse-zone", 1000), 5*3600+45*60+31))

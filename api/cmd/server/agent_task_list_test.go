@@ -63,7 +63,6 @@ func agentTaskPollRequest(method, workspace, query, bearer, session string) *htt
 }
 
 func TestAgentTaskListAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo := pulseTestRepo(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey
@@ -78,7 +77,7 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 	}
 	issue := data.Issues[0].ID
 	const privateIssue = "poll-private-issue"
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.poll_anchors", "", nil, func(next *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.poll_anchors", "", nil, func(next *domain.Bootstrap) error {
 		next.Teams = append(next.Teams, private, child)
 		next.TeamSettings[private.ID] = domain.TeamSettings{Access: "private"}
 		next.TeamSettings[child.ID] = domain.TeamSettings{ParentTeamID: private.ID}
@@ -265,7 +264,6 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 }
 
 func TestAgentTaskEmptyPollAllocation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo := pulseTestRepo(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey
@@ -291,7 +289,7 @@ func TestAgentTaskEmptyPollAllocation(t *testing.T) {
 		return (after.TotalAlloc - before.TotalAlloc) / runs
 	}
 	small := allocated()
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.poll_size", "", nil, func(next *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.poll_size", "", nil, func(next *domain.Bootstrap) error {
 		for i := range 1000 {
 			ref := fmt.Sprintf("poll-size-%d", i)
 			next.Projects = append(next.Projects, domain.Project{ID: ref, TeamIDs: []string{data.Teams[0].ID}, MemberIDs: []string{data.Viewer.ID}})

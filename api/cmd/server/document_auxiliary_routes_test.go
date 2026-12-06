@@ -53,13 +53,12 @@ func documentAuxiliaryRoutesKey(prefix string, user domain.User, key *domain.API
 }
 
 func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw130-")
 		stamp := time.Date(2026, time.November, 15, 5, 6, 7, 123456789, time.UTC)
 		live, deleted, blocked := prefix+"live", prefix+"deleted", prefix+"blocked"
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw130_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw130_seed", "", nil, func(data *domain.Bootstrap) error {
 			author := f.principals[1].user
 			revisions := []domain.DocumentRevision{
 				{ID: prefix + "revision-first", DocumentID: live, Title: "First stored occurrence", Content: "inline history", Author: author, AuthorIDs: []string{author.ID, author.ID, ""}, CreatedAt: stamp},

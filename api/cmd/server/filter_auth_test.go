@@ -17,7 +17,6 @@ import (
 )
 
 func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {

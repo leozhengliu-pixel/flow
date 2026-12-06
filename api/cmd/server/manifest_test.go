@@ -15,7 +15,6 @@ import (
 )
 
 func TestManifestExportDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID := f.data.Workspace.URLKey, idgen.New("oauth_app_sw24_")

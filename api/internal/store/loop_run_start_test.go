@@ -100,7 +100,6 @@ func (o *loopRunStartOwner) Close() {
 }
 
 func TestLoopRunStampDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -317,7 +316,6 @@ func clip(text string) string {
 // The stamp selects the versions current in its own transaction, not those
 // of the installed generation the start read pinned earlier.
 func TestLoopRunStampReadsCurrentVersions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

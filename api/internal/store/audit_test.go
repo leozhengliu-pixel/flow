@@ -11,7 +11,6 @@ import (
 )
 
 func TestAuditNativeAggregateID(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, id, templateID := f.data.Workspace.URLKey, idgen.New("emoji_sw31_audit_"), idgen.New("template_sw31_audit_")
 	type outcome struct {
@@ -67,7 +66,6 @@ func TestAuditNativeAggregateID(t *testing.T) {
 }
 
 func TestAuditSynchronousSinkMutation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, bounded := range []bool{false, true} {
 		f := journalScaleDatabase(t)
 		workspace := f.data.Workspace.URLKey

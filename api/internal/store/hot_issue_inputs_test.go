@@ -198,7 +198,6 @@ func TestScaleHotIssueInputsEmptyAndLiteralMentionSemantics(t *testing.T) {
 }
 
 func TestScaleHotIssueInputsUpdateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	actor := f.data.Viewer
@@ -207,7 +206,7 @@ func TestScaleHotIssueInputsUpdateDifferential(t *testing.T) {
 	at := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
 	cycle := domain.Cycle{ID: "p21-input-cycle", TeamID: f.data.Teams[0].ID, Status: "current", StartsAt: at}
 	var issues []domain.Issue
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_issue_inputs_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_issue_inputs_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = append(data.Users, person)
 		data.Labels = append(data.Labels, label)
 		data.Cycles = append(data.Cycles, cycle)

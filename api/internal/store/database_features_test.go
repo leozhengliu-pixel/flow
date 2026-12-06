@@ -3,8 +3,6 @@ package store
 import "testing"
 
 func TestServingStartupRequiresMetadataReadiness(t *testing.T) {
-	// An old deployment may still pass this setting to the new binary.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenDatabaseContext(t.Context(), preparationDatabase(t))
 	if err != nil {
 		t.Fatal(err)

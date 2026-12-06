@@ -120,7 +120,7 @@ func (f scaleTeamMoveFixture) prepare(opts scaleTeamMoveOptions) func(*testing.T
 		f.resetSequenceAndAliases(t)
 		at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		archived := at.Add(time.Hour)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.team_move_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.team_move_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
 				domain.Team{ID: "tm-parent", Name: "Move parent", Key: "TMP"}, domain.Team{ID: "tm-sub", Name: "Move sub", Key: "TMS"},
 				domain.Team{ID: "tm-bare", Name: "Move bare", Key: "TMB"}, domain.Team{ID: "tm-triage", Name: "Move triage", Key: "TMT"},
@@ -192,7 +192,8 @@ func (f scaleTeamMoveFixture) prepare(opts scaleTeamMoveOptions) func(*testing.T
 			}
 		}
 		for _, id := range []string{f.triage.ID, f.visible.ID} {
-			if err := repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), id), workspace, "scale_p21.team_move_issue", id, nil, func(data *domain.Bootstrap) error {
+			ctx := store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), id)
+			if err := repo.MutateWorkspace(ctx, workspace, "scale_p21.team_move_issue", id, nil, func(data *domain.Bootstrap) error {
 				issue, err := issueByID(data, id)
 				if err != nil {
 					return err
@@ -403,7 +404,6 @@ func scaleTeamMoveLabelIDs(issue domain.Issue) []string {
 }
 
 func TestScaleTeamMoveAcceptDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamMoveSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
@@ -504,7 +504,6 @@ func TestScaleTeamMoveAcceptDifferential(t *testing.T) {
 // Concurrent acceptances moving two issues into one team serialize: each
 // bounded result equals one legacy order, with distinct numbers.
 func TestScaleTeamMoveConcurrentSameTeam(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamMoveSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleTeamMoveOptions{project: "tm-p-cross"})
 	owner := f.data.Viewer
@@ -566,7 +565,6 @@ func TestScaleTeamMoveConcurrentSameTeam(t *testing.T) {
 // Auto-applied team suggestions: batch generation and runs move the issue
 // through the same closure, the candidates' teams declared.
 func TestScaleTeamMoveAutoApplyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamMoveSetup(t)
 	workspace := f.data.Workspace.URLKey
 	generate := func(ids ...string) func(*server) *httptest.ResponseRecorder {
@@ -634,7 +632,6 @@ func TestScaleTeamMoveAutoApplyDifferential(t *testing.T) {
 
 // The kernel refuses a callback that leaves its closure before any write.
 func TestScaleTeamMoveKernelRefusals(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamMoveSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleTeamMoveOptions{})
 	for _, test := range []struct {

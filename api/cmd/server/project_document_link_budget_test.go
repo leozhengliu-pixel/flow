@@ -33,7 +33,6 @@ func TestScaleProjectLinkedDocumentHTTPBudget(t *testing.T) {
 	measure := func(t *testing.T, size int) map[string]cost {
 		// A shared external database holds both sizes' workspaces.
 		workspace := fmt.Sprintf("linkbudget-%d-%d", size, time.Now().UnixNano()%1_000_000_000)
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
 		config := platformDatabaseFixtureScaleDatabaseConfig(t)
 		repo, err := store.OpenDatabase(config)
 		if err != nil {
@@ -71,7 +70,7 @@ func TestScaleProjectLinkedDocumentHTTPBudget(t *testing.T) {
 		var team string
 		at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 		for start := 0; start < size; start += 100 {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "seed.projects", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "seed.projects", "", nil, func(data *domain.Bootstrap) error {
 				team = data.Teams[0].ID
 				for index := start; index < min(size, start+100); index++ {
 					id := fmt.Sprintf("project-%05d", index)
@@ -89,7 +88,6 @@ func TestScaleProjectLinkedDocumentHTTPBudget(t *testing.T) {
 			}
 		}
 		_ = repo.Close()
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
 		if repo, err = store.OpenDatabase(config); err != nil {
 			t.Fatal(err)
 		}

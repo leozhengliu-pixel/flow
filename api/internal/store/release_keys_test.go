@@ -13,7 +13,6 @@ import (
 )
 
 func TestReleaseKeyScalars(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)

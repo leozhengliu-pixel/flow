@@ -33,7 +33,6 @@ func commentPolicy(data domain.Bootstrap) any {
 }
 
 func TestIssueAuthorizationCommentPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	for _, test := range []struct {
@@ -45,7 +44,7 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 		{"empty-user-true-unrelated-flag", domain.UserSettings{AgentEnabled: true, SuggestedActionsOnComments: new(true)}, map[string]bool{"unrelated": false}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw49_policy", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw49_policy", "", nil, func(data *domain.Bootstrap) error {
 				data.UserSettings[userID] = test.preference
 				data.WorkspaceSettings.FeatureFlags = test.flags
 				return nil
@@ -124,7 +123,6 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 }
 
 func TestCurrentCommentActionSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -156,7 +154,7 @@ func TestCurrentCommentActionSettings(t *testing.T) {
 		{"missing", false, domain.UserSettings{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw49_current_settings", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw49_current_settings", "", nil, func(data *domain.Bootstrap) error {
 				if test.saved {
 					settings := test.preference
 					settings.AgentInstructions = strings.Repeat("ignored instructions ", 1000)

@@ -14,7 +14,6 @@ import (
 )
 
 func TestRawLogicalRecoveryTightSpool(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	const records = 96

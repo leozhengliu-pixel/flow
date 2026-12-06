@@ -46,7 +46,6 @@ func attachmentJSON(t *testing.T, value any, attachment domain.Attachment) any {
 }
 
 func TestAttachmentCreationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -60,7 +59,7 @@ func TestAttachmentCreationDifferential(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw4.attachment_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw4.attachment_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.CustomerRequests = []domain.CustomerRequest{
 							{ID: "sw4-request", Body: "Target", Creator: user, Attachments: []domain.Attachment{}},
 							{ID: "sw4-other-request", Body: "Keep", Creator: user},

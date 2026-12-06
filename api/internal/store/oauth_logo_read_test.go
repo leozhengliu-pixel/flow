@@ -122,7 +122,6 @@ func TestScaleHotOAuthLogoAtomicRegistryAndErrors(t *testing.T) {
 }
 
 func TestScaleHotOAuthLogoInstallationsDetached(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	clientID := "hot-logo-client-" + f.data.Viewer.ID
@@ -180,7 +179,6 @@ func TestScaleHotOAuthLogoInstallationsDetached(t *testing.T) {
 }
 
 func TestScaleHotOAuthLogoWarmAndReloaded(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	logo := "/uploads/" + f.data.Viewer.ID + "\x00.png"

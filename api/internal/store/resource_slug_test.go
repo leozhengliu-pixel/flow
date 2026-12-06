@@ -13,7 +13,6 @@ import (
 // A successful bounded replacement must preserve both existing installed
 // dispositions; the persisted rows alone do not identify the old rewrite.
 func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	projectID, initiativeID := idgen.New("project-sw26-slug-"), idgen.New("initiative-sw26-slug-")

@@ -12,7 +12,6 @@ import (
 )
 
 func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, fieldScoped := range []bool{false, true} {
 		name := "full-metadata-only"
 		if fieldScoped {

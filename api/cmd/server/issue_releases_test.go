@@ -19,7 +19,6 @@ import (
 )
 
 func TestIssueReleasesRetry(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "releases.db")
 	repo, err := store.OpenSQLite(path)
 	if err != nil {
@@ -46,7 +45,7 @@ func TestIssueReleasesRetry(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 				map[string]string{"title": "Release retry", "teamId": team}, workspace, http.StatusCreated)
-			if err := repo.MutateWorkspace(t.Context(), workspace, "test.seed_release_retry", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.seed_release_retry", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.FeatureFlags = map[string]bool{"releases": true}
 				data.Releases = []domain.Release{{ID: releaseID, Name: "Release"}}
 				return nil
@@ -182,7 +181,7 @@ func issueReleasesSetup(t *testing.T) (scaleTriageWriterFixture, issueReleasesSe
 	seed := issueReleasesSeed{prefix: idgen.New("sw200-"), at: time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)}
 	owner := f.principals[0].user
 	issue := f.triage.ID
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw200_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw200_seed", "", nil, func(data *domain.Bootstrap) error {
 		at := seed.at
 		data.ReleasePipelines = append(data.ReleasePipelines,
 			domain.ReleasePipeline{ID: seed.id("open"), Name: "Open pipeline", TeamIDs: []string{f.public}, FrozenStages: []string{}, Stages: []string{"Open", "Frozen"}, CreatedAt: at, UpdatedAt: at},
@@ -242,7 +241,6 @@ func issueReleasesSetup(t *testing.T) (scaleTriageWriterFixture, issueReleasesSe
 // Reloaded oracle views live until their owning fixture closes, so each
 // scenario group runs on its own fixture.
 func TestIssueReleasesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, group := range []string{"records", "ordinary-development", "misc"} {
 		t.Run(group, func(t *testing.T) { issueReleasesGroup(t, group, -1) })
 	}
@@ -431,7 +429,6 @@ func issueReleasesGroup(t *testing.T, group string, principal int) {
 // Concurrent release writers on one issue serialize: the bounded state equals
 // one of the legacy sequential orders.
 func TestIssueReleasesConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, seed := issueReleasesSetup(t)
 	owner := f.principals[0].user
 	first := func(service *server) *httptest.ResponseRecorder {

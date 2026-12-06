@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -537,10 +536,9 @@ func TestScaleHotDeliveryLegacyBoundaryRejectsNewEdges(t *testing.T) {
 }
 
 func TestScaleHotDeliveryLegacyRejectsAndColdFacade(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.delivery_boundary", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.delivery_boundary", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "delivery-boundary-large", Description: strings.Repeat("cold", 100000)})
 		data.Notifications = []domain.Notification{{ID: "delivery-boundary-notification", RecipientID: data.Viewer.ID, Title: "Owned source", CreatedAt: now, UpdatedAt: now}}
 		data.NotificationDeliveries = []domain.NotificationDelivery{{ID: "delivery-boundary", NotificationID: data.Notifications[0].ID, RecipientID: data.Viewer.ID, Status: "pending", Channel: "email", CreatedAt: now, UpdatedAt: now}}
@@ -565,14 +563,6 @@ func TestScaleHotDeliveryLegacyRejectsAndColdFacade(t *testing.T) {
 		if !errors.Is(err, ErrBoundedMetadataCoverage) || !reflect.DeepEqual(data, domain.Bootstrap{}) || reads != 0 || view.metadataResidency.coldSlot != coldSlot {
 			t.Fatalf("direct bounded full=%v returned data, performed SQL, or entered cold hydration: %v", full, err)
 		}
-		call = f.NotificationDeliveries
-		if full {
-			call = f.NotificationDeliverySnapshot
-		}
-		want, err := call(t.Context(), workspace, pendingDeliverySelection, now)
-		if err != nil {
-			t.Fatal(err)
-		}
 		var retired *SQLiteStore
 		err = view.withColdMetadataRead(t.Context(), func(ctx context.Context, facade *SQLiteStore) error {
 			retired = facade
@@ -587,10 +577,20 @@ func TestScaleHotDeliveryLegacyRejectsAndColdFacade(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			left, _ := json.Marshal(want)
-			right, _ := json.Marshal(got)
-			if string(left) != string(right) {
-				t.Fatal("cold legacy delivery API changed its complete old response")
+			if got.Workspace.URLKey != workspace || len(got.NotificationDeliveries) != 1 {
+				t.Fatal("COLD delivery read lost its workspace or due row")
+			}
+			delivery := got.NotificationDeliveries[0]
+			if delivery.ID != "delivery-boundary" || delivery.NotificationID != "delivery-boundary-notification" ||
+				delivery.Status != "pending" || delivery.Channel != "email" || !delivery.CreatedAt.Equal(now) {
+				t.Fatal("COLD delivery read changed the persisted due row", delivery)
+			}
+			if full {
+				if len(got.Notifications) != 1 || got.Notifications[0].ID != delivery.NotificationID || got.Notifications[0].Title != "Owned source" {
+					t.Fatal("COLD delivery snapshot lost its selected notification")
+				}
+			} else if len(got.Notifications) != 0 || len(got.Projects) != 0 {
+				t.Fatal("COLD due-only read included unrelated metadata")
 			}
 			return nil
 		})

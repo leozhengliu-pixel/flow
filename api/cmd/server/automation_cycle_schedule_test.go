@@ -121,7 +121,7 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 		upcoming = 2
 	}
 	var freshAt time.Time
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw182_fixture", "", nil, func(data *domain.Bootstrap) error {
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw182_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer, data.ViewerRole = f.base.Viewer, f.base.ViewerRole
 		historyActor := data.Viewer
 		if test.inherited {
@@ -719,8 +719,7 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		}
 	})
 	started := time.Now().UTC()
-	// Deliberately no caller-installed metadata frame or ForceFull override:
-	// the original ticker's actual scope resolver is part of this contract.
+	// Let the scheduler select its own metadata inputs.
 	(&server{store: source}).maintainCycleSchedule(ctx, key, time.Now().UTC())
 	finished := time.Now().UTC()
 	result.Started, result.Finished = started, finished
@@ -1018,7 +1017,6 @@ func automationCycleSchedulePair(t *testing.T, f automationCycleScheduleFixture,
 }
 
 func TestCycleScheduleTickerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	for _, reload := range []bool{false, true} {
 		for _, key := range []string{f.data.Workspace.URLKey, ""} {
@@ -1046,7 +1044,6 @@ func TestCycleScheduleTickerDifferential(t *testing.T) {
 }
 
 func TestCycleScheduleFullScopeFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	t.Run("1000-batch-boundary-remains-scoped", func(t *testing.T) {
 		test := automationCycleScheduleCase{name: "scoped-control", schedule: "immediate", bulk: 1001,
@@ -1069,7 +1066,6 @@ func TestCycleScheduleFullScopeFallback(t *testing.T) {
 }
 
 func TestCycleScheduleAdmissionShape(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	var singlePeak int
 	for _, duplicates := range []int{1, 64} {
@@ -1106,7 +1102,6 @@ func TestCycleScheduleAdmissionShape(t *testing.T) {
 }
 
 func TestCycleScheduleRefusalRollbackAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := automationCycleScheduleSetup(t)
 	test := automationCycleScheduleCase{name: "failure", schedule: "immediate", collision: true}
 	for _, failure := range []string{"cancelled", "rollback", "missing-workspace"} {

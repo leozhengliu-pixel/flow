@@ -16,7 +16,6 @@ import (
 )
 
 func TestContentRowOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, resource := f.data.Workspace.URLKey, idgen.New("sw351-resource-")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

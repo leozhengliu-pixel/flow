@@ -170,7 +170,6 @@ func TestReloadActualPolicyWarmStaleCancellation(t *testing.T) {
 }
 
 func TestReloadLargePolicyRefusesBeforeDecode(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	view, err := fixture.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -288,7 +287,6 @@ func TestReloadLargeNormalizationBase(t *testing.T) {
 }
 
 func TestReloadPolicyOnlyProbeKeepsLiteralAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	probe := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes,
 		workspaces: map[string]domain.Bootstrap{}, metadataResidency: newMetadataResidency()}

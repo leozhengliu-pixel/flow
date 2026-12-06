@@ -20,7 +20,6 @@ import (
 
 func bootstrapProjectionReadSetup(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 }
 
 func bootstrapProjectionReadEncode(t *testing.T, data domain.Bootstrap) []byte {
@@ -60,7 +59,7 @@ func bootstrapProjectionReadCompare(t *testing.T, ctx context.Context, want doma
 func bootstrapProjectionReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	t.Helper()
 	snapshotReadSeed(t, f, prefix, body)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw143_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.sw143_seed", "", nil, func(data *domain.Bootstrap) error {
 		actor := data.Viewer
 		actor.Name = "Body actor <>&"
 		data.Projects[0].Comments = []domain.Comment{{ID: prefix + "project-comment", Body: body, BodyData: map[string]any{"text": body}, User: actor}}
@@ -411,7 +410,7 @@ func TestBootstrapPermissionProjectedHeaderJSON(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw143-M-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw143_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw143_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -432,7 +431,7 @@ func TestBootstrapPermissionProjectedHeaderJSON(t *testing.T) {
 		{"guest-explicit-grant", guest}, {"sub-team-inheritance", inherited},
 	}
 	keys := map[string][]domain.APIKey{}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw143_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw143_policy", "", nil, func(data *domain.Bootstrap) error {
 		for _, principal := range principals {
 			data.UserSettings[principal.user.ID] = defaultUserSettings(principal.user.ID)
 			for _, restriction := range []string{"all", "empty", "set"} {

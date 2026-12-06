@@ -51,7 +51,6 @@ func (s *retainedUploadReleaseStorage) Delete(ctx context.Context, name string) 
 }
 
 func TestRetainedUploadReleaseDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -69,7 +68,7 @@ func TestRetainedUploadReleaseDifferential(t *testing.T) {
 			names = append(names, prefix+"-free.pdf", "../invalid", "", "slash/file.pdf")
 			now := time.Now().UTC()
 			for _, key := range []string{workspace, other.Workspace.URLKey} {
-				if err := repo.MutateWorkspace(t.Context(), key, "scale_p21.sw133_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "scale_p21.sw133_seed", "", nil, func(data *domain.Bootstrap) error {
 					attachment := prefix + "-own.pdf"
 					if key == other.Workspace.URLKey {
 						attachment = prefix + "-foreign.pdf"

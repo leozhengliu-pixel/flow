@@ -31,7 +31,6 @@ type typedAttachmentOutcome struct {
 
 func typedAttachmentSeed(t *testing.T, count int) typedAttachmentFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	prefix := idgen.New("sw16-typed-attachment-")
 	issues := make([]domain.Issue, count)

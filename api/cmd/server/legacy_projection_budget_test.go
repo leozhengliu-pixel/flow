@@ -25,7 +25,6 @@ func (w *blockedProjectionWriter) Write(p []byte) (int, error) {
 }
 
 func TestLegacyBootstrapAndResourceShareProjectionBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	repo := pulseTestRepo(t)
 	workspace := repo.Bootstrap().Workspace.URLKey

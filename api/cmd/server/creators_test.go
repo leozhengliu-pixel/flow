@@ -73,7 +73,6 @@ func creationState(t *testing.T, repo *store.SQLiteStore, workspace, kind string
 }
 
 func TestCreatorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

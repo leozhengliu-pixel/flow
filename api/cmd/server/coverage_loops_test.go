@@ -16,7 +16,6 @@ import (
 )
 
 func TestLoopReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID, runID := f.data.Workspace.URLKey, idgen.New("loop_sw24_"), idgen.New("run_sw24_")

@@ -679,7 +679,7 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 	if err := fixture.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw226_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw226_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationDeliveries = integrationStreamClone(before).IntegrationDeliveries
 		data.IntegrationConnections = integrationStreamClone(before).IntegrationConnections
 		return nil
@@ -704,7 +704,7 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 		}
 	}
 	for _, peer := range peerMutations {
-		if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw226_peer_shape", "", nil, peer.mutate); err != nil {
+		if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw226_peer_shape", "", nil, peer.mutate); err != nil {
 			t.Fatal(err)
 		}
 		for name, want := range peer.shapes {
@@ -954,7 +954,6 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 }
 
 func TestIntegrationRowStreamDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	for _, test := range []string{
 		"raw-equality", "native-nul", "loaded-only-defaults", "peer-payload", "peer-config",

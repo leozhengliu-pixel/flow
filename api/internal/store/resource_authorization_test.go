@@ -15,7 +15,6 @@ import (
 )
 
 func TestResourceAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw308-")
@@ -172,7 +171,6 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 }
 
 func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -214,7 +212,6 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 }
 
 func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -292,7 +289,6 @@ func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 }
 
 func TestResourceAuthorizationReleaseAndAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("sw308-owned-")
@@ -360,7 +356,6 @@ func TestResourceAuthorizationReleaseAndAuthority(t *testing.T) {
 }
 
 func TestResourceAuthorizationBorrowedSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("sw308-snapshot-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.sw308.snapshot", "", nil, func(data *domain.Bootstrap) error {

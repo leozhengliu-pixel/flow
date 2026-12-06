@@ -133,14 +133,13 @@ func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWrit
 }
 
 func TestResourceWindowRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("w", 32))))
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw124-")
 		at := time.Date(2026, time.November, 15, 12, 13, 14, 123456789, time.UTC)
 		privateTeam, childTeam := "", ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw124_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw124_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, item := range data.Projects {
 				if item.ID == "m2-unrelated" {
 					privateTeam = item.TeamIDs[0]

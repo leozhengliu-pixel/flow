@@ -12,10 +12,9 @@ import (
 )
 
 func TestScaleMigrateResidentPolicyReaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.policy_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "p21-migrate-private", Key: "Private", Name: "Private", Private: true}, domain.Team{ID: "p21-migrate-child", Key: "Child", Name: "Child"})
 		data.TeamSettings["p21-migrate-private"] = domain.TeamSettings{TeamID: "p21-migrate-private", Access: "private", AgentGuidance: "private guidance"}
 		data.TeamSettings["p21-migrate-child"] = domain.TeamSettings{TeamID: "p21-migrate-child", ParentTeamID: "p21-migrate-private", Access: "public", AgentGuidance: "child guidance"}
@@ -79,11 +78,10 @@ func TestScaleMigrateResidentPolicyReaders(t *testing.T) {
 }
 
 func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	public, private, child := "p21-migrate-public", "p21-migrate-private", "p21-migrate-child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_matrix", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.policy_matrix", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: "Public"}, domain.Team{ID: private, Key: "Private", Private: true}, domain.Team{ID: child, Key: "Child"})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}

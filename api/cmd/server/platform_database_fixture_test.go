@@ -183,7 +183,7 @@ func TestScaleFixturePreservesExistingAccountPlatformDatabaseFixture(t *testing.
 func scaleServerTestStores(t *testing.T) map[string]*store.SQLiteStore {
 	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}

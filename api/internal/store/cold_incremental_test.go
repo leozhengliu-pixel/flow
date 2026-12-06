@@ -21,11 +21,10 @@ import (
 // workspace holding many metadata collections.
 func coldIncrementalFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.cold_incremental_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.cold_incremental_seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 4 {
 			data.Labels = append(data.Labels, domain.IssueLabel{ID: fmt.Sprintf("ci-label-%d", i), Name: fmt.Sprintf("Label %d", i), Color: "#aabbcc", CreatedAt: at})
 		}

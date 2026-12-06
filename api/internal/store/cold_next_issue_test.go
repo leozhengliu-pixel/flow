@@ -20,7 +20,7 @@ func TestColdPreferencesPreserveNextIssueNumber(t *testing.T) {
 			f, view, workspace := scaleColdPreferenceFixture(t)
 			if mode == "sql-reloaded" {
 				decodes := f.WorkspaceMetadataDecodes()
-				loaded, stamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+				loaded, stamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 				if err != nil {
 					t.Fatal("actual SQL reload", err)
 				}

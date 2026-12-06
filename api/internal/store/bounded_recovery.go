@@ -914,7 +914,7 @@ func (s *SQLiteStore) reloadResidentWorkspace(ctx context.Context, workspace str
 	return s.reloadResidentWorkspaceLogical(ctx, workspace, false)
 }
 
-// checkResidentMutationCopy is the bounded counterpart to checkMutationCopy.
+// checkResidentMutationCopy checks the installed generation under the writer lock.
 // The writer checks the logical source itself because an uncertified source
 // can outlive the policy snapshot's stamp.
 func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string) error {

@@ -31,7 +31,6 @@ func headerLegacyUsers(t *testing.T, f scaleFixture) []domain.User {
 }
 
 func TestMetadataHeaderByteOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := openJournalScaleDatabase(t, preparationDatabase(t))
 	workspace := f.data.Workspace.URLKey
 	prefix := idgen.New("sw0-header-order-")
@@ -104,7 +103,6 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 }
 
 func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite TEXT and BLOB have distinct LENGTH semantics")
@@ -183,7 +181,6 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 }
 
 func TestMetadataHeaderCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())

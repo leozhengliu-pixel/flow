@@ -13,7 +13,6 @@ import (
 )
 
 func TestResolvedReferenceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	projectID, userID := idgen.New("project_resolved_"), idgen.New("usr_resolved_")
@@ -114,11 +113,10 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 }
 
 func TestResolvedRejectsAndDispatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("project_resolved_guard_")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resolved_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.resolved_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Retained"})
 		return nil
 	}); err != nil {

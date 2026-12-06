@@ -239,7 +239,6 @@ func TestInstalledWorkspaceConstantWork(t *testing.T) {
 }
 
 func TestInstalledWorkspaceProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("PostgreSQL text columns cannot retain a physical NUL key")

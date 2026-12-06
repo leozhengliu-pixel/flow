@@ -117,7 +117,6 @@ func TestScaleHotTeamMemberRequestNativeDevelopment(t *testing.T) {
 }
 
 func TestScaleHotTeamMemberRequestSourceAndAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForTesting(t.Context())

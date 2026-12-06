@@ -70,7 +70,6 @@ func scalePulseLegacyWrite(ctx context.Context, repo *store.SQLiteStore, workspa
 }
 
 func TestScalePulseSummaryWriterServerPolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	previousDefaults := domain.CurrentCreationDefaults()
 	defer domain.SetCreationDefaults(previousDefaults)
 	email, desktop, format := false, true, "immediate"
@@ -122,7 +121,7 @@ func TestScalePulseSummaryWriterServerPolicyDifferential(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
 						data.WorkspaceSettings.FeatureFlags["pulse"] = !scenario.disabled
 						data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule = "daily"
 						cursor := end.Add(-24 * time.Hour)
@@ -220,7 +219,6 @@ func TestScalePulseSummaryWriterServerPolicyDifferential(t *testing.T) {
 }
 
 func TestScalePulseSummaryWriterSchedulerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -234,7 +232,7 @@ func TestScalePulseSummaryWriterSchedulerDifferential(t *testing.T) {
 		end := time.Date(2026, 11, 16, 6, 0, 0, 0, time.UTC)
 		notificationID := "pulse_" + user.ID + "_" + strconv.FormatInt(end.Unix(), 10)
 		projectID := "pulse-scheduler-" + user.ID
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule = "daily"
 			settings := data.UserSettings[user.ID]
@@ -257,7 +255,7 @@ func TestScalePulseSummaryWriterSchedulerDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
 				data.Settings["pulseDeliveryCursors"] = map[string]time.Time{user.ID: end.Add(-24 * time.Hour)}
 				data.Notifications = slices.DeleteFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == notificationID })
 				data.NotificationDeliveries = slices.DeleteFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.NotificationID == notificationID })

@@ -20,7 +20,6 @@ import (
 // rewritten by the issue index sync (several documents in one write, next to
 // unchanged and new ones) and by the bounded search-index migration.
 func TestSearchDocumentsStayFindableAfterRewrites(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	prefix, workspace := idgen.New("sw466-"), f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 18, 1, 2, 3, 0, time.UTC)

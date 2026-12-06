@@ -91,7 +91,6 @@ func renameFixture(t *testing.T) (*SQLiteStore, *memoryObjects, domain.AgentSess
 // body, a credential, a developer token and an OAuth grant, and checks that
 // all of it is found under the new key and nothing is left under the old.
 func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	ctx := context.Background()
 	repo, objects, session, reply := renameFixture(t)
 	const oldKey, newKey, otherKey = "test-workspace", "renamed-workspace", "rename-other"

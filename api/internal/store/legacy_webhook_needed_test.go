@@ -156,7 +156,6 @@ func TestLegacyWebhookIdentityPinsAndFailures(t *testing.T) {
 }
 
 func TestLegacyWebhookAuthoritativeChatFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, connection := idgen.New("sw97-chat-workspace-"), idgen.New("sw97-chat-")
 	off := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{}}
@@ -242,7 +241,6 @@ func TestLegacyWebhookRetainedGeneration(t *testing.T) {
 }
 
 func TestLegacyWebhookWarmAndReloaded(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, item := range []struct {

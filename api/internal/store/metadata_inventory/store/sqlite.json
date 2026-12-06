@@ -488,15 +488,6 @@
         "store/SQLiteStore.CancelWorkspaceDeletion"
       ]
     },
-    "ReloadAllWorkspaces": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests.",
-      "accessors": [
-        "Bootstrap",
-        "decodeWorkspaceMetadata"
-      ]
-    },
     "ScheduleWorkspaceDeletion": {
       "owner": "P21",
       "status": "unmigrated",
@@ -540,14 +531,13 @@
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
-        "store/SQLiteStore.createWorkspace",
         "store/SQLiteStore.createResidentWorkspace"
       ]
     },
     "dispatchMutation": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests. Desktop acknowledgements dispatch only with the private certified callback marker and exact event, so arbitrary callbacks sharing the public event cannot receive a sparse input. desktop ack write/desktop ack routes prove ordinary full-writer hydration, actor/count/aggregate effects, canonical rebasing, audit transaction/rollback, account and last-workspace publication, empty aggregates, opt-in rejection and the actual route permission matrix; flag-off remains the original dispatcher.",
+      "reason": "Serving stores dispatch selected writers and require admission for a COLD write facade. Desktop acknowledgements dispatch only with the private certified callback marker and exact event. Their tests cover actor and aggregate effects, canonical rebasing, audit rollback, account and last-workspace publication, empty aggregates and the route permission matrix.",
       "accessors": [
         "Bootstrap",
         "mutateFull",

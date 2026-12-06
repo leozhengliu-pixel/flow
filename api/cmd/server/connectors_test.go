@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleConnectorDiscoveryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	var calls atomic.Int32
 	var failing atomic.Bool
 	upstream := fakeRuntimeConnector(t, &calls, &failing)
@@ -27,7 +26,7 @@ func TestScaleConnectorDiscoveryDifferential(t *testing.T) {
 			{ID: "m1-owned", Name: "Owned", Kind: "mcp", Status: "approved", OwnerID: f.data.Viewer.ID, URL: upstream.URL},
 			{ID: "m1-rejected", Name: "Rejected", Kind: "mcp", Status: "rejected", Shared: true, URL: upstream.URL},
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 			data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 			data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private}
@@ -101,7 +100,7 @@ func TestScaleConnectorDiscoveryDifferential(t *testing.T) {
 		}
 		// Revocation is a connector-policy change, independent of team content.
 		// Replayed discovery must use the current policy rather than an old run.
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.revoke", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.revoke", "", nil, func(data *domain.Bootstrap) error {
 			off := false
 			data.WorkspaceSettings.MCPConnectors = &off
 			return nil
@@ -120,7 +119,7 @@ func TestScaleConnectorDiscoveryDifferential(t *testing.T) {
 				}
 			}
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.large_policy", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.large_policy", "", nil, func(data *domain.Bootstrap) error {
 			large := make([]applicationPolicy, 1500)
 			for i := range large {
 				large[i] = applicationPolicy{ID: idgen.New("m1-policy-"), Name: strings.Repeat("Policy ", 20), Kind: "mcp", Status: "approved", Shared: true, URL: upstream.URL}
@@ -136,7 +135,7 @@ func TestScaleConnectorDiscoveryDifferential(t *testing.T) {
 		if tools, err := bounded.discoverAgentRunConnectors(t.Context(), grant); err != nil || len(tools) != 0 {
 			t.Fatal("disabled connectors unnecessarily loaded oversized policy")
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.enable", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.enable", "", nil, func(data *domain.Bootstrap) error {
 			on := true
 			data.WorkspaceSettings.MCPConnectors = &on
 			return nil

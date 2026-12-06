@@ -20,7 +20,6 @@ import (
 // rolloutEnv is the flag-off rollout state: hydration and journal on.
 func rolloutEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 }
 
 // rolloutWorkspaces registers one owner and creates count workspaces.

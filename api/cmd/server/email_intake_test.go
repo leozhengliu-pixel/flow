@@ -23,13 +23,12 @@ func intakeRequest(f policyDifferentialFixture, user domain.User, key *domain.AP
 }
 
 func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		addressID := idgen.New("email_intake_sw15_")
 		stamp := time.Date(2026, 11, 13, 1, 2, 3, 4, time.FixedZone("wire-zone", 3661))
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.intake_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.intake_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.EmailIntakeAddresses = []domain.EmailIntakeAddress{{
 				ID: addressID, TeamID: f.public, LocalPart: "help", Domain: "intake.example.test", Address: "help@intake.example.test",
 				InboundTokenHash: "private-current-token", VerificationToken: "verification", VerificationState: "verified",
@@ -99,7 +98,6 @@ func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
 }
 
 func TestEmailIntakeLegacyAggregateClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -119,7 +117,7 @@ func TestEmailIntakeLegacyAggregateClosure(t *testing.T) {
 			t.Run(operation.name, func(t *testing.T) {
 				repo.SetWebhookSink(nil)
 				repo.SetRealtimeSink(nil)
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.intake_reset", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.intake_reset", "", nil, func(data *domain.Bootstrap) error {
 					data.Documents = []domain.Document{{
 						ID: idgen.New("doc_sw15_"), Title: "Earlier aggregate reference", Creator: f.data.Viewer,
 						ContentData: map[string]any{"id": addressID, "marker": "earlier-typed-document-map", "hiddenCount": 37},

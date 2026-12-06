@@ -133,10 +133,6 @@ var metadataResidencyFields = sync.OnceValue(func() map[string]string {
 	return fields
 })
 
-func boundedMetadataFixtureRequested(driver string) bool {
-	return metadataFeatureEnabled("FLOW_BOUNDED_METADATA", driver)
-}
-
 func validateBoundedMetadataCoverage() error {
 	if _, err := metadataConsumerReviews(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)

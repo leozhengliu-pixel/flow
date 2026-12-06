@@ -14,7 +14,6 @@ import (
 )
 
 func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "")
 	db := newScaleDatabase(t)
 	seed, found := db.repo.BootstrapFor(db.key)
@@ -26,7 +25,7 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	const teamID, docID, previousSlug = "budget-team", "budget-document", "budget-previous-slug"
 	const privateTeamID = "budget-parent-0/private"
 	const issueTemplateID, hiddenIssueTemplateID, hiddenProjectTemplateID = "budget-issue-template", "budget-hidden-issue-template", "budget-hidden-project-template"
-	if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.document_team_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_team_budget", "", nil, func(data *domain.Bootstrap) error {
 		parent := ""
 		for i := range 10 {
 			id := fmt.Sprintf("budget-parent-%d", i)
@@ -68,7 +67,7 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 				if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
 					t.Fatal(err)
 				}
-				if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.document_team_noise", "", nil, func(data *domain.Bootstrap) error {
+				if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_team_noise", "", nil, func(data *domain.Bootstrap) error {
 					body := strings.Repeat("unrelated fixture content ", 256)
 					for i := range 100 {
 						id := fmt.Sprintf("budget-noise-%d", i)

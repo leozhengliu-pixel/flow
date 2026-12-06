@@ -106,7 +106,6 @@ func gitHubResponse(t *testing.T, service *server, w *httptest.ResponseRecorder,
 }
 
 func TestGitHubIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

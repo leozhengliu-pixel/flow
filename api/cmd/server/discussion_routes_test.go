@@ -19,7 +19,6 @@ import (
 // Invoke the real handlers with the harness's authenticated actor context so
 // this table reaches the ordinary Tier A writer without an issue-record marker.
 func TestDiscussionRoutesGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -31,7 +30,7 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 	prefix := idgen.New("sw106-")
 	rootID, replyID := prefix+"root", prefix+"reply"
 	stamp := time.Now().UTC().Add(-time.Minute)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw106_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
 				data.Issues[index].SubscriberIDs = []string{owner.ID, member.ID}
@@ -92,7 +91,7 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 			data.Comments[issue.ID][0].Resolved = true
 			data.Comments[issue.ID][0].ThreadSummary = &domain.CommentThreadSummary{Content: "Existing summary"}
 		}
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw106_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})

@@ -8,11 +8,10 @@ import (
 )
 
 func TestScaleCredentialReadDetectsMetadataDrift(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, repo := range resourceAccessScaleStores(t) {
 		t.Run(name, func(t *testing.T) {
 			workspace, principal := repo.data.Workspace.URLKey, repo.data.Viewer.ID
-			if err := repo.MutateWorkspace(t.Context(), workspace, "test.scope_fixture", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.scope_fixture", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects, domain.Project{ID: "scope-drift-project"})
 				return nil
 			}); err != nil {
@@ -22,7 +21,7 @@ func TestScaleCredentialReadDetectsMetadataDrift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "test.scope_changed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.scope_changed", "", nil, func(data *domain.Bootstrap) error {
 				for i := range data.Projects {
 					if data.Projects[i].ID == "scope-drift-project" {
 						data.Projects[i].Name = "Changed during read"

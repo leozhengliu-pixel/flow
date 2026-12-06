@@ -80,13 +80,12 @@ func scaleResourceRequestReleased(t *testing.T, repo *store.SQLiteStore, handoff
 }
 
 func TestScaleResourceRequestLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		prefix := idgen.New("p21-request-resource-")
 		projectID, initiativeID := prefix+"project", prefix+"initiative"
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_request_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.resource_request_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: projectID, SlugID: prefix + "project-current", PreviousSlugIDs: []string{prefix + "project-old"},
 				Name: "Request project", Description: strings.Repeat("owned detail ", 30000),
@@ -303,12 +302,11 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 }
 
 func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		prefix := idgen.New("p21-resource-wire-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_wire_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.resource_wire_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{ID: prefix + "project", SlugID: prefix + "current-project", PreviousSlugIDs: []string{prefix + "old-project"}, Name: "Project", Description: "Owned wire detail", TeamIDs: []string{f.public}, Comments: []domain.Comment{{ID: prefix + "comment", Body: "Comment", User: data.Viewer}}})
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: prefix + "initiative", SlugID: prefix + "current-initiative", PreviousSlugIDs: []string{prefix + "old-initiative"}, Name: "Initiative", ProjectIDs: []string{prefix + "project"}, Creator: data.Viewer})
 			return nil

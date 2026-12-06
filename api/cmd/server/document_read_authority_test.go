@@ -28,7 +28,6 @@ import (
 // ceiling instead of the host's physical memory.
 func documentReadAuthorityEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 	t.Cleanup(func() {
 		documentListEncodedHook, documentReadPreparedHook = nil, nil
@@ -274,7 +273,7 @@ func seedDocumentReadAuthority(t *testing.T, repo *store.SQLiteStore, bodyBytes 
 		granted: prefix + "granted", deleted: prefix + "deleted", plain: prefix + "plain",
 	}
 	at := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "document_authority.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "document_authority.seed", "", nil, func(data *domain.Bootstrap) error {
 		privateTeam := ""
 		for _, team := range data.Teams {
 			if strings.HasPrefix(team.ID, "m2-private-") {

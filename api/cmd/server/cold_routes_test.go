@@ -101,7 +101,6 @@ func coldRoutesServe(t *testing.T, service *server, request *http.Request) *http
 }
 
 func TestColdLoopRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, app := f.data.Workspace.URLKey, idgen.New("sw191-app-")
@@ -134,7 +133,7 @@ func TestColdLoopRoutesDifferential(t *testing.T) {
 			if err := json.Unmarshal(saved, &data); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_reset", "", nil, func(target *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_reset", "", nil, func(target *domain.Bootstrap) error {
 				*target = data
 				return nil
 			}); err != nil {

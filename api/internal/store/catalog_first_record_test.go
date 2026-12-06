@@ -52,7 +52,6 @@ func scaleCompleteWorkspaceCatalog(t *testing.T, f scaleFixture, workspace strin
 // checkpoint. A flag-on writer with an older snapshot must count those
 // summaries when it publishes the first checkpoint.
 func TestRecordJournalMySQLCheckpointUsesCurrentOmissions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := captureMySQLFixture(t)
 	workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 	ctx := t.Context()
@@ -93,7 +92,6 @@ func TestRecordJournalMySQLBackfillLockOrder(t *testing.T) {
 		{"flag-off-writer", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := captureMySQLFixture(t)
 			workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -181,11 +179,10 @@ func scaleCatalogCheckpoint(t *testing.T, f scaleFixture, workspace, field strin
 // records, catalog or old-writer repair is incomplete") and the installed
 // copy stayed stale.
 func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "catalog-first-" + f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.catalog_first_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.catalog_first_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowDefinitions = []domain.WorkflowDefinition{{ID: workflowID, Name: "First run", Enabled: true}}
 		data.WorkflowRuns = nil
 		data.Settings["catalog-first-target"] = map[string]any{"value": "before"}
@@ -285,7 +282,7 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 		t.Fatal("SQL reload with coverage", err)
 	}
 	reloaded := scaleColdTeamNative(t, fresh, workspace)
-	legacyReload, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	legacyReload, _, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +304,6 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 // omission count, and a collection with older uncatalogued records is left
 // to the backfill.
 func TestScaleCatalogNewCollectionCheckpointBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scaleCompleteWorkspaceCatalog(t, f, workspace)

@@ -45,7 +45,6 @@ func appendRows(t *testing.T, repo *SQLiteStore, workspace string) []appendingAp
 }
 
 func TestAppendingDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	initial := make([]domain.AIConversation, 80)
@@ -142,7 +141,6 @@ func TestAppendingDifferential(t *testing.T) {
 }
 
 func TestAppendingRejectsAndRollsBack(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	existing := domain.AIConversation{ID: "existing", UserID: f.data.Viewer.ID, Title: "Keep"}
@@ -229,7 +227,6 @@ func TestAppendingRejectsAndRollsBack(t *testing.T) {
 }
 
 func TestAppendingFirstShapeAndConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "aiConversations"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
@@ -290,7 +287,6 @@ func TestAppendingFirstShapeAndConcurrent(t *testing.T) {
 }
 
 func TestAppendingLegacyDispatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	called := false
 	err := f.MutateWorkspaceAppending(t.Context(), f.data.Workspace.URLKey, "application_policy.updated", "", nil, MetadataAppendScope{AppendKinds: []string{"invalid"}}, func(data *domain.Bootstrap) error {

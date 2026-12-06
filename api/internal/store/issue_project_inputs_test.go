@@ -140,13 +140,12 @@ func TestScaleIssueProjectProgressNativeStatePrecedence(t *testing.T) {
 }
 
 func TestScaleIssueProjectInputsWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	project := domain.Project{ID: "p21-selected-reload-project", Name: "Selected", CreatedAt: time.Now().UTC(), Description: strings.Repeat("legal selected project ", 10000)}
 	target := domain.Issue{ID: "p21-selected-reload-issue", Project: &domain.ProjectSummary{ID: project.ID}}
 	document := domain.Document{ID: "p21-selected-reload-document", IssueID: target.ID, ProjectIDs: []string{project.ID}, CreatedAt: project.CreatedAt, Content: "Selected"}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.issue_inputs_reload_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.issue_inputs_reload_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		data.Documents = append(data.Documents, document)
 		return nil

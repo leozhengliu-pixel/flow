@@ -16,7 +16,6 @@ import (
 
 func genericJSONRepo(t *testing.T) *SQLiteStore {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "1")
 	disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()
 	repo := &SQLiteStore{
 		workspaces: map[string]domain.Bootstrap{"sw248": {}}, lastWorkspaceKey: "sw248",

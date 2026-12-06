@@ -201,7 +201,6 @@ func callNamed(expression ast.Expr, name string) bool {
 // would make: project-less issues produce no metadata (as legacy), project
 // progress and team moves are refused.
 func TestBoundedIssueMetadataRefusal(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)

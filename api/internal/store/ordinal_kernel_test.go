@@ -50,14 +50,13 @@ func TestOrdinalKernelValidatesBeforeWork(t *testing.T) {
 }
 
 func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{"success", "callback-error", "actor-error", "cancel", "merge-error", "output-error"} {
 		t.Run(mode, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			id, connection := "sw202-kernel-"+mode, "sw202-kernel-connection-"+mode
 			at := time.Date(2026, 11, 16, 3, 4, 5, 6, time.UTC)
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_kernel_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw202_kernel_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = integrationDeliveryData(*data, id, connection, at)
 				return nil
 			}); err != nil {
@@ -162,7 +161,6 @@ func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
 }
 
 func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -171,7 +169,7 @@ func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 			actor := f.data.Viewer
 			storedActor := actor
 			storedActor.Name = "Stored directory name"
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_kernel_display_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw202_kernel_display_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = integrationDeliveryData(*data, id, connection, at)
 				index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == actor.ID })
 				if index < 0 {
@@ -229,7 +227,6 @@ func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 }
 
 func TestOrdinalKernelRetriesWithCapturedLargeOutput(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id, connection := "sw202-kernel-retry-"+f.data.Workspace.ID, "sw202-kernel-retry-connection"

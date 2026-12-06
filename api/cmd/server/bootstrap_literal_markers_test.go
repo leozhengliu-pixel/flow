@@ -12,11 +12,10 @@ import (
 )
 
 func TestBootstrapDerivedLiteralMarker(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	literal := "Keep \x00flow-p21-bootstrap-body:" + strings.Repeat("a", 32) + ":7 as ordinary text"
 	for _, repo := range scaleServerTestStores(t) {
 		f := issueBootstrapRoutesSeed(t, repo)
-		err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw151_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw151_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Loops {
 				if data.Loops[index].ID == f.loop {
 					data.Loops[index].Instructions = literal

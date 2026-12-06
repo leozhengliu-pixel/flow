@@ -49,13 +49,12 @@ func memberImage(t *testing.T, repo *store.SQLiteStore, workspace string) string
 }
 
 func TestTriageTeamMoveKeepsStaleMemberSnapshots(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamMoveSetup(t)
 	workspace := f.data.Workspace.URLKey
 	seed := f.prepare(scaleTeamMoveOptions{auto: true, triageIssue: true, project: "tm-p-cross"})
 	f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
 		seed(t)
-		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw185_members", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw185_members", "", nil, func(data *domain.Bootstrap) error {
 			stale := data.Viewer
 			stale.Name = "Stored member snapshot"
 			data.Members = []domain.WorkspaceMember{{User: stale, Role: "guest", Status: "suspended", JoinedAt: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)}}

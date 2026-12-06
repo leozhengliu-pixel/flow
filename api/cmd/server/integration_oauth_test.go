@@ -42,7 +42,6 @@ func oAuthJSON(t *testing.T, value any) any {
 }
 
 func TestIntegrationOAuthDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -106,7 +105,7 @@ func TestIntegrationOAuthDifferential(t *testing.T) {
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw5.reset_oauth", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw5.reset_oauth", "", nil, func(data *domain.Bootstrap) error {
 					data.IntegrationConnections = []domain.IntegrationConnection{
 						{ID: target, Provider: "slack", Name: "Target", Status: "connected", OAuthAuthorized: variant != "not-authorized", Config: map[string]string{
 							"tokenURL": provider.URL + "/token", "revokeURL": provider.URL + "/revoke", "clientID": "sw5-client",

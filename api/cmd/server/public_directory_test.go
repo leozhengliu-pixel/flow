@@ -150,7 +150,7 @@ var publicDirectoryRoutes = []struct {
 func seedPublicDirectory(t *testing.T, f policyDifferentialFixture, prefix string) (private, child string) {
 	t.Helper()
 	at := time.Date(2025, 4, 5, 6, 7, 8, 9, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "public_directory.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "public_directory.fixture", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			switch {
 			case strings.HasPrefix(team.ID, "m2-private-"):
@@ -333,7 +333,6 @@ func TestScalePublicDirectoryPageWalk(t *testing.T) {
 // sub-team member under every credential shape, with handoffs, refusals,
 // cancellation, development mode and a reloaded source.
 func TestScalePublicDirectoryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-")
@@ -487,7 +486,6 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 // (store.MetadataRecordBatchMaxKeys): a directory reads whole collections,
 // so the bounded reader must not answer 503 where the legacy one answers.
 func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-batch-")
@@ -555,7 +553,6 @@ func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
 // 200 at once, without a whole-workspace decode, refused wait or retained
 // work, and their SQL statement count does not grow with the workspace.
 func TestScalePublicDirectoriesIgnoreLegacyViewLane(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-lane-")

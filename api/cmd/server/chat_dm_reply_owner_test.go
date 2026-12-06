@@ -16,7 +16,6 @@ import (
 )
 
 func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, mode := range []string{"completed", "caller-closed", "coordination-canceled", "platform-final"} {
 		t.Run(mode, func(t *testing.T) {
 			f, database, _ := chatFixture(t)

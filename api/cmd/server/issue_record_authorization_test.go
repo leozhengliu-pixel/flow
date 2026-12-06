@@ -15,7 +15,6 @@ import (
 )
 
 func TestIssueRecordAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		other := resourceAccessScaleFixture(t, repo)
 		f := setupPolicyDifferential(t, repo)
@@ -24,7 +23,7 @@ func TestIssueRecordAuthorizationDifferential(t *testing.T) {
 		projectID, cycleID := prefix+"project", prefix+"cycle"
 		var privateIssue domain.Issue
 		var publicTeam domain.Team
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw187_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw187_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, issue := range data.Issues {
 				if issue.Team.Private {
 					privateIssue = issue

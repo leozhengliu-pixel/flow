@@ -18,7 +18,6 @@ import (
 func peerScaleStores(t *testing.T) (*SQLiteStore, *SQLiteStore, string) {
 	t.Helper()
 	// The original peer installer updates a decoded workspace.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := DatabaseConfig{Driver: os.Getenv("FLOW_TEST_DATABASE_DRIVER"), URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 4}
 	if (config.Driver == "") != (config.URL == "") {
 		t.Fatal("both database test variables are required")
@@ -51,7 +50,7 @@ func peerScaleStores(t *testing.T) (*SQLiteStore, *SQLiteStore, string) {
 	if _, err := writer.CreateWorkspace(ContextWithActor(t.Context(), user), "P11 store workspace", workspace, "us"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "test.p11_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := writer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.p11_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p11-record", Name: "before", Description: "body", TeamIDs: []string{}})
 		return nil
 	}); err != nil {
@@ -160,7 +159,7 @@ func TestScaleAuthorityRejectsPinnedRead(t *testing.T) {
 func TestScaleProjectReplacementKeepsCurrentStatusReference(t *testing.T) {
 	writer, peer, workspace := peerScaleStores(t)
 	old := domain.ProjectStatus{ID: "p11-status", Name: "old status"}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "test.p11_status", "", nil, func(data *domain.Bootstrap) error {
+	if err := writer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.p11_status", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectStatuses = append(data.ProjectStatuses, old)
 		data.Projects[0].Status = old
 		return nil

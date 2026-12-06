@@ -14,7 +14,6 @@ import (
 )
 
 func TestEscapedResourceAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Run("shared-shape-and-literal-ref", func(t *testing.T) {
 		for _, row := range []struct {
 			path, pattern, ref string
@@ -96,7 +95,7 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 			}
 			pr, ph, reversed := prefix+"relation", prefix+"hidden-relation", prefix+"reverse-relation"
 			ir, ih, ireverse := prefix+"initiative-relation", prefix+"hidden-initiative-relation", prefix+"reverse-initiative-relation"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw327_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw327_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects,
 					domain.Project{ID: p, PreviousSlugIDs: []string{oldProject}, TeamIDs: []string{f.public}},
 					domain.Project{ID: q, TeamIDs: []string{f.public}},

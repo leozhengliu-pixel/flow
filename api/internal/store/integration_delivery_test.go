@@ -60,7 +60,6 @@ func integrationDeliveryMutation(id, event string, at time.Time) func(*domain.Bo
 }
 
 func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	at := time.Date(2026, 11, 16, 2, 3, 4, 5, time.UTC)
@@ -127,7 +126,6 @@ func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
 }
 
 func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -179,7 +177,6 @@ func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
 }
 
 func TestDeliveryProfileLargeRawPayload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -217,7 +214,6 @@ func TestDeliveryProfileLargeRawPayload(t *testing.T) {
 }
 
 func TestActualDeliveryWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, reload := range []bool{false, true} {
 		for _, shadow := range []bool{false, true} {
 			t.Run(fmt.Sprintf("reload=%t/shadow=%t", reload, shadow), func(t *testing.T) {
@@ -233,7 +229,7 @@ func TestActualDeliveryWriterDifferential(t *testing.T) {
 				for _, bounded := range []bool{false, true} {
 					f.SetWebhookSink(nil)
 					f.SetRealtimeSink(nil)
-					if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_actual_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw202_actual_seed", "", nil, func(data *domain.Bootstrap) error {
 						*data = integrationDeliveryData(*data, id, connection, at)
 						data.Webhooks = []domain.Webhook{{ID: "sw202-hook", Enabled: true, URL: "https://example.invalid/hook"}}
 						if shadow {
@@ -319,7 +315,6 @@ func TestActualDeliveryWriterDifferential(t *testing.T) {
 }
 
 func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)
@@ -374,7 +369,6 @@ func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
 }
 
 func TestDeliveryClaimUsesCurrentConnection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)

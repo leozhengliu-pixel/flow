@@ -12,7 +12,6 @@ import (
 )
 
 func TestScaleHotPreferenceReviewVisible(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -35,7 +34,7 @@ func TestScaleHotPreferenceReviewVisible(t *testing.T) {
 		privateIssue := authRequest[domain.Issue](t, privateAdmin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Review private", "teamId": private}, workspace, http.StatusCreated)
 		guest := f.principals[3].user
 		authRequest[[]domain.IssuePermission](t, privateAdmin, http.MethodPut, f.host.URL+"/api/issues/"+privateIssue.ID+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": guest.ID, "role": "viewer"}}}, workspace, http.StatusOK)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_preference_review.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_preference_review.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Reviews = []domain.CodeReview{
 				{ID: "first", SlugID: "collision", IssueIDs: []string{"missing"}},
 				{ID: "collision"},
@@ -115,7 +114,7 @@ func TestScaleHotPreferenceReviewVisible(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
-		if err := repo.MutateWorkspace(t.Context(), foreign.Workspace.URLKey, "scale_p21_preference_review.foreign", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign.Workspace.URLKey, "scale_p21_preference_review.foreign", "", nil, func(data *domain.Bootstrap) error {
 			data.Reviews = []domain.CodeReview{{ID: "open"}}
 			return nil
 		}); err != nil {

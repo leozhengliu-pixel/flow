@@ -15,7 +15,6 @@ import (
 )
 
 func TestGitLabInstalledSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -93,13 +92,12 @@ func TestGitLabInstalledSourceHold(t *testing.T) {
 }
 
 func TestGitLabAggregateSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw19-gitlab-aggregate-")
 		reset := func() {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.gitlab_collision", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.gitlab_collision", "", nil, func(data *domain.Bootstrap) error {
 				data.Documents = []domain.Document{{
 					ID:          idgen.New("sw19-gitlab-document-"),
 					ContentData: map[string]any{"id": id, "name": "Earlier unrelated aggregate"},

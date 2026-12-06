@@ -147,13 +147,12 @@ func collaborationDocumentReadPair(t *testing.T, f policyDifferentialFixture, ct
 
 func collaborationDocumentReadSetup(t *testing.T) (notificationsFixture, string, []string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw179-")
-	if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw179_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw179_seed", "", nil, func(data *domain.Bootstrap) error {
 		private, child := "", ""
 		for _, project := range data.Projects {
 			if project.ID == "m2-unrelated" && len(project.TeamIDs) != 0 {
@@ -289,7 +288,7 @@ func growthAndSource(t *testing.T, reloaded bool) {
 	workspace, held := f.data.Workspace.URLKey, 0
 	for _, copies := range []int{1000, 10000} {
 		body := strings.Repeat("Unused legal selected/unrelated body <>&. ", copies)
-		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw179_growth", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw179_growth", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = slices.DeleteFunc(data.Documents, func(document domain.Document) bool { return strings.HasPrefix(document.ID, prefix+"noise-") })
 			for index := range data.Documents {
 				if data.Documents[index].ID == prefix+"rotated" {
@@ -336,7 +335,7 @@ func growthAndSource(t *testing.T, reloaded bool) {
 	}
 	// Keep the probe's old installed generation. Open the literal SQL snapshot
 	// after the write so no write needs to upgrade an existing read transaction.
-	if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw179_handed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw179_handed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Documents {
 			if data.Documents[index].ID == prefix+"rotated" {
 				data.Documents[index].CollaborationID = prefix + "handed-generation"
@@ -382,7 +381,7 @@ func TestCollaborationDocumentHiddenMatchSQL(t *testing.T) {
 	ref, baselineSQL, baselineWork := prefix+"sql-generation", 0, 0
 	var baseline collaborationDocumentReadResult
 	for _, hidden := range []int{1, 100} {
-		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw179_hidden_matches", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw179_hidden_matches", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = slices.DeleteFunc(data.Documents, func(document domain.Document) bool {
 				return strings.HasPrefix(document.ID, prefix+"sql-")
 			})

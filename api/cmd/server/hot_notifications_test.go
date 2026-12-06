@@ -16,7 +16,6 @@ import (
 )
 
 func TestScaleHotNotificationsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	repo, err := store.OpenDatabase(config)
@@ -42,7 +41,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	var changed []string
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.notification_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.notification_seed", "", nil, func(data *domain.Bootstrap) error {
 		child := domain.Team{ID: "hot-notification-child", Key: "HNC", Name: "Inherited"}
 		data.Teams = append(data.Teams, child)
 		data.TeamSettings[child.ID] = domain.TeamSettings{TeamID: child.ID, ParentTeamID: "scope-private", Access: "public"}

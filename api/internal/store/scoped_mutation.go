@@ -175,13 +175,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if s.coordinator != nil {
-			if s.coldWrite != nil {
-				if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
-					return fmt.Errorf("reload workspace before mutation: %w", err)
-				}
-			} else if err := s.checkMutationCopy(ctx, workspaceKey); err != nil {
-				return err
+		if s.coordinator != nil && s.coldWrite != nil {
+			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}
 		stored, ok := s.storedWorkspace(workspaceKey)
@@ -491,7 +487,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMutationCopy(ctx, workspaceKey))
+	}, s.refreshConflictedMetadata(ctx, workspaceKey))
 	if errors.Is(err, errScopeTooLarge) {
 		return s.mutateFull(ctx, workspaceKey, eventType, payload, mutate)
 	}

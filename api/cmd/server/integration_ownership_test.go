@@ -22,7 +22,6 @@ import (
 )
 
 func TestIntegrationEnvelopeFallbacksAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
@@ -156,7 +155,6 @@ func (run integrationOwnershipCoordinator) WithWorkspaceLock(ctx context.Context
 }
 
 func TestResultAdmissionFailureBeforeRetryCommit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw228-denial-")
@@ -176,7 +174,7 @@ func TestResultAdmissionFailureBeforeRetryCommit(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		defer destination.Close()
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw228_denial_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw228_denial_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = nil
 			data.WorkspaceSettings.HIPAACompliance = false
 			data.IntegrationDeliveries = []domain.IntegrationDelivery{{

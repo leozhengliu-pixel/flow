@@ -30,7 +30,7 @@ func threadWriterRoot(comments []domain.Comment, id string) (string, bool) {
 func threadWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.Time, mode string) {
 	t.Helper()
 	discussionWriterSeed(t, f, issue, at)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw110_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.sw110_seed", "", nil, func(data *domain.Bootstrap) error {
 		first := data.ThreadSubscriptions[0]
 		duplicate := first
 		duplicate.ID, duplicate.State = issue.ID+"-duplicate", "muted"
@@ -54,7 +54,6 @@ func threadWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.
 }
 
 func TestThreadWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			for _, mode := range []string{"update-first", "append", "noop", "clear", "clear-missing", "duplicate-id", "duplicate-id-append", "cancel-before", "cancel-callback"} {
@@ -203,7 +202,6 @@ func TestThreadWriterDifferential(t *testing.T) {
 }
 
 func TestThreadWriterRejectsOtherEdits(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, mode := range []string{"invalid-state", "identity", "owner", "issue", "comment", "created", "reorder", "append-foreign", "append-invalid"} {
 			t.Run(fmt.Sprintf("scoped=%t/%s", scoped, mode), func(t *testing.T) {

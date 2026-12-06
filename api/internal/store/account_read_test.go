@@ -199,7 +199,6 @@ func TestAccountLiteralCountErrorsAndNativeValues(t *testing.T) {
 }
 
 func TestAccountInstalledReloadAndEmptyCatalog(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -300,7 +299,6 @@ func TestAccountGuardedLargeKeysAndRows(t *testing.T) {
 			t.Fatal("oversized SQL row leaked work")
 		}
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect == "sqlite" {
 		key := "sw123-oversized-" + f.data.Workspace.URLKey
@@ -453,7 +451,6 @@ func TestAccountCountsPrecedeInstalledLock(t *testing.T) {
 		t.Fatal("account did not join staged counts to the later installed catalog")
 	}
 	// A closed caller snapshot cannot replace Account's independent SQL read.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {

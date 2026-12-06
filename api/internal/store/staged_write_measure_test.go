@@ -12,7 +12,6 @@ import (
 // row exactly, the staging tables end empty, and the elapsed time is logged
 // (each dialect's cost of the staged appends and the final assembly).
 func TestScaleStagedWriteLargeRow(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	view, err := fixture.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

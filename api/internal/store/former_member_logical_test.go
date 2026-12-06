@@ -13,7 +13,6 @@ import (
 )
 
 func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, f.data.Workspace.ID); err != nil {
@@ -119,7 +118,6 @@ func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
 }
 
 func TestFormerMembersPinsBeforeMembershipQuery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, f.data.Workspace.ID); err != nil {

@@ -18,7 +18,6 @@ import (
 )
 
 func TestLinkedChatPreviewHeadersDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -32,7 +31,7 @@ func TestLinkedChatPreviewHeadersDifferential(t *testing.T) {
 		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Foreign issue preview", "teamId": other.Teams[0].ID}, foreign, http.StatusCreated)
 		date := "2027-02-03"
 		project := prefix + "project"
-		if err := repo.MutateWorkspace(t.Context(), foreign, "scale_p21.sw173_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign, "scale_p21.sw173_seed", "", nil, func(data *domain.Bootstrap) error {
 			// Later policy mutations refresh embedded actors; keep this reference current.
 			lead := data.Viewer
 			data.Projects = []domain.Project{
@@ -134,7 +133,7 @@ func TestLinkedChatPreviewHeadersDifferential(t *testing.T) {
 			{name: "project-platform-failure", kind: "project", ref: project, platform: true, witness: "Earlier alias project"},
 		}
 		for _, fixture := range cases {
-			if err := repo.MutateWorkspace(t.Context(), foreign, "scale_p21.sw173_policy", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign, "scale_p21.sw173_policy", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.HIPAACompliance = fixture.hipaa
 				return nil
 			}); err != nil {

@@ -16,7 +16,6 @@ import (
 )
 
 func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
@@ -24,7 +23,7 @@ func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
 	issueID := idgen.New("issue_")
 	held := 0
 	for _, count := range []int{100, 1000} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_delivery_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_delivery_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Users = []domain.User{f.data.Viewer}
 			data.Users[0].Email = "installed-recipient@example.test"
 			data.WorkspaceSettings.HIPAACompliance = true
@@ -67,8 +66,12 @@ func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := f.NotificationDeliverySnapshot(t.Context(), workspace, pendingDeliverySelection, now)
-		if err != nil {
+		var want domain.Bootstrap
+		if err := f.withColdMetadataRead(t.Context(), func(ctx context.Context, facade *SQLiteStore) error {
+			var err error
+			want, err = facade.NotificationDeliverySnapshot(ctx, workspace, pendingDeliverySelection, now)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		read, err := view.BeginNotificationDeliveryContextRead(t.Context(), workspace, pendingDeliverySelection, now)
@@ -108,18 +111,12 @@ func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
 			t.Fatal("delivery context decoded full metadata or leaked work")
 		}
 		if count == 1000 {
-			installed, _ := f.WorkspaceMetadata(workspace)
-			legacy := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, lastWorkspaceKey: workspace, workspaces: map[string]domain.Bootstrap{workspace: installed}}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "reviews", "workspaceSettings"), workspace, "scale_p21.hot_delivery_peer", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "peer delivery fixture"), "users", "reviews", "workspaceSettings"), workspace, "scale_p21.hot_delivery_peer", "", nil, func(data *domain.Bootstrap) error {
 				data.Users[0].Email = "canonical-recipient@example.test"
 				data.Reviews[0].Title = "Canonical review"
 				data.WorkspaceSettings.HIPAACompliance = false
 				return nil
 			}); err != nil {
-				t.Fatal(err)
-			}
-			want, err := legacy.NotificationDeliverySnapshot(t.Context(), workspace, pendingDeliverySelection, now)
-			if err != nil {
 				t.Fatal(err)
 			}
 			read, err := view.BeginNotificationDeliveryContextRead(t.Context(), workspace, pendingDeliverySelection, now)
@@ -171,10 +168,9 @@ func scaleDeliveryConsumed(data domain.Bootstrap) []any {
 }
 
 func TestScaleHotDeliveryMutationAdmissionAndRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_delivery_writer", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_delivery_writer", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = []domain.NotificationDelivery{{ID: "delivery-native-write", RecipientID: data.Viewer.ID, Channel: "email", Status: "pending", CreatedAt: now, UpdatedAt: now}}
 		return nil
 	}); err != nil {

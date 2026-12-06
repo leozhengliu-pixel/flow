@@ -26,7 +26,6 @@ func gitLabConfigProjection(data domain.Bootstrap) (string, []domain.Integration
 }
 
 func TestGitLabConfigsInstalledDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("sw19-installed-gitlab-")
 	zone := time.FixedZone(strings.Repeat("omitted-date-location", 50000), 3661)

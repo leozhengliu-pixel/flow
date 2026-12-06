@@ -106,7 +106,6 @@ func snapshotReadCompare(t *testing.T, want ScaleSnapshot, read *SnapshotRead, s
 }
 
 func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	work := map[string]int{}
 	auxiliaryCosts := map[string]uint64{}
 	for _, size := range []int{2000, 20000} {
@@ -203,11 +202,10 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 }
 
 func TestSnapshotPrincipalDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw112-policy-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -246,7 +244,7 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 	member := identity("member", []string{public})
 	guest := identity("guest", []string{public})
 	inherited := identity("member", []string{private})
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
 		for _, user := range []domain.User{admin, member, guest, inherited} {
 			data.UserSettings[user.ID] = defaultUserSettings(user.ID)
 		}
@@ -368,7 +366,6 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 }
 
 func TestSnapshotStampPinAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-stamp-")
 	snapshotReadSeed(t, f, prefix, "excluded")
@@ -386,7 +383,7 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_changed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_changed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "current generation"
 		return nil
 	}); err != nil {
@@ -480,7 +477,6 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 }
 
 func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-budget-")
 	snapshotReadSeed(t, f, prefix, strings.Repeat("Legal excluded body. ", 20000))
@@ -529,7 +525,7 @@ func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 	}
 	probe.Close()
 	_ = tx.Rollback()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_oversized_aux", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_oversized_aux", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings[prefix+"selected"] = strings.Repeat("Selected auxiliary field. ", 150000)
 		return nil
 	}); err != nil {

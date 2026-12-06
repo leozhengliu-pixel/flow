@@ -25,7 +25,6 @@ import (
 )
 
 func TestIntegrationEnvelopeDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
@@ -261,7 +260,6 @@ func deliveryWorkerNetworkAndCAS(t *testing.T, modes []string) {
 // process CPU time from the held response's release to the worker's return:
 // the response close plus the background retry persistence.
 func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode string, reload bool, elapsed, cpu time.Duration)) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw202-worker-")
@@ -327,7 +325,7 @@ func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode
 							}
 						}))
 						defer destination.Close()
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_worker_seed", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw202_worker_seed", "", nil, func(data *domain.Bootstrap) error {
 							data.WorkspaceSettings.HIPAACompliance = false
 							data.Webhooks = []domain.Webhook{{ID: prefix + "hook", Enabled: true, URL: "https://example.invalid/hook"}}
 							data.Documents = []domain.Document{{ID: prefix + "shadow", ContentData: map[string]any{"id": id, "marker": "earlier aggregate"}}}

@@ -21,7 +21,7 @@ func scaleHotDocumentSeed(t *testing.T, f scaleFixture, projects int) {
 	workspace := f.data.Workspace.URLKey
 	clock := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for batch := 0; batch < projects; batch += 50 {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_document_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_document_seed", "", nil, func(data *domain.Bootstrap) error {
 			for i := batch; i < min(batch+50, projects); i++ {
 				project := domain.Project{ID: fmt.Sprintf("hot-project-%04d", i), Name: fmt.Sprintf("Project %d", i),
 					Description: strings.Repeat(fmt.Sprintf("project %d body <>& ", i), 200), TeamIDs: []string{}, Resources: []domain.ProjectResource{}, CreatedAt: clock}
@@ -35,7 +35,7 @@ func scaleHotDocumentSeed(t *testing.T, f scaleFixture, projects int) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_document_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_document_seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 30 {
 			data.Documents = append(data.Documents, domain.Document{ID: fmt.Sprintf("hot-doc-%02d", i), SlugID: fmt.Sprintf("hot-doc-%02d", i),
 				Title: "Other", Content: strings.Repeat("document body <>& ", 4000), Creator: data.Viewer, Version: 1, CreatedAt: clock, UpdatedAt: clock})
@@ -138,7 +138,6 @@ func scaleHotDocumentInstalled(t *testing.T, repo *SQLiteStore, workspace string
 }
 
 func TestScaleHotDocumentWriteDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	clock := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
 	edits := []struct {
 		ref, title string
@@ -262,7 +261,6 @@ func TestScaleHotDocumentWriteDifferential(t *testing.T) {
 // edit reads (cached or not) grow with the project bytes only by the passes
 // that re-frame the image. A linked edit also rewrites the collection.
 func TestScaleHotDocumentWriteBoundedReads(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() { metadataLogicalSpoolCounting.Store(false) })
 	measure := func(projects int) (unlinked, linked, projectBytes int64) {

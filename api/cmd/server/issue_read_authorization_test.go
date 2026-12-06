@@ -19,7 +19,6 @@ import (
 )
 
 func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	t.Run("label-only-hook-and-literal-denial-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -155,7 +154,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 				t.Fatal("existing M fixture's private issue with explicit guest grant is missing")
 			}
 			label := prefix + "label"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw256_label", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw256_label", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: label, Name: "SW256 label", Scope: "workspace"})
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
@@ -285,7 +284,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 				t.Fatal("ordinary legacy-denial table never exercised an SQL-visible target")
 			}
 			t.Run("feature-off-exact-refusal", func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw256_feature_off", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw256_feature_off", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 					return nil
 				}); err != nil {

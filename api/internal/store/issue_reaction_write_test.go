@@ -59,7 +59,7 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 		issue.Reactions = map[string][]string{"like": {"other", "other"}, "untouched": {}}
 	}
 	discussionWriterSeed(t, f, issue, at)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw116_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw116_seed", "", nil, func(data *domain.Bootstrap) error {
 		if !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == "sw116-label" }) {
 			data.Labels = append(data.Labels, issue.Labels[0])
 		}
@@ -159,7 +159,6 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 }
 
 func TestIssueReactionWriterGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			for _, mode := range []string{

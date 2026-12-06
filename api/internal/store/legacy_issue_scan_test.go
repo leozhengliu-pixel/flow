@@ -22,7 +22,6 @@ type legacyIssueScanFixture struct {
 
 func legacyIssueScanSetup(t *testing.T) legacyIssueScanFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

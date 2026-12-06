@@ -80,7 +80,6 @@ func TestColdAuthorizationUsesActualMuxWinner(t *testing.T) {
 }
 
 func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +147,6 @@ func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 }
 
 func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -209,7 +207,6 @@ func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
 }
 
 func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -298,7 +295,6 @@ func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 }
 
 func TestColdAuthorizationEarlyRefusalIsLazy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -330,7 +326,6 @@ func TestColdAuthorizationEarlyRefusalIsLazy(t *testing.T) {
 }
 
 func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -338,7 +333,7 @@ func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 			workspace := f.data.Workspace.URLKey
 			var want []byte
 			for _, bounded := range []bool{false, true} {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_before", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw215_before", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = "before authorization"
 					return nil
 				}); err != nil {
@@ -362,7 +357,7 @@ func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 					}
 					// Another same-version writer publishes between the
 					// handed-off projection and the next legacy accessor.
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_after", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw215_after", "", nil, func(data *domain.Bootstrap) error {
 						data.Workspace.Name = "after authorization"
 						return nil
 					}); err != nil {
@@ -408,14 +403,13 @@ func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
 }
 
 func TestColdQueryCacheAndDraftFreshAccessors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
 			setName := func(value string, addDocument bool) {
 				t.Helper()
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_query_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw215_query_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = value
 					if addDocument {
 						data.Documents = append(data.Documents, domain.Document{ID: "document_sw215_fresh", Title: "Newly visible", Creator: f.data.Viewer})
@@ -604,7 +598,7 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 	result.foreign = foreign.Workspace.URLKey
 	f.resources.workspaces = append(f.resources.workspaces, result.foreign)
 	at := time.Date(2026, time.November, 16, 1, 2, 3, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), result.foreign, "scale_p21.sw215_foreign_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), result.foreign, "scale_p21.sw215_foreign_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, domain.Issue{
 			ID: result.foreignIssue, Identifier: prefix + "FOREIGN", Title: "Foreign workspace issue",
 			Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, CreatedAt: at, UpdatedAt: at,
@@ -638,7 +632,7 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 		}
 		result.credentials[principal.user.ID] = credentials
 	}
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw215_auth_matrix_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw215_auth_matrix_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := func(id string) domain.Team {
 			for _, value := range data.Teams {
 				if value.ID == id {
@@ -699,7 +693,7 @@ func (f authMatrixFixture) restoreGrant(ctx context.Context, repo *store.SQLiteS
 		return err
 	}
 	return scaleRetryWrite(ctx, func() error {
-		return repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
+		return repo.MutateWorkspace(workspaceFixtureContext(ctx), f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ID == f.grantIssue {
 					data.Issues[index].Permissions = slices.Clone(f.grantPermissions)
@@ -807,7 +801,6 @@ func authMatrixServe(t *testing.T, f authMatrixFixture, source *store.SQLiteStor
 }
 
 func TestColdAuthenticationPermissionMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {

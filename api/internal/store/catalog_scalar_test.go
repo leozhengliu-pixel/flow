@@ -104,7 +104,6 @@ func TestCatalogScalarOtherBranches(t *testing.T) {
 }
 
 func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -174,7 +173,7 @@ func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
 		if readyErr != nil {
 			t.Fatal("actual complete canonical backfill failed readiness", readyErr)
 		}
-		full, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
+		full, _, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 		if err != nil {
 			t.Fatal("literal full-hydration reload oracle", err)
 		}

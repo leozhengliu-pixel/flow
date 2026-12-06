@@ -43,7 +43,6 @@ func rootCollection(t *testing.T, repo *SQLiteStore, workspace, field string, va
 }
 
 func TestWebhookCredentials(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := domain.IntegrationConnection{
@@ -146,7 +145,6 @@ func TestWebhookCredentials(t *testing.T) {
 }
 
 func TestTeamResourceVisitors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, teamID := f.data.Workspace.URLKey, idgen.New("team_sw18_")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -340,7 +338,6 @@ func TestTeamResourceVisitors(t *testing.T) {
 }
 
 func TestTeamResourceTypedDefaults(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, teamID, sectionID := f.data.Workspace.URLKey, idgen.New("team_sw18_"), idgen.New("sw18-schema-section-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamResourceSections"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {

@@ -75,7 +75,6 @@ func scaleApplicationAccessRow(t *testing.T, f scaleFixture, workspace, raw stri
 }
 
 func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -187,7 +186,6 @@ func mustMarshalScaleApplication(t *testing.T, value any) []byte {
 }
 
 func TestScaleApplicationAccessSnapshotBudgetAndIgnoredBodies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -318,7 +316,6 @@ func TestScaleApplicationAccessGlobalAllMatchesAndBodyBound(t *testing.T) {
 }
 
 func TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const client = "flow_client_webhook_fixture"

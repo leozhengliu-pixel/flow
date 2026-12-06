@@ -13,13 +13,12 @@ import (
 )
 
 func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	ctx := WithMutationScope(ContextWithActor(t.Context(), initial.Viewer), MutationScope{Resources: []string{"p17-target"}})
 	previous := domain.TrashEntry{ID: "p17-previous", ResourceType: "document", Payload: json.RawMessage(`{"id":"p17-deleted","content":"preserved trash"}`)}
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: "p17-other", Content: strings.Repeat("other body", 8192), ContentData: map[string]any{"nested": []any{"preserved"}}}, {ID: "p17-target", Content: "target", Creator: data.Viewer}, {ID: "p17-last", Content: "last"}}
 		data.Trash = []domain.TrashEntry{previous}
 		return nil
@@ -76,13 +75,12 @@ func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
 }
 
 func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	stored, request, stale := initial.Viewer, initial.Viewer, initial.Viewer
 	stored.Name, request.Name, stale.Name = "Stored actor", "Request actor", "Previous"
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = []domain.User{stored}
 		data.Projects = []domain.Project{{ID: "unrelated", Creator: &stale}}
 		data.Documents = []domain.Document{{ID: "target", Title: "Before"}}
@@ -115,12 +113,11 @@ func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 }
 
 func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	measure := func(size int) uint64 {
-		if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: "p17-directory", Creator: data.Viewer, Content: strings.Repeat("x", size), ContentState: strings.Repeat("y", size), ContentData: map[string]any{"body": strings.Repeat("z", size)}, Revisions: []domain.DocumentRevision{{ID: "history", Content: strings.Repeat("h", size)}}}}
 			return nil
 		}); err != nil {
@@ -183,11 +180,10 @@ func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 }
 
 func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: "target", Content: "complete target", Creator: data.Viewer}, {ID: "unrelated", Content: "other document", Creator: data.Viewer}}
 		return nil
 	}); err != nil {

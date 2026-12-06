@@ -13,7 +13,6 @@ import (
 )
 
 func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "flow.db")
 	open := func() *SQLiteStore {
 		t.Helper()
@@ -59,7 +58,6 @@ func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
 	if err != nil || !prepared.Ready {
 		t.Fatalf("prepare scoped writes: ready=%v, err=%v", prepared.Ready, err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo := open()
 	if !repo.SmallRecordWritesEnabled() {
 		t.Fatal("scoped writes are disabled")

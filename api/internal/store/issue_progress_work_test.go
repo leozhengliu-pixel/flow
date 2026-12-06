@@ -13,7 +13,6 @@ import (
 )
 
 func TestScaleIssueProjectProgressSQLAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := utcDay(time.Now().UTC())
@@ -21,7 +20,7 @@ func TestScaleIssueProjectProgressSQLAdmission(t *testing.T) {
 	start := at.Format("2006-01-02")
 	project := domain.Project{ID: "p21-progress-admission", StartDate: &start}
 	var issues []domain.Issue
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.issue_progress_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.issue_progress_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		for index := range 60 {
 			issue := domain.Issue{ID: fmt.Sprint("p21-progress-admitted-", index), Identifier: fmt.Sprintf("%s-%d", data.Teams[0].Key, index+1), Number: index + 1, Version: 1, Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, CreatedAt: at, Description: strings.Repeat("unused issue body ", 2000), Project: &domain.ProjectSummary{ID: project.ID}}

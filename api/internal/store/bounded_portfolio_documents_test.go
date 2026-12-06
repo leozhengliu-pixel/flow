@@ -69,7 +69,6 @@ func TestBoundedPortfolioDocumentSelection(t *testing.T) {
 }
 
 func TestBoundedPortfolioDocumentRollbackAndReplay(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

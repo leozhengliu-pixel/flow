@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleResourceReadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("hot-resource-")
@@ -139,7 +138,6 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 }
 
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-large-")
@@ -213,7 +211,6 @@ func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 }
 
 func TestScaleResourceReadInheritedSnapshotPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-snapshot-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_snapshot", "", nil, func(data *domain.Bootstrap) error {
@@ -268,7 +265,6 @@ func TestScaleResourceReadInheritedSnapshotPoolOne(t *testing.T) {
 }
 
 func TestScaleResourceReadNativeWireTarget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-native-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_native", "", nil, func(data *domain.Bootstrap) error {
@@ -310,7 +306,6 @@ func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 }
 
 func TestScaleResourceReadRevokedAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-revoke-")
@@ -351,7 +346,6 @@ func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 }
 
 func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, "target--00000001"
 	alias := "old-small-target"
@@ -453,7 +447,6 @@ func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 }
 
 func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

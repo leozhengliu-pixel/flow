@@ -80,7 +80,6 @@ func chatAskStoredMetadata(t *testing.T, repo *SQLiteStore, workspace string) an
 }
 
 func TestChatAskDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw197-")
 	clock := time.Date(2026, 11, 16, 2, 3, 4, 0, time.UTC)
@@ -103,7 +102,7 @@ func TestChatAskDifferential(t *testing.T) {
 				t.Run(mode, func(t *testing.T) {
 					f.SetWebhookSink(nil)
 					f.SetRealtimeSink(nil)
-					err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
+					err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
 						*data = cloneBootstrap(baseline)
 						for index := range data.Users {
 							if data.Users[index].ID == actor.ID {
@@ -262,7 +261,6 @@ func TestChatAskDifferential(t *testing.T) {
 }
 
 func TestChatAskCancellationAndBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

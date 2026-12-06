@@ -66,11 +66,10 @@ func resourceDirectoryValue(v *ResourceDirectoryValue, kind string) any {
 }
 
 func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("resource-directory-")
 	at := time.Date(2025, 2, 3, 4, 5, 6, 7, time.FixedZone("native-directory", 3600))
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_directory", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.resource_directory", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0].ID
 		data.Projects = []domain.Project{
 			{ID: prefix + "project", Name: "Native project", Description: "actual description", TeamIDs: []string{team}, Lead: &data.Viewer, LabelIDs: []string{prefix + "label", prefix + "label"}, IssueCount: 90, CreatedAt: at, UpdatedAt: at,
@@ -100,7 +99,7 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 				f.forgetCopyRevisionLocked(workspace)
 				f.mu.Unlock()
 			case "duplicates":
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_directory_duplicates", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.resource_directory_duplicates", "", nil, func(data *domain.Bootstrap) error {
 					p, i, l, d := data.Projects[0], data.Initiatives[0], data.Labels[0], data.Documents[0]
 					p.Name, p.Description, p.Milestones = "Last project name", "last project body", nil
 					i.Name, i.Description = "Last initiative name", "last initiative body"
@@ -179,12 +178,11 @@ func TestScaleResourceDirectorySourcesAndOwnership(t *testing.T) {
 }
 
 func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	held := 0
 	for _, size := range []int{8 << 10, 80 << 10} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_directory_growth", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.resource_directory_growth", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{{ID: "stable", Name: "Stable", Description: strings.Repeat("x", size), DescriptionRevisions: []domain.ProjectDescriptionRevision{{Description: strings.Repeat("y", size)}}, Milestones: []domain.ProjectMilestone{{ID: "stable-milestone", Description: strings.Repeat("m", size), DescriptionRevisions: []domain.ProjectDescriptionRevision{{Description: strings.Repeat("h", size)}}}}}}
 			return nil
 		}); err != nil {
@@ -244,10 +242,9 @@ func TestScaleResourceDirectoryBodyGrowthAndFailure(t *testing.T) {
 }
 
 func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("directory-snapshot-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: target, Name: "Original", TeamIDs: []string{data.Teams[0].ID}}}
 		return nil
 	}); err != nil {
@@ -258,7 +255,7 @@ func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "Later"
 		return nil
 	}); err != nil {
@@ -326,10 +323,9 @@ func TestScaleResourceDirectorySnapshotAuthorityAndAdmission(t *testing.T) {
 }
 
 func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_search", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_search", "", nil, func(data *domain.Bootstrap) error {
 		actor := data.Viewer
 		actor.AppTeamIDs = []string{strings.Repeat("not-a-filter-field", 1000)}
 		data.Documents = []domain.Document{{ID: "search-target", Title: "Actual title", Content: strings.Repeat("search body\n", 2000), Creator: actor, TeamIDs: []string{data.Teams[0].ID}, Revisions: []domain.DocumentRevision{{Content: strings.Repeat("excluded history", 3000)}}}}
@@ -383,10 +379,9 @@ func TestScaleResourceDirectoryFilterActorAndSearchOwnership(t *testing.T) {
 }
 
 func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_handoff", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_handoff", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: "handoff-project", Name: "Installed name", TeamIDs: []string{data.Teams[0].ID}}}
 		return nil
 	}); err != nil {
@@ -422,10 +417,9 @@ func TestScaleResourceDirectoryProjectedHandoff(t *testing.T) {
 }
 
 func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_trusted", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_trusted", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: "trusted-project", Name: "Exact installed name"}}
 		return nil
 	}); err != nil {
@@ -442,7 +436,7 @@ func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_trusted_later", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_trusted_later", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "Later generation"
 		return nil
 	}); err != nil {
@@ -460,7 +454,6 @@ func TestScaleResourceDirectoryTrustedSource(t *testing.T) {
 }
 
 func TestScaleResourceDirectoryMemoSourcePrecedence(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -551,12 +544,12 @@ func TestScaleResourceDirectoryMemoSourcePrecedence(t *testing.T) {
 func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 	for _, changed := range []string{"credential-scope", "credential-revocation", "principal-status", "epoch"} {
 		t.Run(changed, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			key := &domain.APIKey{ID: "memo-credential", CreatorID: f.data.Viewer.ID, TeamRestriction: "selected", TeamIDs: []string{f.data.Teams[0].ID}, Scopes: []string{"read"}}
+			seedCtx := WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "apiKeys")
 			if changed == "credential-revocation" {
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "apiKeys"), workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(seedCtx, workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
 					data.APIKeys = append(data.APIKeys, *key)
 					return nil
 				}); err != nil {
@@ -590,7 +583,7 @@ func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 				case "credential-scope":
 					key.TeamIDs = []string{}
 				case "credential-revocation":
-					injected = f.MutateWorkspace(WithMetadataFields(t.Context(), "apiKeys"), workspace, "api_key.revoked", key.ID, nil, func(data *domain.Bootstrap) error {
+					injected = f.MutateWorkspace(seedCtx, workspace, "api_key.revoked", key.ID, nil, func(data *domain.Bootstrap) error {
 						for index := range data.APIKeys {
 							if data.APIKeys[index].ID == key.ID {
 								now := time.Now()

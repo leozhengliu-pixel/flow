@@ -12,14 +12,13 @@ import (
 )
 
 func TestScaleConversationTargetsAndRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace, owner := data.Workspace.URLKey, data.Viewer.ID
 	body := strings.Repeat("complete reply and tool result ", 1000)
 	session := domain.AgentSession{ID: "p18-session", SlugID: "p18-slug", UserID: owner, Messages: []domain.AgentMessage{{ID: "p18-reply", Role: "assistant", Content: body, Status: "completed", Outcome: &domain.AgentReplyOutcome{Status: "completed"}}}}
 	conversation := domain.AIConversation{ID: "p18-ai", UserID: owner, Context: map[string]any{"history": body, "preserved": true}}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p18.seeded", "", nil, func(next *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p18.seeded", "", nil, func(next *domain.Bootstrap) error {
 		next.AgentSessions = append(next.AgentSessions, session, domain.AgentSession{ID: "p18-other-owner", UserID: "someone-else", Messages: session.Messages})
 		next.AIConversations = append(next.AIConversations, conversation, domain.AIConversation{ID: "p18-other-ai", UserID: "someone-else", Context: conversation.Context})
 		return nil

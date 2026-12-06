@@ -7,19 +7,12 @@ import (
 	"testing"
 )
 
-// resident image readers (store/resident_image_readers_test.go) reviews the
-// store accessors that read a non-resident field of the installed image. A
-// few are legacy accessors left reading the image because every server call
-// of them runs with bounded metadata off; this pins that: each call (or
-// method value) of them in this package must be flag-off-only by the server compatibility wrapper
-// rules, or sit in a function only flag-off-only references reach.
-var flagOffAccessors = []string{"AccountCollections", "MetadataRecord", "OAuthApplicationsWithLogo"}
+// These accessors require fields that the serving image does not hold.
+var decodedImageAccessors = []string{"AccountCollections", "MetadataRecord", "OAuthApplicationsWithLogo"}
 
-// flagOnReachable answers the package functions that can run
-// with bounded metadata on: every function no reference names (entries such
-// as main, init and dispatch from imported code) and every function a
-// reachable one names outside a flag-off-only branch.
-func flagOnReachable(g *compatWrapperBoundaryGraph) map[string]bool {
+// servingReachable follows references from entry points outside the decoded
+// image branches identified by the compatibility wrapper guard.
+func servingReachable(g *compatWrapperBoundaryGraph) map[string]bool {
 	reached := map[string]bool{}
 	var queue []string
 	for key := range g.funcs {
@@ -47,11 +40,11 @@ func flagOnReachable(g *compatWrapperBoundaryGraph) map[string]bool {
 	return reached
 }
 
-func TestFlagOffAccessorCallers(t *testing.T) {
+func TestServingResidentImageAccessorCallers(t *testing.T) {
 	g := compatWrapperBoundaryLoad(t, ".")
-	reached := flagOnReachable(g)
+	reached := servingReachable(g)
 	names := map[string]bool{}
-	for _, name := range flagOffAccessors {
+	for _, name := range decodedImageAccessors {
 		names[name] = true
 	}
 	var found, uses []string
@@ -83,9 +76,9 @@ func TestFlagOffAccessorCallers(t *testing.T) {
 	}
 	sort.Strings(found)
 	for _, use := range found {
-		t.Errorf("SW559: a flag-off legacy accessor is reachable with bounded metadata on (it reads a field the bounded image does not hold): %s", use)
+		t.Errorf("serving dispatch reaches an accessor for a decoded image: %s", use)
 	}
 	if len(uses) == 0 {
-		t.Fatal("SW559: no use of the flag-off accessors found; the walk is stale")
+		t.Fatal("no decoded image accessor use found; the walk is stale")
 	}
 }

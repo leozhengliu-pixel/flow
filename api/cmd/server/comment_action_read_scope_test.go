@@ -108,7 +108,6 @@ func commentActionReadScopeRequest(workspace, path string, user domain.User, key
 }
 
 func TestLegacyCommentActionReadAllocations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw240.db")
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +125,7 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 	var allocated [2][2]int64
 	var escapedAllocs [2]float64
 	for i, count := range []int{0, 100} {
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_projects", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_projects", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = make([]domain.Project, 0, count)
 			for index := range count {
 				data.Projects = append(data.Projects, domain.Project{
@@ -217,7 +216,6 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 }
 
 func TestCommentActionReadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	outsider, admin := f.principals[0].user, f.principals[1].user
@@ -249,7 +247,7 @@ func TestCommentActionReadDifferential(t *testing.T) {
 		action("dismissed", "dismissed", "labels", 3, domain.CommentActionArguments{LabelIDs: &labels}),
 		action("invalid", "pending", "unknown", 3, domain.CommentActionArguments{}),
 	)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_actions", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_actions", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues,
 			domain.Issue{ID: parentID, Identifier: "SW240-41", Team: private, Creator: admin, CreatedAt: stamp, UpdatedAt: stamp,
 				Permissions: []domain.IssuePermission{{ID: prefix + "grant", IssueID: parentID, SubjectType: "user", SubjectID: member.ID, Role: "editor"}}},

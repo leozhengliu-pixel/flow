@@ -33,7 +33,7 @@ func selectedExtraWorkspace(t *testing.T, f scaleFixture, key string) domain.Boo
 
 func TestSelectedTestViewRetainsServingGeneration(t *testing.T) {
 	ctx := WithColdWork(t.Context(), "selected test view fixture")
-	f := servingJournalScaleDatabase(t)
+	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	baseline, err := f.HydrateWorkspaceMetadata(ctx, workspace, MetadataRecordScope{Fields: []string{"labels"}})
 	if err != nil || len(baseline.Data.Labels) == 0 {
@@ -80,7 +80,7 @@ func TestSelectedTestViewRetainsServingGeneration(t *testing.T) {
 }
 
 func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
-	f := servingJournalScaleDatabase(t)
+	f := journalScaleDatabase(t)
 	valid := f.data.Workspace.URLKey
 	invalid := selectedExtraWorkspace(t, f, idgen.New("sw0-unselected-")).Workspace.URLKey
 	var original []byte
@@ -151,7 +151,7 @@ func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
 }
 
 func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
-	f := servingJournalScaleDatabase(t)
+	f := journalScaleDatabase(t)
 	first := f.data.Workspace.URLKey
 	second := selectedExtraWorkspace(t, f, idgen.New("sw0-selected-default-")).Workspace.URLKey
 	f.mu.Lock()
@@ -216,7 +216,7 @@ func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
 }
 
 func TestSelectedTestViewPhysicalNULAndPoolOne(t *testing.T) {
-	f := servingJournalScaleDatabase(t)
+	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		// Postgres cannot store this physical namespace, even if a synthetic
 		// installed test copy has the raw alias.

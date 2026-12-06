@@ -22,6 +22,7 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -223,7 +224,7 @@ func TestMetadataEventTwoReplicaGate(t *testing.T) {
 		if _, err := repo.CreateWorkspace(t.Context(), "Metadata scale", contractReplicaWorkspace, "us"); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(t.Context(), contractReplicaWorkspace, "test.metadata_content", "seed", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), contractReplicaWorkspace, "test.metadata_content", "seed", nil, func(data *domain.Bootstrap) error {
 			data.Issues = append(data.Issues, domain.Issue{ID: "metadata_issue", Identifier: "META-1", Number: 1, Title: "Unchanged", Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, Version: 1})
 			if data.Comments == nil {
 				data.Comments = map[string][]domain.Comment{}
@@ -238,7 +239,7 @@ func TestMetadataEventTwoReplicaGate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err = repo.MutateWorkspace(t.Context(), contractReplicaWorkspace, "loop.created", "metadata_seed", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), contractReplicaWorkspace, "loop.created", "metadata_seed", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions, data.ReleasePipelines, data.Drafts = nil, nil, nil
 		data.Webhooks = nil
 		data.Documents, data.EmailIntakeAddresses, data.OAuthApplications, data.Reviews = nil, nil, nil, nil

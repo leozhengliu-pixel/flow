@@ -17,7 +17,6 @@ import (
 )
 
 func TestChatTeamPolicySnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -135,7 +134,6 @@ func TestChatTeamPolicySnapshot(t *testing.T) {
 }
 
 func TestChatTeamPolicyAdmissionRecheck(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -191,7 +189,6 @@ func TestChatTeamPolicyAdmissionRecheck(t *testing.T) {
 }
 
 func TestChatTeamPolicyEncodedIDs(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -251,7 +248,6 @@ func TestChatTeamPolicyEncodedIDs(t *testing.T) {
 }
 
 func TestChatTeamPolicyParentLease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

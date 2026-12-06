@@ -13,14 +13,13 @@ import (
 )
 
 func TestBoundedIssueLifecycleTransaction(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	actor := fixture.data.Viewer
 	issue := domain.Issue{ID: "bounded-delete", Identifier: "DEL-123", Number: 123,
 		Team: fixture.data.Teams[0], State: fixture.data.States[0], Creator: actor,
 		Title: "Delete transaction", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Version: 1}
-	err := fixture.MutateWorkspace(t.Context(), workspace, "issue-delete.fixture", "", nil, func(data *domain.Bootstrap) error {
+	err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "issue-delete.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, issue)
 		data.Comments[issue.ID] = []domain.Comment{{ID: "delete-transaction-comment", Body: "Retained after rollback", CreatedAt: issue.CreatedAt}}
 		return nil

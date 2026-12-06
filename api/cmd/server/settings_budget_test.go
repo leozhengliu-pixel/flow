@@ -71,7 +71,6 @@ func populatedSettings(t *testing.T, settings domain.WorkspaceSettings) domain.W
 }
 
 func TestSettingsPropertyBudgetDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -81,7 +80,7 @@ func TestSettingsPropertyBudgetDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw3.settings_reset", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw3.settings_reset", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings = settings
 				data.WorkspaceSettings.FeatureSettings.CustomerManualEdits = manual
 				data.WorkspaceSettings.InviteLinksEnabled = invite

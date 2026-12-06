@@ -16,7 +16,6 @@ import (
 )
 
 func TestIssueChildContentRows(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, issue := f.data.Workspace.URLKey, idgen.New("sw67-child-")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

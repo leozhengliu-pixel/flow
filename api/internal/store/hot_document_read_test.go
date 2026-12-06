@@ -15,7 +15,6 @@ import (
 )
 
 func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-")
 	at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.UTC)
@@ -123,12 +122,11 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-count-")
 	var held uint64
 	for _, count := range []int{100, 1000} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.document_count", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.document_count", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: target, Creator: data.Viewer}}
 			data.Projects = nil
 			for range count {
@@ -159,7 +157,6 @@ func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-caller-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.document_caller_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -223,7 +220,6 @@ func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, client, target := f.data.Workspace.URLKey, idgen.New("flow_client_document_"), idgen.New("p21-document-app-")
 	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21.document_app_definition", "", nil, func(data *domain.Bootstrap) error {
@@ -306,7 +302,6 @@ func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
 func TestScaleHotDocumentReadLiveProjectionAdmission(t *testing.T) {
 	for _, kind := range []string{"member", "identity", "team-member", "invitation", "departure", "inactive-app", "default-favorite", "favorite-override"} {
 		t.Run(kind, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			if kind != "invitation" && f.dialect != "sqlite" {
 				t.Skip("large SQL VARCHAR scalar is legal on SQLite; invitation JSON is tested on every dialect")
@@ -413,7 +408,6 @@ func TestScaleHotDocumentReadLiveProjectionAdmission(t *testing.T) {
 func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 	for _, credential := range []string{"session", "selected-key"} {
 		t.Run(credential, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 			var key *domain.APIKey
@@ -466,10 +460,9 @@ func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 // The detail read leaves out the projects that list the document: the same
 // document and policy, no Projects, and no scan of the other projects.
 func TestScaleDocumentReadSkipProjects(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-skip-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.document_skip", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.document_skip", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: target, Title: "Skip", Content: "body", Creator: data.Viewer, ProjectIDs: []string{target + "-linked"}}}
 		data.Projects = []domain.Project{
 			{ID: target + "-linked", Name: "Linked"},

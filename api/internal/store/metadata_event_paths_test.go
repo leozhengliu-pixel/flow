@@ -125,7 +125,6 @@ func seedMetadataEvents(data *domain.Bootstrap) {
 }
 
 func TestAuditedMetadataEventsAvoidIssueHydration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // Check the compatibility dispatcher's metadata-only path.
 	for _, test := range metadataEventCases() {
 		t.Run(test.event, func(t *testing.T) {
 			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "metadata.db"))
@@ -157,7 +156,6 @@ func TestAuditedMetadataEventsAvoidIssueHydration(t *testing.T) {
 }
 
 func TestAuditedMetadataEventsGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // The metadata-only dispatcher is the writer under test.
 	seed, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "seed.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +274,6 @@ func TestAuditedMetadataEventsGolden(t *testing.T) {
 }
 
 func TestIssueCountCallbacksKeepLoadedIssues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // Observe the compatibility dispatcher's full callback.
 	for _, event := range []string{"workspace_invitation.accepted", "workspace_invite_link.joined"} {
 		t.Run(event, func(t *testing.T) {
 			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "count.db"))

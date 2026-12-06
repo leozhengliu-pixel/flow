@@ -27,7 +27,7 @@ func scaleResidentSetup(t *testing.T, repo *store.SQLiteStore) scaleResidentFixt
 	r := scaleResidentFixture{policyDifferentialFixture: f, workspace: f.data.Workspace.URLKey, tokens: map[string]string{}}
 	prefix := idgen.New("resident-")
 	r.plain, r.linked, r.project = prefix+"plain", prefix+"linked", prefix+"project"
-	if err := repo.MutateWorkspace(t.Context(), r.workspace, "scale_p21.resident_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), r.workspace, "scale_p21.resident_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents,
 			domain.Document{ID: r.plain, Title: "Plain", Content: strings.Repeat("plain body ", 4000), Creator: data.Viewer, Version: 1, TeamIDs: []string{f.public},
 				Revisions: []domain.DocumentRevision{{ID: prefix + "rev", Title: "Plain", Content: strings.Repeat("old body ", 3000), Author: data.Viewer}}},
@@ -72,7 +72,6 @@ func scaleResidentStats() (made int64, fallbacks map[string]int64) {
 }
 
 func TestScaleResidentDocumentWriteReceipts(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
@@ -191,7 +190,6 @@ func TestScaleResidentDocumentWriteReceipts(t *testing.T) {
 // preparation and its commit) sends the edit to the scoped writer, which
 // makes it on the current state: both writes are kept.
 func TestScaleResidentDocumentWriteStale(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)
@@ -262,7 +260,6 @@ func TestScaleResidentDocumentWriteStale(t *testing.T) {
 // document's version counts its edits, and the installed generation equals
 // a fresh decode. Run with -race.
 func TestScaleResidentDocumentWriteConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for _, repo := range scaleServerTestStores(t) {
 		r := scaleResidentSetup(t, repo)

@@ -15,7 +15,6 @@ import (
 )
 
 func TestVisibilityKeysDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw22-visibility-")
@@ -350,7 +349,6 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 }
 
 func TestVisibilityKeysBoundsAndRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

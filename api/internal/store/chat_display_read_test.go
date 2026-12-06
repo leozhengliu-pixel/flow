@@ -169,14 +169,13 @@ func TestScaleChatDisplayNativeOwnership(t *testing.T) {
 }
 
 func TestScaleChatDisplayComposedGeneration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
 	const projectID, initiativeID, teamID = "composed-project", "composed-initiative", "composed-team"
 	seed := func(name string, private bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_composition", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.chat_composition", "", nil, func(data *domain.Bootstrap) error {
 			data.Workspace.Name = name
 			data.WorkspaceSettings.HIPAACompliance = private
 			for index := range data.Users {
@@ -268,7 +267,6 @@ func TestScaleChatDisplayComposedGeneration(t *testing.T) {
 }
 
 func TestScaleChatDisplayPinnedReview(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func(title string) {
@@ -304,7 +302,6 @@ func TestScaleChatDisplayPinnedReview(t *testing.T) {
 }
 
 func TestScaleChatDisplayWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

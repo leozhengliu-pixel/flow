@@ -13,7 +13,6 @@ import (
 )
 
 func TestDeliveryAuditDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -26,7 +25,7 @@ func TestDeliveryAuditDifferential(t *testing.T) {
 					for _, source := range []*store.SQLiteStore{repo, f.probe} {
 						repo.SetWebhookSink(nil)
 						repo.SetRealtimeSink(nil)
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw45.reset", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw45.reset", "", nil, func(data *domain.Bootstrap) error {
 							data.Webhooks = []domain.Webhook{{ID: target, AuditLog: true, Enabled: true, CreatedAt: fixed, UpdatedAt: fixed}}
 							data.Drafts = []domain.Draft{{ID: target + "-draft", ContentData: map[string]any{
 								"id": target, "marker": "earlier nested aggregate", "hiddenCount": 37,

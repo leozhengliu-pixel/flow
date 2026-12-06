@@ -46,7 +46,7 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		return result
 	}
 	urls := []string{attachmentVisibilityURL("unreferenced"), "/uploads/agent_upload_" + agentUploadOwner(member.ID) + "_sw268.png"}
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw268_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw268_seed", "", nil, func(data *domain.Bootstrap) error {
 		private, public := "", f.public
 		var publicTeam, privateTeam domain.Team
 		for _, team := range data.Teams {
@@ -228,7 +228,6 @@ func attachmentVisibilityServe(t *testing.T, f attachmentVisibilityFixture, sour
 }
 
 func TestAttachmentVisibilityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -16,12 +16,11 @@ import (
 )
 
 func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("project-directory-snapshot-")
 	project := domain.Project{ID: prefix + "project", Name: "Installed name", TeamIDs: []string{f.data.Teams[0].ID}}
-	if err := f.MutateWorkspace(ctx, workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{project}
 		return nil
 	}); err != nil {
@@ -374,7 +373,6 @@ func TestProjectDirectoryCanonicalAndCatalog(t *testing.T) {
 }
 
 func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -384,7 +382,7 @@ func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	held := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
-		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw90_body_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw90_body_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{projectDirectoryQueryProjects(size)[0]}
 			return nil
 		})

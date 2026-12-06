@@ -15,7 +15,6 @@ import (
 )
 
 func TestPurgeExpiredTeamInputs(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -23,7 +22,7 @@ func TestPurgeExpiredTeamInputs(t *testing.T) {
 		old, boundary, future := now.Add(-teamRestoreWindow-time.Nanosecond), now.Add(-teamRestoreWindow), now.Add(-teamRestoreWindow+time.Nanosecond)
 		expired := []string{idgen.New("sw20-z-old-"), idgen.New("sw20-a-boundary-")}
 		futureID := idgen.New("sw20-future-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw20.purge_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw20.purge_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
 				domain.Team{ID: expired[0], ArchivedAt: &old, Name: strings.Repeat("unused name ", 10000)},
 				domain.Team{ID: futureID, ArchivedAt: &future},

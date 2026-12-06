@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -56,7 +57,7 @@ func teamCascadeSeed(t *testing.T) string {
 	day := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	week := 7 * 24 * time.Hour
 	created := day.Add(-30 * 24 * time.Hour)
-	if err := repo.MutateWorkspace(t.Context(), teamCascadeWorkspace, "test.team_cascade_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), teamCascadeWorkspace, "test.team_cascade_seed", "", nil, func(data *domain.Bootstrap) error {
 		admin, member := data.Users[0], data.Users[1]
 		team := func(id, key string) domain.Team {
 			return domain.Team{ID: id, Name: key + " team", Key: key, CreatedAt: &created, UpdatedAt: &created}
@@ -309,7 +310,6 @@ func teamCascadeRecord[T any](t *testing.T, outcome teamCascadeOutcome, field, k
 }
 
 func TestTeamSettingsCascadesPersist(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	seed := teamCascadeSeed(t)
 	seeded := map[any][]any{}
 	for _, row := range teamCascadeRows(t, seed, `SELECT id,state_id,assignee_id,cycle_id,version,(SELECT GROUP_CONCAT(user_id) FROM issue_subscriber_records s WHERE s.workspace_key=r.workspace_key AND s.issue_id=r.id) FROM issue_records r WHERE workspace_key=?`, teamCascadeWorkspace) {

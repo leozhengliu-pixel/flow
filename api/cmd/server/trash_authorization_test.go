@@ -17,7 +17,6 @@ import (
 // This certifies the production authorizer, not restore/purge publication.
 // The separate actual-handler test remains strict until that writer is ready.
 func TestTrashAuthorizationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	for driver, repository := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -92,7 +91,7 @@ func TestTrashAuthorizationGolden(t *testing.T) {
 				if row.invalid {
 					payload = []byte(`{"teamIds":"not-an-array"}`)
 				}
-				err = repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw319_seed", "", nil, func(data *domain.Bootstrap) error {
+				err = repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw319_seed", "", nil, func(data *domain.Bootstrap) error {
 					if data.WorkspaceSettings.FeatureFlags == nil {
 						data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 					}

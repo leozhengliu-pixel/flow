@@ -126,13 +126,13 @@ For implementation packages, run one `FLOW_SW530_FULL=1` targeted sweep per chan
 ```bash
 (cd api && "$HOME/.flow-local/heavy.sh" env GOMAXPROCS=2 \
   FLOW_SW530_FULL=1 FLOW_SW530_ROUTES=/api/projects \
-  go test -p 1 ./cmd/server -run '^TestAllRoutesFlagOnDifferential$' -count=1 -v)
+  go test -p 1 ./cmd/server -run '^TestAllRouteOutcomes$' -count=1 -v)
 (cd api && "$HOME/.flow-local/heavy.sh" env GOMAXPROCS=2 FLOW_SW550_WRITE=1 \
   go test -p 1 ./cmd/server -run '^TestDefaultColdRouteTable$' -count=1 -v)
 (cd api && "$HOME/.flow-local/heavy.sh" env GOMAXPROCS=2 \
   FLOW_SW530_ROUTES= FLOW_SW530_FULL=0 FLOW_SW550_WRITE=0 \
   go test -p 1 ./cmd/server \
-  -run '^(TestAllRoutesFlagOnDifferential|TestDefaultColdRouteTable|TestColdRoutingFollowsTheTable)$' -count=1 -v)
+  -run '^(TestAllRouteOutcomes|TestDefaultColdRouteTable|TestColdRoutingFollowsTheTable)$' -count=1 -v)
 ```
 
 ### Load acceptance on this machine

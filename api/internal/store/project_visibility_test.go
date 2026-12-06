@@ -208,7 +208,6 @@ func TestProjectVisibilityLargeHeader(t *testing.T) {
 }
 
 func TestProjectVisibilityWarmReloadBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -219,7 +218,7 @@ func TestProjectVisibilityWarmReloadBound(t *testing.T) {
 	held := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
 		body := strings.Repeat("Unrelated project and document bodies. ", size)
-		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw82_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw82_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
 				{ID: "unused", SlugID: "target", TeamIDs: []string{"wrong"}, Description: body},
 				{ID: "target", Name: body, Description: body, TeamIDs: []string{"one", "two", "one"}},

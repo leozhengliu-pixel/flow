@@ -17,7 +17,6 @@ import (
 )
 
 func TestImplicitActorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	beforeUserID, afterUserID := idgen.New("usr_sw1_before_"), idgen.New("usr_sw1_after_")
@@ -259,7 +258,6 @@ func TestImplicitActorDifferential(t *testing.T) {
 }
 
 func TestActorRetryIsolation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	actor := f.data.Viewer

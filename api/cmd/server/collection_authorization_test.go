@@ -18,7 +18,6 @@ import (
 )
 
 func TestHotCollectionAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	t.Run("exact-method-and-path-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -139,7 +138,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 			other := resourceAccessScaleFixture(t, repo)
 			f := setupPolicyDifferential(t, repo)
 			workspace := f.data.Workspace.URLKey
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw253_features", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw253_features", "", nil, func(data *domain.Bootstrap) error {
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 				}
@@ -293,7 +292,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 				}
 			}
 			t.Run("feature-off-exact-refusal", func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw253_feature_off", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw253_feature_off", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 					return nil
 				}); err != nil {

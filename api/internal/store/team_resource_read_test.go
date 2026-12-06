@@ -39,12 +39,11 @@ func resourceOutput(data domain.Bootstrap, team string) domain.Bootstrap {
 }
 
 func TestOwnedNativeInlineResources(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, userID, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("sw307-store-")
 	at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("native-sw307", 7*3600+123))
-	err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw307_rows", "", nil, func(data *domain.Bootstrap) error {
+	err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw307_rows", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamResourceSections = []domain.TeamResourceSection{
 			{ID: prefix, TeamID: team, Name: "later", Position: 2, CreatedAt: at},
 			{ID: prefix, TeamID: team, Name: "first tie", Position: 1, CreatedAt: at},

@@ -30,7 +30,7 @@ func issueBootstrapRoutesSeed(t *testing.T, repo *store.SQLiteStore) issueBootst
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw145-")
 	result := issueBootstrapRoutesFixture{policyDifferentialFixture: f, project: prefix + "project", document: prefix + "document", issue: prefix + "issue", loop: prefix + "loop"}
 	stamp := time.Date(2026, time.November, 15, 12, 13, 14, 123456789, time.UTC)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw145_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw145_seed", "", nil, func(data *domain.Bootstrap) error {
 		owner := f.data.Viewer
 		owner.AvatarURL = "/uploads/sw145-actor.png"
 		public := domain.Team{ID: f.public, Key: "SW145", Name: "Public"}
@@ -276,7 +276,6 @@ func issueBootstrapRoutesServe(t *testing.T, f issueBootstrapRoutesFixture, sour
 }
 
 func TestIssueBootstrapRegisteredRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw145-fixed-signing-fixture")
 	for _, repo := range scaleServerTestStores(t) {
 		f := issueBootstrapRoutesSeed(t, repo)

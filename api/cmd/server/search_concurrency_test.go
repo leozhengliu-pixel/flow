@@ -22,7 +22,6 @@ func TestConcurrentWorkspaceSearch(t *testing.T) {
 	t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			path := filepath.Join(t.TempDir(), "search.db")
 			open := func() *store.SQLiteStore {
 				t.Helper()
@@ -63,7 +62,6 @@ func TestConcurrentWorkspaceSearch(t *testing.T) {
 				if err := repo.Close(); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("FLOW_BOUNDED_METADATA", "on")
 				repo = open()
 				if !repo.BoundedMetadataEnabled() {
 					t.Fatal("bounded metadata failed to activate")

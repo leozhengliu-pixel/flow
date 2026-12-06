@@ -165,7 +165,7 @@ func agentSessionLifecycleSeed(t *testing.T, f scaleIssueUpdateFixture, owner do
 	f.exec(t, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions'`, workspace)
 	f.exec(t, `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace)
 	agentSessionLifecycleReloadSource(t, f, f.repository)
-	err = f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
+	err = f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = sessions
 		data.AgentActivities = []domain.AgentActivity{{ID: "sw198-old-activity", SessionID: session.ID, Type: "response", Body: "keep old", CreatedAt: at, UpdatedAt: at}}
 		// The read marker's unscoped display refresh must remain observable;
@@ -447,11 +447,11 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 	}) {
 		t.Fatal("terminal reply lost its linked response activity")
 	}
-	if operation == "sweep" && shape == "nul-id" && reload {
+	if operation == "sweep" && shape == "nul-id" {
 		if !slices.ContainsFunc(activities, func(a domain.AgentActivity) bool {
 			return a.SessionID == aggregate && a.Status == agentOutcomeInterrupted && a.Metadata["messageId"] == saved.ID
 		}) {
-			t.Fatal("reloaded inline session lost its interruption activity")
+			t.Fatal("stored inline session lost its interruption activity")
 		}
 		return
 	}
@@ -476,7 +476,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 
 // Keep each operation independently selectable by the CI shards.
 func agentSessionLifecycleGolden(t *testing.T, operation string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	for _, shape := range []string{
 		"native", "first-missing-message", "first-finished-message", "duplicate-message", "deleted-first",
@@ -523,7 +522,6 @@ func TestAgentSessionLifecycleGoldenSweep(t *testing.T) {
 }
 
 func agentSessionLifecycleMatrix(t *testing.T, operation string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 		t.Run(operation, func(t *testing.T) {
@@ -551,7 +549,6 @@ func TestAgentSessionLifecycleMatrixSweep(t *testing.T) {
 // This is an activation gate, not an expected-budget-refusal test. Keep its
 // consumers pending until the complete native/row ownership plan passes.
 func TestLargeSessionLifecycleGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	for _, operation := range []string{"marker", "worker", "terminal", "sweep"} {
 		for _, shape := range []string{"large-user-message", "large-user-message-duplicate-id"} {
@@ -563,7 +560,6 @@ func TestLargeSessionLifecycleGolden(t *testing.T) {
 }
 
 func TestSessionLifecycleConcurrentCAS(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	t.Run("warm-source", func(t *testing.T) {
 		concurrentCAS(t, f, false, false)
@@ -685,7 +681,6 @@ func concurrentCAS(t *testing.T, f scaleIssueUpdateFixture, reload, advanceRevis
 }
 
 func TestSessionLifecycleRevokedMembership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
 	f.exec(t, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, member.ID)

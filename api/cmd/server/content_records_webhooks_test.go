@@ -12,7 +12,6 @@ import (
 )
 
 func TestContentRecordWebhookListDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	db := newScaleDatabase(t)
 	data, ok := db.repo.BootstrapFor(db.key)
 	if !ok {

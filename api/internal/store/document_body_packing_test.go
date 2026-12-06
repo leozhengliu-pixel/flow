@@ -14,7 +14,6 @@ import (
 )
 
 func TestScalePackedDocumentCompatibility(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "packed.db"),
 		FixtureProfile: "test", FixturePassword: "test-password",

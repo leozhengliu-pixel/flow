@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleHotWebhookDisableCallbackDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	previousDefaults := domain.CurrentCreationDefaults()
 	defer domain.SetCreationDefaults(previousDefaults)
 	defaults := previousDefaults
@@ -61,7 +60,7 @@ func TestScaleHotWebhookDisableCallbackDifferential(t *testing.T) {
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.webhook_disable_fixture", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.webhook_disable_fixture", "", nil, func(data *domain.Bootstrap) error {
 					data.Users = slices.Clone(f.data.Users)
 					if len(data.Users) == 0 {
 						data.Users = []domain.User{f.data.Viewer}

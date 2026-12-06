@@ -65,14 +65,14 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 				}
 				if mode == "whitespace-dual-id" {
 					issue.ID, issue.Identifier = " "+issue.ID+" ", "P21-155"
-					if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw155_whitespace_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw155_whitespace_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.Issues = append(data.Issues, issue)
 						return nil
 					}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw155_timezone_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw155_timezone_seed", "", nil, func(data *domain.Bootstrap) error {
 					if data.TeamSettings == nil {
 						data.TeamSettings = map[string]domain.TeamSettings{}
 					}

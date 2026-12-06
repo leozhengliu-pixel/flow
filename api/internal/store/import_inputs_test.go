@@ -38,7 +38,6 @@ func inputRows(t *testing.T, repo *SQLiteStore, workspace string) map[string][32
 func TestScopedImportInputMembership(t *testing.T) {
 	for _, name := range []string{"unrelated-setting", "read-only-import", "import-point", "complete-import", "delete-migration", "import-field", "migration-field"} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			prefix := idgen.New("sw51_")

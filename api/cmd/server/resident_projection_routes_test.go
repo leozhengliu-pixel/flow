@@ -11,7 +11,6 @@ import (
 )
 
 func TestScopedRoutesAvoidFullWorkspaceImages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)

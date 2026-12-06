@@ -376,7 +376,6 @@ func (f scaleTeamCreateFixture) labelRoutesLabels(t *testing.T) {
 }
 
 func TestLabelRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})
@@ -522,7 +521,6 @@ func TestLabelRoutes(t *testing.T) {
 }
 
 func TestLabelRoutesAfterPeerDelete(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.labelRoutesLabels
 	peer := f.service(t, "reloaded")

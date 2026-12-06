@@ -16,7 +16,6 @@ import (
 )
 
 func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -25,7 +24,7 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 	at := time.Date(2026, 11, 1, 1, 2, 3, 0, time.UTC)
 	prefix := idgen.New("sw135-")
 	selected, unselected := prefix+"selected", prefix+"unselected"
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw135_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
 		for _, principal := range f.principals {
 			for index, record := range []struct{ channel, notification, status string }{
@@ -65,7 +64,7 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw135_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})

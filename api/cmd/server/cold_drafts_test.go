@@ -31,7 +31,7 @@ func draftSetup(t *testing.T, repo *store.SQLiteStore) draftFixture {
 	prefix, workspace := idgen.New("sw191-draft-"), f.data.Workspace.URLKey
 	result := draftFixture{policyDifferentialFixture: f, project: prefix + "project", document: prefix + "document", issue: prefix + "issue", draft: prefix + "draft", beforeDecode: prefix + "decode-project"}
 	at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_draft_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_draft_seed", "", nil, func(data *domain.Bootstrap) error {
 		var team domain.Team
 		for _, value := range data.Teams {
 			if value.ID == f.public {
@@ -67,7 +67,7 @@ func draftSetup(t *testing.T, repo *store.SQLiteStore) draftFixture {
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_draft_reset", "", nil, func(target *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_draft_reset", "", nil, func(target *domain.Bootstrap) error {
 			*target = data
 			return nil
 		}); err != nil {
@@ -87,7 +87,6 @@ func draftSetup(t *testing.T, repo *store.SQLiteStore) draftFixture {
 }
 
 func TestColdDraftValidatorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := draftSetup(t, repo)
 		cases := []domain.Draft{
@@ -189,7 +188,6 @@ func normalizeDraft(t *testing.T, raw []byte, generatedID string, started, finis
 }
 
 func TestColdDraftRoutesAndCaptureTiming(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := draftSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -218,7 +216,7 @@ func TestColdDraftRoutesAndCaptureTiming(t *testing.T) {
 					reader := io.Reader(bytes.NewReader(raw))
 					if test.hook {
 						reader = &readHook{Reader: reader, before: func() {
-							if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_before_decode", "", nil, func(data *domain.Bootstrap) error {
+							if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_before_decode", "", nil, func(data *domain.Bootstrap) error {
 								data.Projects = append(data.Projects, domain.Project{ID: f.beforeDecode, TeamIDs: []string{f.public}})
 								return nil
 							}); err != nil {
@@ -276,7 +274,7 @@ func TestColdDraftRoutesAndCaptureTiming(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_after_capture", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_after_capture", "", nil, func(data *domain.Bootstrap) error {
 					data.Projects = slices.DeleteFunc(data.Projects, func(item domain.Project) bool { return item.ID == f.project })
 					return nil
 				}); err != nil {

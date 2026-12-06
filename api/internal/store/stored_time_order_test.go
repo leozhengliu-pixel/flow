@@ -17,7 +17,6 @@ import (
 // preparationDatabase runs on SQLite by default and on an isolated MySQL or
 // PostgreSQL database when the external test configuration is present.
 func TestStoredTimestampMigrationAndOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := preparationDatabase(t)
 	ctx := t.Context()
 	open := func() *SQLiteStore {

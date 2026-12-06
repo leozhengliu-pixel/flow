@@ -12,7 +12,6 @@ import (
 )
 
 func TestScaleHotReviewReferenceInstalled(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, issueID := f.data.Workspace.URLKey, idgen.New("issue_review_reference_")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)

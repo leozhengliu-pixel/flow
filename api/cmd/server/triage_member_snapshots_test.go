@@ -60,7 +60,7 @@ func (f scaleIssueUpdateFixture) triageMemberSnapshotsStatus(t *testing.T, user,
 // triageMemberSnapshotsImage edits the stored image only (no membership rows change).
 func (f scaleIssueUpdateFixture) triageMemberSnapshotsImage(t *testing.T, edit func(*domain.Bootstrap)) {
 	t.Helper()
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw401_image", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw401_image", "", nil, func(data *domain.Bootstrap) error {
 		edit(data)
 		return nil
 	}); err != nil {
@@ -75,7 +75,6 @@ func triageMemberSnapshotsPrivate(data *domain.Bootstrap) {
 }
 
 func TestTriageTeamMoveMemberSnapshots(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	workspace := f.data.Workspace.URLKey
 	owner, member := f.data.Viewer, f.principals[2].user
@@ -215,7 +214,6 @@ func TestTriageTeamMoveMemberSnapshots(t *testing.T) {
 // of the removal landing before the move (refused) or after it (moved): the
 // writer itself never consults destination membership.
 func TestTriageTeamMoveMembershipRemovedConcurrently(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := scaleIssueUpdateSetup(t)
 	owner := f.data.Viewer
 	t.Cleanup(func() { f.triageMemberSnapshotsTeamMember(t, "tm-parent", owner.ID, false) })

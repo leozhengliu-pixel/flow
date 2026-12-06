@@ -17,10 +17,9 @@ import (
 
 func scaleColdWriteFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "COLD writer fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["cold-write-native"] = map[string]any{
 			"wide": int64(9007199254740993), "text": "warm\x00value",
 			"nil": []string(nil), "empty": []string{},
@@ -296,16 +295,20 @@ func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 	view.writeMu.Unlock()
 }
 
-func TestScaleColdFullWriteOffAndMutex(t *testing.T) {
-	f, _, workspace := scaleColdWriteFixture(t)
-	ctx := context.WithValue(t.Context(), struct{ name string }{"off"}, true)
+func TestColdFullWritePreservesCallbackErrorAndSharesMutex(t *testing.T) {
+	f, view, workspace := scaleColdWriteFixture(t)
+	before := scaleColdWriteRow(t, f, workspace)
 	called := false
-	want := errors.New("literal full callback")
-	if err := f.withColdFullMutation(ctx, workspace, "application_policy.updated", nil, func(*domain.Bootstrap) (string, error) {
+	want := errors.New("refused COLD callback")
+	if err := view.withColdFullMutation(t.Context(), workspace, "application_policy.updated", nil, func(data *domain.Bootstrap) (string, error) {
 		called = true
+		data.Settings["cold-write-target"] = map[string]any{"value": "refused"}
 		return "", want
 	}); !called || err != want {
-		t.Fatal("off full writer changed callback error", err)
+		t.Fatal("COLD writer changed callback error", err)
+	}
+	if after := scaleColdWriteRow(t, f, workspace); !bytes.Equal(before, after) {
+		t.Fatal("refused COLD write changed the persisted row")
 	}
 	var owner coldWriteMutex
 	facade := coldWriteMutex{shared: &owner}

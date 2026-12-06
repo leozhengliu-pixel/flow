@@ -14,9 +14,10 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 func TestScaleActivateB1MixedBinaryRollback(t *testing.T) {
@@ -38,7 +39,6 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 		peerMode = "on"
 	}
 	t.Setenv("FLOW_RECORD_PEER_SYNC", peerMode)
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver != "sqlite" {
 		t.Skip("local mixed-binary fixture shares its owned SQLite file")

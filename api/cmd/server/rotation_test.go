@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleCredentialRotationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -43,7 +42,7 @@ func TestScaleCredentialRotationDifferential(t *testing.T) {
 							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 								t.Fatal(err)
 							}
-							if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
+							if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
 								data.APIKeys = []domain.APIKey{target, {ID: "m3-retained-key", CreatorID: owner, Name: "Retained", SecretHash: "fixture-retained-hash", Scopes: []string{"read", "write"}}}
 								return nil
 							}); err != nil {
