@@ -10,9 +10,22 @@ func WithSQLStatementObserver(ctx context.Context, observe func(string)) context
 	return context.WithValue(ctx, sqlStatementObserverKey{}, observe)
 }
 
-func observeSQLStatement(ctx context.Context, query string) {
-	if observe, ok := ctx.Value(sqlStatementObserverKey{}).(func(string)); ok && observe != nil {
-		observe(query)
+// WithSQLStatementArgsObserverForTesting also exposes bound arguments from
+// the SQL wrappers. Fixture observers must not mutate arguments or log secrets.
+func WithSQLStatementArgsObserverForTesting(ctx context.Context, observe func(string, []any)) context.Context {
+	return context.WithValue(ctx, sqlStatementObserverKey{}, observe)
+}
+
+func observeSQLStatement(ctx context.Context, query string, args ...any) {
+	switch observe := ctx.Value(sqlStatementObserverKey{}).(type) {
+	case func(string):
+		if observe != nil {
+			observe(query)
+		}
+	case func(string, []any):
+		if observe != nil {
+			observe(query, args)
+		}
 	}
 }
 

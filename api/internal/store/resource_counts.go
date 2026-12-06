@@ -43,7 +43,6 @@ func refreshProjectPageIssueCounts(ctx context.Context, tx *sqlTx, query IssueRe
 
 func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, counts map[string]int) error {
 	ids := sortedKeys(counts)
-	prefix, scopeArgs := issueAccessCTE(query)
 	identity := "i.project_id"
 	if tx.dialect == "mysql" {
 		// Retain the indexed predicate and group exact IDs as Go does.
@@ -51,6 +50,7 @@ func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQue
 	}
 	for start := 0; start < len(ids); start += 500 {
 		query.ProjectIDs = ids[start:min(start+500, len(ids))]
+		prefix, scopeArgs := projectIssueCountAccessCTE(tx.dialect, query)
 		where, args, err := issueRecordWhere(query)
 		if err != nil {
 			return err
@@ -77,6 +77,42 @@ func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQue
 		}
 	}
 	return nil
+}
+
+func projectIssueCountAccessCTE(dialect string, query IssueRecordQuery) (string, []any) {
+	access := query.Access
+	if access == nil || access.Admin {
+		return "", nil
+	}
+	// Only issues on these projects need a share check. Their ancestors
+	// can belong to other projects and are looked up by workspace and ID.
+	projects, args := bindList("i.project_id", query.ProjectIDs)
+	args = append([]any{query.Workspace}, args...)
+	if len(access.VisibleTeamIDs) > 0 {
+		teams, teamArgs := bindList("i.team_id", access.VisibleTeamIDs)
+		projects += " AND NOT " + teams
+		args = append(args, teamArgs...)
+	}
+	parents := `SELECT a.target_id,i.parent_id FROM issue_ancestors a CROSS JOIN issue_records i
+	 WHERE i.workspace_key=? AND i.id=a.id AND i.parent_id<>''`
+	if dialect == "postgres" {
+		// Keep the parent lookup dependent on a.id. A plain join let the
+		// planner scan the workspace to hash the issue side of the join.
+		parents = `SELECT a.target_id,i.parent_id FROM issue_ancestors a CROSS JOIN LATERAL (
+		 SELECT parent_id FROM issue_records WHERE workspace_key=? AND id=a.id AND parent_id<>'' LIMIT 1
+		) i`
+	}
+	grant, grantArgs := issueGrantPredicate(query)
+	// A scalar probe with LIMIT 1 also prevents a scan of unrelated grants.
+	prefix := `WITH RECURSIVE issue_ancestors(target_id,id) AS (
+	 SELECT i.id,i.id FROM issue_records i WHERE i.workspace_key=? AND i.archived=0 AND ` + projects + `
+	 UNION ` + parents + `
+	), shared_issues(id) AS (
+	 SELECT DISTINCT a.target_id FROM issue_ancestors a WHERE (
+	  SELECT 1 FROM issue_permission_records p WHERE p.issue_id=a.id AND ` + grant + ` LIMIT 1
+	 )=1
+	) `
+	return prefix, append(append(args, query.Workspace), grantArgs...)
 }
 
 func installScopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, issues []domain.Issue) error {
