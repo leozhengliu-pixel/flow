@@ -11,8 +11,8 @@ import (
 	"flow/api/internal/domain"
 )
 
-// PointAuthorization owns a principal and the installed generation used to
-// check named resources. Validate must succeed before using a decision.
+// PointAuthorization owns the principal and source used to check named
+// resources. Validate must succeed before using a decision.
 type PointAuthorization struct {
 	Workspace domain.Workspace
 	Viewer    domain.User
@@ -28,11 +28,13 @@ type PointAuthorization struct {
 // be used, before any record was authorized from it.
 var ErrPointAuthorizationSource = errors.New("point authorization source is unavailable")
 
-func (s *SQLiteStore) BeginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey) (*PointAuthorization, error) {
-	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10)
+// collections limits SQL recovery to the record collections the caller reads.
+// Workspace identity and team policy are always recovered on this path.
+func (s *SQLiteStore) BeginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, collections ...string) (*PointAuthorization, error) {
+	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10, collections)
 }
 
-func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64) (_ *PointAuthorization, err error) {
+func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, collections []string) (_ *PointAuthorization, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -58,20 +60,55 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	policy := s.workspaces[workspace]
 	r.owner.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	s.mu.RUnlock()
-	if err != nil {
-		if errors.Is(err, ErrBoundedMetadataCoverage) {
-			return nil, errors.Join(ErrPointAuthorizationSource, err)
-		}
+	if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
 		return nil, err
 	}
-	r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
-	installed := r.owner.source.Stamp()
-	if r.owner.source.behind.Load() || installed.workspaceID != stamp.workspaceID || policy.Workspace.ID != stamp.workspaceID || installed.revision >= 0 && installed != stamp {
-		return nil, errors.Join(ErrPointAuthorizationSource, ErrAuthForbidden, ErrResourceAccessChanged)
+	if policy.Workspace.ID != "" && policy.Workspace.ID != stamp.workspaceID {
+		return nil, ErrAuthForbidden
+	}
+	var installed copyStamp
+	if r.owner.source != nil {
+		installed = r.owner.source.Stamp()
+		if installed.workspaceID != stamp.workspaceID {
+			return nil, ErrAuthForbidden
+		}
+	}
+	current := r.owner.source != nil && !r.owner.source.behind.Load() && policy.Workspace.ID == stamp.workspaceID &&
+		(installed == stamp || epoch == "" && installed.revision < 0)
+	if current {
+		r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
+	} else if epoch == "" {
+		return nil, errors.Join(ErrPointAuthorizationSource, ErrResourceAccessChanged)
+	} else {
+		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+		snapshot, snapshotEpoch, err := s.accessStampAndEpoch(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot.workspaceID != stamp.workspaceID || snapshotEpoch != epoch {
+			return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+		}
+		stamp = snapshot
+		fields := append([]string{"workspace", "viewer", "viewerRole", "states"}, metadataLogicalPolicyFields()...)
+		fields = append(fields, collections...)
+		if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
+			return nil, err
+		}
+		policy, _, err = s.metadataLogicalPolicyAdmitted(ctx, r.owner.source, func(bytes uint64) error {
+			return r.owner.reserve(ctx, bytes)
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	r.Workspace = policy.Workspace
 	r.source = domain.Bootstrap{Teams: policy.Teams, TeamSettings: policy.TeamSettings, TeamByID: policy.TeamByID, WorkspaceSettings: policy.WorkspaceSettings}
@@ -86,7 +123,7 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	}
 	r.policy = resourceAccessPolicy{
 		store: s, workspace: workspace, principal: userID, stamp: stamp, epoch: epoch,
-		key: resourceAccessCredential(key), metadata: domain.Bootstrap{Viewer: r.Viewer, ViewerRole: r.Role},
+		key: resourceAccessCredential(key), metadata: domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role},
 		pointContent: func(id string) bool { return r.teamScope(id).Content[id] },
 	}
 	return r, nil
@@ -99,16 +136,19 @@ func (r *PointAuthorization) Close() {
 }
 
 func (r *PointAuthorization) Validate(ctx context.Context) error {
-	s := r.owner.store
+	return r.policy.validatePointRead(ctx)
+}
+
+func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
+	s := p.store
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
 		if s.db.Stats().MaxOpenConnections == 1 {
 			return ErrRecordJournalUnavailable
 		}
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.policy.workspace)
-	checkRevision := epoch == "" || r.owner.source.Stamp() != r.policy.stamp
-	if err == nil && (stamp.workspaceID != r.policy.stamp.workspaceID || epoch != r.policy.epoch || checkRevision && stamp != r.policy.stamp) {
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, p.workspace)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (stamp.workspaceID != p.stamp.workspaceID || epoch != p.epoch || epoch == "" && stamp != p.stamp) {
 		err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	return err
@@ -144,7 +184,7 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 	if workspace == "" || userID == "" {
 		return nil, access, ErrAuthForbidden
 	}
-	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20)
+	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, resourceReadCanonicalFields)
 	if err != nil {
 		return nil, access, err
 	}
@@ -154,8 +194,8 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 		}
 	}()
 	owner := point.owner
-	// Detail reads need a certified installed copy to preserve the canonical
-	// reader's normalization and display references when the revision is unknown.
+	// Detail reads without a journal use the canonical fallback if the
+	// installed revision cannot be verified.
 	if owner.source.Stamp() != point.policy.stamp {
 		return nil, access, ErrPointAuthorizationSource
 	}
@@ -199,6 +239,22 @@ func (r *PointAuthorization) record(ctx context.Context, kind, id string, fields
 // The route authorization on an ID-or-slug reference has different semantics.
 func (r *PointAuthorization) ProjectVisible(ctx context.Context, id string) (bool, error) {
 	return r.projectVisible(ctx, id, r.policy.selected())
+}
+
+// BeginProjectUpdates retains the same generation that authorized the project.
+func (r *PointAuthorization) BeginProjectUpdates(ctx context.Context) (*PulseRead, error) {
+	read := &PulseRead{Snapshot: &PulseFeedSnapshot{}, store: r.owner.store, workspace: r.policy.workspace}
+	release, err := read.reserve(ctx, 128<<10)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.owner.source.Retain(); err != nil {
+		release()
+		return nil, err
+	}
+	read.source = r.owner.source
+	read.releases = append(read.releases, release)
+	return read, nil
 }
 
 // ProjectUpdateReferenceVisible applies the selected key's reference policy

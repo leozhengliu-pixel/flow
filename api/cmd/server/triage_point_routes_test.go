@@ -26,7 +26,7 @@ func TestScaleQueuedTriageRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		owner, admin := f.principals[0].user, f.principals[1].user
-		point, err := f.probe.BeginPointAuthorization(t.Context(), workspace, admin.ID, nil)
+		point, err := f.probe.BeginPointAuthorization(t.Context(), workspace, admin.ID, nil, "issueSuggestions", "projects")
 		if err != nil {
 			t.Fatal(err)
 		}

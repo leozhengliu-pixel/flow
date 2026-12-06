@@ -20,10 +20,12 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 	// requires review instead of being accepted by a shallow guard matcher.
 	// The bounded constructor installs source before returning; Close clears
 	// Snapshot before source, and LoadFeed rejects a nil Snapshot first.
+	// The point constructor retains its authorized source before returning.
 	// Chat's bounded branches return on failed reads, so pulse != nil is
 	// exact mode dispatch. Both legacy initiative-card callers and the sole
 	// pulseWorkspaceKey caller dispatch through their owned alternatives.
 	invariants := map[string]string{
+		"internal/store/point_authorization.go:BeginProjectUpdates":              "3d1bcfcd85c0654775e5531568e69aa6836404ff783ebf7e741c11a4dbe454d3",
 		"internal/store/hot_pulse_read.go:beginPulseRead":                        "9a4010b70307761848b700297211cfda54e2521bd7efdd55dfa4717766190d12",
 		"internal/store/hot_pulse_read.go:Close":                                 "36570cd11e1f9b0e932d050c0918140f1350180bc862677e65ab1ea4d9b518d6",
 		"internal/store/hot_pulse_read.go:LoadFeed":                              "666a5ed3c46d87228920afd1e211fe1bcd3c927a025d85c0f1dc33ada8da6b51",
@@ -113,7 +115,7 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 			ast.Inspect(declaration, func(node ast.Node) bool {
 				if literal, ok := node.(*ast.CompositeLit); ok && deliveryBoundaryTypeName(literal.Type) == "PulseRead" {
 					literals++
-					if name != "internal/store/hot_pulse_read.go:beginPulseRead" {
+					if name != "internal/store/hot_pulse_read.go:beginPulseRead" && name != "internal/store/point_authorization.go:BeginProjectUpdates" {
 						t.Errorf("%s: unreviewed PulseRead constructor", name)
 					}
 				}
@@ -180,8 +182,8 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 			}
 		}
 	}
-	if literals != 2 {
-		t.Error("reviewed off/bounded constructor literal count changed", literals)
+	if literals != 3 {
+		t.Error("reviewed constructor literal count changed", literals)
 	}
 	t.Log("PulseFeed has twelve reviewed off-only selectors, including pinned reader-state and transitive helper boundaries")
 }

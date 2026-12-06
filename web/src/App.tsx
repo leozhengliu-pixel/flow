@@ -540,23 +540,29 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     if (openLocalWorkspace && openLocalViewer) return keepLocalWorkspaceOpen(openLocalViewer, openLocalWorkspace);
   }, [openLocalWorkspace, openLocalViewer]);
-  const localCheckpointRef = useRef(localStoreCursor(localStartup?.checkpoint));
-  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, status, keepDatabase) => {
+  const localCheckpointRef = useRef<(ReturnType<typeof localStoreCursor> & { invalidated?: true }) | undefined>(localStoreCursor(localStartup?.checkpoint));
+  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline } = {}) => {
     const current = dataRef.current;
     if (current?.viewer.id !== viewerId || current.workspace.urlKey !== workspaceKey) return;
     if (status === 401) return; // The response layer has already ended the session.
     if (!keepDatabase) clearNavigationCache(viewerId, workspaceKey);
     bootstrapRequest.current?.controller.abort();
-    localCheckpointRef.current = undefined;
     loadedBootstrapRequestKey.current = '';
     initialIssueRef.current = null;
     setInitialIssue(null);
-    setData(null);
+    const checkpoint = localCheckpointRef.current;
+    if (checkpoint && checkpoint.baseline === retainViewForBaseline) {
+      // Keep the mounted view until the authorized replacement is ready.
+      localCheckpointRef.current = { ...checkpoint, invalidated: true };
+    } else {
+      localCheckpointRef.current = undefined;
+      setData(null);
+    }
     setBootstrapRetry(value => value + 1);
   }, (meta, update) => {
-    if (localCheckpointRef.current?.baseline !== meta.baseline || sessionViewerRef.current !== meta.viewerId) return;
+    if (localCheckpointRef.current?.invalidated || localCheckpointRef.current?.baseline !== meta.baseline || sessionViewerRef.current !== meta.viewerId) return;
     setData(current => {
-      if (current?.viewer.id !== meta.viewerId || current.workspace.id !== meta.workspaceId || localCheckpointRef.current?.baseline !== meta.baseline) return current;
+      if (current?.viewer.id !== meta.viewerId || current.workspace.id !== meta.workspaceId || localCheckpointRef.current?.invalidated || localCheckpointRef.current?.baseline !== meta.baseline) return current;
       const issues = 'issues' in update ? update.issues : applyLocalIssueView(current.issues, update.changes);
       return deriveResourceCounts({ ...current, issues: retainLocalIssueDetail(current.issues, issues, openIssueIdentifier.current) });
     });
@@ -1217,6 +1223,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // An in-workspace detail uses its authorized record and history loaders.
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
+    const invalidatedBaseline = checkpoint?.invalidated && checkpoint.workspaceKey === requestedWorkspaceKey && checkpoint.viewerId === account.viewer.id ? checkpoint : undefined;
     if (bootstrapProjection === 'issue-detail' && checkpoint?.viewerId === account.viewer.id &&
         checkpoint.workspaceKey === requestedWorkspaceKey && dataRef.current?.workspace.id === requestedWorkspace.id &&
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return;
@@ -1277,7 +1284,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     settleBootstrapRequest(request, signal => fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal))
       .then(next => {
         if (cancelled) return;
-        if (next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
+        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
         bootstrapFailures.current = { key: '', count: 0 };
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
         loadedBootstrapRequestKey.current=requestKey;
@@ -1290,7 +1297,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
           const base = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
-          const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next)), preview=initialIssueRef.current;
+          const merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
+          const preview = invalidatedBaseline ? null : initialIssueRef.current;
           const withPreview=!next.sync && !restored && preview?.viewerId===account.viewer.id && preview?.key.startsWith(`${requestedWorkspaceKey}:`) && !preview.issue.isSummary
             ? {...merged,issues:mergeIssueRecords(merged.issues,[preview.issue])}
             : merged;
@@ -1301,6 +1309,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       })
       .catch((error) => {
         if (cancelled) return;
+        const dropInvalidatedBaseline = () => {
+          if (!invalidatedBaseline || localCheckpointRef.current !== invalidatedBaseline) return;
+          localCheckpointRef.current = undefined;
+          clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
+          setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
+        };
         const dropUnconfirmed = () => {
           if (!showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) return false;
           rejectSnapshotWrites(requestedWorkspaceKey);
@@ -1312,6 +1326,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         // stream. Exhausting the retries surfaces the usual error state.
         if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !isConnectivityError(error) && !(error.status === 429 && showsUnconfirmed(account.viewer.id, requestedWorkspaceKey))) {
           // A cached view the server refused is dropped with every cache of the workspace, never kept on screen.
+          dropInvalidatedBaseline();
           if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             dropUnconfirmed();
@@ -1347,6 +1362,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           return;
         }
         bootstrapFailures.current = { key: '', count: 0 };
+        dropInvalidatedBaseline();
         setError(true);
       });
     return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
@@ -1992,7 +2008,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const next = applyTeamResourcesChange(state, change);
     return next === state ? current : { ...current, teamPinnedResources: next.resources, teamResourceSections: next.sections };
   }))), []);
-  const localBaselineCursor = localCheckpointRef.current?.workspaceKey === data?.workspace.urlKey && localCheckpointRef.current?.viewerId === data?.viewer.id ? localCheckpointRef.current?.cursor : undefined;
+  const localCheckpoint = localCheckpointRef.current;
+  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;

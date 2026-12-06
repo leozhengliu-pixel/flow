@@ -157,7 +157,7 @@ func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Reque
 	if err != nil {
 		return err
 	}
-	if current.Key.ID != key.ID || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
+	if current.Key.ID != key.ID || current.Key.Actor != key.Actor || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
 		!slices.Equal(current.Key.Scopes, key.Scopes) || apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
 		return store.ErrAuthForbidden
 	}

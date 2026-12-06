@@ -235,6 +235,9 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 		return err
 	}
 	p := access.policy
+	if p.pointContent != nil {
+		return p.validatePointRead(ctx)
+	}
 	if s.db.journalReady.Load() {
 		epoch, err := s.AuthzEpoch(ctx, access.WorkspaceID)
 		if err != nil {

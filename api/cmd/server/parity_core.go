@@ -181,18 +181,23 @@ func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind st
 	id := r.PathValue("id")
 	if read := projectPointReadFor(r); kind == "project" && read != nil {
 		entries := s.resourceAuditHistory(r, read.authority.Workspace.ID, read.authority.Role, kind, id)
-		if err := read.authority.Validate(r.Context()); err != nil {
+		if err := s.validatePointAuthorization(r, read.authority); err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return
 		}
 		writePage(w, r, entries)
 		return
 	}
-	if s.store.BoundedMetadataEnabled() && !s.authDisabled {
-		if access, ok := requestPointResourceAuthority(r, kind+"s", id); ok && s.store.ValidateAccess(r.Context(), access) == nil {
-			writePage(w, r, s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id))
-			return
+	access, ok := s.beginResourceSubview(w, r, kind+"s", id)
+	if !ok {
+		return
+	}
+	if access.WorkspaceID != "" {
+		entries := s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id)
+		if s.finishResourceSubview(w, r, access) {
+			writePage(w, r, entries)
 		}
+		return
 	}
 	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
 	if !ok {

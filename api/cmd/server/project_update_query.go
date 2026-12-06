@@ -72,8 +72,8 @@ func scaleUpdateVisitError(w http.ResponseWriter, err error) {
 // Negotiation is explicit: without window=1 the existing handler returns its
 // original array, including its exact field redaction and ordering. Oversized
 // values use authenticated 32 KiB fragments, rather than truncated JSON fields.
-func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind string, values any) {
-	s.scaleUpdateWindow(w, r, kind, scaleUpdateValues(values), nil)
+func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind string, values any, finish func(http.ResponseWriter) bool) {
+	s.scaleUpdateWindow(w, r, kind, scaleUpdateValues(values), finish)
 }
 
 // scaleUpdateWindow serves one window or one update fragment of a history.

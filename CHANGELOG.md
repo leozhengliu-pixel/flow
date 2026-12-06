@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow ticks read the installed journal-backed metadata. Complete `server metadata-prepare` before restarting workflow workers after database recovery.
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Recover point authorization from SQL during concurrent metadata writes, and recheck live policy and credentials after loading protected content.
 - Open the project composer with the keyboard while a directory refresh is pending.
 - Check the current resource window when a tab joins the shared stream.
 - Load large inline document editor snapshots with their revision and access epoch.
@@ -31,6 +32,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep project filters, page rows, and sync versions consistent during concurrent edits. Recheck access after loading project, milestone, and customer data before returning a page.
 - Keep measuring team document creation when a directory refresh replaces the New document button.
 - Check that the issue composer opens during a cached workspace switch, shows a waiting notice after submit, and sends one create to the destination after account confirmation.
+- Keep the Issues header and new issue composer mounted while team favorites refresh.
 - Complete project page navigation when a concurrent workspace write expires its cursor.
 - Keep timeline rows visible during fast wheel, keyboard, and scrollbar scrolling.
 - Keep the invite form and its draft open when the Members directory finishes loading.

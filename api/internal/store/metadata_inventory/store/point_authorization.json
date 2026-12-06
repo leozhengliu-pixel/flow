@@ -5,7 +5,7 @@
     "beginPointAuthorization": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains the installed generation and borrows workspace identity and team policy. Joins the viewer's active membership and grants, then checks only the named targets. Validates the live generation stamp and authorization epoch before returning the decision.",
+      "reason": "Retains a certified installed generation or recovers the caller's collections and principal policy from one repeatable SQL snapshot. Releases the transaction before returning the owned source. Delivery checks the live workspace identity and authorization epoch and uses the full revision for journal-free compatibility.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Project details and history, presence, recent visits, document authorization, and triage suggestions need only the records involved in the request.",

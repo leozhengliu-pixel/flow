@@ -100,13 +100,16 @@ func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
 	})
 
 	t.Run("attachment preflight refreshes the point source", func(t *testing.T) {
-		point, err := view.BeginPointAuthorization(ctx, workspace, viewer, nil)
-		if point != nil {
-			point.Close()
+		point, err := view.BeginPointAuthorization(ctx, workspace, viewer, nil, "documents")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !errors.Is(err, ErrPointAuthorizationSource) {
-			t.Fatalf("expected a stale point source, got %v", err)
+		defer point.Close()
+		data, err := point.DocumentAuthorization(ctx, ref)
+		if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != id || data.Documents[0].Version != 2 {
+			t.Fatal("point authorization did not select the current document header", err)
 		}
+		point.Close()
 		read, err := view.BeginDocumentRead(ctx, workspace, viewer, nil, DocumentReadRequest{
 			Ref: ref, AuthorizationOnly: true, PointPolicy: true, ProjectionFallback: true, SkipProjects: true,
 		})

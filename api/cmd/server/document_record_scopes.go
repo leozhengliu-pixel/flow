@@ -42,12 +42,15 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 	attachment := r.Method == http.MethodPost && documentPoint && len(parts) == 4 && parts[3] == "attachments"
 	trash := r.Method == http.MethodDelete && documentPoint && len(parts) == 3
 	if (attachment || trash) && s.pointRoute(r) && !includeBody && workspace == workspaceKey(r) && userID == authUser(r).ID {
-		point, err := s.beginPointAuthorization(r)
+		point, err := s.beginPointAuthorization(r, "documents")
 		if err != nil && !errors.Is(err, store.ErrPointAuthorizationSource) {
 			return domain.Bootstrap{}, err, true
 		}
 		if err == nil {
 			data, err := point.DocumentAuthorization(r.Context(), parts[2])
+			if err == nil {
+				err = s.validateReadCredential(r)
+			}
 			if err != nil || !registerRequestReadClose(r.Context(), point.Close) {
 				point.Close()
 				if err == nil {

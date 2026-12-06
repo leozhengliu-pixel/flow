@@ -102,6 +102,9 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
 		routes := []struct{ name, path string }{
 			{"detail", "/api/projects/" + projectID},
 			{"updates", "/api/projects/" + projectID + "/updates"},
@@ -187,7 +190,7 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
 		}
