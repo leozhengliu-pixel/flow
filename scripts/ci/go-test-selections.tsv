@@ -642,7 +642,6 @@ dialect	./cmd/server	TestScaleMeasurementsRecordSelectionMeasurement
 dialect	./cmd/server	TestScaleMetadataWriteHistoryProjection
 dialect	./cmd/server	TestScaleMinimalPresenceCompatibilityAndNoRosterScan
 dialect	./cmd/server	TestScaleMinimalPresenceNegotiation
-dialect	./cmd/server	TestScaleMixedReplicaWrites
 dialect	./cmd/server	TestScaleMutationSideEffectsOutcomes
 dialect	./cmd/server	TestScalePortfolioMutationsGolden
 dialect	./cmd/server	TestScaleDocumentSideEffectsGolden
@@ -715,6 +714,7 @@ dialect	./cmd/server	TestScaleRedisLossDuplicationAndReordering
 dialect	./cmd/server	TestScaleReloadWaitReturnsTimeoutAndSharedError
 dialect	./cmd/server	TestScaleReorderingUsesTransportBudget
 dialect	./cmd/server	TestScaleReplayAndDequeuedBatchStayBudgeted
+dialect	./cmd/server	TestScaleReplicaWritesSurviveRestart
 dialect	./cmd/server	TestScaleRequestAllocations
 dialect	./cmd/server	TestScaleRequestAttribution
 dialect	./cmd/server	TestScaleResourceReadHandoffRevocation
