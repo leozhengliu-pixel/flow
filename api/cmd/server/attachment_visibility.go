@@ -37,7 +37,7 @@ func withUploadVisibilityRefusal(ctx context.Context) (context.Context, func() e
 
 func recordUploadVisibilityRefusal(ctx context.Context, err error) {
 	holder, _ := ctx.Value(uploadVisibilityRefusalKey{}).(*uploadVisibilityRefusal)
-	if holder == nil || !databaseReadUnavailable(err) && !errors.Is(err, store.ErrMetadataWorkBudget) && !errors.Is(err, store.ErrMetadataPageBudget) {
+	if holder == nil || !databaseReadUnavailable(err) && !errors.Is(err, store.ErrMetadataWorkBudget) && !errors.Is(err, store.ErrMetadataPageBudget) && !errors.Is(err, store.ErrAccessChanged) {
 		return
 	}
 	holder.mu.Lock()
@@ -55,47 +55,57 @@ func (s *server) boundedAttachmentVisible(ctx context.Context, account domain.Ac
 		if !workspacePolicyAllows(ctx, membership.Workspace.URLKey, membership.Role) || !apiKeyWorkspaceMatches(ctx, membership.Workspace.URLKey) {
 			continue
 		}
-		data, access, err := s.store.IssueQueryAccess(ctx, membership.Workspace.URLKey, userID)
-		if err != nil {
-			recordUploadVisibilityRefusal(ctx, err)
-			continue
-		}
-		visible, err := s.store.IssueAttachmentVisible(ctx, attachmentIssueQuery(ctx, data.Workspace.URLKey, &access), url)
-		if err == nil && visible {
-			return true
-		}
-		recordUploadVisibilityRefusal(ctx, err)
-		if s.boundedWorkspaceAttachmentVisible(ctx, data.Workspace.URLKey, userID, url, attachmentLoopReadable(ctx, access)) {
+		if s.boundedWorkspaceAttachmentVisible(ctx, membership.Workspace.URLKey, userID, url) {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *server) boundedWorkspaceAttachmentVisible(ctx context.Context, workspace, userID, url string, loopTeamReadable func(string) bool) bool {
+func (s *server) boundedWorkspaceAttachmentVisible(ctx context.Context, workspace, userID, url string) bool {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		data, access, err := s.store.IssueQueryAccess(ctx, workspace, userID)
+		if err != nil {
+			recordUploadVisibilityRefusal(ctx, err)
+			return false
+		}
+		visible, err := s.store.IssueAttachmentVisible(ctx, attachmentIssueQuery(ctx, data.Workspace.URLKey, &access), url)
+		if err == nil && visible {
+			return true
+		}
+		recordUploadVisibilityRefusal(ctx, err)
+		visible, err = s.readWorkspaceAttachmentVisibility(ctx, data.Workspace.URLKey, userID, url, attachmentLoopReadable(ctx, access))
+		if errors.Is(err, store.ErrAccessChanged) && attempt < attempts && ctx.Err() == nil {
+			continue
+		}
+		recordUploadVisibilityRefusal(ctx, err)
+		return visible
+	}
+}
+
+func (s *server) readWorkspaceAttachmentVisibility(ctx context.Context, workspace, userID, url string, loopTeamReadable func(string) bool) (bool, error) {
 	read, err := s.store.BeginAttachmentVisibilityRead(ctx, workspace)
 	if err != nil {
-		recordUploadVisibilityRefusal(ctx, err)
-		return false
+		return false, err
 	}
 	defer read.Close()
 	if loopAttachmentVisible(read.Raw, userID, url, loopTeamReadable) {
-		return true
+		return true, nil
 	}
 	// The projection only removes records and fields; an upload that no
 	// unprojected family names cannot become visible through it.
 	if !projectedAttachmentFamiliesName(read.Raw, url) {
-		return false
+		return false, nil
 	}
 	data, err := read.Project(ctx, userID)
 	if err != nil {
-		recordUploadVisibilityRefusal(ctx, err)
-		return false
+		return false, err
 	}
 	if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		applyAPIKeyProjection(&data, key)
 	}
-	return s.projectedAttachmentVisible(data, userID, url)
+	return s.projectedAttachmentVisible(data, userID, url), nil
 }
 
 func attachmentsName(attachments []domain.Attachment, url string) bool {

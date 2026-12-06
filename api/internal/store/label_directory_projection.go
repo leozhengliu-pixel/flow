@@ -2,12 +2,42 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
+	"time"
+
+	"flow/api/internal/domain"
 )
 
 var labelDirectoryNativeFields = append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 var labelDirectorySnapshotFields = slices.Concat(labelDirectoryNativeFields, []string{"projects", "initiatives", "labels", "labelGroups"})
+
+func (r *ResourceDirectoryRead) beginLabelDirectorySnapshot(ctx context.Context) (*sqlTx, func(), error) {
+	s := r.owner.store
+	for attempt := 1; ; attempt++ {
+		tx, finish, err := s.beginDirectorySnapshot(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		r.stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, r.workspace)
+		if err != nil {
+			finish()
+			return nil, nil, err
+		}
+		if r.epoch == "" || r.owner.source.Stamp().workspaceID != r.stamp.workspaceID ||
+			r.owner.source.Stamp() == r.stamp && !r.owner.source.behind.Load() ||
+			r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp) || attempt == 4 {
+			return tx, finish, nil
+		}
+		finish()
+		if err := concurrentWriteBackoff(ctx, attempt); err != nil {
+			return nil, nil, err
+		}
+	}
+}
 
 // The revision selects the source and the epoch protects delivery. Recover
 // the label fields from the grants' SQL snapshot if the installed generation
@@ -17,10 +47,95 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 	if source.Stamp().workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	if source.Stamp() == r.stamp && !source.behind.Load() {
+	if source.Stamp() == r.stamp && !source.behind.Load() || r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp) {
 		return nil
 	}
-	return r.owner.recoverSnapshotSource(ctx, tx, r.workspace, r.stamp, labelDirectorySnapshotFields)
+	// Projects and initiatives are used only for their team visibility and
+	// label counts. A complete catalog in this snapshot has these headers.
+	// The canonical recovery path still enforces workspace coverage.
+	supplied := map[string]reflect.Value{}
+	if r.owner.store.metadataResidency.requireCoverage {
+		err := checkRecordJournalCoverage(ctx, tx, r.workspace)
+		if err != nil && !errors.Is(err, ErrRecordJournalCoverage) {
+			return err
+		}
+		if err == nil {
+			for _, kind := range []string{"projects", "initiatives"} {
+				value, err := r.labelCountHeadersFromCatalog(ctx, tx, kind)
+				if err != nil {
+					return err
+				}
+				if value.IsValid() {
+					supplied[kind] = value
+				}
+			}
+		}
+	}
+	return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectorySnapshotFields, true, supplied)
+}
+
+func (r *ResourceDirectoryRead) labelCountHeadersFromCatalog(ctx context.Context, tx *sqlTx, kind string) (reflect.Value, error) {
+	complete, err := labelCatalogCollectionComplete(ctx, r.owner.store, tx, r.workspace, kind)
+	if err != nil || !complete {
+		return reflect.Value{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key`, r.workspace, kind)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	defer rows.Close()
+	var projects []domain.Project
+	var initiatives []domain.Initiative
+	for rows.Next() {
+		var raw sql.RawBytes
+		if err := rows.Scan(&raw); err != nil {
+			return reflect.Value{}, err
+		}
+		if err := r.owner.reserve(ctx, 8*uint64(len(raw))+512); err != nil {
+			return reflect.Value{}, err
+		}
+		// Decode only the fields used by resourceDirectoryLabelPolicy.
+		if kind == "projects" {
+			var item struct {
+				ID         string
+				TeamIDs    []string
+				LabelIDs   []string
+				ArchivedAt *time.Time
+			}
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return reflect.Value{}, err
+			}
+			projects = append(projects, domain.Project{ID: item.ID, TeamIDs: item.TeamIDs, LabelIDs: item.LabelIDs, ArchivedAt: item.ArchivedAt})
+		} else {
+			var item struct {
+				ID                  string
+				LeadTeamID          string
+				ContributingTeamIDs []string
+				ProjectIDs          []string
+				LabelIDs            []string
+			}
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return reflect.Value{}, err
+			}
+			initiatives = append(initiatives, domain.Initiative{ID: item.ID, LeadTeamID: item.LeadTeamID, ContributingTeamIDs: item.ContributingTeamIDs, ProjectIDs: item.ProjectIDs, LabelIDs: item.LabelIDs})
+		}
+	}
+	if kind == "projects" {
+		return reflect.ValueOf(projects), rows.Err()
+	}
+	return reflect.ValueOf(initiatives), rows.Err()
+}
+
+func labelCatalogCollectionComplete(ctx context.Context, s *SQLiteStore, tx *sqlTx, workspace, kind string) (bool, error) {
+	var shape string
+	var phase, omissions int
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("w.data", metadataCollectionsKey+"."+kind)+`,''),c.phase,c.omissions
+		FROM workspace_states w JOIN metadata_catalog_collections c ON c.workspace_key=w.workspace_key
+		WHERE w.workspace_key=? AND c.field=?`, workspace, kind).Scan(&shape, &phase, &omissions)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return shape == "array" && phase == 2 && omissions == 0, err
 }
 
 // LabelIssueAccess provides count policy from an owned label list snapshot.

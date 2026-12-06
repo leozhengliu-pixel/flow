@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -645,13 +646,6 @@ func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLog
 // the same repeatable snapshot. Installation JSON and its derived users have
 // their own reader, registered into this read's output lifetime above.
 func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string) error {
-	s := r.owner.store
-	identity := `COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),'')`
-	memberColumns := []string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "m.joined_at", "m.last_seen_at", identity}
-	if err := r.documentProjectionRows(ctx, memberColumns,
-		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`, r.Data.Workspace.ID); err != nil {
-		return err
-	}
 	// ResolveAccess runs before and after projection. Its principal query has
 	// an independent workspace binding and can repeat the user on each grant.
 	if err := r.documentProjectionRows(ctx,
@@ -660,46 +654,53 @@ func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspa
 		accessWorkspaceID, userID); err != nil {
 		return err
 	}
-	if err := r.documentProjectionRows(ctx,
-		[]string{"team_id", "user_id", "role", "joined_at", "origin"},
-		`FROM team_memberships WHERE workspace_id=?`, r.Data.Workspace.ID); err != nil {
+	role, _, err := r.owner.store.WorkspaceRole(ctx, r.Data.Workspace.ID, userID)
+	if err != nil {
 		return err
 	}
-	if err := r.documentProjectionRows(ctx,
+	return r.documentDirectoryProjectionWork(ctx, userID, role)
+}
+
+func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string) error {
+	identity := `COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),'')`
+	memberColumns := []string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "m.joined_at", "m.last_seen_at", identity}
+	var queries []string
+	var bindings []any
+	add := func(columns []string, from string, args ...any) {
+		queries = append(queries, r.documentProjectionQuery(columns, from))
+		bindings = append(bindings, args...)
+	}
+	add(memberColumns, `FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`, r.Data.Workspace.ID)
+	add(
+		[]string{"team_id", "user_id", "role", "joined_at", "origin"},
+		`FROM team_memberships WHERE workspace_id=?`, r.Data.Workspace.ID)
+	add(
 		[]string{"d.id", "d.team_id", "d.resource_type", "d.resource_id", "d.position", "d.created_at", "d.updated_at"},
 		`FROM team_default_favorites d JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=? JOIN workspace_memberships m ON m.workspace_id=tm.workspace_id AND m.user_id=tm.user_id AND m.status='active' WHERE d.workspace_key=?`,
-		r.Data.Workspace.ID, userID, r.Data.Workspace.URLKey); err != nil {
-		return err
-	}
-	if err := r.documentProjectionRows(ctx, []string{"resource_type", "resource_id"},
+		r.Data.Workspace.ID, userID, r.Data.Workspace.URLKey)
+	add([]string{"resource_type", "resource_id"},
 		`FROM team_default_favorite_overrides WHERE workspace_key=? AND user_id=? AND hidden=1`,
-		r.Data.Workspace.URLKey, userID); err != nil {
-		return err
+		r.Data.Workspace.URLKey, userID)
+	if isWorkspaceAdminRole(role) {
+		// team_ids is decoded as []string, including short and empty elements.
+		add([]string{"id", "workspace_id", "email", "role", "team_ids", "inviter_id", "status", "expires_at", "created_at", "accepted_at"},
+			`FROM workspace_invitations WHERE workspace_id=?`, r.Data.Workspace.ID)
+		add([]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "d.role", "d.joined_at", "d.left_at"},
+			`FROM workspace_departures d JOIN auth_users u ON u.id=d.user_id WHERE d.workspace_id=? AND NOT EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id=d.workspace_id AND m.user_id=d.user_id)`,
+			r.Data.Workspace.ID)
+		add([]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.created_at", "u.updated_at"},
+			`FROM workspace_metadata_records r JOIN auth_users u ON u.id=r.record_key WHERE r.workspace_key=? AND r.field='users' AND r.record_key LIKE 'app_%' AND u.active=0 AND NOT EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=u.id) AND NOT EXISTS (SELECT 1 FROM workspace_departures d WHERE d.workspace_id=? AND d.user_id=u.id)`,
+			r.Data.Workspace.URLKey, r.Data.Workspace.ID, r.Data.Workspace.ID)
 	}
-	role, _, err := s.WorkspaceRole(ctx, r.Data.Workspace.ID, userID)
-	if err != nil || !isWorkspaceAdminRole(role) {
-		return err
-	}
-	// team_ids is decoded as []string; its byte allowance also covers all
-	// structural elements, including compact null/empty-string arrays.
-	if err := r.documentProjectionRows(ctx,
-		[]string{"id", "workspace_id", "email", "role", "team_ids", "inviter_id", "status", "expires_at", "created_at", "accepted_at"},
-		`FROM workspace_invitations WHERE workspace_id=?`, r.Data.Workspace.ID); err != nil {
-		return err
-	}
-	columns := []string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "d.role", "d.joined_at", "d.left_at"}
-	if err := r.documentProjectionRows(ctx, columns,
-		`FROM workspace_departures d JOIN auth_users u ON u.id=d.user_id WHERE d.workspace_id=? AND NOT EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id=d.workspace_id AND m.user_id=d.user_id)`,
-		r.Data.Workspace.ID); err != nil {
-		return err
-	}
-	return r.documentProjectionRows(ctx,
-		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.created_at", "u.updated_at"},
-		`FROM workspace_metadata_records r JOIN auth_users u ON u.id=r.record_key WHERE r.workspace_key=? AND r.field='users' AND r.record_key LIKE 'app_%' AND u.active=0 AND NOT EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=u.id) AND NOT EXISTS (SELECT 1 FROM workspace_departures d WHERE d.workspace_id=? AND d.user_id=u.id)`,
-		r.Data.Workspace.URLKey, r.Data.Workspace.ID, r.Data.Workspace.ID)
+	// Admit the same rows and bytes in one round trip before loading them.
+	return r.admitDocumentProjection(ctx, "SELECT SUM(row_count),SUM(byte_count) FROM ("+strings.Join(queries, " UNION ALL ")+") projection_work", bindings...)
 }
 
 func (r *DocumentRead) documentProjectionRows(ctx context.Context, columns []string, from string, args ...any) error {
+	return r.admitDocumentProjection(ctx, r.documentProjectionQuery(columns, from), args...)
+}
+
+func (r *DocumentRead) documentProjectionQuery(columns []string, from string) string {
 	length := "0"
 	for _, column := range columns {
 		// Projection columns include numeric scalars; PostgreSQL's byte
@@ -709,8 +710,12 @@ func (r *DocumentRead) documentProjectionRows(ctx context.Context, columns []str
 		}
 		length += "+COALESCE(" + r.owner.byteLength(column) + ",0)"
 	}
+	return "SELECT COUNT(*) AS row_count,COALESCE(SUM(" + length + "),0) AS byte_count " + from
+}
+
+func (r *DocumentRead) admitDocumentProjection(ctx context.Context, query string, args ...any) error {
 	var count, size int64
-	if err := r.owner.store.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+length+"),0) "+from, args...).Scan(&count, &size); err != nil {
+	if err := r.owner.store.db.QueryRowContext(ctx, query, args...).Scan(&count, &size); err != nil {
 		return err
 	}
 	if count < 0 || size < 0 || uint64(count) > uint64(metadataWorkBytes())/4096 || uint64(size) > uint64(metadataWorkBytes())/32 {

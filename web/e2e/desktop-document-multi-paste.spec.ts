@@ -1,4 +1,4 @@
-import { expect, type Response } from '@playwright/test'
+import { expect } from '@playwright/test'
 import type { Editor } from '@tiptap/core'
 import { test } from './workspace-fixture'
 import type { Attachment, FlowDocument } from '../src/types/flow'
@@ -12,46 +12,66 @@ test('keeps all file cards from consecutive pastes in a collaborative document',
   const document = await response.json() as FlowDocument
   const attachments = `/api/documents/${document.id}/attachments`
   const names = ['第一.pptx', 'second.pptx', 'A longer third attachment.pptx']
-  const uploads: Response[] = []
-  page.on('response', response => {
-    if (response.url().endsWith(attachments) && response.request().method() === 'POST') uploads.push(response)
+  const uploads: number[] = []
+  let completeUploads!: () => void
+  const pending = new Promise<void>(resolve => { completeUploads = resolve })
+  await page.route(`**${attachments}`, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const response = await route.fetch()
+    uploads.push(response.status())
+    await pending
+    await route.fulfill({ response })
   })
   await page.goto(`/${workspaceKey}/document/${document.slugId}`)
   const editor = page.locator('.collaborative-editor .ProseMirror')
   await expect(editor).toBeEditable({ timeout: 20_000 })
-  for (const [i, text] of paragraphs.entries()) {
-    const paragraph = editor.getByText(text, { exact: true })
-    await paragraph.click()
-    await paragraph.evaluate((paragraph, { name, previous }) => {
-      if (previous) {
+  try {
+    for (const [i, text] of paragraphs.entries()) {
+      const paragraph = editor.getByText(text, { exact: true })
+      await paragraph.click()
+      const cards = await paragraph.evaluate((paragraph, { name, previous, hasCaret }) => {
         const target = paragraph.closest('.ProseMirror') as HTMLElement & { editor: Editor }
         const { editor } = target
-        editor.state.doc.descendants((node, pos) => {
-          if (node.type.name === 'file' && node.attrs.title === previous) editor.commands.setNodeSelection(pos)
+        if (previous) {
+          editor.state.doc.descendants((node, pos) => {
+            if (node.type.name === 'file' && node.attrs.title === previous) editor.commands.setNodeSelection(pos)
+          })
+          if (editor.state.selection.toJSON().type !== 'node') throw new Error('Expected the previous card to be selected')
+        }
+        // Exercise both a pending selectionchange and a paste without a live caret.
+        if (hasCaret) window.getSelection()?.collapse(paragraph.firstChild, 0)
+        else window.getSelection()?.removeAllRanges()
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(new File([name], name, { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }))
+        paragraph.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+        const cards: string[] = []
+        editor.state.doc.descendants(node => {
+          if (node.type.name === 'file') cards.push(String(node.attrs.title))
         })
-        if (editor.state.selection.toJSON().type !== 'node') throw new Error('Expected the previous card to be selected')
-      }
-      // Paste before the browser's queued selectionchange updates ProseMirror.
-      window.getSelection()?.collapse(paragraph.firstChild, 0)
-      const clipboardData = new DataTransfer()
-      clipboardData.items.add(new File([name], name, { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }))
-      paragraph.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-    }, { name: names[i], previous: names[i - 1] })
+        return cards
+      }, { name: names[i], previous: names[i - 1], hasCaret: i < 2 })
+      expect(cards).toEqual(names.slice(0, i + 1))
+    }
+    await expect.poll(() => uploads).toEqual([201, 201, 201])
+    // An edit in another client refreshes the open document before any
+    // upload response can replace its placeholder with the stored URL.
+    const renamed = await request.patch(`/api/documents/${document.id}`, { headers, data: { title: 'Pasted files edited' } })
+    expect(renamed.ok()).toBe(true)
+    await expect(page.getByRole('textbox', { name: 'Document title' })).toHaveValue('Pasted files edited')
+    await expect(editor.locator('.description-file-name')).toHaveText(names)
+  } finally {
+    completeUploads()
   }
-  await expect.poll(() => uploads.map(response => response.status())).toEqual([201, 201, 201])
   await page.locator('.document-title').focus()
   await expect.poll(async () => {
     const response = await request.get(`/api/documents/${document.id}?history=summary`, { headers })
     const saved = await response.json() as FlowDocument & { attachments: Attachment[] }
     const cards = [...saved.content.matchAll(/^::file\[[^\]]*\]\(([^)]+)\)/gm)]
-    return names.map(name => {
-      const attachment = saved.attachments?.find(file => file.title === name)
-      return !!attachment && cards.some(([, src]) => decodeURIComponent(src) === decodeURIComponent(attachment.url))
-    })
-  }, { timeout: 20_000 }).toEqual([true, true, true])
+    return cards.map(([, src]) => saved.attachments?.find(file => decodeURIComponent(src) === decodeURIComponent(file.url))?.title)
+  }, { timeout: 20_000 }).toEqual(names)
 
   await page.reload()
   await expect(editor.locator('.description-file-name')).toHaveText(names, { timeout: 20_000 })
   await expect(editor.locator(':scope > p, :scope > .description-file-node .description-file-name'))
-    .toHaveText(paragraphs.flatMap((text, i) => [names[i], text]))
+    .toHaveText([names[0], paragraphs[0], names[1], names[2], paragraphs[1], paragraphs[2]])
 })

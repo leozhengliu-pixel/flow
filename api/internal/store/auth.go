@@ -546,8 +546,19 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 }
 
 func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (domain.User, error) {
-	user, _, err := s.authenticatedSession(ctx, token)
+	user, _, err := s.authenticatedSession(ctx, token, nil)
 	return user, err
+}
+
+// AuthenticateSessionDeferredActivity returns a function to enqueue the
+// activity update once the authenticated operation finishes.
+func (s *SQLiteStore) AuthenticateSessionDeferredActivity(ctx context.Context, token string) (domain.User, func(), error) {
+	var activity sessionTouch
+	user, _, err := s.authenticatedSession(ctx, token, &activity)
+	if err != nil {
+		return domain.User{}, nil, err
+	}
+	return user, func() { s.queueSessionTouch(activity.hash, activity.seen, activity.at) }, nil
 }
 
 // AuthenticatePollingSession reads the live credential and identity in one
@@ -585,7 +596,7 @@ func (s *SQLiteStore) AuthenticatePollingSession(ctx context.Context, token stri
 	return user, nil
 }
 
-func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string) (domain.User, time.Time, error) {
+func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, activity *sessionTouch) (domain.User, time.Time, error) {
 	// Session statements never queue behind metadata reads and writes for a
 	// connection (critical_reads.go).
 	ctx = s.db.withCriticalReads(ctx)
@@ -610,7 +621,12 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string) (d
 	if err != nil || !user.Active {
 		return domain.User{}, time.Time{}, ErrAuthInvalid
 	}
-	s.touchSession(ctx, hash, lastSeenRaw, time.Now().UTC())
+	now := time.Now().UTC()
+	if activity != nil {
+		*activity = sessionTouch{hash: hash, seen: lastSeenRaw, at: now}
+	} else {
+		s.touchSession(ctx, hash, lastSeenRaw, now)
+	}
 	return user, expires, nil
 }
 
@@ -634,7 +650,7 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 }
 
 func (s *SQLiteStore) Session(ctx context.Context, token string) (domain.AuthSession, error) {
-	user, expires, err := s.authenticatedSession(ctx, token)
+	user, expires, err := s.authenticatedSession(ctx, token, nil)
 	if err != nil {
 		return domain.AuthSession{}, err
 	}
@@ -1099,30 +1115,42 @@ func (s *SQLiteStore) BootstrapForUser(ctx context.Context, workspaceKey, userID
 }
 
 func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.Bootstrap, userID string) (domain.Bootstrap, bool, error) {
+	return s.projectBootstrapForMembership(ctx, data, userID, nil)
+}
+
+// viewer, when supplied, is the active principal already read in this
+// snapshot. Its caller also merged team default favorites in that snapshot.
+func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember) (domain.Bootstrap, bool, error) {
 	if s.BoundedMetadataEnabled() && !metadataOutputOwnerPresent(ctx) {
 		// Even an unowned legacy caller must observe a newly introduced
 		// bounded-read failure rather than silently emptying its directory.
 		ctx = WithMetadataOutputOwner(ctx, nil)
 	}
 	data.CommentActions = nil // Proposals are returned only by their permission-checked issue endpoint.
-	role, status, err := s.WorkspaceRole(ctx, data.Workspace.ID, userID)
-	if err != nil {
-		return domain.Bootstrap{}, false, err
+	if viewer == nil {
+		role, status, err := s.WorkspaceRole(ctx, data.Workspace.ID, userID)
+		if err != nil {
+			return domain.Bootstrap{}, false, err
+		}
+		if status != "active" {
+			return domain.Bootstrap{}, false, ErrAuthForbidden
+		}
+		user, err := s.authUserByID(ctx, userID)
+		if err != nil {
+			return domain.Bootstrap{}, false, err
+		}
+		data.Viewer, data.ViewerRole = user, role
+		if err := s.mergeTeamDefaultFavorites(ctx, &data, userID); err != nil {
+			return domain.Bootstrap{}, false, err
+		}
+	} else {
+		data.Viewer, data.ViewerRole = viewer.User, viewer.Role
 	}
-	if status != "active" {
-		return domain.Bootstrap{}, false, ErrAuthForbidden
-	}
-	user, err := s.authUserByID(ctx, userID)
-	if err != nil {
-		return domain.Bootstrap{}, false, err
-	}
-	data.Viewer, data.ViewerRole = user, role
-	if err := s.mergeTeamDefaultFavorites(ctx, &data, userID); err != nil {
-		return domain.Bootstrap{}, false, err
-	}
+	role := data.ViewerRole
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
 	}
+	var err error
 	data.Members, err = s.ListMembers(ctx, data.Workspace.ID)
 	if err != nil {
 		return domain.Bootstrap{}, false, err

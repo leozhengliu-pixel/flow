@@ -232,7 +232,7 @@ func TestAttachmentVisibilityBoundary(t *testing.T) {
 			t.Fatal("bounded upload visibility lost a step", required)
 		}
 	}
-	for _, name := range []string{"boundedAttachmentVisible", "boundedWorkspaceAttachmentVisible", "projectedAttachmentVisible", "projectedAttachmentFamiliesName"} {
+	for _, name := range []string{"boundedAttachmentVisible", "boundedWorkspaceAttachmentVisible", "readWorkspaceAttachmentVisibility", "projectedAttachmentVisible", "projectedAttachmentFamiliesName"} {
 		refs := pkg.references(name)
 		for _, ref := range refs {
 			if ref.File != "attachment_visibility.go" && !(name == "boundedAttachmentVisible" && ref.File == "main.go" && ref.Function == "attachmentVisible") {

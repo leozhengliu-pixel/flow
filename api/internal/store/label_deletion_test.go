@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -169,6 +170,121 @@ func TestLabelDeletionRollbackLeavesAllRowsAndCacheUntouched(t *testing.T) {
 	updated := repo.Bootstrap()
 	if !slices.ContainsFunc(updated.Labels, func(item domain.IssueLabel) bool { return item.ID == label.ID }) || !slices.Contains(updated.Projects[0].LabelIDs, label.ID) {
 		t.Fatal("failed cascade changed state")
+	}
+}
+
+func TestLabelDeletionCatalogReferences(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for _, mode := range []string{"complete", "incomplete", "omitted", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ctx, workspace := t.Context(), f.data.Workspace.URLKey
+			const labelID, projectID, initiativeID = "cascade-label", "cascade-project", "cascade-initiative"
+			if err := f.MutateWorkspace(ctx, workspace, "directory.labels", labelID, nil, func(data *domain.Bootstrap) error {
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Cascade label", Scope: "Workspace", ResourceType: "project"})
+				data.Projects = append(data.Projects, domain.Project{ID: projectID, LabelIDs: []string{labelID, "keep"}})
+				data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiativeID, LabelIDs: []string{"keep"}, ProjectIDs: []string{projectID}})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if report, err := f.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
+				t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+			}
+			view := coldIncrementalReloadedView(t, f, workspace)
+			// Advance the SQL snapshot past the view's installed generation.
+			if err := f.MutateWorkspace(ctx, workspace, "initiative.updated", initiativeID, nil, func(data *domain.Bootstrap) error {
+				for i := range data.Initiatives {
+					if data.Initiatives[i].ID == initiativeID {
+						data.Initiatives[i].LabelIDs = []string{labelID, "keep"}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var query string
+			switch mode {
+			case "incomplete":
+				query = `UPDATE metadata_catalog_collections SET phase=1 WHERE workspace_key=? AND field IN ('projects','initiatives')`
+			case "omitted":
+				query = `UPDATE metadata_catalog_collections SET omissions=1 WHERE workspace_key=? AND field IN ('projects','initiatives')`
+			case "missing":
+				query = `DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field IN ('projects','initiatives')`
+			}
+			if query != "" {
+				if _, err := f.db.ExecContext(ctx, query, workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
+			headers, references := 0, 0
+			observed := WithSQLStatementObserver(ctx, func(statement string) {
+				if strings.HasPrefix(statement, "SELECT summary FROM metadata_catalog WHERE") {
+					headers++
+				}
+				if strings.HasPrefix(statement, "SELECT field,record_key FROM metadata_catalog_relations WHERE") && strings.Contains(statement, "relation='labelIds'") {
+					references++
+				}
+			})
+			read, err := view.BeginIssueLabelDirectoryRead(observed, workspace, f.data.Viewer.ID, nil, nil)
+			if mode == "incomplete" || mode == "missing" {
+				if !errors.Is(err, ErrBoundedMetadataCoverage) {
+					t.Fatalf("stale label read with uncovered catalog: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				var tokens []ResourceDirectoryToken
+				if err := read.Visit(ctx, func(row *ResourceDirectoryValue) error {
+					if row.Label.ID == labelID {
+						tokens = append(tokens, row.Token)
+					}
+					return nil
+				}); err != nil || len(tokens) != 1 {
+					t.Fatalf("label selection: %v, %v", tokens, err)
+				}
+				if err := read.CountLabelPage(ctx, tokens, true); err != nil {
+					t.Fatal(err)
+				}
+				value, err := read.Load(ctx, tokens[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if value.Label.IssueCount != 2 {
+					t.Errorf("want two contributors, got %d", value.Label.IssueCount)
+				}
+				value.Close()
+				read.Close()
+			}
+			events := 0
+			view.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { events++ })
+			mutate := func(data *domain.Bootstrap) error {
+				for i := range data.Initiatives {
+					data.Initiatives[i].LabelIDs = slices.DeleteFunc(data.Initiatives[i].LabelIDs, func(id string) bool { return id == labelID })
+				}
+				return removeTestLabel(labelID)(data)
+			}
+			if err := view.MutateLabelDeletion(observed, workspace, "label.deleted", labelID, false, mutate); err != nil {
+				t.Fatal(err)
+			}
+			if indexed := mode == "complete"; (headers == 2) != indexed || (references > 0) != indexed || events != 1 {
+				t.Fatalf("headers=%d references=%d events=%d", headers, references, events)
+			}
+			for field, id := range map[string]string{"projects": projectID, "initiatives": initiativeID} {
+				var raw []byte
+				if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, field, id).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				var record struct{ LabelIDs []string }
+				if err := json.Unmarshal(raw, &record); err != nil || !slices.Equal(record.LabelIDs, []string{"keep"}) {
+					t.Fatalf("%s references: %v, %v", field, record.LabelIDs, err)
+				}
+			}
+		})
 	}
 }
 

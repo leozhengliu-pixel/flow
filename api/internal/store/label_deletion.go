@@ -306,6 +306,30 @@ func labelReferenceText(dialect string) string {
 // Visit candidate rows in bounded pages. A row can name several of the
 // labels, so visit it once and let the callback check its actual references.
 func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
+	var indexed, canonical []string
+	for _, field := range fields {
+		if work != nil && work.store.metadataResidency.requireCoverage && (field == "projects" || field == "initiatives") {
+			complete, err := labelCatalogCollectionComplete(ctx, work.store, tx, workspace, field)
+			if err != nil {
+				return err
+			}
+			if complete {
+				indexed = append(indexed, field)
+				continue
+			}
+		}
+		canonical = append(canonical, field)
+	}
+	if err := visitLabelReferenceCandidates(ctx, tx, workspace, indexed, ids, true, visit, work); err != nil {
+		return err
+	}
+	return visitLabelReferenceCandidates(ctx, tx, workspace, canonical, ids, false, visit, work)
+}
+
+func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, indexed bool, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
+	if len(fields) == 0 || len(ids) == 0 {
+		return nil
+	}
 	clause, fieldArgs := bindList("field", fields)
 	lock := ""
 	if tx.dialect != "sqlite" {
@@ -318,12 +342,21 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 		columns = "field,record_key"
 		scanLock = ""
 	}
-	query := `SELECT ` + columns + ` FROM workspace_metadata_records WHERE workspace_key=? AND ` + clause +
-		` AND (field>? OR (field=? AND record_key>?)) AND ` + labelReferenceText(tx.dialect) + ` LIKE ? ESCAPE '!' ORDER BY field,record_key LIMIT 100` + scanLock
+	table, matches := "workspace_metadata_records", labelReferenceText(tx.dialect)+` LIKE ? ESCAPE '!'`
+	if indexed {
+		// Only projects and initiatives use the index. Their cascade touches
+		// labelIds exclusively. Free-form references use the canonical scan.
+		table, matches = "metadata_catalog_relations", `relation='labelIds' AND value_hash=?`
+	}
+	query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
+		` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
 	seen := map[metadataRecordKey]bool{}
 	for _, id := range ids {
 		last := metadataRecordKey{}
 		pattern := labelReferencePattern(id)
+		if indexed {
+			pattern = metadataFingerprint([]byte(id))
+		}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
 			rows, err := tx.QueryContext(ctx, query, append(args, last.field, last.field, last.key, pattern)...)

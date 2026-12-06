@@ -165,6 +165,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		if tx == nil {
 			return nil, ErrMetadataRecordQuery
 		}
+	} else if kind == "labels" && handed == nil && s.metadataResidency.requireCoverage {
+		// Only this reader owns its transaction and can reopen it when
+		// the installed generation is catching up to a local commit.
+		tx, finish, err = r.beginLabelDirectorySnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
 	} else {
 		if labelPage {
 			tx, finish, err = s.beginDirectorySnapshot(ctx)
@@ -183,9 +191,11 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	r.borrowed = borrowed
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: r.workspace, reader: tx})
 	snapshot = r.owner.metadataOutputContext(snapshot)
-	r.stamp, r.epoch, err = s.accessStampAndEpoch(snapshot, r.workspace)
-	if err != nil {
-		return nil, err
+	if r.stamp.workspaceID == "" {
+		r.stamp, r.epoch, err = s.accessStampAndEpoch(snapshot, r.workspace)
+		if err != nil {
+			return nil, err
+		}
 	}
 	snapshotLabelList := mode == resourceDirectoryLabelList && !borrowed && r.epoch != ""
 	if handed != nil {
@@ -195,7 +205,11 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	if r.labelPage {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 		defer projection.End()
-		if err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, labelDirectorySnapshotFields); err != nil {
+		err = checkDirectorySource(r.owner.source, r.stamp)
+		if r.epoch != "" && errors.Is(err, ErrResourceAccessChanged) {
+			err = r.bindLabelDirectorySource(snapshot, tx)
+		}
+		if err != nil {
 			return nil, err
 		}
 		r.Data.Workspace = domain.Workspace{ID: r.stamp.workspaceID, URLKey: r.workspace}

@@ -356,3 +356,70 @@ func TestAttachmentVisibilityDifferential(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentVisibilityRetriesPolicyChange(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := attachmentVisibilitySeed(t, repo)
+			workspace := f.data.Workspace
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace.URLKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &server{store: view, uploadPath: f.uploads}
+			member, bystander := f.principals[2].user, f.principals[4].user
+			url := attachmentVisibilityURL("document-public")
+			for _, test := range []struct {
+				name    string
+				changes int
+				revoke  bool
+				status  int
+			}{
+				{"settles", 1, false, http.StatusOK},
+				{"keeps changing", 3, false, http.StatusServiceUnavailable},
+				{"revoked", 1, true, http.StatusNotFound},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					remaining, projected := test.changes, false
+					r := f.literalRequest(member, nil, nil)
+					r.Method, r.URL.Path = http.MethodGet, url
+					r.SetPathValue("name", strings.TrimPrefix(url, "/uploads/"))
+					ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+						if strings.Contains(query, ") projection_work") {
+							projected = true
+						}
+						if !projected || remaining == 0 || !strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+							return
+						}
+						projected = false
+						remaining--
+						if test.revoke {
+							if err := repo.SuspendMember(t.Context(), workspace.ID, member.ID); err != nil {
+								t.Fatal(err)
+							}
+							return
+						}
+						for _, role := range []string{"admin", "member"} {
+							if err := repo.UpdateMemberRole(t.Context(), workspace.ID, bystander.ID, role); err != nil {
+								t.Fatal(err)
+							}
+						}
+					})
+					r, closeOutput := beginRequestResourceReads(r.WithContext(ctx))
+					defer closeOutput()
+					w := httptest.NewRecorder()
+					service.serveUpload(w, r)
+					if w.Code != test.status || remaining != 0 || view.MetadataWorkUsedForTesting() != 0 {
+						t.Fatalf("download answered %d, remaining policy changes %d, work %d", w.Code, remaining, view.MetadataWorkUsedForTesting())
+					}
+					if test.status == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+						t.Fatal("missing retry header")
+					}
+				})
+			}
+		})
+	}
+}

@@ -119,6 +119,9 @@ const (
 	BootstrapSnapshotRefresh
 	DocumentPolicySnapshotRefresh
 	DocumentPolicySnapshotRecover
+	CommitJournal
+	CommitSQL
+	CommitEvents
 	stageCount
 )
 
@@ -145,6 +148,7 @@ var stageNames = [stageCount]string{
 	"db.write_lock.acquire", "db.write_lock.hold", "bootstrap.refresh", "bootstrap.decorate",
 	"bootstrap.snapshot.retry", "bootstrap.snapshot.recover", "bootstrap.snapshot.refresh",
 	"document.policy.snapshot.refresh", "document.policy.snapshot.recover",
+	"db.commit.journal", "db.commit.sql", "db.commit.events",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

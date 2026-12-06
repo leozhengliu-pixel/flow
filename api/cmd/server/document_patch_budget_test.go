@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,52 @@ func documentPatchResidentStats() (made, fallbacks int64) {
 
 type documentPatchBudgetWorkspace struct {
 	key, team, project string
+}
+
+func TestDocumentPatchDefersSessionActivity(t *testing.T) {
+	database := newScaleDatabase(t)
+	handler := database.handler(t, true)
+	call := func(ctx context.Context, method, path, input string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(input))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %.300s", method, path, w.Code, want, w.Body.String())
+		}
+		return w
+	}
+	created := call(t.Context(), http.MethodPost, "/api/documents", `{"title":"Activity test"}`, http.StatusCreated)
+	var document domain.Document
+	if err := json.Unmarshal(created.Body.Bytes(), &document); err != nil || document.ID == "" {
+		t.Fatalf("document creation returned no ID: %v", err)
+	}
+	lastSeen := func() string {
+		rows := database.query(t, `SELECT last_seen_at FROM auth_sessions WHERE user_id=?`, database.users[0].ID)
+		defer rows.Close()
+		var seen string
+		if !rows.Next() {
+			t.Fatalf("no session for document editor: %v", rows.Err())
+		}
+		if err := rows.Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		return seen
+	}
+	before := lastSeen()
+	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "0")
+	var touches atomic.Int32
+	ctx := store.WithSQLStatementObserver(t.Context(), func(statement string) {
+		if strings.HasPrefix(statement, "UPDATE auth_sessions SET last_seen_at=") {
+			touches.Add(1)
+		}
+	})
+	call(ctx, http.MethodPatch, "/api/documents/"+document.ID, `{"title":"Edited"}`, http.StatusOK)
+	if got := touches.Load(); got != 0 {
+		t.Fatalf("document PATCH issued %d session activity writes", got)
+	}
+	waitForCondition(t, func() bool { return lastSeen() != before })
 }
 
 // TestScaleDocumentPatchHTTPBudget saves a team document's body, renames it,

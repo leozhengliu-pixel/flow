@@ -11,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/telemetry"
 )
 
 // smallRecordWrite uses the same commit fence as editor saves. The callback
@@ -36,7 +37,8 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		a := newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
+		defer func() { _ = a.tx.Rollback() }()
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
@@ -49,7 +51,8 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 		if requireCurrentSource && (stamp != source.Stamp() || source.behind.Load()) {
 			return errMutationCopyStale
 		}
-		err = apply(ctx, newSmallRecordAttempt(s, tx, owner, workspace, stamp, source))
+		a.base = stamp
+		err = apply(ctx, a)
 		if sqliteBusy(err) {
 			return errors.Join(ErrConcurrentWrite, err)
 		}
@@ -96,15 +99,14 @@ func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace st
 }
 
 type smallRecordAttempt struct {
-	store        *SQLiteStore
-	tx           *sqlTx
-	owner        *ResourceRead
-	workspace    string
-	base         copyStamp
-	source       *metadataLogicalSource
-	lock         string
-	shareLock    string
-	measureActor bool
+	store     *SQLiteStore
+	tx        *sqlTx
+	owner     *ResourceRead
+	workspace string
+	base      copyStamp
+	source    *metadataLogicalSource
+	lock      string
+	shareLock string
 }
 
 func newSmallRecordAttempt(s *SQLiteStore, tx *sqlTx, owner *ResourceRead, workspace string, base copyStamp, source *metadataLogicalSource) *smallRecordAttempt {
@@ -203,16 +205,24 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 }
 
 func (a *smallRecordAttempt) patchRecordJSON(ctx context.Context, kind, id string, fields []string, values []any) error {
+	patch, err := a.prepareRecordJSONPatch(ctx, kind, id, fields, values)
+	if err != nil {
+		return err
+	}
+	return patch()
+}
+
+func (a *smallRecordAttempt) prepareRecordJSONPatch(ctx context.Context, kind, id string, fields []string, values []any) (func() error, error) {
 	var args []any
 	var parts []string
 	budget := &boundedDiscussionAttempt{owner: a.owner}
 	for index, field := range fields {
 		if err := budget.reserveValue(ctx, values[index]); err != nil {
-			return err
+			return nil, err
 		}
 		raw, err := json.Marshal(values[index])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		args = append(args, string(StripJSONNUL(raw)))
 		switch a.tx.dialect {
@@ -232,9 +242,11 @@ func (a *smallRecordAttempt) patchRecordJSON(ctx context.Context, kind, id strin
 	case "postgres":
 		expression = "convert_to((flow_utf8(data)::jsonb || jsonb_build_object(" + joined + "))::text,'UTF8')"
 	}
-	a.tx.metadataWritten = true
-	_, err := a.tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data="+expression+` WHERE workspace_key=? AND field=? AND record_key=?`, append(args, a.workspace, kind, id)...)
-	return err
+	return func() error {
+		a.tx.metadataWritten = true
+		_, err := a.tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data="+expression+` WHERE workspace_key=? AND field=? AND record_key=?`, append(args, a.workspace, kind, id)...)
+		return err
+	}, nil
 }
 
 func (a *smallRecordAttempt) loadActor(ctx context.Context, data *domain.Bootstrap) error {
@@ -242,21 +254,20 @@ func (a *smallRecordAttempt) loadActor(ctx context.Context, data *domain.Bootstr
 	if !found {
 		return nil
 	}
-	loadRole := func() error { return a.loadActorRole(ctx, data, actor) }
-	if a.measureActor {
-		if err := a.tx.measureWriteLock(ctx, loadRole); err != nil {
-			return err
-		}
-	} else if err := loadRole(); err != nil {
+	if err := a.loadActorRole(ctx, data, actor); err != nil {
 		return err
 	}
 	return a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) })
 }
 
 func (a *smallRecordAttempt) loadActorRole(ctx context.Context, data *domain.Bootstrap, actor domain.User) error {
+	return a.readActorRole(ctx, data, actor, a.shareLock)
+}
+
+func (a *smallRecordAttempt) readActorRole(ctx context.Context, data *domain.Bootstrap, actor domain.User, lock string) error {
 	data.Viewer = mutationInputActor(actor)
 	var status string
-	err := a.tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+a.shareLock,
+	err := a.tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+lock,
 		a.base.workspaceID, actor.ID).Scan(&data.ViewerRole, &status)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
 		return ErrAuthForbidden
@@ -294,6 +305,10 @@ func (a *smallRecordAttempt) replaceFields(ctx context.Context, field string, or
 
 // commit installs the logical candidate and owns its reference on all paths.
 func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogicalSource) error {
+	return a.commitChecked(ctx, candidate, nil)
+}
+
+func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metadataLogicalSource, check func() error) error {
 	exact := a.source.Stamp() == a.base && !a.source.behind.Load()
 	publication, err := a.store.prepareMetadataLogicalPublication(ctx, a.tx, a.workspace, candidate, a.base, exact, false)
 	if err != nil {
@@ -309,10 +324,7 @@ func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogi
 			prior.workspaceID != a.base.workspaceID || prior.revision >= 0 && prior != a.base)
 		publication.reload = false
 	}
-	if err := a.tx.Commit(); err != nil {
-		return err
-	}
-	if err := publication.Install(); err != nil {
+	if err := a.tx.commitChecked(publication.Install, check); err != nil {
 		return err
 	}
 	a.store.dropMetadataCache(ctx, a.workspace)
@@ -353,10 +365,10 @@ func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadat
 			source = a.source
 		}
 		return metadataAggregateResolve(ctx, metadataAggregateImage{Source: source}, aggregate)
-	})
+	}, nil, nil)
 }
 
-func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any, resolve func(bool) (metadataAggregateNode, error)) error {
+func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any, resolve func(bool) (metadataAggregateNode, error), persist, check func() error) error {
 	defer func() {
 		if candidate != nil {
 			candidate.Release()
@@ -385,12 +397,31 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	if err != nil {
 		return err
 	}
+	if persist != nil {
+		// Initialize MySQL's transaction-local journal capture before locking
+		// the member or project. The commit stamp still fences the prepared write.
+		if a.tx.dialect == "mysql" {
+			if err := a.tx.beginRecordJournal(ctx); err != nil {
+				return err
+			}
+		}
+		timing := telemetry.Begin(ctx, telemetry.MutationPersist)
+		err := persist()
+		timing.End()
+		if err != nil {
+			return err
+		}
+	}
 	if err := a.insertEvent(ctx, event, previous); err != nil {
 		return err
 	}
 	committing := candidate
 	candidate = nil
-	return a.commitAndPublish(ctx, committing, event, sinks.RealtimePayload)
+	if err := a.commitChecked(ctx, committing, check); err != nil {
+		return err
+	}
+	a.store.publishMutation(ctx, a.workspace, event, sinks.RealtimePayload)
+	return nil
 }
 
 func (a *smallRecordAttempt) insertEvent(ctx context.Context, event domain.DomainEvent, previous json.RawMessage) error {
@@ -398,12 +429,4 @@ func (a *smallRecordAttempt) insertEvent(ctx context.Context, event domain.Domai
 		Payload: event.Payload, PreviousValues: previous, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano),
 		WorkspaceID: a.base.workspaceID, WorkspaceKey: a.workspace})
 	return err
-}
-
-func (a *smallRecordAttempt) commitAndPublish(ctx context.Context, candidate *metadataLogicalSource, event domain.DomainEvent, realtime json.RawMessage) error {
-	if err := a.commit(ctx, candidate); err != nil {
-		return err
-	}
-	a.store.publishMutation(ctx, a.workspace, event, realtime)
-	return nil
 }

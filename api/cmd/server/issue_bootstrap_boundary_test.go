@@ -397,10 +397,12 @@ func TestIssueBootstrapLegacyBoundaries(t *testing.T) {
 	// it) and owns it for the whole response.
 	if !issueBootstrapBoundaryStatements(stream.Body,
 		"started := time.Now()",
-		"resident := r.WithContext(store.WithResidentBootstrap(r.Context()))",
+		"ctx := store.WithResidentBootstrap(r.Context())",
+		"if s.bootstrapWantsJournalHead(r) {\n\tctx = store.WithBootstrapJournalHead(ctx)\n}",
+		"resident := r.WithContext(ctx)",
 		"var read *store.IssueBootstrapRead") ||
-		len(stream.Body.List) < 5 || issueBootstrapBoundaryNode(stream.Body.List[4]) != "defer read.Close()" ||
-		!strings.Contains(issueBootstrapBoundaryNode(stream.Body.List[3]), "read, err = s.openIssueRecordsBootstrapRead(w, resident)") {
+		len(stream.Body.List) < 7 || issueBootstrapBoundaryNode(stream.Body.List[6]) != "defer read.Close()" ||
+		!strings.Contains(issueBootstrapBoundaryNode(stream.Body.List[5]), "read, err = s.openIssueRecordsBootstrapRead(w, resident)") {
 		t.Error("HTTP owned entry lost its read and containing response lifetime")
 	}
 	chat := require("chatBootstrapHeaders")

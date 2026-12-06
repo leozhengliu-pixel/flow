@@ -274,16 +274,21 @@ function insertAtom(view: EditorView, type: 'file' | 'video', attrs: Record<stri
 
 function persistSrc(view: EditorView, type: string, placeholder: string, file: File, upload?: DescriptionImageUpload) {
   const apply = (src: string | null) => {
-    const tr = view.state.tr
-    view.state.doc.descendants((node, pos) => {
-      if (node.type.name === type && node.attrs.src === placeholder) {
-        if (src) tr.setNodeMarkup(pos, undefined, { ...node.attrs, src })
-        else tr.delete(pos, pos + node.nodeSize)
+    try {
+      if (!view.isDestroyed) {
+        const tr = view.state.tr
+        view.state.doc.descendants((node, pos) => {
+          if (node.type.name === type && node.attrs.src === placeholder) {
+            if (src) tr.setNodeMarkup(pos, undefined, { ...node.attrs, src })
+            else tr.delete(pos, pos + node.nodeSize)
+          }
+        })
+        if (tr.docChanged) view.dispatch(tr)
       }
-    })
-    if (tr.docChanged) view.dispatch(tr)
-    clearUploadProgress(placeholder)
-    URL.revokeObjectURL(placeholder)
+    } finally {
+      clearUploadProgress(placeholder)
+      URL.revokeObjectURL(placeholder)
+    }
   }
   if (!upload) return
   // The node keeps the URL in its directive form, the same src a reload parses back from the Markdown.

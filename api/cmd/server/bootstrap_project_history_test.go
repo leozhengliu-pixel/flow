@@ -241,10 +241,12 @@ func TestScaleIssueBootstrapAccessChangedDuringRead(t *testing.T) {
 						if observe != nil {
 							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), observe))
 						}
-						request, closeOutput := beginRequestResourceReads(request)
-						defer closeOutput()
 						writer := httptest.NewRecorder()
-						service.issueRecordsBootstrap(writer, request)
+						service.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							r, closeOutput := beginRequestResourceReads(r)
+							defer closeOutput()
+							service.issueRecordsBootstrap(w, r)
+						})).ServeHTTP(writer, request)
 						return scaleBootstrapHistoryResponse{writer.Code, writer.Header().Get("Retry-After"), writer.Header().Get("Content-Type"), writer.Body.String()}
 					}
 					epochRead := func(query string) bool {

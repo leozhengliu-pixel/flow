@@ -441,6 +441,14 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer tx.Rollback()
+		if pointDocument && portfolioDocument.create == nil && tx.dialect == "sqlite" {
+			// Reserve SQLite's writer before reading the snapshot. Activity writes
+			// can otherwise prevent a read-to-write upgrade without changing the
+			// metadata stamp, forcing the trash selection and callback to rerun.
+			if err := tx.beginRecordJournal(ctx); err != nil {
+				return err
+			}
+		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err

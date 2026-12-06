@@ -742,12 +742,12 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		return err
 	}
 	var oldOmitted int
-	err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
 	newOmitted := 0
 	if deleted {
+		err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		for _, table := range []string{"metadata_catalog_relations", "metadata_catalog"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id); err != nil {
 				return err
@@ -755,27 +755,40 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		}
 	} else {
 		var size, order int64
-		var prefix []byte
-		data := "data"
+		var sample []byte
+		data := "r.data"
 		if tx.dialect == "sqlite" {
-			data = "CAST(data AS BLOB)"
+			data = "CAST(r.data AS BLOB)"
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+data+`),collection_order,SUBSTR(`+data+`,1,64) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&size, &order, &prefix); err != nil {
+		// Small records fit in the initial read. Large records still use the
+		// canonical streaming projector with its original capture limits.
+		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+data+`),r.collection_order,
+			CASE WHEN LENGTH(`+data+`)<=4096 THEN `+data+` ELSE SUBSTR(`+data+`,1,64) END,COALESCE(c.omitted,0)
+			FROM workspace_metadata_records r LEFT JOIN metadata_catalog c
+			ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
+			WHERE r.workspace_key=? AND r.field=? AND r.record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&size, &order, &sample, &oldOmitted); err != nil {
 			return err
 		}
-		catalog := SQLiteStore{dialect: tx.dialect}
 		key := RecordKey{dirty.field, dirty.id}
+		reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: dirty.workspace, key: key, size: size}
+		if int64(len(sample)) == size {
+			reader.readAhead = sample
+		}
 		var row metadataCatalogRow
-		prefix = bytes.TrimSpace(prefix)
+		prefix := bytes.TrimSpace(sample[:min(len(sample), 64)])
 		if len(prefix) > 0 && prefix[0] == '{' {
 			var err error
-			row, err = catalog.projectCanonicalMetadata(ctx, tx, dirty.workspace, key, size)
+			reader.pageBytes, err = integrationDeliveryCanonicalPageBytes(ctx, tx)
+			if err != nil {
+				return err
+			}
+			row, err = projectCatalogRecord(ctx, reader)
 			if err != nil {
 				return err
 			}
 		} else {
 			hash := sha256.New()
-			if _, err := io.Copy(hash, &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: dirty.workspace, key: key, size: size}); err != nil {
+			if _, err := io.Copy(hash, reader); err != nil {
 				return err
 			}
 			summary, _ := json.Marshal(map[string]string{"id": dirty.id})
@@ -793,6 +806,9 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 }
 
 func (tx *sqlTx) updateCatalogOmissions(ctx context.Context, workspace, field, id string, delta int) error {
+	if delta == 0 {
+		return nil
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET omissions=omissions+? WHERE workspace_key=? AND field=? AND (phase>=1 OR (phase=0 AND started=1 AND last_record_key>=?))`, delta, workspace, field, id)
 	return err
 }

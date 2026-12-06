@@ -232,7 +232,7 @@ func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
 		fresh := coldIncrementalReloadedView(t, f, workspace)
 		stamps := 0
 		observed := WithSQLStatementObserver(t.Context(), func(statement string) {
-			if !strings.HasPrefix(statement, "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=") {
+			if !strings.HasPrefix(statement, "SELECT "+metadataStampColumns+",") || !strings.Contains(statement, "workspace_authz_epochs") {
 				return
 			}
 			stamps++
@@ -247,11 +247,25 @@ func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
 			}
 		})
 		check(t, observed, view, true)
+		if stamps < 2 {
+			t.Fatal("bootstrap did not retry with the locally published source")
+		}
 	})
 	t.Run("peer revision uses incremental recovery", func(t *testing.T) {
 		check(t, t.Context(), incremental, true)
 		if !incremental.residentPeerSourceCurrent(workspace, after) {
 			t.Fatal("incremental recovery did not publish the current source")
+		}
+	})
+	t.Run("projection error releases the read", func(t *testing.T) {
+		// A capture without an owner refuses the membership projection.
+		ctx := context.WithValue(t.Context(), collaborationProjectionCaptureKey{}, &collaborationProjectionCapture{})
+		read, err := incremental.BeginIssueBootstrapRead(WithResidentBootstrap(ctx), workspace, userID, nil)
+		if read != nil {
+			read.Close()
+		}
+		if read != nil || !errors.Is(err, ErrBoundedMetadataCoverage) || incremental.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("projection refusal escaped or leaked work: %v", err)
 		}
 	})
 }

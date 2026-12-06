@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// Captures become readable after every commit hook and successful SQL commit.
+// Captures become readable after successful SQL commit, before installation.
 // A guarded capture proves that the candidate includes every metadata write.
 type metadataCommitStamp struct {
 	value      copyStamp

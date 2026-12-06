@@ -2,14 +2,14 @@
   "source": "store/public_directory_read.go",
   "unmigrated": 0,
   "consumers": {
-    "recoverDirectorySource": {
+    "readDirectorySource": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reuses an installed generation only when certified at the read's SQL stamp. Otherwise it recovers the fields named by the caller inside that transaction. Callers can keep stored record values or request normalization for their projection. The resulting frames own no SQL reader.",
+      "reason": "Reads the named fields inside the caller's SQL snapshot when the installed generation cannot be certified. Label directories can supply project and initiative headers from a complete, journal-covered catalog in that snapshot. Callers can keep stored record values or request normalization. The resulting frames own no SQL reader.",
       "accessors": ["readRawMetadataLogicalSourcePart"],
       "temperature": "hot",
       "temperatureReason": "Fallback for authenticated directories and paged bootstrap when an installed generation and their SQL snapshot diverge.",
-      "callers": ["store/ResourceRead.recoverSnapshotSource", "store/SQLiteStore.beginResourceDirectoryRead", "store/SQLiteStore.projectDirectoryPageAt", "beginPolicySnapshot"]
+      "callers": ["store/ResourceRead.recoverDirectorySource", "store/ResourceDirectoryRead.bindLabelDirectorySource"]
     },
     "seekUserKeys": {
       "owner": "P21",

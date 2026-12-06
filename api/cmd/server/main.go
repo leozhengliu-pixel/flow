@@ -5944,6 +5944,11 @@ func (s *server) serveUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !visible {
+			if errors.Is(refused(), store.ErrAccessChanged) {
+				setRetryAfter(w, busyDeadlineRetryAfter)
+				writeError(w, http.StatusServiceUnavailable, metadataWorkRefusedMessage)
+				return
+			}
 			if readLeafBusy(w, refused()) {
 				return
 			}
