@@ -94,7 +94,8 @@ func (s *SQLiteStore) BeginProjectDirectoryQuery(ctx context.Context, query Proj
 // BeginProjectDirectoryQueryWithAccess checks policy in the page's snapshot.
 // Callers must validate access again after consuming the page and any related data.
 func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, access AccessContext, query ProjectRecordQuery) (_ *ProjectDirectoryQueryRead, err error) {
-	if err := access.checkBinding(s); err != nil {
+	issueAccess, _, err := s.ProjectDirectoryScope(access)
+	if err != nil {
 		return nil, err
 	}
 	if query.Workspace != access.policy.workspace {
@@ -123,6 +124,10 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 		}
 	}()
 	if err := s.projectDirectoryPageAt(ctx, tx, stamp, query, read); err != nil {
+		return nil, err
+	}
+	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
+	if err := refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items); err != nil {
 		return nil, err
 	}
 	if err := tx.Rollback(); err != nil {

@@ -168,8 +168,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "e32eb162a5c35bf1d68a071cbc2ae05273dfb999d8503408e8dd6adaaa67fcca",
 		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
-		"snapshot_read.go":            "dfc06f5ecdd222367ffdfee0f1357552112f991a5e5c41e54011299019b48042",
-		"project_directory_query.go":  "3450ae11df69d3cbd33f84e13daa680e26106dee8a755e576febed85929b16c4",
+		"snapshot_read.go":            "419def9dc6ebd75c4e2c0f98889215dafaa7205f3fea1906a72962a06b4bb401",
+		"project_directory_query.go":  "26e2aadf680acf8552a11971248bd24739d1fdd70bf1da9211062cebabf923ee",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
 		"project_reads.go": "5aa45b4f0e610a0bc772419853a2ac652c95a5a04858fb9309fcafeaf4dca655",
@@ -180,7 +180,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
-		"resource_directory_read.go": "009abffed53202af7346c7dc01b7a3434e3a3356ab9e3476b090f42a17c1aecb",
+		"resource_directory_read.go": "cfcecd4e5905b8bcfb3f4e970620afa1e77aabb7c58245c3b1573d855a345d40",
 		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
 		"resource_read.go":           "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
 		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",

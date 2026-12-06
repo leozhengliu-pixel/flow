@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Preserve project relation fields, default workflow states in sync manifests, and visible issue counts on project lists across metadata recovery and upgrades.
 - Resolve legacy document references from the SQL snapshot during concurrent writes, and recheck document and resource-window access before returning content.
 - Accept follow-up replies as soon as a loop run or its previous reply finishes.
 - Keep member and resource windows available when unrelated writes advance the metadata revision. Bind recovered windows to their SQL snapshot and check the policy epoch before returning them.

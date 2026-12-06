@@ -246,15 +246,16 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			err = r.bindLabelDirectorySource(snapshot, tx)
 		} else if kind == "labels" {
 			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, labelDirectorySnapshotFields)
-		} else if !borrowed && (kind == "projects" || kind == "projectMilestones") {
+		} else if !borrowed && !relationSource && (kind == "projects" || kind == "projectMilestones") {
 			if r.owner.source.Stamp().workspaceID != r.stamp.workspaceID {
 				err = ErrAuthForbidden
 			} else {
 				// A project page needs a certified source, including when the
 				// owner could not certify an installed copy after a write.
-				err = r.owner.recoverDirectorySource(snapshot, tx, r.workspace, r.stamp, fields, relationSource)
+				err = r.owner.recoverDirectorySource(snapshot, tx, r.workspace, r.stamp, fields, false)
 			}
 		} else {
+			// Relations keep installed values until a stale source requires recovery.
 			err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, fields)
 		}
 		if errors.Is(err, ErrResourceAccessChanged) {
