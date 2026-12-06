@@ -211,8 +211,8 @@ budgets. These messages start with `metadata process work budget exceeded`:
 | `the resident policy of K of N workspaces takes X MiB, over FLOW_METADATA_POLICY_BYTES (Y MiB); all N need about Z MiB, so set FLOW_METADATA_POLICY_BYTES to at least B` | The estimate extrapolates from the workspaces read so far and adds a quarter. Set the variable as suggested and start again. |
 | `recover logical workspace "<key>": metadata process work budget exceeded: installed workspace sources use all of FLOW_METADATA_SOURCE_BYTES ...` | Sources outgrew the budget during recovery; raise `FLOW_METADATA_SOURCE_BYTES`. |
 
-When bounded metadata is selected, the serving process exits if preparation or
-admission fails. The diagnostic gives a `reason`, the `collection`
+The serving process exits if preparation or admission fails. The diagnostic
+gives a `reason`, the `collection`
 being read when one applies, the spool capacities involved
 (`file_capacity_bytes`, `file_offset_bytes`, `spool_disk_budget_bytes`,
 `spool_disk_used_bytes`) and an `action`. A `process_spool_disk_budget`
@@ -413,6 +413,5 @@ comparison.
 ## To be confirmed
 
 - Observation period and exit criteria between the single-replica and fleet-wide steps.
-- A flag-on to flag-off rollback rehearsed on a restored production copy.
 - Sizing guidance for `FLOW_COLD_QUEUE_LIMIT`, `FLOW_COLD_QUEUE_TIMEOUT` and `FLOW_COLD_PROJECTION_CONCURRENCY`.
 - Load-rig pass/fail thresholds.

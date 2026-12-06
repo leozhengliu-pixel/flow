@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,9 +19,7 @@ import (
 	"flow/api/internal/store"
 )
 
-// reassign reassigns the triage writer budget document's issue team through writer:
-// the canonical store (this legacy server, or another server's write that a
-// bounded view has not installed), or a second legacy server.
+// reassign writes the document's issue team on a different replica.
 func (f scaleIssueUpdateFixture) reassign(t *testing.T, writer *store.SQLiteStore, team string) {
 	t.Helper()
 	at := time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)
@@ -96,49 +96,27 @@ func (f scaleIssueUpdateFixture) triageLeftoversRun(t *testing.T, source string,
 	return got, started
 }
 
-// triageLeftoversDifferential runs sources in order and requires each to equal the
-// first byte for byte (stamps and clocks of the call normalized).
-func (f scaleIssueUpdateFixture) triageLeftoversDifferential(t *testing.T, sources []string, peer func(*testing.T), call func(*server) *httptest.ResponseRecorder, fresh bool) []scaleIssueUpdateOutcome {
+func (f scaleIssueUpdateFixture) checkTriagePeerOutcomes(t *testing.T, peer func(*testing.T), call func(*server) *httptest.ResponseRecorder, fresh bool, check func(*testing.T, scaleIssueUpdateOutcome, time.Time)) {
 	t.Helper()
-	return triageLeftoversCompare(t, sources, fresh, func(source string) (scaleIssueUpdateOutcome, time.Time) {
-		return f.triageLeftoversRun(t, source, peer, call, fresh)
-	})
-}
-
-func triageLeftoversCompare(t *testing.T, sources []string, fresh bool, run func(string) (scaleIssueUpdateOutcome, time.Time)) []scaleIssueUpdateOutcome {
-	t.Helper()
-	var normalized []string
-	var outcomes []scaleIssueUpdateOutcome
-	for _, source := range sources {
-		got, started := run(source)
-		outcomes = append(outcomes, got)
-		compared := got
-		if fresh {
-			// Every source's image equals the SQL reload up to NUL (triageLeftoversRun).
-			// A bounded writer that lost the race to the other server
-			// installs that reload (installedGenerationBehind), whose rows
-			// had NUL stripped when stored; a legacy server keeps its copy.
-			compared.Installed = json.RawMessage(strings.ReplaceAll(string(got.Installed), `\u0000`, ""))
-		}
-		normalized = append(normalized, scaleIssueUpdateNormalize(t, compared, started))
-		if len(normalized) > 1 && normalized[len(normalized)-1] != normalized[0] {
-			t.Fatalf("%s changed: %s", source, policyFirstDifference(normalized[0], normalized[len(normalized)-1]))
-		}
+	for _, source := range []string{"warm", "reloaded"} {
+		t.Run(source, func(t *testing.T) {
+			var head int64
+			got, started := f.triageLeftoversRun(t, source, func(t *testing.T) {
+				peer(t)
+				head = issueGoldenHead(t, f.repository, f.data.Workspace.URLKey)
+			}, call, fresh)
+			if got.Code != http.StatusOK {
+				t.Fatalf("generation status %d: %.300s", got.Code, got.Body)
+			}
+			f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
+			check(t, got, started)
+		})
 	}
-	return outcomes
 }
 
-// Another server reassigns the team of a document attached to an issue the
-// generation does not touch, after this server installed its image (the triage team moves
-// interleaving recorded on 2026-11-17). No writer refreshes a record it does
-// not change: a legacy server that has not received that server's peer event
-// yet (mutateIssueScope on its copy) and the bounded writer on its installed
-// image commit the same rows and keep the document in their image as it was
-// before the other write. The bounded warm and SQL-reloaded views equal that
-// legacy server byte for byte (response, rows, events, webhooks, realtime and
-// the installed documents and suggestions), and their images differ from the
-// SQL reload only by that document.
-func TestTriageUntouchedPeerWriteMatchesLegacyServer(t *testing.T) {
+// A peer reassigns a document outside of the generation's write scope.
+// Only that document can differ between the installed image and the SQL reload.
+func TestTriageUntouchedPeerWriteSurvivesReload(t *testing.T) {
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID})
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
@@ -150,24 +128,40 @@ func TestTriageUntouchedPeerWriteMatchesLegacyServer(t *testing.T) {
 		defer other.Close()
 		f.reassign(t, other, "sw440-plain")
 	}
-	outcomes := f.triageLeftoversDifferential(t, []string{"legacy", "warm", "reloaded"}, peer, f.triageWriterBudgetGenerate(t, ids), false)
-	legacy := outcomes[0]
-	if legacy.Code != 200 || len(legacy.State.Events) != 1 {
-		t.Fatalf("legacy status %d with %d events: %s", legacy.Code, len(legacy.State.Events), legacy.Body)
-	}
-	// The SQL rows strip NUL (writeMetadataRecordRow); images keep it.
-	nul := strings.NewReplacer(`\u0000`, "")
-	image, reload := nul.Replace(string(legacy.Installed)), nul.Replace(string(legacy.Reloaded))
-	stale := `"issueId":"sw400-bulk-0000","issueTeamId":"sw400-team"`
-	fresh := `"issueId":"sw400-bulk-0000","issueTeamId":"sw440-plain"`
-	if !strings.Contains(image, stale) || !strings.Contains(reload, fresh) {
-		t.Fatal("the legacy server's copy is not behind the other server's document write")
-	}
-	image = strings.Replace(image, stale, fresh, 1)
-	image = strings.Replace(image, `"updatedAt":"2026-01-03T04:05:06Z","revisions"`, `"updatedAt":"2026-01-04T05:06:07Z","revisions"`, 1)
-	if image != reload {
-		t.Fatalf("the image differs from the SQL reload beyond the other server's document write: %s", policyFirstDifference(reload, image))
-	}
+	f.checkTriagePeerOutcomes(t, peer, f.triageWriterBudgetGenerate(t, ids), false, func(t *testing.T, got scaleIssueUpdateOutcome, _ time.Time) {
+		// The SQL rows strip NUL while the warm image can retain it.
+		nul := strings.NewReplacer(`\u0000`, "")
+		image, reload := nul.Replace(string(got.Installed)), nul.Replace(string(got.Reloaded))
+		type installedRows struct {
+			Documents   []domain.Document
+			Suggestions []domain.IssueSuggestion
+		}
+		var installed, reloaded installedRows
+		if err := json.Unmarshal([]byte(image), &installed); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(reload), &reloaded); err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(reloaded.Documents, func(doc domain.Document) bool { return doc.ID == "sw440-doc" })
+		if index < 0 || index >= len(installed.Documents) || installed.Documents[index].ID != "sw440-doc" {
+			t.Fatal("peer document did not keep its position")
+		}
+		row := reloaded.Documents[index]
+		if row.IssueID != "sw400-bulk-0000" || row.IssueTeamID != "sw440-plain" || !row.UpdatedAt.Equal(time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)) {
+			t.Fatal("SQL reload lost the document's peer update")
+		}
+		if image != reload {
+			prior := &installed.Documents[index]
+			if prior.IssueTeamID != triageBatchTeam || !prior.UpdatedAt.Equal(time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)) {
+				t.Fatal("installed document kept neither its seeded version nor the peer version")
+			}
+			prior.IssueTeamID, prior.UpdatedAt = row.IssueTeamID, row.UpdatedAt
+			if !reflect.DeepEqual(installed, reloaded) {
+				t.Fatal("installed rows differ from the SQL reload beyond the peer document update")
+			}
+		}
+	})
 }
 
 // existing is the number of other issues' suggestions the triage suggestion reads
@@ -304,65 +298,22 @@ func triageLeftoversSeed(t *testing.T, f *scaleIssueUpdateFixture, ids []string,
 	}
 }
 
-// copy prepares an independent SQLite preimage for the bounded run.
-// Resetting a database after the legacy request would renumber 20,000 rows
-// a second time just to restore the starting order.
-func (f scaleIssueUpdateFixture) triageLeftoversCopy(t *testing.T) scaleIssueUpdateFixture {
-	t.Helper()
-	writer := *f.scaleTriageWriterFixture
-	f.scaleTriageWriterFixture = &writer
-	config := writer.reader.config
-	config.Path = teamCascadeCopy(t, config.Path)
-	repo, err := store.OpenDatabase(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := repo.Close(); err != nil {
-			t.Errorf("close SW461 fixture copy: %v", err)
-		}
-	})
-	f.reader = &scaleDatabase{config: config}
-	t.Cleanup(func() {
-		if f.reader.reader != nil {
-			if err := f.reader.reader.Close(); err != nil {
-				t.Errorf("close SW461 fixture reader: %v", err)
-			}
-		}
-	})
-	f.repository = repo
-	f.probe, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.reloadOracle = nil
-	f.scaleTriageWriterFixture.prepare = f.resetTriageSideTables
-	return f
-}
-
-// A workspace with many existing suggestions: triage generation over one
-// issue and over 1000 issues moves the scoped issues' dismissed suggestions
-// behind their regenerated ones, so legacy renumbers the whole suggestion
-// list. From an empty 256 MB work budget the bounded writer equals legacy
-// byte for byte (warm and SQL-reloaded: response, every suggestion row with
-// its collection order, issue, history and document rows, events, sinks and
-// the installed image). Each bounded source has its own legacy oracle so
-// the CI planner can shard the comparisons. With FLOW_SW461_MEASURE=1 only
-// the bounded source runs, logging its peak work under an unlimited budget. With
-// FLOW_SW461_MEASURE=budget its status under the 256 MB budget.
-func TestTriageSuggestionListReorderDifferential(t *testing.T) {
+// Regenerating suggestions moves the retained dismissals to the end of the
+// existing rows, preserving the order of untouched suggestions. Keep the
+// warm and SQL-reloaded workloads separate for the CI planner.
+func TestTriageSuggestionListReorderGolden(t *testing.T) {
 	reorder(t, false, "warm")
 }
 
-func TestTriageSuggestionListReorderReloadedDifferential(t *testing.T) {
+func TestTriageSuggestionListReorderReloadedGolden(t *testing.T) {
 	reorder(t, false, "reloaded")
 }
 
-func TestTriageSuggestionListReorderBulkDifferential(t *testing.T) {
+func TestTriageSuggestionListReorderBulkGolden(t *testing.T) {
 	reorder(t, true, "warm")
 }
 
-func TestTriageSuggestionListReorderBulkReloadedDifferential(t *testing.T) {
+func TestTriageSuggestionListReorderBulkReloadedGolden(t *testing.T) {
 	reorder(t, true, "reloaded")
 }
 
@@ -383,13 +334,6 @@ func reorder(t *testing.T, bulk bool, source string) {
 		generate := f.triageWriterBudgetGenerate(t, scope)
 		peak := 0
 		call := func(service *server) *httptest.ResponseRecorder {
-			began := time.Now()
-			defer func() {
-				t.Logf("bounded=%t generation took %s", service.store.BoundedMetadataEnabled(), time.Since(began))
-			}()
-			if !service.store.BoundedMetadataEnabled() {
-				return generate(service)
-			}
 			if measure && os.Getenv("FLOW_SW461_MEASURE") != "budget" {
 				restore := service.store.SetMetadataWorkLimitForTesting(1 << 40)
 				defer restore()
@@ -399,52 +343,63 @@ func reorder(t *testing.T, bulk bool, source string) {
 			peak = max(peak, service.store.MetadataWorkPeakForTesting())
 			return w
 		}
-		noPeer := func(*testing.T) {}
+		var head int64
+		got, _ := f.triageLeftoversRun(t, source, func(t *testing.T) {
+			head = issueGoldenHead(t, f.repository, f.data.Workspace.URLKey)
+		}, call, true)
+		t.Logf("%d existing suggestions, %d scoped issues: %s peak work %.1f MB", existing, len(scope), source, float64(peak)/(1<<20))
 		if measure {
-			got, _ := f.triageLeftoversRun(t, source, noPeer, call, true)
-			t.Logf("%d existing suggestions, %d scoped issues: status %d, bounded peak work %.1f MB", existing, len(scope), got.Code, float64(peak)/(1<<20))
+			t.Logf("status %d", got.Code)
 			return
 		}
-		bounded := f
-		// Only copy the per-test SQLite file. A configured database can
-		// contain other workspaces, so restore just the owned rows there.
-		if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "" {
-			began := time.Now()
-			bounded = f.triageLeftoversCopy(t)
-			t.Logf("bounded preimage copy took %s", time.Since(began))
+		if got.Code != http.StatusOK || peak > 256<<20 {
+			t.Fatalf("generation status %d, peak %d bytes: %.300s", got.Code, peak, got.Body)
 		}
-		outcomes := triageLeftoversCompare(t, []string{"legacy", source}, true, func(mode string) (scaleIssueUpdateOutcome, time.Time) {
-			fixture := f
-			if mode != "legacy" {
-				fixture = bounded
+		f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
+		var results []struct{ ID string }
+		if err := json.Unmarshal(got.Body, &results); err != nil {
+			t.Fatal(err)
+		}
+		regenerated := make(map[string]bool, len(results))
+		for _, issue := range results {
+			regenerated[issue.ID] = true
+		}
+		if !regenerated[ids[0]] {
+			t.Fatal("the first scoped issue was not regenerated")
+		}
+		// The request also names issues that cannot be regenerated. Their
+		// dismissals remain in the original order ahead of the untouched rows.
+		dismissals := make(map[string]bool, (len(ids)+9)/10)
+		var remaining []string
+		for i := 0; i < len(ids); i += 10 {
+			key := fmt.Sprintf("sw461-dismissed-%04d", i)
+			dismissals[key] = regenerated[ids[i]]
+			if !regenerated[ids[i]] {
+				remaining = append(remaining, key)
 			}
-			return fixture.triageLeftoversRun(t, mode, noPeer, call, true)
-		})
-		t.Logf("%d existing suggestions, %d scoped issues: %s bounded peak work %.1f MB of 256 MB", existing, len(scope), source, float64(peak)/(1<<20))
-		legacy := outcomes[0]
-		if legacy.Code != http.StatusOK || len(legacy.State.Events) != 1 {
-			t.Fatalf("legacy status %d with %d events: %.300s", legacy.Code, len(legacy.State.Events), legacy.Body)
 		}
-		// Legacy renumbered the existing rows, which followed the
-		// dismissed suggestions of every tenth bulk issue.
-		dismissed := (len(ids) + 9) / 10
-		moved, renumbered := false, 0
-		for index, row := range legacy.State.Suggestions {
+		if bulk && len(ids) == 1000 && len(remaining) != 34 {
+			t.Fatalf("bulk scope left %d dismissals ahead of the untouched rows, want 34", len(remaining))
+		}
+		kept := 0
+		for index, row := range got.State.Suggestions {
 			key := row[0].(string)
-			if key == "sw461-dismissed-0000" && index > existing {
-				moved = true
+			if moved, ok := dismissals[key]; ok {
+				if !strings.Contains(row[2].(string), `"state":"dismissed"`) || (moved && index < len(remaining)+existing) ||
+					(!moved && (index >= len(remaining) || remaining[index] != key)) || scaleTeamMoveInt(t, row[1]) != int64(index) {
+					t.Fatalf("dismissal %s at row %d (ordinal %v), regenerated=%t", key, index, row[1], moved)
+				}
+				delete(dismissals, key)
 			}
 			if strings.HasPrefix(key, "sw461-existing-") {
-				var order int
-				fmt.Sscan(fmt.Sprint(row[1]), &order)
-				number, _ := strconv.Atoi(strings.TrimPrefix(key, "sw461-existing-"))
-				if order != dismissed+number {
-					renumbered++
+				if index != len(remaining)+kept || scaleTeamMoveInt(t, row[1]) != int64(index) || key != fmt.Sprintf("sw461-existing-%06d", kept) {
+					t.Fatalf("untouched suggestion %d persisted as %s at row %d with order %v", kept, key, index, row[1])
 				}
+				kept++
 			}
 		}
-		if !moved || existing > 0 && renumbered != existing {
-			t.Fatalf("legacy kept the dismissed suggestion in place (%t) or did not renumber the existing rows (%d of %d)", moved, renumbered, existing)
+		if len(dismissals) != 0 || kept != existing {
+			t.Fatalf("missing %d dismissals, kept %d of %d untouched suggestions", len(dismissals), kept, existing)
 		}
 	})
 }
@@ -452,16 +407,11 @@ func reorder(t *testing.T, bulk bool, source string) {
 // After this server installed its image, another server adds a suggestion in
 // front of the list, deletes an existing one and edits another, all of other
 // issues. The generation then renumbers the list (dismissed suggestions move
-// behind the regenerated ones) over records it knows and stored rows it does
-// not: a legacy server that has not received the other server's peer event
-// yet keeps the added row and its order, does not write the deleted one again
-// and only moves the edited one. The bounded warm and SQL-reloaded views
-// equal that legacy server byte for byte.
+// behind the regenerated ones) over the peer records. The rewrite keeps the
+// added row first, preserves the edit and never restores the deleted row.
 func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 	f, ids := triageWriterBudgetSetup(t, 100)
 	workspace := f.data.Workspace.URLKey
-	// The peer case observes the installed legacy image before it reloads
-	// from SQL, so seed it through the writer to keep the literal values.
 	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw461_suggestions", "", nil, func(data *domain.Bootstrap) error {
 		suggestions, err := triageLeftoversSuggestions(data, ids, 400)
 		data.IssueSuggestions = suggestions
@@ -505,31 +455,26 @@ func TestTriageSuggestionReorderOverPeerRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outcomes := f.triageLeftoversDifferential(t, []string{"legacy", "warm", "reloaded"}, peer, f.triageWriterBudgetGenerate(t, ids), false)
-	legacy := outcomes[0]
-	if legacy.Code != http.StatusOK || len(legacy.State.Events) != 1 {
-		t.Fatalf("legacy status %d with %d events: %.300s", legacy.Code, len(legacy.State.Events), legacy.Body)
-	}
-	found := map[string]bool{}
-	for _, row := range legacy.State.Suggestions {
-		key := row[0].(string)
-		found[key] = true
-		if key == "sw461-existing-000012" && !strings.Contains(row[2].(string), `"state":"accepted"`) {
-			t.Fatal("legacy lost the other server's edit")
+	f.checkTriagePeerOutcomes(t, peer, f.triageWriterBudgetGenerate(t, ids), false, func(t *testing.T, got scaleIssueUpdateOutcome, _ time.Time) {
+		if rows := got.State.Suggestions; len(rows) == 0 || rows[0][0] != "sw462-added" {
+			t.Fatal("peer addition was not stored first")
 		}
-	}
-	if !found["sw462-added"] || found["sw461-existing-000007"] || !found["sw461-dismissed-0000"] {
-		t.Fatalf("legacy rows: added %t, deleted kept %t, dismissed %t", found["sw462-added"], found["sw461-existing-000007"], found["sw461-dismissed-0000"])
-	}
+		found := map[string]bool{}
+		for _, row := range got.State.Suggestions {
+			key := row[0].(string)
+			found[key] = true
+			if key == "sw461-existing-000012" && !strings.Contains(row[2].(string), `"state":"accepted"`) {
+				t.Fatal("persisted rows lost the peer edit")
+			}
+		}
+		if !found["sw461-existing-000012"] || found["sw461-existing-000007"] || !found["sw461-dismissed-0000"] {
+			t.Fatal("persisted suggestions lost the edit or dismissal, or restored the deleted row")
+		}
+	})
 }
 
-// A legacy server whose copy is behind (flag off) generates triage after
-// another server reassigned the team of a document attached to an issue the
-// team auto-move moves: its metadata rebase loses the race on that document,
-// refreshes it and runs the callback again. The response lists every scoped
-// issue as often as the scope names it (before 2026-11-18 the rerun appended
-// a second copy of every result), and the bounded warm and SQL-reloaded views equal that legacy
-// server byte for byte, the moved document included.
+// A peer reassigns the same document the generation moves. The retry uses the
+// peer row and emits one response and one commit for the batch.
 func TestTriageRerunReturnsOneResultPerIssue(t *testing.T) {
 	f, ids := triageWriterBudgetSetup(t, 100)
 	f.scaleTriageWriterFixture.prepare = attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
@@ -544,13 +489,12 @@ func TestTriageRerunReturnsOneResultPerIssue(t *testing.T) {
 		defer other.Close()
 		f.reassign(t, other, "sw440-plain")
 	}
-	outcomes := f.triageLeftoversDifferential(t, []string{"legacy", "warm", "reloaded"}, peer, func(service *server) *httptest.ResponseRecorder {
-		w := f.triageWriterBudgetGenerate(t, ids)(service)
+	f.checkTriagePeerOutcomes(t, peer, f.triageWriterBudgetGenerate(t, ids), true, func(t *testing.T, got scaleIssueUpdateOutcome, _ time.Time) {
 		var results []struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &results); err != nil {
-			t.Fatalf("status %d: %.300s", w.Code, w.Body.String())
+		if err := json.Unmarshal(got.Body, &results); err != nil {
+			t.Fatal(err)
 		}
 		// The scope repeats one ID (triageWriterBudgetSetup), which every
 		// attempt lists as often as the scope names it.
@@ -560,30 +504,23 @@ func TestTriageRerunReturnsOneResultPerIssue(t *testing.T) {
 		}
 		for _, result := range results {
 			if allowed[result.ID]--; allowed[result.ID] < 0 {
-				t.Fatalf("bounded=%t: %s listed more often than the scope names it among %d results", service.store.BoundedMetadataEnabled(), result.ID, len(results))
+				t.Fatalf("%s listed more often than the scope names it among %d results", result.ID, len(results))
 			}
 		}
-		return w
-	}, true)
-	legacy := outcomes[0]
-	if legacy.Code != http.StatusOK || len(legacy.State.Events) != 1 {
-		t.Fatalf("legacy status %d with %d events: %.300s", legacy.Code, len(legacy.State.Events), legacy.Body)
-	}
-	for _, row := range legacy.State.Documents {
-		if row[0] != "sw440-doc" {
-			continue
+		for _, row := range got.State.Documents {
+			if row[0] != "sw440-doc" {
+				continue
+			}
+			var document domain.Document
+			if err := json.Unmarshal([]byte(row[2].(string)), &document); err != nil {
+				t.Fatal(err)
+			}
+			if document.IssueID != triageWriterBudgetMoved || document.IssueTeamID != f.public ||
+				!document.UpdatedAt.Equal(time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)) {
+				t.Fatalf("generation did not move the reassigned document: %s", row[2])
+			}
+			return
 		}
-		var document domain.Document
-		if err := json.Unmarshal([]byte(row[2].(string)), &document); err != nil {
-			t.Fatal(err)
-		}
-		// The move applied over the other server's write: the legacy server
-		// refreshed the document and ran the generation again.
-		if document.IssueID != triageWriterBudgetMoved || document.IssueTeamID == "sw440-plain" || document.IssueTeamID == triageBatchTeam ||
-			!document.UpdatedAt.Equal(time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)) {
-			t.Fatalf("legacy did not move the reassigned document: %s", row[2])
-		}
-		return
-	}
-	t.Fatal("document row missing")
+		t.Fatal("document row missing")
+	})
 }

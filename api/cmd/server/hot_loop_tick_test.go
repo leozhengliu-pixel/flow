@@ -15,26 +15,27 @@ import (
 )
 
 func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
-	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
+	database := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabase(database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
 	f := resourceAccessScaleFixture(t, repo)
 	workspace := f.data.Workspace.URLKey
-	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	prefix := idgen.New("hot-loop-tick-")
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	due, future := now.Add(-time.Hour), now.Add(time.Hour)
 	config := map[string]any{"unit": "day", "interval": float64(1), "time": "10:00", "timezone": "UTC"}
-	next := nextLoopRun(config, now.AddDate(0, 0, -1), now)
+	next := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
 	target, document := prefix+"stamp", prefix+"document"
+	const nativeNumber int64 = 9007199254740993
 	seed := func() {
 		t.Helper()
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops", "documents", "webhooks"), workspace, "scale_p21.loop_tick_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.loop_tick_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{
 				{ID: target, Name: "Stamp target", TriggerType: "schedule", Enabled: false, NextRunAt: &due},
 				{ID: prefix + "due", TriggerType: "schedule", Status: "published", Enabled: true, NextRunAt: &due, TriggerConfig: config, CreatedAt: now.AddDate(0, 0, -1)},
@@ -44,7 +45,7 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 				{ID: prefix + "unrelated", TriggerType: "issue", Instructions: strings.Repeat("unrelated loop body ", 50000)},
 			}
 			data.Documents = []domain.Document{{ID: document, Title: "Aggregate witness", ContentData: map[string]any{
-				"nested": map[string]any{"id": target, "name": "Earlier nested aggregate", "native": int64(9007199254740993)},
+				"nested": map[string]any{"id": target, "name": "Earlier nested aggregate", "native": nativeNumber},
 			}}}
 			data.Webhooks = []domain.Webhook{{ID: prefix + "hook", Enabled: true, URL: "https://example.test/loop-hook"}}
 			return nil
@@ -72,26 +73,20 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 		}
 		return raw
 	}
-	type effects struct {
-		Target, Unrelated, Document []byte
-		Payload, Previous, Realtime json.RawMessage
-	}
-	for _, reload := range []bool{false, true} {
-		var expected effects
-		for _, bounded := range []bool{false, true} {
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
 			seed()
-			if reload {
-				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-					t.Fatal(err)
-				}
-			}
 			source := repo
-			if bounded {
-				if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			if phase == "reopened" {
+				var err error
+				source, err = store.OpenDatabaseContext(t.Context(), database)
+				if err != nil {
 					t.Fatal(err)
 				}
-				source = probe
+				t.Cleanup(func() { _ = source.Close() })
 			}
+			head := issueGoldenHead(t, repo, workspace)
+			decodes := source.WorkspaceMetadataDecodes()
 			unrelated, beforeDocument := canonical(repo, "loops", prefix+"unrelated"), canonical(repo, "documents", document)
 			var event domain.DomainEvent
 			var realtime domain.RealtimeEvent
@@ -100,24 +95,27 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 			(&server{store: source}).setLoopNextRun(workspace, target, next)
 			source.SetWebhookSink(nil)
 			source.SetRealtimeSink(nil)
-			got := effects{canonical(repo, "loops", target), canonical(repo, "loops", prefix+"unrelated"), canonical(repo, "documents", document), event.Payload, event.PreviousValues, realtime.Payload}
-			if !bytes.Equal(unrelated, got.Unrelated) || !bytes.Equal(beforeDocument, got.Document) {
+			if !bytes.Equal(unrelated, canonical(repo, "loops", prefix+"unrelated")) || !bytes.Equal(beforeDocument, canonical(repo, "documents", document)) {
 				t.Fatal("schedule stamp changed unrelated canonical records")
 			}
 			var loop []domain.Loop
-			if err := json.Unmarshal(got.Target, &loop); err != nil || len(loop) != 1 || loop[0].NextRunAt == nil || !loop[0].NextRunAt.Equal(next) {
-				t.Fatal("actual schedule stamp failed", bounded, err, string(got.Target))
+			if raw := canonical(repo, "loops", target); json.Unmarshal(raw, &loop) != nil || len(loop) != 1 || loop[0].ID != target || loop[0].Name != "Stamp target" || loop[0].NextRunAt == nil || !loop[0].NextRunAt.Equal(next) {
+				t.Fatalf("schedule stamp row: %s", raw)
 			}
 			var payload struct {
-				Entity map[string]any `json:"entity"`
+				Entity struct {
+					ID, Name string
+					Native   float64
+				} `json:"entity"`
 			}
-			if err := json.Unmarshal(realtime.Payload, &payload); err != nil || payload.Entity["name"] != "Earlier nested aggregate" {
-				t.Fatal("reflective aggregate precedence changed", bounded, err, string(realtime.Payload))
+			if err := json.Unmarshal(realtime.Payload, &payload); err != nil || payload.Entity.ID != target || payload.Entity.Name != "Earlier nested aggregate" || payload.Entity.Native != float64(nativeNumber) {
+				t.Fatalf("schedule aggregate payload: %s (%v)", realtime.Payload, err)
 			}
-			if !bounded {
-				expected = got
-			} else if !reflect.DeepEqual(got, expected) || source.WorkspaceMetadataDecodes() != 0 {
-				t.Fatal("bounded schedule stamp hooks/canonical records differ", reload, string(expected.Realtime), string(got.Realtime))
+			page, err := repo.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 10)
+			if err != nil || page.ResyncRequired || page.HasMore || page.Head != head+1 || len(page.Records) != 1 ||
+				page.Records[0].Seq != head+1 || page.Records[0].Event.ID != event.ID || event.Type != "loop.scheduled" ||
+				event.AggregateID != target || realtime.Type != event.Type || realtime.AggregateID != target {
+				t.Fatalf("unexpected schedule publication at %d: %+v (%v)", head, page, err)
 			}
 
 			// This checks scheduling up to the separate startLoopRun boundary.
@@ -135,13 +133,13 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 					want = due
 				}
 				if records[0].NextRunAt == nil || !records[0].NextRunAt.Equal(want) {
-					t.Fatal("due-loop next occurrence changed", reload, bounded, suffix, records[0].NextRunAt, want)
+					t.Fatal("due-loop next occurrence changed", suffix, records[0].NextRunAt, want)
 				}
 			}
-			if bounded && source.WorkspaceMetadataDecodes() != 0 {
+			if source.WorkspaceMetadataDecodes() != decodes || source.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("bounded scheduling decoded complete metadata")
 			}
-		}
+		})
 	}
 }
 

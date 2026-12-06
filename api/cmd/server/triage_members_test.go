@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -57,6 +56,11 @@ func TestTriageTeamMoveKeepsStaleMemberSnapshots(t *testing.T) {
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw185_members", "", nil, func(data *domain.Bootstrap) error {
 			stale := data.Viewer
 			stale.Name = "Stored member snapshot"
+			for i := range data.Users {
+				if data.Users[i].ID == stale.ID {
+					data.Users[i] = stale
+				}
+			}
 			data.Members = []domain.WorkspaceMember{{User: stale, Role: "guest", Status: "suspended", JoinedAt: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)}}
 			data.TeamMembers = []domain.TeamMember{{TeamID: "tm-parent", UserID: stale.ID, Role: "member", Managed: true, ManagedSource: "stored-snapshot", Origin: "sync"}}
 			return nil
@@ -64,35 +68,31 @@ func TestTriageTeamMoveKeepsStaleMemberSnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var expected string
-	outcomes := f.differential(t, "stale member snapshots", func(service *server) *httptest.ResponseRecorder {
-		before := memberImage(t, service.store, workspace)
-		if !strings.Contains(before, "Stored member snapshot") {
-			t.Fatal("fixture did not retain stale member snapshot")
-		}
-		if expected == "" {
-			expected = before
-		} else if before != expected {
-			t.Fatal("reset changed stored member snapshots")
-		}
-		r := f.literalRequest(f.data.Viewer, nil, nil)
-		r, closeOutput := beginRequestResourceReads(r)
-		defer closeOutput()
-		results, err := service.generateTriageIntelligenceForIssues(r.Context(), workspace, []string{f.triage.ID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		after := memberImage(t, service.store, workspace)
-		if after != before {
-			t.Fatalf("bounded=%t replaced stored member snapshots: %s", service.store.BoundedMetadataEnabled(), policyFirstDifference(before, after))
-		}
-		w := httptest.NewRecorder()
-		writeJSON(w, http.StatusOK, results)
-		return w
-	})
-	for _, outcome := range outcomes {
-		if issue := scaleTeamMoveIssue(t, outcome, f.triage.ID); issue.Team.ID != "tm-parent" {
-			t.Fatalf("issue did not move: %s", issue.Team.ID)
-		}
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			var head int64
+			got, _ := f.run(t, phase, func(service *server) *httptest.ResponseRecorder {
+				head = issueGoldenHead(t, service.store, workspace)
+				before := memberImage(t, service.store, workspace)
+				if !strings.Contains(before, "Stored member snapshot") {
+					t.Fatal("fixture did not retain its stale member snapshots")
+				}
+				r := f.literalRequest(f.data.Viewer, nil, nil)
+				r, closeOutput := beginRequestResourceReads(r)
+				defer closeOutput()
+				results, err := service.generateTriageIntelligenceForIssues(r.Context(), workspace, []string{f.triage.ID})
+				if err != nil || len(results) != 1 || results[0].ID != f.triage.ID || results[0].Team.ID != "tm-parent" {
+					t.Fatalf("generated %d issues, want one move to tm-parent (%v)", len(results), err)
+				}
+				if after := memberImage(t, service.store, workspace); after != before {
+					t.Fatalf("move replaced stored member snapshots: %s", policyFirstDifference(before, after))
+				}
+				return nil
+			})
+			if issue := scaleTeamMoveIssue(t, got, f.triage.ID); issue.Team.ID != "tm-parent" {
+				t.Fatalf("persisted issue did not move: %s", issue.Team.ID)
+			}
+			f.checkPublication(t, head, scaleTriageOutcome{State: got.State.scaleTriageState, Webhooks: got.Webhooks, Realtime: got.Realtime}, "issue.suggestions_generated")
+		})
 	}
 }

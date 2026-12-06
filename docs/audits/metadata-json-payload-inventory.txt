@@ -1135,7 +1135,6 @@ pulse_feed.go:698 main.server.postPulseSeen -> store.SQLiteStore.MutateUserSetti
 pulse_feed.go:784 main.server.setPulseSubscription -> store.SQLiteStore.MutateWorkspace | map[string]any | dynamic
 pulse_feed.go:806 generic unchangedEdit | domain.Subscription | sized time.Time
 pulse_feed.go:855 main.server.setInitiativeProjectUpdatesSubscription -> store.SQLiteStore.MutateWorkspace | map[string]any | dynamic
-pulse_settings.go:263 main.server.preparePulseSummaries -> store.SQLiteStore.MutateWorkspace "pulse.summary_scheduled" | untyped nil | plain
 pulse_summary_write.go:109 store.SQLiteStore.CommitPulseSummaries -> store.SQLiteStore.reserveMetadataAggregatePayload | []store.PulseSummaryCandidate | sized time.Time
 pulse_summary_write.go:276 store.SQLiteStore.CommitPulseSummaries -> store.metadataAggregatePayloadEncodingWork | []domain.NotificationDelivery | sized time.Time
 pulse_summary_write.go:328 store.SQLiteStore.CommitPulseSummaries -> store.SQLiteStore.reserveMetadataAggregatePayload | untyped nil | plain

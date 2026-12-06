@@ -93,9 +93,7 @@ func (f scaleIssueUpdateFixture) runBatchCases(t *testing.T, cases []scaleIssueB
 			defer func() { f.scaleTriageWriterFixture.prepare, f.scaleTriageWriterFixture.editBaseline = nil, nil }()
 			var before scaleIssueUpdateState
 			outcomes := f.differential(t, test.name, func(service *server) *httptest.ResponseRecorder {
-				if !service.store.BoundedMetadataEnabled() {
-					before = f.state(t)
-				}
+				before = f.state(t)
 				return f.batch(service, test.user, test.key, test.ids, test.update, test.stop)
 			})
 			legacy := outcomes[0]
@@ -370,7 +368,7 @@ func scaleIssueBatchBulk(t *testing.T, f scaleIssueUpdateFixture, size int) []st
 func scaleIssueBatchArchive(f scaleIssueUpdateFixture, id string) func(*testing.T) {
 	return func(t *testing.T) {
 		at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		if err := f.repository.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), id), f.data.Workspace.URLKey, "scale_p21.issue_batch_archived", id, nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), id), f.data.Workspace.URLKey, "scale_p21.issue_batch_archived", id, nil, func(data *domain.Bootstrap) error {
 			issue, err := issueByID(data, id)
 			if err != nil {
 				return err

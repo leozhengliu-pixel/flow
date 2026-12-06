@@ -13,7 +13,7 @@
       "callers": [
         "server/server.runTriageIntelligence"
       ],
-      "reason": "Off mode keeps mcpWorkspaceData. Bounded mode uses triageAIWorkspaceBounded with projected project fields and the live directory. TestScaleTriageProjectedWorkspaceDifferential compares all projected triage inputs and the built prompt with mcpWorkspaceData for 27 principal/credential pairs on warm and reloaded views. TestScaleTriageRunWriterDifferential compares provider prompts and stored suggestions."
+      "reason": "Off mode keeps mcpWorkspaceData. Bounded mode uses triageAIWorkspaceBounded with projected project fields and the live directory. TestScaleTriageProjectedWorkspaceDifferential compares all projected triage inputs and the built prompt with mcpWorkspaceData for 27 principal/credential pairs on warm and reloaded views. TestScaleTriageRunWriterOutcomes checks provider prompts and stored suggestions."
     },
     "runTriageIntelligence": {
       "owner": "P21",
@@ -29,7 +29,7 @@
         "server/server.refreshIssueSuggestions",
         "server/server.startTriageIntelligenceRun"
       ],
-      "reason": "Off mode keeps WorkspaceMetadata and the legacy write context. Bounded mode selects the policy before generation, reads the heuristic scoring inputs only for heuristic runs, and writes through mutateBoundedIssueSuggestions with the generated targets declared. TestScaleTriageRunWriterDifferential compares heuristic and model-backed runs with auto-apply. Team auto-moves use WithIssueRenumbering and the same writer closure (TestScaleTeamMoveAutoApplyDifferential)."
+      "reason": "Off mode keeps WorkspaceMetadata and the legacy write context. Bounded mode selects the policy before generation, reads the heuristic scoring inputs only for heuristic runs, and writes through mutateBoundedIssueSuggestions with the generated targets declared. TestScaleTriageRunWriterOutcomes checks heuristic and model-backed runs with auto-apply. Team auto-moves use WithIssueRenumbering and the same writer closure (TestScaleTeamMoveAutoApplyDifferential)."
     },
     "runTriageIntelligenceWith": {
       "owner": "P21",

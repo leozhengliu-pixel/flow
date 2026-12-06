@@ -283,56 +283,45 @@ func attach(f scaleIssueUpdateFixture, base func(*testing.T)) func(*testing.T) {
 // A write committed by another server between this server's installed image
 // and its generation reassigns the team of a document attached to an issue
 // that the generation moves: both change the document's issueTeamId. The
-// outcome equals the legacy order (that write, then generation) byte for
-// byte, and the installed image equals the SQL reload. The bounded writer's
-// first attempt loses the race on the document record, refreshes it into the
-// installed image and runs the generation again.
-//
-// (Until 2026-11-18 this test reassigned the document of an issue the
-// generation does not move: no writer touches that record, so the warm image
-// kept it as before the other server's write until its peer event. Legacy
-// does the same on a second server; triage leftovers proves that equality.)
+// first attempt loses the race on the document record. The retry moves the
+// peer version, and the installed image matches the SQL reload.
 func TestThousandIssueTriageConflictingWrite(t *testing.T) {
 	f, ids := triageWriterBudgetSetup(t, triageWriterBudgetSize(t))
 	grantTriageBudgetPrivateTeam(t, f)
 	f.prepareTriageReset(t, attach(f, f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"
 	})})))
-	started := time.Now().UTC()
-	// The other server is the canonical store: the legacy source is that
-	// store, which sees the write before its generation (the legacy order).
 	peer := func(t *testing.T) { f.reassign(t, f.repository, "sw440-plain") }
-	outcomes := f.triageLeftoversDifferential(t, []string{"legacy", "warm", "reloaded"}, peer, func(service *server) *httptest.ResponseRecorder {
+	f.checkTriagePeerOutcomes(t, peer, func(service *server) *httptest.ResponseRecorder {
 		attempts := store.IssueSuggestionWriteAttemptsForTesting()
 		w := f.triageWriterBudgetGenerate(t, ids)(service)
-		if service.store.BoundedMetadataEnabled() {
-			if rerun := store.IssueSuggestionWriteAttemptsForTesting() - attempts; rerun != 2 {
-				t.Fatalf("bounded suggestion write ran %d attempts, want 2 (a lost race on the document, then the rerun)", rerun)
-			}
+		if rerun := store.IssueSuggestionWriteAttemptsForTesting() - attempts; rerun != 2 {
+			t.Fatalf("suggestion write ran %d attempts, want 2 after the peer write", rerun)
 		}
 		return w
-	}, true)
-	triageWriterBudgetCheck(t, outcomes[0], started, f.private, true, true)
-	moved := false
-	for _, row := range outcomes[0].State.Documents {
-		if row[0] == "sw440-doc" {
-			var document domain.Document
-			if err := json.Unmarshal([]byte(row[2].(string)), &document); err != nil {
-				t.Fatal(err)
+	}, true, func(t *testing.T, got scaleIssueUpdateOutcome, started time.Time) {
+		triageWriterBudgetCheck(t, got, started, f.private, true, true)
+		for _, row := range got.State.Documents {
+			if row[0] == "sw440-doc" {
+				var document domain.Document
+				if err := json.Unmarshal([]byte(row[2].(string)), &document); err != nil {
+					t.Fatal(err)
+				}
+				if document.IssueID == triageWriterBudgetMoved && document.IssueTeamID != "sw440-plain" && document.IssueTeamID != triageBatchTeam &&
+					document.UpdatedAt.Equal(time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC)) {
+					return
+				}
 			}
-			moved = document.IssueID == triageWriterBudgetMoved && document.IssueTeamID != "sw440-plain" && document.IssueTeamID != triageBatchTeam &&
-				document.UpdatedAt.Equal(time.Date(2026, 1, 4, 5, 6, 7, 0, time.UTC))
 		}
-	}
-	if !moved {
-		t.Fatal("legacy did not move the document the other server reassigned")
-	}
+		t.Fatal("retry did not move the peer document")
+	})
 }
 
 // From an empty budget lowered below the bounded writer's measured peak, the
 // generation fails with the clean work-budget error and publishes nothing:
 // every row, the installed image and the sinks equal a run that did nothing.
-// Just above the peak it succeeds and equals legacy.
+// Just above the peak it persists the calibrated suggestions and publishes
+// one replayable change.
 func TestThousandIssueTriageBudgetCeiling(t *testing.T) {
 	budgetCeiling(t, "warm", false)
 }
@@ -356,13 +345,11 @@ func budgetCeiling(t *testing.T, source string, below bool) {
 		settings.TeamAction, settings.LabelAction = "auto", "auto"
 	})}))
 	generate := f.triageWriterBudgetGenerate(t, ids)
-	var expected string
-	if !below {
-		legacy, started := f.run(t, "legacy", generate)
-		expected = scaleIssueUpdateNormalize(t, legacy, started)
-	}
 	peak := 0
+	workspace := f.data.Workspace.URLKey
+	var head int64
 	got, started := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+		head = issueGoldenHead(t, service.store, workspace)
 		service.store.MetadataWorkPeakForTesting()
 		w := generate(service)
 		peak = service.store.MetadataWorkPeakForTesting()
@@ -371,30 +358,31 @@ func budgetCeiling(t *testing.T, source string, below bool) {
 	t.Logf("%s: bounded peak work %.1f MB of %d MB", source, float64(peak)/(1<<20), 256)
 	runAtLimit := func(limit int) (scaleIssueUpdateOutcome, time.Time) {
 		return f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+			head = issueGoldenHead(t, service.store, workspace)
 			restore := service.store.SetMetadataWorkLimitForTesting(limit)
 			defer restore()
 			return generate(service)
 		})
 	}
+	triageWriterBudgetCheck(t, got, started, f.private, true, false)
+	f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
 	if !below {
-		if normalized := scaleIssueUpdateNormalize(t, got, started); normalized != expected {
-			t.Fatalf("%s changed: %s", source, policyFirstDifference(expected, normalized))
-		}
-		limit := peak + 64<<10
+		expected := scaleIssueUpdateNormalize(t, got.State.Suggestions, started)
+		limit := peak + (64 << 10)
 		got, started := runAtLimit(limit)
-		if normalized := scaleIssueUpdateNormalize(t, got, started); normalized != expected {
-			t.Fatalf("%s at %d bytes changed: %s", source, limit, policyFirstDifference(expected, normalized))
+		triageWriterBudgetCheck(t, got, started, f.private, true, false)
+		f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
+		if normalized := scaleIssueUpdateNormalize(t, got.State.Suggestions, started); normalized != expected {
+			t.Fatalf("%s at %d bytes changed stored suggestions: %s", source, limit, policyFirstDifference(expected, normalized))
 		}
 		return
 	}
-	if got.Code != http.StatusOK {
-		t.Fatalf("%s calibration status %d: %.300s", source, got.Code, got.Body)
-	}
 	idle, idleStarted := f.run(t, source, func(*server) *httptest.ResponseRecorder { return nil })
-	got, started = runAtLimit(peak - 64<<10)
+	got, started = runAtLimit(peak - (64 << 10))
 	if got.Code != http.StatusInternalServerError || !strings.Contains(string(got.Body), store.ErrMetadataWorkBudget.Error()) {
 		t.Fatalf("%s below the peak: %d %s", source, got.Code, got.Body)
 	}
+	f.checkIssueGoldenEvents(t, head, got)
 	got.Code, got.Body = 0, nil
 	if want, normalized := scaleIssueUpdateNormalize(t, idle, idleStarted), scaleIssueUpdateNormalize(t, got, started); normalized != want {
 		t.Fatalf("%s below the peak published or wrote: %s", source, policyFirstDifference(want, normalized))

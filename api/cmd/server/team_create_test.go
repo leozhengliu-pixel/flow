@@ -445,7 +445,7 @@ func (f scaleTeamCreateFixture) differential(t *testing.T, name string, call fun
 
 func (f scaleTeamCreateFixture) mutate(t *testing.T, event string, change func(*domain.Bootstrap)) {
 	t.Helper()
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, event, "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, event, "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	}); err != nil {
