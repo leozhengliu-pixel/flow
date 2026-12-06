@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow ticks read the installed journal-backed metadata. Complete `server metadata-prepare` before restarting workflow workers after database recovery.
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Keep project list issue counts scoped to the page, including checks for inherited issue access.
 - Recover point authorization from SQL during concurrent metadata writes, and recheck live policy and credentials after loading protected content.
 - Open the project composer with the keyboard while a directory refresh is pending.
 - Check the current resource window when a tab joins the shared stream.
@@ -1233,6 +1234,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Preserve the Today chip's rounded edges on compact project timelines.
 - Run the timeline performance gate against the production web build in CI.
 - CI shards the large release, triage, and document differential cases separately and reuses their test fixtures.
+- Seed the recurring occurrence fallback fixture in batches and rebalance the server race shards using measured CI runtimes.
 - Keep the document owner button's hover padding out of phone metadata column sizing, so the editor-to-time gap stays consistent.
 - Shrink phone document parent breadcrumbs and their separator together, preserving the title's natural share of the header.
 - Let phone chat titles use the available header space while keeping adjacent favorite and options controls inside the viewport.

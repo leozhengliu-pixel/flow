@@ -17,6 +17,11 @@ import (
 	"flow/api/internal/store"
 )
 
+type integrationHotspotStatement struct {
+	query string
+	args  []any
+}
+
 func TestIntegrationHotspotSQL(t *testing.T) {
 	for _, phase := range workflowClosePhases {
 		t.Run(phase, func(t *testing.T) {
@@ -56,11 +61,16 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 			mux.HandleFunc("GET /api/workflow-runs", service.listWorkflowRuns)
 			mux.HandleFunc("GET /api/projects", connectionOr(service.listProjectRecords, service.listProjectsConnection))
 			handler := service.projectionGate.holdProjections(service.withColdMetadataRouteMux(mux, service.authenticate(mux)))
-			request := func(method, path string, client *http.Client, status int) (*httptest.ResponseRecorder, []string) {
+			request := func(method, path string, client *http.Client, status int) (*httptest.ResponseRecorder, []integrationHotspotStatement) {
 				t.Helper()
-				var statements []string
-				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-					statements = append(statements, strings.ToLower(strings.Join(strings.Fields(query), " ")))
+				var statements []integrationHotspotStatement
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+					query = strings.ToLower(strings.Join(strings.Fields(query), " "))
+					statement := integrationHotspotStatement{query: query}
+					if strings.Contains(path, "/api/projects?") && (strings.Contains(query, "issue_records") || strings.Contains(query, "customer_request_filter_records")) {
+						statement.args = slices.Clone(args)
+					}
+					statements = append(statements, statement)
 				})
 				r := httptest.NewRequest(method, path, nil).WithContext(ctx)
 				for _, cookie := range client.Jar.Cookies(origin) {
@@ -121,11 +131,23 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != "project_hotspot" || page.Total != 1 || len(page.Customers) != 1 || len(page.CustomerSummaries) != 1 {
 					t.Fatal("expected only the selected project and its customer data", err)
 				}
+				if count := page.Items[0].IssueCount; count != 1 {
+					t.Fatalf("project.list issue count = %d, want 1", count)
+				}
 				summary := page.CustomerSummaries["project_hotspot"]
 				if summary == nil || !summary.UnknownCustomer || len(summary.Customers) != 1 || summary.Customers[0].ID != "hotspot-customer" || !summary.Customers[0].Important {
 					t.Fatalf("direct and linked customer requests were not merged: %+v", summary)
 				}
 				checkIntegrationHotspotSQL(t, config.Driver, writeSQL, historySQL, projectSQL)
+				projectID := page.Items[0].ID
+				if err := checkIntegrationHotspotProjectSQL(config.Driver, workspace, projectID, projectSQL); err != nil {
+					t.Fatal(err)
+				}
+				if growth > 0 && phase == "warm" {
+					t.Run("reject-off-page-and-unbounded-reads", func(t *testing.T) {
+						checkIntegrationHotspotProjectSQLRejections(t, config.Driver, workspace, projectID, projectSQL)
+					})
+				}
 				counts := [3]int{len(writeSQL), len(historySQL), len(projectSQL)}
 				t.Logf("unrelated rows per collection=%d workflow.run=%d workflow.runs=%d project.list=%d", growth, counts[0], counts[1], counts[2])
 				if growth == 0 {
@@ -146,11 +168,12 @@ func TestIntegrationHotspotSQL(t *testing.T) {
 	}
 }
 
-func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, projects []string) {
+func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, projects []integrationHotspotStatement) {
 	t.Helper()
 	appendNotification := false
 	eventAt := 0
-	for i, query := range write {
+	for i, statement := range write {
+		query := statement.query
 		appendNotification = appendNotification || strings.HasPrefix(query, "insert into workspace_content_records")
 		if strings.HasPrefix(query, "insert into domain_events(") {
 			eventAt = i + 1
@@ -163,39 +186,92 @@ func checkIntegrationHotspotSQL(t *testing.T, driver string, write, history, pro
 	if !appendNotification {
 		t.Fatal("workflow.run did not write a notification row")
 	}
-	for _, query := range history {
+	for _, statement := range history {
+		query := statement.query
 		if strings.Contains(query, "issue_records") || strings.Contains(query, "workspace_content_records") || strings.Contains(query, "customer_request_filter_records") {
 			t.Fatalf("workflow.runs read an unrelated collection: %s", query)
 		}
 	}
-	summaries := 0
-	for _, query := range projects {
-		if strings.Contains(query, "workspace_content_records") {
-			t.Fatalf("project.list read content records: %s", query)
-		}
-		if strings.Contains(query, "customer_request_filter_records") || strings.Contains(query, "from issue_records") {
-			if !strings.Contains(query, "r.project_id in (?)") || !strings.Contains(query, "i.project_id in (?)") {
-				t.Fatalf("project.list read requests or issues outside its one-project page: %s", query)
-			}
-			summaries++
-		}
-	}
 	writeCount := len(write)
+	writeTotalBudget := 0
 	if driver == "mysql" {
-		// MySQL also exposes the journal flush, catalog bookkeeping and
-		// event numbering after the event insert in the statement observer.
-		// Bound those together with the rest of the request separately.
-		if eventAt == 0 || len(write) > 104 {
-			t.Fatalf("unexpected MySQL workflow.run SQL budget: event at %d, total %d", eventAt, len(write))
+		writeTotalBudget = 104
+	} else if driver == "postgres" || driver == "postgresql" {
+		writeTotalBudget = 93
+	}
+	if writeTotalBudget != 0 {
+		// The network databases also expose the journal flush, catalog
+		// bookkeeping and event numbering after the event insert. Bound
+		// the original workflow work and the full request separately.
+		if eventAt == 0 || len(write) > writeTotalBudget {
+			t.Fatalf("unexpected %s workflow.run SQL budget: event at %d, total %d", driver, eventAt, len(write))
 		}
+		t.Logf("%s workflow.run statement counts: event at %d, total %d", driver, eventAt, len(write))
 		writeCount = eventAt
 	}
-	// The project page now reads policy and checks live credentials and
-	// policy again after customer rows. Bounded recovery reads team policy
-	// in bounded batches and checks the identity provider settings.
-	if summaries != 1 || writeCount > 64 || len(history) > 12 || len(projects) > 23 {
-		t.Fatalf("unexpected SQL budget: summaries=%d workflow.run=%d workflow.runs=%d project.list=%d", summaries, len(write), len(history), len(projects))
+	// Allow the page's issue aggregate and the policy checks around the
+	// project and customer reads. Bounded recovery also reads team policy
+	// in batches and checks the identity provider settings.
+	if writeCount > 64 || len(history) > 12 || len(projects) > 24 {
+		t.Fatalf("unexpected SQL budget: workflow.run=%d of %d workflow.runs=%d project.list=%d", writeCount, len(write), len(history), len(projects))
 	}
+}
+
+func checkIntegrationHotspotProjectSQL(driver, workspace, projectID string, statements []integrationHotspotStatement) error {
+	const direct = "from customer_request_filter_records r where r.workspace_key=? and r.issue_id='' and r.project_id in (?) union all select "
+	const linked = "from issue_records i cross join customer_request_filter_records r where i.workspace_key=? and i.project_id in (?) and r.workspace_key=i.workspace_key and r.issue_id=i.id and r.issue_id<>'') r "
+	identity := "i.project_id"
+	if driver == "mysql" {
+		identity = "cast(i.project_id as binary)"
+	}
+	// This request uses the administrator's all-team scope. Check the bound
+	// project IDs as well as the SQL since IN (?) can still bind another project.
+	count := "select " + identity + ",count(*) from issue_records i where i.workspace_key=? and i.archived=? and i.project_id in (?) and 1=1 group by " + identity
+	summaries, counts := 0, 0
+	for _, statement := range statements {
+		query := statement.query
+		switch {
+		case strings.Contains(query, "workspace_content_records"):
+			return fmt.Errorf("project.list read content records: %s", query)
+		case strings.Contains(query, "customer_request_filter_records"):
+			if !strings.Contains(query, direct) || !strings.Contains(query, linked) ||
+				strings.Count(query, "customer_request_filter_records") != 2 || strings.Count(query, "issue_records") != 1 ||
+				!slices.Equal(statement.args, []any{workspace, projectID, workspace, projectID}) {
+				return fmt.Errorf("project.list read customer requests outside its one-project page: %s", query)
+			}
+			summaries++
+		case strings.Contains(query, "issue_records"):
+			if query != count || !slices.Equal(statement.args, []any{workspace, 0, projectID}) {
+				return fmt.Errorf("project.list read issues outside its one-project page: %s", query)
+			}
+			counts++
+		}
+	}
+	if summaries != 1 || counts != 1 {
+		return fmt.Errorf("project.list executed %d customer summaries and %d issue counts, want one each", summaries, counts)
+	}
+	return nil
+}
+
+func checkIntegrationHotspotProjectSQLRejections(t *testing.T, driver, workspace, projectID string, statements []integrationHotspotStatement) {
+	t.Helper()
+	for i, statement := range statements {
+		if !strings.Contains(statement.query, ",count(*) from issue_records i ") {
+			continue
+		}
+		modified := slices.Clone(statements)
+		modified[i].args = []any{workspace, 0, "hotspot-noise-000-project"}
+		if err := checkIntegrationHotspotProjectSQL(driver, workspace, projectID, modified); err == nil {
+			t.Error("guard accepted a count bound to an off-page project")
+		}
+		modified[i].query = strings.Replace(statement.query, " and i.project_id in (?)", "", 1)
+		modified[i].args = []any{workspace, 0}
+		if err := checkIntegrationHotspotProjectSQL(driver, workspace, projectID, modified); err == nil {
+			t.Error("guard accepted a workspace-wide issue count")
+		}
+		return
+	}
+	t.Fatal("no observed issue count to exercise the guard")
 }
 
 func seedIntegrationHotspots(t *testing.T, repo *store.SQLiteStore, workspace string, growth int) {

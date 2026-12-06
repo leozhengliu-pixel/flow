@@ -271,7 +271,7 @@
     "TestRecurringFourMiBDescriptionRequiredSuccess": 11.57,
     "TestRecurringNormalizationTickerDifferential": 1.41,
     "TestRecurringOccurrenceDifferential": 17.86,
-    "TestRecurringOccurrenceFullFallback": 242.45,
+    "TestRecurringOccurrenceOverLimitLeavesScheduleDue": 242.45,
     "TestReferenceAuthorizationOutcomes": 175,
     "TestReferenceAuthorizationOutcomesPart2": 175,
     "TestReleaseKeyDifferential": 13.14,

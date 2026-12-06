@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -28,7 +30,7 @@ type recurringOccurrenceCase struct {
 	name       string
 	sequence   int
 	noSequence bool
-	// bulk archived sub-issues of the source, imported in batches.
+	// bulk archived sub-issues of the source.
 	bulk int
 	edit func(f automationCycleScheduleFixture, data *domain.Bootstrap, now time.Time)
 	// tick runs the workspace pass instead of one occurrence of the source.
@@ -122,21 +124,8 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceID := f.recurringOccurrenceId("source")
-	for start := 0; start < test.bulk; start += 1000 {
-		var batch []domain.Issue
-		for index := start; index < min(start+1000, test.bulk); index++ {
-			at := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-			batch = append(batch, domain.Issue{
-				ID: fmt.Sprintf("%sbulk-%05d", f.prefix, index), Number: 5000 + index, Identifier: fmt.Sprintf("REC-%d", 5000+index),
-				Title: "Archived bulk child", Team: domain.Team{ID: f.team, Key: "REC", Name: "Recurring team"},
-				State:   domain.WorkflowState{ID: f.recurringOccurrenceId("todo"), Name: "Todo", Type: "unstarted", TeamID: f.team, Position: 1, Default: true},
-				Creator: f.base.Viewer, ParentID: &sourceID, ArchivedAt: &at, Version: 1, CreatedAt: at, UpdatedAt: at,
-			})
-		}
-		if err := f.repository.ImportIssues(t.Context(), f.data.Workspace.URLKey, batch); err != nil {
-			t.Fatal(err)
-		}
+	if test.bulk > 0 {
+		recurringOccurrenceSeedArchivedChildren(t, f, test.bulk)
 	}
 	sequence := test.sequence
 	if sequence == 0 {
@@ -154,6 +143,39 @@ func recurringOccurrenceSeed(t *testing.T, f automationCycleScheduleFixture, tes
 	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func recurringOccurrenceSeedArchivedChildren(t *testing.T, f automationCycleScheduleFixture, count int) {
+	t.Helper()
+	workspace, sourceID := f.data.Workspace.URLKey, f.recurringOccurrenceId("source")
+	f.reader.query(t, `SELECT 1 FROM workspace_states WHERE workspace_key=?`, workspace).Close()
+	driver := f.reader.config.Driver
+	if driver == "postgresql" {
+		driver = "postgres"
+	}
+	// The archived children contribute to the scope count and full issue image.
+	// The ordinary fixture writer supplies the live templates and their indexes.
+	insert := scaleInserter{t: t, db: scaleDB{DB: f.reader.reader, driver: driver}, columns: 20,
+		prefix: `INSERT INTO issue_records(workspace_key,id,identifier,team_id,state_id,state_type,project_id,assignee_id,creator_id,cycle_id,parent_id,priority,sort_order,title,created_at,updated_at,archived,version,collection_order,data)`}
+	at := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	stamp := at.Format("2006-01-02T15:04:05.000000000Z")
+	issue := domain.Issue{
+		Title: "Archived bulk child", Team: domain.Team{ID: f.team, Key: "REC", Name: "Recurring team"},
+		State:   domain.WorkflowState{ID: f.recurringOccurrenceId("todo"), Name: "Todo", Type: "unstarted", TeamID: f.team, Position: 1, Default: true},
+		Creator: f.base.Viewer, ParentID: &sourceID, ArchivedAt: &at, Version: 1, CreatedAt: at, UpdatedAt: at,
+	}
+	for index := range count {
+		issue.ID, issue.Number = fmt.Sprintf("%sbulk-%05d", f.prefix, index), 4000+index
+		issue.Identifier = fmt.Sprintf("REC-%d", issue.Number)
+		raw, err := json.Marshal(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert.add(workspace, issue.ID, issue.Identifier, issue.Team.ID, issue.State.ID, issue.State.Type, "", "", issue.Creator.ID, "", sourceID,
+			issue.Priority, issue.SortOrder, issue.Title, stamp, stamp, 1, issue.Version, issue.Number, raw)
+	}
+	insert.flush()
+	f.recurringOccurrenceExec(t, `UPDATE issue_collection_counts SET total=total+? WHERE workspace_key=?`, count, workspace)
 }
 
 func recurringOccurrenceClone(t *testing.T, data domain.Bootstrap) domain.Bootstrap {
@@ -657,31 +679,75 @@ func TestRecurringOccurrenceDifferential(t *testing.T) {
 	})
 }
 
-// Over the literal 20,000-record scope the literal scoped writer falls back
-// to the full writer, which numbers from every issue. The bounded writer's
-// full image path hydrates every issue and content record, which exceeds the
-// shared metadata work budget for such a family (a known root gate). This
-// pins that the refusal is atomic: no row, sequence, event or publication
-// changes and all admitted work is released, while the literal writer creates
-// the instance numbered from every issue.
-func TestRecurringOccurrenceFullFallback(t *testing.T) {
+// Families above the 20,000-record scope enter the full image path. This
+// seed exceeds its work budget, so the source must still be due after the
+// attempted occurrence and a subsequent scheduler pass.
+func TestRecurringOccurrenceOverLimitLeavesScheduleDue(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if f.reader.config.URL == "" {
+		// Setup created a private database in t.TempDir. Let file cleanup discard it.
+		f.resources.workspaces, f.resources.users = nil, nil
+	}
 	now := time.Date(2026, 9, 29, 15, 0, 0, 0, time.UTC)
-	test := recurringOccurrenceCase{name: "over-20000-family", sequence: 21999, bulk: 20001}
+	test := recurringOccurrenceCase{name: "over-20000-family", sequence: 21999, bulk: 20001, edit: func(f automationCycleScheduleFixture, data *domain.Bootstrap, _ time.Time) {
+		for i := range data.Issues {
+			if data.Issues[i].ID == f.recurringOccurrenceId("unrelated") {
+				data.Issues[i].Number, data.Issues[i].Identifier = 25000, "REC-25000"
+			}
+		}
+	}}
 	recurringOccurrenceSeed(t, f, test, now, false)
-	legacy, _ := recurringOccurrenceRun(t, f, f.repository, test, now, recurringOccurrenceCall(f, test, now))
-	created, _ := legacy.Created.(*domain.Issue)
-	if created == nil || len(created.SubIssueIDs) != 3 || created.Number != 25001 {
-		t.Fatalf("literal full fallback did not number from every issue: %+v %s", created, legacy.Error)
-	}
-	recurringOccurrenceSeed(t, f, test, now, false)
+	repairFixtureJournal(t, f.repository)
 	before := discussionWriteSql(t, f.notificationsFixture)
-	bounded, _ := recurringOccurrenceRun(t, f, f.probe, test, now, recurringOccurrenceCall(f, test, now))
-	if !strings.Contains(bounded.Error, "metadata process work budget exceeded") || len(bounded.Events) != 0 || len(bounded.Realtime) != 0 ||
-		recurringOccurrenceNormalize(t, map[string]any{"Rows": before}, time.Now()) != recurringOccurrenceNormalize(t, map[string]any{"Rows": bounded.Rows}, time.Now()) {
-		t.Fatalf("bounded over-limit family was not refused atomically: %s events=%d", bounded.Error, len(bounded.Events))
+	metadata := automationCycleScheduleMetadata(t, f)
+	workspace := f.data.Workspace.URLKey
+	sequence := f.recurringOccurrenceRows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, workspace)
+	workspaceID, sourceID := f.data.Workspace.ID, f.recurringOccurrenceId("source")
+	head, err := f.repository.RecordJournalHead(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	journal, err := f.repository.ReadCommittedChanges(t.Context(), workspaceID, head, 1, store.MetadataRecordPageMaxBytes)
+	if err != nil || journal.ResyncRequired || journal.AuthzEpoch == "" {
+		t.Fatalf("journal not ready for recurrence: %+v %v", journal, err)
+	}
+	check := func(t *testing.T, call func(*server) (any, error)) {
+		t.Helper()
+		got, _ := recurringOccurrenceRun(t, f, f.repository, test, now, call)
+		if len(got.Events) != 0 || len(got.Webhooks) != 0 || len(got.Realtime) != 0 ||
+			!reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(metadata, got.Metadata) || !reflect.DeepEqual(sequence, got.Sequence) {
+			t.Fatalf("over-limit family changed persisted state or publications: %s events=%d", got.Error, len(got.Events))
+		}
+		due, err := f.repository.RecurringIssueIDs(t.Context(), workspace, now, 100)
+		if err != nil || !slices.Equal(due, []string{sourceID}) {
+			t.Fatalf("refusal changed due schedules: %v %v", due, err)
+		}
+		after, err := f.repository.ReadCommittedChanges(t.Context(), workspaceID, head, 1, store.MetadataRecordPageMaxBytes)
+		if err != nil || !reflect.DeepEqual(after, journal) {
+			t.Fatalf("refusal changed journal cursor or epoch: %+v %v", after, err)
+		}
+	}
+	t.Run("warm", func(t *testing.T) {
+		check(t, func(service *server) (any, error) {
+			created, err := service.createRecurringOccurrence(t.Context(), workspace, sourceID, now)
+			if created != nil || !errors.Is(err, store.ErrMetadataWorkBudget) {
+				t.Fatalf("over-limit occurrence: created=%t err=%v", created != nil, err)
+			}
+			return created, err
+		})
+	})
+	t.Run("reloaded-scheduler", func(t *testing.T) {
+		if err := f.repository.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		check(t, func(service *server) (any, error) {
+			if err := service.generateRecurringWorkspaceTick(t.Context(), workspace, now); err != nil {
+				t.Fatal(err)
+			}
+			return nil, nil
+		})
+	})
 }

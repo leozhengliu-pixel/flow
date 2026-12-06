@@ -804,7 +804,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 	if _, err := d.admitRawUTF8(ctx, d.DB, false, args); err != nil {
 		return nil, err
 	}
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
 	if pool := d.criticalPool(ctx); pool != nil {
 		return pool.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
@@ -816,7 +816,7 @@ func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...an
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return snapshot.reader.QueryContext(ctx, query, args...)
 	}
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
 	return d.queryPool(ctx, query).QueryContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 }
@@ -825,7 +825,7 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return snapshot.reader.QueryRowContext(ctx, query, args...)
 	}
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
 	return d.queryPool(ctx, query).QueryRowContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 }
@@ -943,7 +943,7 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 			return nil, err
 		}
 	}
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	timing := telemetry.BeginSQL(ctx, query)
 	var result sql.Result
 	if capture != nil && capture.replace {
@@ -997,7 +997,7 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 		tx.journalOrder.valid = false
 	}
 	tx.countMetadataWrite(query)
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
 	rows, err := tx.Tx.QueryContext(ctx, rewriteSQL(query, tx.dialect), textArgs(tx.dialect, args)...)
 	if err != nil {
@@ -1011,7 +1011,7 @@ func (tx *sqlTx) QueryRowContext(ctx context.Context, query string, args ...any)
 		tx.journalOrder.valid = false
 	}
 	tx.countMetadataWrite(query)
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
 	row := tx.Tx.QueryRowContext(ctx, rewriteSQL(query, tx.dialect), textArgs(tx.dialect, args)...)
 	if telemetry.Enabled() {

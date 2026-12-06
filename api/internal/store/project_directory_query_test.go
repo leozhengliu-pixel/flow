@@ -25,12 +25,18 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, private)
 		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
-		data.Projects = []domain.Project{project}
+		other := domain.Project{ID: prefix + "other", Name: "Off-page parent project", TeamIDs: []string{private.ID}}
+		data.Projects = []domain.Project{project, other}
 		archived := time.Now().UTC()
+		parent := prefix + "shared-parent"
+		grants := []domain.IssuePermission{{SubjectType: "user", SubjectID: viewer, Role: "viewer"}}
 		data.Issues = []domain.Issue{
 			{ID: prefix + "visible", Identifier: public.Key + "-1", Number: 1, Team: public, Project: &domain.ProjectSummary{ID: project.ID}},
 			{ID: prefix + "hidden", Identifier: private.Key + "-2", Number: 2, Team: private, Project: &domain.ProjectSummary{ID: project.ID}},
 			{ID: prefix + "archived", Identifier: public.Key + "-3", Number: 3, Team: public, Project: &domain.ProjectSummary{ID: project.ID}, ArchivedAt: &archived},
+			{ID: parent, Identifier: private.Key + "-4", Number: 4, Team: private, Project: &domain.ProjectSummary{ID: other.ID}, Permissions: grants},
+			{ID: prefix + "inherited", Identifier: private.Key + "-5", Number: 5, Team: private, Project: &domain.ProjectSummary{ID: project.ID}, ParentID: &parent},
+			{ID: prefix + "shared", Identifier: private.Key + "-6", Number: 6, Team: private, Project: &domain.ProjectSummary{ID: project.ID}, Permissions: grants},
 		}
 		return nil
 	}); err != nil {
@@ -90,8 +96,8 @@ func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 			if read.Page.Total != 1 || len(read.Page.Items) != 1 || read.Page.Items[0].ID != project.ID {
 				t.Fatalf("directory did not filter the SQL snapshot: total=%d rows=%d", read.Page.Total, len(read.Page.Items))
 			}
-			if got := read.Page.Items[0].IssueCount; got != 1 {
-				t.Fatalf("directory issue count = %d, want 1 visible active issue", got)
+			if got := read.Page.Items[0].IssueCount; got != 3 {
+				t.Fatalf("directory issue count = %d, want 3 visible active issues (team, direct grant, inherited grant)", got)
 			}
 			if pages < 2 || pages > 4 || read.Page.Items[0].Description != "" {
 				t.Fatalf("wide SQL row read in %d pages with description length %d", pages, len(read.Page.Items[0].Description))

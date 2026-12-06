@@ -393,7 +393,7 @@ dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
 dialect	./cmd/server	TestRecurringFourMiBDescriptionRequiredSuccess
 dialect	./cmd/server	TestRecurringNormalizationTickerDifferential
 dialect	./cmd/server	TestRecurringOccurrenceDifferential
-dialect	./cmd/server	TestRecurringOccurrenceFullFallback
+dialect	./cmd/server	TestRecurringOccurrenceOverLimitLeavesScheduleDue
 dialect	./cmd/server	TestReferenceAuthorizationOutcomes
 dialect	./cmd/server	TestReferenceAuthorizationOutcomesPart2
 dialect	./cmd/server	TestReferenceLastOwnerCanLeaveAndWorkspaceAdminCanManageTeam
