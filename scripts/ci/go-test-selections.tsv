@@ -197,7 +197,7 @@ dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeliveryAuditDifferential
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
-dialect	./cmd/server	TestDeliveryOutcomesDifferential
+dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesDifferential
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody

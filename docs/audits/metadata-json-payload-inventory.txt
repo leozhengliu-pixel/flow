@@ -522,7 +522,7 @@ import_inputs.go:61 generic writeContentRecord | store.importInput | sized json.
 inline_comment_threads.go:129 main.server.setInitiativeThreadSubscription -> store.SQLiteStore.MutateWorkspace "initiative.comment_thread_subscription" | map[string]string | plain
 inline_comment_threads.go:160 main.server.clearInitiativeThreadSubscription -> store.SQLiteStore.MutateWorkspace "initiative.comment_thread_subscription" | map[string]string | plain
 inline_root_write.go:569 store.SQLiteStore.writeStreamedMetadataSlowFieldsRoot -> store.encodeOwnedMetadataRecord | map[string]string | plain
-integration_delivery.go:217 main.server.processBoundedIntegrationDelivery -> store.MetadataJSONRead.ReserveIntegrationDeliveryEncoding | domain.IntegrationDelivery | sized json.RawMessage, time.Time
+integration_delivery.go:216 main.server.processIntegrationDelivery -> store.MetadataJSONRead.ReserveIntegrationDeliveryEncoding | domain.IntegrationDelivery | sized json.RawMessage, time.Time
 integration_delivery_profile.go:296 store.SQLiteStore.MutateIntegrationDelivery -> store.SQLiteStore.mutateMetadataOrdinalProfile | untyped nil | plain
 integration_envelope_owned.go:54 main.server.prepareBoundedIntegrationEnvelope -> store.MetadataJSONRead.EncodeGeneric | map[string]any | dynamic
 integration_oauth.go:158 main.persistOAuthIntegrationError -> store.SQLiteStore.MutateWorkspaceScoped "integration.oauth_error" | map[string]string | plain

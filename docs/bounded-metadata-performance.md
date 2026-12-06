@@ -1,7 +1,9 @@
 # Bounded metadata: performance design
 
-Status: in progress. Operator settings stay in
-[bounded-metadata.md](bounded-metadata.md); this note is for maintainers.
+This report records the performance design and measurements from the bounded
+metadata rollout. Servers now require bounded metadata at startup. See the
+[current operator settings](bounded-metadata.md) and
+[upgrade runbook](bounded-metadata-activation.md).
 
 ## Goal
 
@@ -12,7 +14,7 @@ and 10x load, on MySQL, PostgreSQL and SQLite). RSS should stabilize below
 the configured per-replica target. The bounded replica may retain more
 memory than the flag-off replica within that target.
 
-## Where the time goes today
+## Where the time went during rollout
 
 Flag-off keeps every workspace decoded in memory and deep-copies it for each
 request. Flag-on keeps each workspace's installed generation encoded in a

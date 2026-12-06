@@ -286,7 +286,6 @@
         "server/server.upsertTargetBranch",
         "server/server.deleteTargetBranch",
         "server/server.createIntegrationDelivery",
-        "server/server.processIntegrationDelivery",
         "server/server.createReleasePipeline",
         "server/server.updateReleasePipeline",
         "server/server.createCustomEmoji",

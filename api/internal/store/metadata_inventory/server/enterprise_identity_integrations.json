@@ -113,21 +113,6 @@
         "GET /api/identity-providers (api/cmd/server/main.go:667)"
       ]
     },
-    "processIntegrationDelivery": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Bounded mode dispatches to processBoundedIntegrationDelivery. Off mode uses BeginIntegrationDeliveryRead for the same delivery and connection inputs and keeps the legacy claim and result writes. TestDeliveryOutcomesDifferential and TestConcurrentWorkers compare refusal order, outbound requests, retries and concurrent claims across modes.",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "BeginIntegrationDeliveryRead"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Actual delivery work dispatched by the every-tick integration-delivery scheduler; integration setup remains cold.",
-      "callers": [
-        "processDueDeliveries -> processIntegrationDelivery"
-      ]
-    },
     "updateIdentityProvider": {
       "owner": "P21",
       "status": "unmigrated",

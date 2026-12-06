@@ -2,14 +2,14 @@
   "source": "server/integration_delivery.go",
   "unmigrated": 0,
   "consumers": {
-    "processBoundedIntegrationDelivery": {
+    "processIntegrationDelivery": {
       "owner": "P21",
       "status": "reviewed",
       "accessors": ["BeginIntegrationDeliveryRead", "MutateIntegrationDelivery", "BeginMetadataJSONRead"],
       "temperature": "hot",
       "temperatureReason": "Network delivery claim, response and retry worker runs from the delivery scheduler.",
-      "callers": ["server/enterprise_identity_integrations.go:processIntegrationDelivery"],
-      "reason": "Bounded worker with the literal order: first-occurrence read (BeginIntegrationDeliveryRead), HIPAA/not-found/not-retryable/retry-limit/connection/endpoint refusals, claim through the ordinal MutateIntegrationDelivery profile with the literal claim callback (envelope prepared inside it from the claimed record, the call deadline still 10s including that preparation), the captured endpoint/HMAC/token inputs from the entry read, the network call outside any lock, then the literal retry callback under the shared integrationDeliveryPersistTimeout (5s) with an exact result-encoding preflight. TestDeliveryOutcomesDifferential: 31 outcomes x warm/SQL-reloaded, literal vs bounded, comparing HTTP status/body, the outbound request (path, body, content type, delivery/event headers, HMAC validity per secret source, bearer token), native and reloaded deliveries/connections, webhook and realtime events: delivered, failed retry, final failed attempt, permanent retry limit, not retryable, HIPAA, disabled connection status, missing workspace/delivery/connection, invalid endpoints, five secret sources, unsigned, no previous values, and peer writes before the claim (claimed, exhausted, deleted delivery/connection, promoted duplicate, HIPAA, payload) and during the network call (deleted delivery/connection, promoted duplicate, status). TestConcurrentWorkers: sequenced and racing workers deliver exactly once with identical results and state. delivery worker worker (delivered, large, failed, canceled network, attempts/status CAS, connection move, HIPAA after claim), delivery ownership ownership and near-limit (16,711,732-byte envelope, persistence held to stated margins against the literal worker) and integration raw UTF8 raw UTF-8 cover the rest."
+      "callers": ["server/enterprise_identity_integrations.go:retryIntegrationDelivery", "server/delivery_scheduler.go:processDueDeliveries"],
+      "reason": "The worker selects the first delivery and connection, checks the entry policy and retry eligibility, then claims through MutateIntegrationDelivery. The 10-second network deadline includes envelope preparation. The network call uses the captured endpoint and signature inputs and releases the write lock before sending. The background retry uses a five-second deadline and reserves its encoded result before commit. TestDeliveryRetryOutcomes pins HTTP status, outbound headers and payload, ordered publication, and stored rows before and after SQL reload, including peer edits before claim and during the request. TestConcurrentWorkers pins one claim and one completion. TestDeliveryWorkerNetworkAndCAS checks cancellation, peer CAS and connection reassignment. TestIntegrationWorkerNearLimit and TestIntegrationHTTPRawUTF8 retain the large payload and raw byte fixtures."
     }
   }
 }

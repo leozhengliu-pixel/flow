@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Reloads install the stored project progress. Let startup finish its project history backfill before routing traffic to the upgraded replica.
 - Workflow ticks read the installed journal-backed metadata. Complete `server metadata-prepare` before restarting workflow workers after database recovery.
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
+- Integration delivery retries use the selected record writer. Run `server metadata-prepare` after restoring a backup and before restarting delivery workers.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
 - Keep authorized project and initiative details available when API key usage updates race a read, and refuse delivery when key permissions change.
 - Keep the document and its Template menu open while a startup timezone save refreshes the workspace's resource windows.

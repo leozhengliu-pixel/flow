@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,8 +197,6 @@ func deliveryOutcomesSeed(t *testing.T, repo *store.SQLiteStore, workspace, id, 
 	}
 }
 
-// The peer is the independent literal store. It first reloads the canonical
-// generation, which the bounded worker's writes reached only through SQL.
 func deliveryOutcomesMutate(t *testing.T, repo *store.SQLiteStore, workspace string, edit func(*domain.Bootstrap)) {
 	t.Helper()
 	// Runs on the destination's handler goroutine too: report, never FailNow.
@@ -219,13 +218,11 @@ func deliveryOutcomesMutate(t *testing.T, repo *store.SQLiteStore, workspace str
 	}
 }
 
-// TestDeliveryOutcomesDifferential runs the retry route against
-// the literal worker and the bounded worker, warm and actually SQL-reloaded,
-// with a workspace coordinator: responses, outbound requests (endpoint, body,
-// HMAC/token headers), native and reloaded stored state and published events
-// must be identical for every outcome.
-func TestDeliveryOutcomesDifferential(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
+func TestDeliveryRetryOutcomes(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	t.Run(config.Driver, func(t *testing.T) {
+		repo := openScaleServerTestStore(t, config)
+		peer := openScaleServerTestStore(t, config)
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw510-")
 		id, connection, replacement := prefix+"delivery", prefix+"connection", prefix+"replacement"
@@ -235,20 +232,14 @@ func TestDeliveryOutcomesDifferential(t *testing.T) {
 					for name, value := range test.env {
 						t.Setenv(name, value)
 					}
-					var results []any
-					for _, bounded := range []bool{false, true} {
-						results = append(results, deliveryOutcomesRun(t, repo, workspace, id, connection, replacement, test, reload, bounded))
-					}
-					if !reflect.DeepEqual(results[0], results[1]) {
-						t.Fatal("literal/bounded delivery outcome differs:", deliveryWorkerDifference(results[0], results[1]))
-					}
+					deliveryOutcomesRun(t, repo, peer, workspace, id, connection, replacement, test, reload)
 				})
 			}
 		}
-	}
+	})
 }
 
-func deliveryOutcomesRun(t *testing.T, repo *store.SQLiteStore, workspace, id, connection, replacement string, test deliveryOutcomesCase, reload, bounded bool) any {
+func deliveryOutcomesRun(t *testing.T, repo, peer *store.SQLiteStore, workspace, id, connection, replacement string, test deliveryOutcomesCase, reload bool) {
 	t.Helper()
 	var requests []deliveryOutcomesRequest
 	var requestMu sync.Mutex
@@ -269,7 +260,7 @@ func deliveryOutcomesRun(t *testing.T, repo *store.SQLiteStore, workspace, id, c
 			mac := hmac.New(sha256.New, []byte(test.secret))
 			_, _ = mac.Write([]byte(timestamp + "." + string(body)))
 			request.Signature = "<invalid>"
-			if r.Header.Get("X-Flow-Signature-256") == "sha256="+hex.EncodeToString(mac.Sum(nil)) {
+			if test.secret != "" && r.Header.Get("X-Flow-Signature-256") == "sha256="+hex.EncodeToString(mac.Sum(nil)) {
 				request.Signature = "<valid for the case secret>"
 			}
 		} else if r.Header.Get("X-Flow-Signature-256") != "" {
@@ -279,116 +270,156 @@ func deliveryOutcomesRun(t *testing.T, repo *store.SQLiteStore, workspace, id, c
 		requests = append(requests, request)
 		requestMu.Unlock()
 		if test.peerNetwork != nil {
-			deliveryOutcomesMutate(t, repo, workspace, test.peerNetwork)
+			deliveryOutcomesMutate(t, peer, workspace, test.peerNetwork)
 		}
 		w.WriteHeader(test.status)
 	}))
 	defer destination.Close()
 	deliveryOutcomesSeed(t, repo, workspace, id, connection, replacement, destination.URL, other.URL, test)
 	if reload {
-		deliveryWorkerReloadOracle(t, repo, workspace)
+		reloadDeliveryWorkspace(t, repo, workspace)
 	}
-	source := repo
-	if bounded {
-		var err error
-		source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reload {
-			if err := source.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
-				t.Fatal(err)
-			}
-			if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal("bounded SQL reload", err)
-			}
-			if source.WorkspaceMetadataDecodes() != 0 {
-				t.Fatal("bounded SQL reload decoded full metadata")
-			}
-		}
+	decodes := repo.WorkspaceMetadataDecodes()
+	want, found := repo.WorkspaceMetadataFields(workspace, "integrationDeliveries", "integrationConnections", "workspaceSettings")
+	if !found {
+		t.Fatal("delivery seed is missing")
 	}
-	type outcome struct {
-		Status             int
-		Body               any
-		Requests           []deliveryOutcomesRequest
-		WrongEndpoint      bool
-		Deliveries         []domain.IntegrationDelivery
-		Connections        []domain.IntegrationConnection
-		Native             map[string]json.RawMessage
-		Webhooks, Realtime []any
+	if test.peerClaim != nil {
+		test.peerClaim(&want)
 	}
-	got := outcome{}
+	var webhooks, realtime []string
 	var eventsMu sync.Mutex
-	source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 		if event.Type != "integration_delivery.claimed" && event.Type != "integration_delivery.retry" {
 			return
 		}
 		eventsMu.Lock()
-		got.Webhooks = append(got.Webhooks, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
+		webhooks = append(webhooks, event.Type+"/"+event.AggregateID)
 		eventsMu.Unlock()
 	})
-	source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 		if event.Type != "integration_delivery.claimed" && event.Type != "integration_delivery.retry" {
 			return
 		}
 		eventsMu.Lock()
-		got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
+		realtime = append(realtime, event.Type+"/"+event.AggregateID)
 		eventsMu.Unlock()
 	})
 	coordinator := &deliveryOutcomesCoordinator{before: func(lock int) {
 		if lock == 1 && test.peerClaim != nil {
-			deliveryOutcomesMutate(t, repo, workspace, test.peerClaim)
+			deliveryOutcomesMutate(t, peer, workspace, test.peerClaim)
 		}
 	}}
-	source.SetWorkspaceCoordinator(coordinator)
+	repo.SetWorkspaceCoordinator(coordinator)
 	key := workspace
 	if test.workspace != "" {
 		key = test.workspace
 	}
-	started := time.Now().UTC()
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/integration-deliveries/"+id+"/retry", nil)
 	request.Header.Set("X-Workspace-Key", key)
 	request.SetPathValue("id", id)
-	(&server{store: source, authDisabled: true}).retryIntegrationDelivery(recorder, request)
-	source.SetWorkspaceCoordinator(nil)
-	source.SetWebhookSink(nil)
-	source.SetRealtimeSink(nil)
-	got.Status, got.Requests, got.WrongEndpoint = recorder.Code, requests, wrongEndpoint.Load()
-	if err := json.Unmarshal(recorder.Body.Bytes(), &got.Body); err != nil {
-		t.Fatal("response body is not JSON", err, recorder.Body.String())
-	}
-	native, closeNative := deliveryWorkerNative(t, source, workspace)
-	got.Native = native
-	deliveryWorkerReloadOracle(t, repo, workspace)
-	state, _ := repo.WorkspaceMetadataFields(workspace, "integrationDeliveries", "integrationConnections")
-	got.Deliveries, got.Connections = state.IntegrationDeliveries, state.IntegrationConnections
-	finished := time.Now().UTC()
-	closeNative()
-	if bounded && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-		t.Fatal("bounded worker retained work or decoded full metadata")
-	}
-	if got.WrongEndpoint {
+	(&server{store: repo, authDisabled: true}).retryIntegrationDelivery(recorder, request)
+	repo.SetWorkspaceCoordinator(nil)
+	repo.SetWebhookSink(nil)
+	repo.SetRealtimeSink(nil)
+	if wrongEndpoint.Load() {
 		t.Fatal("worker called a non-first or peer-replaced endpoint")
 	}
-	if test.status != 0 && len(got.Requests) != 1 {
-		t.Fatalf("expected one outbound request, got %d (status %d %v)", len(got.Requests), got.Status, got.Body)
+	wantHTTP := http.StatusOK
+	switch test.name {
+	case "permanent-retry-limit", "not-retryable-delivered", "not-retryable-delivering", "hipaa-disabled-processing", "peer-exhausted-before-claim", "peer-claimed-before-claim":
+		wantHTTP = http.StatusConflict
+	case "missing-workspace", "missing-delivery", "deleted-target-connection", "peer-deleted-delivery-before-claim", "peer-deleted-connection-before-claim", "peer-deleted-delivery-during-network", "peer-deleted-connection-during-network":
+		wantHTTP = http.StatusNotFound
+	case "empty-endpoint", "unsupported-endpoint":
+		wantHTTP = http.StatusUnprocessableEntity
+	case "peer-promoted-duplicate-during-network", "peer-status-during-network":
+		wantHTTP = http.StatusInternalServerError
 	}
-	if test.status == 0 && len(got.Requests) != 0 {
-		t.Fatal("refused delivery reached the network")
+	if recorder.Code != wantHTTP || !json.Valid(recorder.Body.Bytes()) {
+		t.Fatalf("retry route returned %d, want %d with valid JSON", recorder.Code, wantHTTP)
 	}
-	// Lock acquisitions are not compared: with a coordinator the literal
-	// writer runs a failed callback once more on reloaded records.
-	t.Logf("bounded=%t status=%d requests=%d locks=%d webhooks=%d", bounded, got.Status, len(got.Requests), coordinator.locks, len(got.Webhooks))
-	return deliveryWorkerNormalize(t, got, started, finished, map[string]string{
-		destination.URL: "<captured-endpoint>", other.URL: "<other-endpoint>",
-	})
+	var publications []string
+	if test.status == 0 {
+		if len(requests) != 0 {
+			t.Fatal("refused delivery reached the network")
+		}
+	} else {
+		if len(requests) != 1 || len(want.IntegrationDeliveries) == 0 {
+			t.Fatalf("expected one outbound request for the selected delivery, got %d", len(requests))
+		}
+		selected := &want.IntegrationDeliveries[0]
+		wantRequest := deliveryOutcomesRequest{Path: "/", ContentType: "application/json", Body: string(integrationDeliveryPayload(*selected))}
+		if test.secret != "" {
+			wantRequest.Delivery, wantRequest.Event = id, selected.EventType
+			wantRequest.Timestamp, wantRequest.Signature = "<present>", "<valid for the case secret>"
+		}
+		if token := test.env["FLOW_INTEGRATION_SW510_TOKEN"]; token != "" {
+			wantRequest.Authorization = "Bearer " + token
+		}
+		if requests[0] != wantRequest {
+			t.Fatal("outbound path, headers, signature or payload changed")
+		}
+		publications = append(publications, "integration_delivery.claimed/"+id)
+		selected.Status = "delivering"
+		if test.peerNetwork != nil {
+			test.peerNetwork(&want)
+		}
+	}
+	reloadDeliveryWorkspace(t, peer, workspace)
+	stored, found := peer.WorkspaceMetadataFields(workspace, "integrationDeliveries", "integrationConnections")
+	if !found || len(stored.IntegrationDeliveries) != len(want.IntegrationDeliveries) || len(stored.IntegrationConnections) != len(want.IntegrationConnections) {
+		t.Fatal("SQL reload changed delivery or connection occurrence counts")
+	}
+	if wantHTTP == http.StatusOK {
+		var result domain.IntegrationDelivery
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		selected := &want.IntegrationDeliveries[0]
+		selected.Attempts++
+		selected.Status, selected.LastError, selected.NextAttemptAt = "delivered", "", nil
+		if test.status >= 300 {
+			selected.Status, selected.LastError = "failed", fmt.Sprintf("HTTP %d", test.status)
+			selected.NextAttemptAt = new(result.UpdatedAt.Add(time.Duration(1<<min(selected.Attempts, 6)) * time.Minute))
+		}
+		if !result.UpdatedAt.After(selected.UpdatedAt) || !reflect.DeepEqual(stored.IntegrationDeliveries[0], result) {
+			t.Fatal("retry result lacks a new timestamp or differs from the persisted delivery")
+		}
+		selected.UpdatedAt = result.UpdatedAt
+		index := slices.IndexFunc(want.IntegrationConnections, func(row domain.IntegrationConnection) bool { return row.ID == selected.ConnectionID })
+		if index < 0 {
+			t.Fatal("expected updated connection is missing")
+		}
+		updated := &want.IntegrationConnections[index]
+		updated.DeliveryAttempts++
+		updated.LastDeliveryAt, updated.LastError = &result.UpdatedAt, selected.LastError
+		publications = append(publications, "integration_delivery.retry/"+id)
+	} else if test.status != 0 && len(want.IntegrationDeliveries) > 0 && want.IntegrationDeliveries[0].EventType != "untouched" {
+		want.IntegrationDeliveries[0].UpdatedAt = stored.IntegrationDeliveries[0].UpdatedAt
+	}
+	if !slices.Equal(webhooks, publications) || !slices.Equal(realtime, publications) {
+		t.Fatalf("retry published %d webhooks and %d realtime events, want ordered claim and retry prefix of length %d", len(webhooks), len(realtime), len(publications))
+	}
+	if !reflect.DeepEqual(stored.IntegrationDeliveries, want.IntegrationDeliveries) || !reflect.DeepEqual(stored.IntegrationConnections, want.IntegrationConnections) {
+		t.Fatal("retry changed persisted delivery or connection fields or order")
+	}
+	native, closeNative := deliveryWorkerNative(t, repo, workspace)
+	for field, expected := range map[string]any{"integrationDeliveries": stored.IntegrationDeliveries, "integrationConnections": stored.IntegrationConnections} {
+		var installed any
+		if err := json.Unmarshal(native[field], &installed); err != nil {
+			t.Fatal(err)
+		}
+		scaleEqualJSON(t, expected, installed)
+	}
+	closeNative()
+	if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+		t.Fatal("retry retained work or decoded full metadata")
+	}
 }
 
-// TestConcurrentWorkers proves two workers on one delivery: the
-// sequenced run holds the first worker's outbound request while the second
-// worker runs to completion (exact literal refusal), and the racing run starts
-// both together (one request and one conflict, in either claim order).
+// The sequenced and racing workers must claim one delivery exactly once.
 func TestConcurrentWorkers(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -396,94 +427,96 @@ func TestConcurrentWorkers(t *testing.T) {
 		id, connection, replacement := prefix+"delivery", prefix+"connection", prefix+"replacement"
 		for _, racing := range []bool{false, true} {
 			t.Run(fmt.Sprintf("racing=%t", racing), func(t *testing.T) {
-				var results []any
-				for _, bounded := range []bool{false, true} {
-					var requests atomic.Int32
-					received := make(chan struct{}, 2)
-					release := make(chan struct{})
-					destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						_, _ = io.Copy(io.Discard, r.Body)
-						requests.Add(1)
-						received <- struct{}{}
-						<-release
-						w.WriteHeader(http.StatusNoContent)
-					}))
-					deliveryOutcomesSeed(t, repo, workspace, id, connection, replacement, destination.URL, destination.URL, deliveryOutcomesCase{})
-					source := repo
-					if bounded {
-						var err error
-						if source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace); err != nil {
-							t.Fatal(err)
+				for _, reload := range []bool{false, true} {
+					t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
+						var requests atomic.Int32
+						received := make(chan struct{}, 2)
+						release := make(chan struct{})
+						var releaseOnce sync.Once
+						finish := func() { releaseOnce.Do(func() { close(release) }) }
+						destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							requests.Add(1)
+							received <- struct{}{}
+							<-release
+							w.WriteHeader(http.StatusNoContent)
+						}))
+						defer destination.Close()
+						defer finish()
+						deliveryOutcomesSeed(t, repo, workspace, id, connection, replacement, destination.URL, destination.URL, deliveryOutcomesCase{})
+						if reload {
+							reloadDeliveryWorkspace(t, repo, workspace)
 						}
-					}
-					var events atomic.Int32
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						if strings.HasPrefix(event.Type, "integration_delivery.") {
-							events.Add(1)
+						decodes := repo.WorkspaceMetadataDecodes()
+						var events atomic.Int32
+						repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+							if strings.HasPrefix(event.Type, "integration_delivery.") {
+								events.Add(1)
+							}
+						})
+						defer repo.SetWebhookSink(nil)
+						service := &server{store: repo, authDisabled: true}
+						type call struct {
+							value domain.IntegrationDelivery
+							err   error
+						}
+						run := func(done chan<- call) {
+							value, err := service.processIntegrationDelivery(t.Context(), workspace, id)
+							done <- call{value, err}
+						}
+						first, second := make(chan call, 1), make(chan call, 1)
+						waitForClaim := func() {
+							t.Helper()
+							select {
+							case <-received:
+							case <-time.After(30 * time.Second):
+								t.Fatal("neither worker reached the outbound request")
+							}
+						}
+						var calls []call
+						if racing {
+							go run(first)
+							go run(second)
+							waitForClaim()
+							// One of them holds the network; the other must
+							// finish with a conflict without reaching it.
+							var refused call
+							select {
+							case refused = <-first:
+							case refused = <-second:
+							case <-time.After(30 * time.Second):
+								t.Fatal("second worker did not finish while the first held the network")
+							}
+							finish()
+							var delivered call
+							select {
+							case delivered = <-first:
+							case delivered = <-second:
+							}
+							calls = []call{delivered, refused}
+						} else {
+							go run(first)
+							waitForClaim()
+							run(second)
+							refused := <-second
+							finish()
+							calls = []call{<-first, refused}
+						}
+						reloadDeliveryWorkspace(t, repo, workspace)
+						state, found := repo.WorkspaceMetadataFields(workspace, "integrationDeliveries", "integrationConnections")
+						if requests.Load() != 1 || calls[0].err != nil || calls[0].value.Status != "delivered" || calls[0].value.Attempts != 2 || events.Load() != 2 {
+							t.Fatal("concurrent workers did not deliver exactly once", requests.Load(), calls[0].err, events.Load())
+						}
+						if !errors.Is(calls[1].err, errConflict) || calls[1].value.ID != "" {
+							t.Fatal("second worker was not refused with a conflict", calls[1].err)
+						}
+						if !found || len(state.IntegrationDeliveries) != 2 || !reflect.DeepEqual(state.IntegrationDeliveries[0], calls[0].value) || state.IntegrationDeliveries[1].EventType != "untouched" || state.IntegrationDeliveries[1].Attempts != 0 || len(state.IntegrationConnections) != 3 || state.IntegrationConnections[0].DeliveryAttempts != 4 || state.IntegrationConnections[1].DeliveryAttempts != 71 || state.IntegrationConnections[2].DeliveryAttempts != 11 {
+							t.Fatal("concurrent completion changed the stored result or duplicate occurrence order")
+						}
+						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+							t.Fatal("concurrent workers retained work or decoded full metadata")
 						}
 					})
-					service := &server{store: source, authDisabled: true}
-					type call struct {
-						value domain.IntegrationDelivery
-						err   error
-					}
-					run := func(done chan<- call) {
-						value, err := service.processIntegrationDelivery(t.Context(), workspace, id)
-						done <- call{value, err}
-					}
-					first, second := make(chan call, 1), make(chan call, 1)
-					started := time.Now().UTC()
-					var calls []call
-					if racing {
-						go run(first)
-						go run(second)
-						<-received
-						// One of them holds the network; the other must
-						// finish with a conflict without reaching it.
-						var refused call
-						select {
-						case refused = <-first:
-						case refused = <-second:
-						case <-time.After(30 * time.Second):
-							t.Fatal("second worker did not finish while the first held the network")
-						}
-						close(release)
-						var delivered call
-						select {
-						case delivered = <-first:
-						case delivered = <-second:
-						}
-						if !errors.Is(refused.err, errConflict) || refused.value.ID != "" {
-							t.Fatal("racing worker was not refused with a conflict", refused.err)
-						}
-						refused.err = errConflict
-						calls = []call{delivered, refused}
-					} else {
-						go run(first)
-						<-received
-						run(second)
-						refused := <-second
-						close(release)
-						calls = []call{<-first, refused}
-					}
-					destination.Close()
-					source.SetWebhookSink(nil)
-					deliveryWorkerReloadOracle(t, repo, workspace)
-					state, _ := repo.WorkspaceMetadataFields(workspace, "integrationDeliveries", "integrationConnections")
-					finished := time.Now().UTC()
-					if requests.Load() != 1 || calls[0].err != nil || calls[0].value.Status != "delivered" || events.Load() != 2 {
-						t.Fatal("concurrent workers did not deliver exactly once", requests.Load(), calls[0].err, events.Load())
-					}
-					errorsText := []string{fmt.Sprint(calls[0].err), fmt.Sprint(calls[1].err)}
-					results = append(results, deliveryWorkerNormalize(t, []any{
-						calls[0].value, calls[1].value, errorsText, state.IntegrationDeliveries, state.IntegrationConnections,
-					}, started, finished, map[string]string{destination.URL: "<endpoint>"}))
-					if bounded && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("bounded workers retained work or decoded full metadata")
-					}
-				}
-				if !reflect.DeepEqual(results[0], results[1]) {
-					t.Fatal("literal/bounded concurrent workers differ:", deliveryWorkerDifference(results[0], results[1]))
 				}
 			})
 		}
