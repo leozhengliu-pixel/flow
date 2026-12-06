@@ -341,6 +341,10 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			before, err := repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || before == "" {
+				t.Fatalf("read admitted authorization epoch: %q, %v", before, err)
+			}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects/"+slug, nil)
 			r.Header.Set("X-Workspace-Key", db.key)
 			r.Header.Set("Authorization", "Bearer "+bearer)
@@ -398,6 +402,10 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 			}
 			if lookups != 1 {
 				t.Fatalf("delivery checked credential %d times, want one live check", lookups)
+			}
+			after, err := repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || (before != after) != (want == http.StatusForbidden) {
+				t.Fatalf("authorization epoch after %s: %q -> %q, %v", change, before, after, err)
 			}
 		})
 	}

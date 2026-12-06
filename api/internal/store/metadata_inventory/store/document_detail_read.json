@@ -2,27 +2,11 @@
   "source": "store/document_detail_read.go",
   "unmigrated": 0,
   "consumers": {
-    "documentDetailFromSnapshot": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Reuses a caller's SQL snapshot or opens a read transaction for stale detail input. Bounded stores recover only the document and policy fields needed by selection. Only legacy stores use the full compatibility decode.",
-      "accessors": ["decodeWorkspaceMetadata"],
-      "temperature": "hot",
-      "callers": ["beginDocumentDetailRead"]
-    },
     "installedDocumentDetail": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Binds the resident team policy to the retained logical source. Selects a visible document from reference and ACL headers before decoding the chosen value. When the source is stale, an owned read can share an incremental refresh before selecting from the SQL policy snapshot. The authorization epoch guards delivery when available.",
+      "reason": "Binds the resident team policy to the retained logical source. Selects a visible document from reference and ACL headers before decoding the chosen value. When the source is stale, an owned read can share an incremental refresh before selecting from the SQL policy snapshot. The authorization epoch guards delivery.",
       "accessors": ["resident-state", "retainMetadataLogicalSource"],
-      "temperature": "hot",
-      "callers": ["beginDocumentDetailRead"]
-    },
-    "legacyDocumentDetail": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Borrows the installed workspace generation under a short lock and selects one document. Copies the slices required for credential redaction. A stale copy reads the legacy SQL snapshot when the policy epoch is available.",
-      "accessors": ["resident-state"],
       "temperature": "hot",
       "callers": ["beginDocumentDetailRead"]
     }

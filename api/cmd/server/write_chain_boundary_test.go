@@ -1053,8 +1053,6 @@ var writeChainBoundaryDispatches = map[string]string{
 	"store/SQLiteStore.dispatchMutation->store/SQLiteStore.mutateTeamMetadata":              "the bounded dispatch block always returns before the legacy team writer",
 	"store/SQLiteStore.mutateFull->store/SQLiteStore.refreshWorkspaceCopy":                  "the full writer refreshes its copy only without residency (a cold facade has none)",
 	"store/SQLiteStore.createIssueRecords->store/SQLiteStore.refreshMetadataRecords":        "bounded issue creation retries through the logical refresh",
-	"store/SQLiteStore.ReloadWorkspace->store/SQLiteStore.reloadWorkspaceCopy":              "a bounded reload installs the resident policy instead",
-	"store/SQLiteStore.refreshConflictedMetadata->store/SQLiteStore.reloadWorkspaceCopy":    "bounded write conflicts refresh the logical generation",
 }
 
 type writeChainBoundaryAllowance struct {

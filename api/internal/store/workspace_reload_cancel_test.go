@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,15 +12,23 @@ import (
 
 type reloadCancelTestKey struct{}
 
-func TestWorkspaceMutationReloadCanceledAtCommit(t *testing.T) {
-	// This injects cancellation at the legacy writer's pre-mutation reload.
+func TestWorkspaceReloadCanceledAtCommit(t *testing.T) {
 	for dialect, pair := range peerStoreSets(t) {
 		t.Run(dialect, func(t *testing.T) {
 			writer := pair[1]
-			workspace := writer.Bootstrap().Workspace.URLKey
-			writer.mu.Lock()
-			writer.forgetCopyRevisionLocked(workspace)
-			writer.mu.Unlock()
+			workspace, _ := peerWorkspace(t, writer)
+			before, err := writer.retainMetadataLogicalSource(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer before.Release()
+			const labelID = "reload-cancel-label"
+			if err := pair[0].MutateWorkspace(WithColdWork(t.Context(), "reload cancellation fixture"), workspace, "label.created", labelID, nil, func(data *domain.Bootstrap) error {
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Reload cancellation"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 
 			// With one connection, a successful ping after cancellation
 			// proves database/sql already rolled the read transaction back.
@@ -37,14 +46,10 @@ func TestWorkspaceMutationReloadCanceledAtCommit(t *testing.T) {
 			defer writer.db.commitHooks.Store(nil)
 
 			done := make(chan error, 1)
-			go func() {
-				done <- writer.MutateWorkspaceWithAggregate(ctx, workspace, "label.created", nil, func(*domain.Bootstrap) (string, error) {
-					return "", errors.New("mutation reached its callback after reload failed")
-				})
-			}()
+			go func() { done <- writer.ReloadWorkspace(ctx, workspace) }()
 			select {
 			case err := <-done:
-				t.Fatalf("mutation returned before reloading: %v", err)
+				t.Fatalf("reload returned before commit: %v", err)
 			case <-entered:
 			case <-time.After(10 * time.Second):
 				t.Fatal("the workspace reload did not reach commit")
@@ -59,8 +64,20 @@ func TestWorkspaceMutationReloadCanceledAtCommit(t *testing.T) {
 			if err := <-done; !errors.Is(err, context.Canceled) {
 				t.Fatalf("reload returned %v, want context.Canceled", err)
 			}
-			if _, current := writer.copyRevisionOf(workspace); current {
-				t.Fatal("canceled reload installed a snapshot")
+			after, err := writer.retainMetadataLogicalSource(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after.Release()
+			if after != before {
+				t.Fatal("canceled reload installed a generation")
+			}
+			if err := writer.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			data, ok := writer.WorkspaceMetadataFields(workspace, "labels")
+			if !ok || !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == labelID && label.Name == "Reload cancellation" }) {
+				t.Fatal("retry did not recover the committed label")
 			}
 		})
 	}

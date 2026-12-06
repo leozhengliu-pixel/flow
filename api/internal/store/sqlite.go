@@ -334,46 +334,46 @@ func (s *SQLiteStore) SetWorkspaceCoordinator(coordinator WorkspaceCoordinator) 
 // normally prepares the replacement before taking writeMu and validates its
 // revision before installing it. An unchanged revision needs no decode.
 func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) error {
-	if s.metadataResidency != nil {
-		if err := s.repairJournalBeforeReload(ctx, workspaceKey); err != nil {
-			return err
-		}
-		installed, raced := s.reloadKnownPublication(ctx, workspaceKey)
-		if installed {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// After repeated install races, keep the incremental base and
-		// rebuild its delta under the lock.
-		if s.metadataResidency.requireCoverage && !raced {
-			for range 2 {
-				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
-				if !handled {
-					break
-				}
-				if !errors.Is(err, errResidentReloadRace) {
-					return err
-				}
-			}
-		}
-		started := time.Now()
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
-		}
-		defer s.writeMu.Unlock()
-		trace := workspaceReloadTrace(ctx)
-		if trace == nil {
-			return s.reloadResidentWorkspace(ctx, workspaceKey)
-		}
-		trace.InstallWait += time.Since(started)
-		started = time.Now()
-		err := s.reloadResidentWorkspace(ctx, workspaceKey)
-		trace.LockedReload += time.Since(started)
+	if s.metadataResidency == nil {
+		return ErrBoundedMetadataCoverage
+	}
+	if err := s.repairJournalBeforeReload(ctx, workspaceKey); err != nil {
 		return err
 	}
-	return s.reloadWorkspaceCopy(ctx, workspaceKey)
+	installed, raced := s.reloadKnownPublication(ctx, workspaceKey)
+	if installed {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// After repeated install races, keep the incremental base and rebuild its
+	// delta under the lock.
+	if s.metadataResidency.requireCoverage && !raced {
+		for range 2 {
+			handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
+			if !handled {
+				break
+			}
+			if !errors.Is(err, errResidentReloadRace) {
+				return err
+			}
+		}
+	}
+	started := time.Now()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer s.writeMu.Unlock()
+	trace := workspaceReloadTrace(ctx)
+	if trace == nil {
+		return s.reloadResidentWorkspace(ctx, workspaceKey)
+	}
+	trace.InstallWait += time.Since(started)
+	started = time.Now()
+	err := s.reloadResidentWorkspace(ctx, workspaceKey)
+	trace.LockedReload += time.Since(started)
+	return err
 }
 
 // ReloadAllWorkspaces installs the journal-backed catalog under writeMu so
@@ -2527,11 +2527,6 @@ func (s *SQLiteStore) UpdateWorkspace(ctx context.Context, workspaceKey string, 
 		update := func() error {
 			// The facade only owns this workspace. The destination key is
 			// checked in SQL under the catalog lock by updateWorkspace.
-			if s.coldParent == nil {
-				if err := s.reloadWorkspaceCopy(ctx, workspaceKey); err != nil {
-					return err
-				}
-			}
 			var err error
 			updated, err = s.updateWorkspace(ctx, workspaceKey, workspace)
 			return err

@@ -17,7 +17,7 @@
 # a red build green; this list only shrinks.
 # The internal and portfolio record goldens and the small-write golden have no exclusions.
 # The resource access, presence, document and trash goldens have no exclusions.
-# The required startup, journal repair and warm/reloaded outcome goldens have no exclusions.
+# Required startup, journal repair, reload cancellation and warm/reloaded outcome goldens have no exclusions.
 
 # Fail under the race detector on CI
 

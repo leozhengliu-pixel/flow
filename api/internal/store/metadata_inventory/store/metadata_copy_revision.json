@@ -10,13 +10,6 @@
         "resident-state"
       ]
     },
-    "installReloadedWorkspace": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Installs the decoded copy after checking its SQL stamp under the write lock. Startup migrations handle progress-history repair.",
-      "accessors": ["resident-state"],
-      "callers": ["store/SQLiteStore.reloadWorkspaceCopyUnshared"]
-    },
     "installWrittenWorkspaceLocked": {
       "owner": "P21",
       "status": "reviewed",
@@ -62,13 +55,6 @@
         "store/SQLiteStore.mutateTeamMetadata"
       ],
       "reason": "No HOT route or ticker reaches this literal locked refresh with FLOW_BOUNDED_METADATA on: TestWriteChainHotBoundaries (cmd/server) walks every flag-on reference of cmd/server and internal/store back from the five legacy write/install/refresh targets with first-return dominance (TestGuardDetectsFlagOnReach probes it). Its HOT inventory caller mutateTeamMetadata is closed (no flag-on reference; dispatchMutation's always-returning bounded block is pinned, TestScaleTeamMetadataCallset) and mutateProjectRecordSelection's callers are flag-off or COLD. Its allow-list is empty; flag-off behaviour is unchanged."
-    },
-    "reloadWorkspaceCopyUnshared": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "COLD reload and stale-write retry decode the workspace and read its stamp in one snapshot outside the write lock. Serving owners reload the resident policy or refresh the installed logical generation.",
-      "accessors": ["loadWorkspaceStamped"],
-      "callers": ["store/SQLiteStore.reloadWorkspaceCopy"]
     },
     "setWorkspaceLocked": {
       "owner": "P21",
