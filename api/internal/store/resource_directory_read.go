@@ -141,8 +141,21 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			r.Close()
 		}
 	}()
-	if err = r.owner.reserve(ctx, 2<<20); err != nil {
-		return nil, err
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	borrowing := held.database == s.db && held.workspace == r.workspace
+	if kind == "labels" && mode != resourceDirectoryDefault && !borrowing {
+		// Admit the snapshot parser before borrowing a connection. Catalog
+		// recovery reuses this allowance for its streaming header projection.
+		var release func()
+		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	} else {
+		if err = r.owner.reserve(ctx, 2<<20); err != nil {
+			return nil, err
+		}
 	}
 	if userID == "" && handed == nil {
 		r.trusted = true
@@ -157,7 +170,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	var caller *domain.Bootstrap
 	labelPage := mode == resourceDirectoryLabelPage
 	relationSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
-	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == r.workspace {
+	if borrowing {
 		tx, borrowed = held.reader, true
 		if userID != "" && !relationSource {
 			caller = &held.metadata

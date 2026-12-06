@@ -53,46 +53,57 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 	// Projects and initiatives are used only for their team visibility and
 	// label counts. A complete catalog in this snapshot has these headers.
 	// The canonical recovery path still enforces workspace coverage.
-	supplied := map[string]reflect.Value{}
+	shared := map[string]metadataLogicalNode{}
 	if r.owner.store.metadataResidency.requireCoverage {
 		err := checkRecordJournalCoverage(ctx, tx, r.workspace)
 		if err != nil && !errors.Is(err, ErrRecordJournalCoverage) {
 			return err
 		}
 		if err == nil {
+			builder, err := newMetadataLogicalBuilder(r.owner.store.metadataLogicalScratchContext(ctx, r.workspace))
+			if err != nil {
+				return err
+			}
+			defer builder.Close()
 			for _, kind := range []string{"projects", "initiatives"} {
-				value, err := r.labelCountHeadersFromCatalog(ctx, tx, kind)
+				complete, err := labelCatalogCollectionComplete(ctx, r.owner.store, tx, r.workspace, kind)
 				if err != nil {
 					return err
 				}
-				if value.IsValid() {
-					supplied[kind] = value
+				if complete {
+					if err := r.writeLabelCountHeaders(ctx, tx, kind, builder); err != nil {
+						return err
+					}
+					index, _, _ := metadataLogicalField(kind)
+					shared[kind] = builder.source.fields[index]
 				}
+			}
+			if err := builder.storage.settle(); err != nil {
+				return err
 			}
 		}
 	}
-	return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectorySnapshotFields, true, supplied)
+	return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectorySnapshotFields, true, shared)
 }
 
-func (r *ResourceDirectoryRead) labelCountHeadersFromCatalog(ctx context.Context, tx *sqlTx, kind string) (reflect.Value, error) {
-	complete, err := labelCatalogCollectionComplete(ctx, r.owner.store, tx, r.workspace, kind)
-	if err != nil || !complete {
-		return reflect.Value{}, err
+// Stream one catalog header through the admitted parser into the logical
+// source. Concurrent readers hold no decoded copy of the whole catalog.
+func (r *ResourceDirectoryRead) writeLabelCountHeaders(ctx context.Context, tx *sqlTx, kind string, builder *metadataLogicalBuilder) error {
+	if err := builder.BeginCollection(kind, true); err != nil {
+		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key`, r.workspace, kind)
 	if err != nil {
-		return reflect.Value{}, err
+		return err
 	}
 	defer rows.Close()
-	var projects []domain.Project
-	var initiatives []domain.Initiative
 	for rows.Next() {
 		var raw sql.RawBytes
 		if err := rows.Scan(&raw); err != nil {
-			return reflect.Value{}, err
+			return err
 		}
-		if err := r.owner.reserve(ctx, 8*uint64(len(raw))+512); err != nil {
-			return reflect.Value{}, err
+		if len(raw) > metadataSummaryMaxBytes {
+			return ErrBoundedMetadataCoverage
 		}
 		// Decode only the fields used by resourceDirectoryLabelPolicy.
 		if kind == "projects" {
@@ -103,9 +114,12 @@ func (r *ResourceDirectoryRead) labelCountHeadersFromCatalog(ctx context.Context
 				ArchivedAt *time.Time
 			}
 			if err := json.Unmarshal(raw, &item); err != nil {
-				return reflect.Value{}, err
+				return err
 			}
-			projects = append(projects, domain.Project{ID: item.ID, TeamIDs: item.TeamIDs, LabelIDs: item.LabelIDs, ArchivedAt: item.ArchivedAt})
+			value := domain.Project{ID: item.ID, TeamIDs: item.TeamIDs, LabelIDs: item.LabelIDs, ArchivedAt: item.ArchivedAt}
+			if err := builder.Append(reflect.Value{}, reflect.ValueOf(value)); err != nil {
+				return err
+			}
 		} else {
 			var item struct {
 				ID                  string
@@ -115,15 +129,18 @@ func (r *ResourceDirectoryRead) labelCountHeadersFromCatalog(ctx context.Context
 				LabelIDs            []string
 			}
 			if err := json.Unmarshal(raw, &item); err != nil {
-				return reflect.Value{}, err
+				return err
 			}
-			initiatives = append(initiatives, domain.Initiative{ID: item.ID, LeadTeamID: item.LeadTeamID, ContributingTeamIDs: item.ContributingTeamIDs, ProjectIDs: item.ProjectIDs, LabelIDs: item.LabelIDs})
+			value := domain.Initiative{ID: item.ID, LeadTeamID: item.LeadTeamID, ContributingTeamIDs: item.ContributingTeamIDs, ProjectIDs: item.ProjectIDs, LabelIDs: item.LabelIDs}
+			if err := builder.Append(reflect.Value{}, reflect.ValueOf(value)); err != nil {
+				return err
+			}
 		}
 	}
-	if kind == "projects" {
-		return reflect.ValueOf(projects), rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	return reflect.ValueOf(initiatives), rows.Err()
+	return builder.EndCollection()
 }
 
 func labelCatalogCollectionComplete(ctx context.Context, s *SQLiteStore, tx *sqlTx, workspace, kind string) (bool, error) {

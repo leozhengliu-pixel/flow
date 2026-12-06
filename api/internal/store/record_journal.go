@@ -263,6 +263,11 @@ type recordJournalCatalogInput struct {
 	order sql.NullInt64
 }
 
+type recordJournalEntry struct {
+	recordJournalDirty
+	version, deleted sql.NullInt64
+}
+
 type pendingRecordJournal struct {
 	workspace string
 	change    CommittedChange
@@ -456,14 +461,17 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		return pending[workspace]
 	}
 	for {
-		rows, err := tx.QueryContext(ctx, `SELECT workspace_key,field,record_key,source FROM record_journal_dirty WHERE tx_id=? ORDER BY workspace_key,field,record_key LIMIT 128`, tx.journalToken)
+		rows, err := tx.QueryContext(ctx, `SELECT d.workspace_key,d.field,d.record_key,d.source,v.version,v.deleted
+			FROM record_journal_dirty d LEFT JOIN record_versions v
+			ON v.workspace_key=d.workspace_key AND v.field=d.field AND v.record_key=d.record_key
+			WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT 256`, tx.journalToken)
 		if err != nil {
 			return err
 		}
-		batch := []recordJournalDirty{}
+		batch := []recordJournalEntry{}
 		for rows.Next() {
-			var dirty recordJournalDirty
-			if err := rows.Scan(&dirty.workspace, &dirty.field, &dirty.id, &dirty.source); err != nil {
+			var dirty recordJournalEntry
+			if err := rows.Scan(&dirty.workspace, &dirty.field, &dirty.id, &dirty.source, &dirty.version, &dirty.deleted); err != nil {
 				rows.Close()
 				return err
 			}
@@ -477,8 +485,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if len(batch) == 0 {
 			break
 		}
+		hook := tx.database.journalCommitHook.Load()
 		for i := 0; i < len(batch); i++ {
-			dirty := batch[i]
+			entry := batch[i]
+			dirty := entry.recordJournalDirty
 			p := get(dirty.workspace)
 			if dirty.source == "workspace_metadata_records" || dirty.source == "workspace_states" {
 				tx.queueCacheRevision(dirty.workspace, cacheKindMetadata)
@@ -488,42 +498,56 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			if dirty.field == "@authz" {
 				p.change.Invalidations = append(p.change.Invalidations, "authz")
 			} else {
-				if dirty.field == "issueSuggestions" && dirty.source == "workspace_metadata_records" && tx.database.journalCommitHook.Load() == nil {
+				if dirty.field == "issueSuggestions" && dirty.source == "workspace_metadata_records" && hook == nil {
 					end := i + 1
+					suggestions := []recordJournalDirty{dirty}
 					for end < min(i+MetadataRecordBatchMaxKeys, len(batch)) {
 						next := batch[end]
 						if next.workspace != dirty.workspace || next.field != dirty.field || next.source != dirty.source {
 							break
 						}
+						suggestions = append(suggestions, next.recordJournalDirty)
 						end++
 					}
 					if end > i+1 {
 						if err := openCollection(dirty); err != nil {
 							return err
 						}
-						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, batch[i:end], p); err != nil {
+						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, suggestions, p); err != nil {
 							return err
 						}
 						i = end - 1
 						continue
 					}
 				}
-				var version int64
-				var deleted int
-				if err := tx.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&version, &deleted); err != nil {
-					return fmt.Errorf("journal version %s/%s/%s from %s: %w", dirty.workspace, dirty.field, dirty.id, dirty.source, err)
+				if hook == nil && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
+					if err != nil {
+						return err
+					}
+					i = end - 1
+					continue
 				}
-				delta := RecordDelta{Key: RecordKey{dirty.field, dirty.id}, Version: strconv.FormatInt(version, 10), Deleted: deleted != 0}
+				if hook != nil {
+					// A hook may write versions of keys later in this batch.
+					if err := tx.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&entry.version, &entry.deleted); err != nil {
+						return fmt.Errorf("journal version %s/%s/%s from %s: %w", dirty.workspace, dirty.field, dirty.id, dirty.source, err)
+					}
+				}
+				delta, err := entry.delta()
+				if err != nil {
+					return err
+				}
 				p.add(delta)
 				if dirty.source == "workspace_metadata_records" {
 					if err := openCollection(dirty); err != nil {
 						return err
 					}
-					if err := tx.maintainRecordSummary(ctx, dirty, deleted != 0); err != nil {
+					if err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted); err != nil {
 						return fmt.Errorf("journal summary %s/%s/%s: %w", dirty.workspace, dirty.field, dirty.id, err)
 					}
 				}
-				if hook := tx.database.journalCommitHook.Load(); hook != nil {
+				if hook != nil {
 					var workspaceID string
 					err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, dirty.workspace).Scan(&workspaceID)
 					if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -626,6 +650,35 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 	}
 	return err
+}
+
+func (entry recordJournalEntry) delta() (RecordDelta, error) {
+	if !entry.version.Valid || !entry.deleted.Valid {
+		return RecordDelta{}, fmt.Errorf("journal version %s/%s/%s from %s: %w", entry.workspace, entry.field, entry.id, entry.source, sql.ErrNoRows)
+	}
+	return RecordDelta{Key: RecordKey{entry.field, entry.id}, Version: strconv.FormatInt(entry.version.Int64, 10), Deleted: entry.deleted.Int64 != 0}, nil
+}
+
+// Issue and content records only contribute versions and a cache revision.
+// Drain consecutive dirty keys together without rebuilding catalog rows.
+func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJournalEntry, start int, pending *pendingRecordJournal) (int, error) {
+	first := batch[start]
+	ids := make([]string, 0, len(batch)-start)
+	for _, entry := range batch[start:] {
+		if entry.workspace != first.workspace || entry.field != first.field || entry.source != first.source {
+			break
+		}
+		delta, err := entry.delta()
+		if err != nil {
+			return 0, err
+		}
+		pending.add(delta)
+		ids = append(ids, entry.id)
+	}
+	where, args := bindList("record_key", ids)
+	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND `+where,
+		append([]any{tx.journalToken, first.workspace, first.field}, args...)...)
+	return start + len(ids), err
 }
 
 // flushIssueSuggestionJournal reads versions and small canonical payloads

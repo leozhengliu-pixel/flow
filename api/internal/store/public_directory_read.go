@@ -288,22 +288,22 @@ func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, wo
 	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
 		return nil
 	}
-	return r.readDirectorySource(ctx, tx, workspace, fields, normalize, nil)
-}
-
-func (r *ResourceRead) readDirectorySource(ctx context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, supplied map[string]reflect.Value) error {
-	s := r.store
-	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	parser, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return r.readDirectorySource(parser, tx, workspace, fields, normalize, nil)
+}
+
+func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, shared map[string]metadataLogicalNode) error {
+	s := r.store
 	part := make(map[string]bool, len(fields))
 	for _, field := range fields {
 		part[field] = true
 	}
 	requireCoverage := s.metadataResidency != nil && s.metadataResidency.requireCoverage
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, supplied, nil)
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, nil, shared)
 	if err != nil {
 		return err
 	}
