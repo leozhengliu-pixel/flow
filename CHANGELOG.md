@@ -1223,6 +1223,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Preserve the Today chip's rounded edges on compact project timelines.
 - Run the timeline performance gate against the production web build in CI.
 - CI shards the large release, triage, and document differential cases separately and reuses their test fixtures.
+- Seed the recurring occurrence fallback fixture in batches and rebalance the server race shards using measured CI runtimes.
 - Keep the document owner button's hover padding out of phone metadata column sizing, so the editor-to-time gap stays consistent.
 - Shrink phone document parent breadcrumbs and their separator together, preserving the title's natural share of the header.
 - Let phone chat titles use the available header space while keeping adjacent favorite and options controls inside the viewport.
