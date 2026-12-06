@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep browser sync manifests available to workspace members when a concurrent permission change advances the journal epoch.
 - Keep authorized project and initiative details available when API key usage updates race a read with the record journal disabled.
 - Keep the document and its Template menu open while a startup timezone save refreshes the workspace's resource windows.
 - Drain credential activity before shared API test fixtures erase their workspaces and accounts.

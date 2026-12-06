@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -35,6 +37,37 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 	}
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	return readAuthzEpoch(ctx, s.db, workspaceID)
+}
+
+// ReadMemberJournalStamp returns the journal position alongside live workspace
+// membership and its epoch. Changes endpoints authorize record delivery separately.
+func (s *SQLiteStore) ReadMemberJournalStamp(ctx context.Context, workspace, viewer string) (workspaceID, epoch, head string, err error) {
+	if !s.RecordJournalReady() || !s.RecordJournalEnabled() {
+		return "", "", "", ErrRecordJournalUnavailable
+	}
+	ctx, err = s.LiveEventContext(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	id := recordJournalIdentitySQL(s.dialect, "w.workspace_id")
+	var generation string
+	var number, seq int64
+	err = scanPresenceRow(ctx, s.db, telemetry.PresenceAccessStamp, `SELECT w.workspace_id,j.generation,COALESCE(a.epoch,0),COALESCE(h.head,0)
+		FROM workspace_states w
+		JOIN workspace_memberships m ON m.workspace_id=w.workspace_id
+		JOIN auth_users u ON u.id=m.user_id
+		CROSS JOIN record_journal_mode j
+		LEFT JOIN workspace_authz_epochs a ON a.workspace_id=`+id+`
+		LEFT JOIN workspace_record_journal_heads h ON h.workspace_id=`+id+`
+		WHERE w.workspace_key=? AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL AND j.id=1 AND j.enabled=1`,
+		[]any{workspace, viewer}, &workspaceID, &generation, &number, &seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrAuthForbidden
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	return workspaceID, generation + ":" + strconv.FormatInt(number, 10), strconv.FormatInt(seq, 10), nil
 }
 
 // SessionAccessEpoch returns the current SQLite epoch if only credentials

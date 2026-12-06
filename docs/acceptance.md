@@ -7,7 +7,7 @@ API replica, a 30-second reverse proxy deadline, and bundled Playwright Chromium
 ## Run locally
 
 Use Docker with Linux containers, Bash, Git with the legacy revision available,
-Go, Node 24, npm, `rg`, `curl`, and `openssl`. Local runs acquire a machine-wide
+Go, Node 24, npm, `grep`, `curl`, and `openssl`. Local runs acquire a machine-wide
 slot through `~/.flow-local/heavy.sh` and reserve one acceptance database slot.
 GitHub Actions runs in an isolated runner. Install Chromium OS dependencies on Linux with
 `web/node_modules/.bin/playwright install --with-deps chromium` after `npm ci` in
@@ -143,8 +143,8 @@ handshakes have a 10 s budget. The results record 5xx, unexpected 4xx, browser
 console errors, and duplicate creates. The anonymous session probe may return
 401 during sign-in, as may the anonymous account bootstrap. Established
 realtime streams are measured at first byte. When Chromium drops a document
-without a terminal request event, the runner records the navigation or tab
-closure as an upper bound on the request's lifetime.
+without a terminal request event, the runner records navigation or closure of
+the tab or browser context as an upper bound on the request's lifetime.
 
 Telemetry records every exported request span with its nearest prior RSS sample
 and flags bootstrap requests that built a full workspace image. The image byte
