@@ -441,8 +441,8 @@ EOF
   fi
   logged "collect $label startup log" docker logs "$api" > "$gateway_dir/server.log" 2>&1 || return
   bounded_admitted() {
-    rg -q '"msg":"bounded metadata memory"' "$gateway_dir/server.log" &&
-      ! rg -q 'bounded workspace admission failed|bounded metadata.*using legacy' "$gateway_dir/server.log"
+    grep -q '"msg":"bounded metadata memory"' "$gateway_dir/server.log" &&
+      ! grep -Eq 'bounded workspace admission failed|bounded metadata.*using legacy' "$gateway_dir/server.log"
   }
   if ! logged 'verify bounded mode was admitted' bounded_admitted; then
     logged "collect $label container state" docker inspect -f '{{json .State}}' "$api" > "$gateway_dir/state.json" || true
