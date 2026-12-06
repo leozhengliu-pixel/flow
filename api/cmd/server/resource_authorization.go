@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -86,14 +85,9 @@ func (s *server) boundedPointResourceDecision(r *http.Request, workspace, userID
 			noteAuthorizationError(r, err)
 			return false
 		}
-		if credential != nil {
-			user, current, selectedWorkspace, err := s.authenticateAPIKey(r)
+		if err := s.validateReadCredential(r); err != nil {
 			noteAuthorizationError(r, err)
-			if current == nil || user.ID != userID || selectedWorkspace != workspace || !apiKeyAllowsRequest(r, *current) {
-				return false
-			}
-			credential = current
-			*r = *r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, *current))
+			return false
 		}
 	}
 	return false

@@ -21,14 +21,21 @@ func pointWorkspaceQuery(r *http.Request) bool {
 	return err == nil && (len(query) == 0 || len(query) == 1 && query.Has("workspace"))
 }
 
-func (s *server) beginPointAuthorization(r *http.Request) (*store.PointAuthorization, error) {
+func (s *server) beginPointAuthorization(r *http.Request, collections ...string) (*store.PointAuthorization, error) {
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
 	} else if userID == "" {
 		return nil, store.ErrAuthForbidden
 	}
-	return s.store.BeginPointAuthorization(r.Context(), workspaceKey(r), userID, documentRecordCredential(r))
+	return s.store.BeginPointAuthorization(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), collections...)
+}
+
+func (s *server) validatePointAuthorization(r *http.Request, point *store.PointAuthorization) error {
+	if err := s.validateReadCredential(r); err != nil {
+		return err
+	}
+	return point.Validate(r.Context())
 }
 
 type projectPointReadKey struct{}
@@ -57,7 +64,11 @@ func (s *server) projectPointAuthorization(r *http.Request, workspace, userID st
 		if r.Context().Value(requestResourceReadsKey{}) == nil {
 			return false, false
 		}
-		point, err := s.beginPointAuthorization(r)
+		collections := []string{"projects"}
+		if tail == "/updates" {
+			collections = append(collections, "projectUpdates", "initiatives", "initiativeRelations", "users")
+		}
+		point, err := s.beginPointAuthorization(r, collections...)
 		if errors.Is(err, store.ErrPointAuthorizationSource) {
 			return false, false
 		}

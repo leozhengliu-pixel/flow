@@ -23,7 +23,7 @@ func presencePointRequest(r *http.Request) bool {
 func (s *server) presencePointAuthority(r *http.Request, issueID, documentID string) (*store.PointAuthorization, error) {
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
 	for attempt := 0; ; attempt++ {
-		point, err := s.beginPointAuthorization(r)
+		point, err := s.beginPointAuthorization(r, "documents")
 		if err == nil {
 			err = s.authorizePresenceTargets(r, point, issueID, documentID)
 			if err == nil {
@@ -34,9 +34,7 @@ func (s *server) presencePointAuthority(r *http.Request, issueID, documentID str
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 5 {
 			return nil, err
 		}
-		// A preceding heartbeat can publish credential activity while this
-		// one is in flight. Let the worker finish installing the revision
-		// before rechecking the credential and opening fresh policy.
+		// Discard the old decision before trying again under live policy.
 		wait := time.NewTimer(5 * time.Millisecond << attempt)
 		select {
 		case <-r.Context().Done():
@@ -44,10 +42,8 @@ func (s *server) presencePointAuthority(r *http.Request, issueID, documentID str
 			return nil, r.Context().Err()
 		case <-wait.C:
 		}
-		if documentRecordCredential(r) != nil {
-			if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
-				return nil, err
-			}
+		if err := s.validateReadCredential(r); err != nil {
+			return nil, err
 		}
 		if err := s.ensureCurrentWorkspace(r.Context(), workspaceKey(r)); err != nil {
 			return nil, err
@@ -75,7 +71,7 @@ func (s *server) authorizePresenceTargets(r *http.Request, point *store.PointAut
 			return errPresenceDocument
 		}
 	}
-	return point.Validate(r.Context())
+	return s.validatePointAuthorization(r, point)
 }
 
 func writePresenceAuthorizationError(w http.ResponseWriter, err error) {
@@ -117,7 +113,7 @@ func (s *server) pointPresenceRoster(r *http.Request, point *store.PointAuthoriz
 	if err != nil {
 		return nil, err
 	}
-	if err := point.Validate(r.Context()); err != nil {
+	if err := s.validatePointAuthorization(r, point); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(presence, func(item domain.Presence) bool {

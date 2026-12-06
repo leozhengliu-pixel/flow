@@ -46,6 +46,10 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Measure point reads from an installed SQL generation at both sizes.
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 	service := &server{store: view, realtime: newTestRealtimeHub(t)}
 	// Exercise the accepted response without running generation during the
 	// authorization measurement.
@@ -87,7 +91,7 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 		t.Helper()
 		cost := make([]routeCost, len(requests))
 		for index, request := range requests {
-			if labelsOnly && request.name != "issue labels" {
+			if labelsOnly != (request.name == "issue labels") {
 				continue
 			}
 			r := httptest.NewRequest(request.method, request.path, bytes.NewBufferString(request.body))
@@ -140,24 +144,29 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 		}
 		return cost
 	}
-	small := measure(false)
+	// Other routes can commit writes. Measure the label index on two reads
+	// of the same generation at each size.
+	smallLabels := measure(true)
 	smallWarm := measure(true)
+	small := measure(false)
 	seedPointAuthorizationBudget(t, database, team)
-	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	large := measure(false)
+	largeLabels := measure(true)
 	largeWarm := measure(true)
+	large := measure(false)
 	for i, request := range requests {
 		if request.name == "issue labels" {
 			// A new frame builds the count index from project headers. A
-			// reused frame reads only the page and the current team policy.
-			const teamHeaders = 20 * 256
+			// reused frame reads the page and the team and team-settings
+			// headers, including the default settings in the SQL generation.
+			const teamHeaders = 20 * 512
 			const projectHeaders = 2000 * 192
-			if large[i].sql != small[i].sql || largeWarm[i].sql != smallWarm[i].sql ||
-				large[i].loads != small[i].loads || largeWarm[i].loads != smallWarm[i].loads || large[i].loads > 10 ||
-				large[i].decoded > small[i].decoded+teamHeaders+projectHeaders || largeWarm[i].decoded > smallWarm[i].decoded+teamHeaders {
-				t.Errorf("issue label page exceeded its budget: cold=%+v/%+v warm=%+v/%+v", small[i], large[i], smallWarm[i], largeWarm[i])
+			if largeLabels[i].sql != smallLabels[i].sql || largeWarm[i].sql != smallWarm[i].sql ||
+				largeLabels[i].loads != smallLabels[i].loads || largeWarm[i].loads != smallWarm[i].loads || largeLabels[i].loads > 10 ||
+				largeLabels[i].decoded > smallLabels[i].decoded+teamHeaders+projectHeaders || largeWarm[i].decoded > smallWarm[i].decoded+teamHeaders {
+				t.Errorf("issue label page exceeded its budget: cold=%+v/%+v warm=%+v/%+v", smallLabels[i], largeLabels[i], smallWarm[i], largeWarm[i])
 			}
 			continue
 		}

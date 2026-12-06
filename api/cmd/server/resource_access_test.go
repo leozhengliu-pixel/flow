@@ -303,10 +303,9 @@ func TestScaleResourceReadHandoffRevocation(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		f.service.getProjectRecord(w, r)
-		// The handed-off read finishes the authorized request. A new read
-		// must observe the revoked membership.
-		if w.Code != http.StatusOK {
-			t.Fatalf("authorized request was re-resolved: %d %s", w.Code, w.Body)
+		// The handed-off detail still needs live authorization at delivery.
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("retained detail survived revocation: %d %s", w.Code, w.Body)
 		}
 		if next := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-revoke", workspace); next.Code != http.StatusForbidden {
 			t.Fatalf("next request survived revocation: %d", next.Code)

@@ -362,6 +362,8 @@ dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalNotificationCardDifferential
 dialect	./cmd/server	TestPointDeletesDifferential
+dialect	./cmd/server	TestPointProjectUpdatesRecoverSQLSnapshot
+dialect	./cmd/server	TestPointReadDeliveryRechecksCredential
 dialect	./cmd/server	TestPointResourceAuthorization
 dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPresenceDifferential
@@ -1535,6 +1537,7 @@ dialect	./internal/store	TestPresenceDocumentNativeValue
 dialect	./internal/store	TestPresenceDocumentPinnedGeneration
 dialect	./internal/store	TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentRead
 dialect	./internal/store	TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentValue
+dialect	./internal/store	TestPointAuthorizationRecoversSQLSnapshot
 dialect	./internal/store	TestProgressHistoriesAreShared
 dialect	./internal/store	TestProjectBodyWireEquality
 dialect	./internal/store	TestProjectCanonicalDescriptionProperties

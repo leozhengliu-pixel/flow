@@ -107,9 +107,6 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-			t.Fatal(err)
-		}
 		tokens := map[string]string{}
 		for _, principal := range f.principals {
 			_, token, err := repo.Login(t.Context(), principal.user.Email, "p03-fixture-password")
@@ -117,6 +114,11 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			tokens[principal.user.ID] = token
+		}
+		// Compare the handoff and compatibility paths on an installed SQL
+		// generation. The stale-source regression exercises recovery separately.
+		if err := f.probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
 		}
 
 		const (

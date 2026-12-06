@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Recover point authorization from SQL during concurrent metadata writes, and recheck live policy and credentials after loading protected content.
 - Open the project composer with the keyboard while a directory refresh is pending.
 - Check the current resource window when a tab joins the shared stream.
 - Load large inline document editor snapshots with their revision and access epoch.

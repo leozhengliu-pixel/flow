@@ -206,13 +206,17 @@ func pulseInitiativeIn(snapshot *store.PulseFeedSnapshot, id string) *domain.Ini
 // projectUpdateDiffPreview returns the diff the next project update would
 // record, for the composer. It reads the shared snapshot without copying it.
 func (s *server) projectUpdateDiffPreview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	access, ok := s.beginResourceSubview(w, r, "projects", id)
+	if !ok {
+		return
+	}
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return
 	}
 	defer read.Close()
 	snapshot := read.Snapshot
-	id := r.PathValue("id")
 	project := pulseProjectIn(snapshot, id)
 	if project == nil {
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -224,17 +228,23 @@ func (s *server) projectUpdateDiffPreview(w http.ResponseWriter, r *http.Request
 		return
 	}
 	next := s.projectPulseSnapshot(r.Context(), snapshot.Workspace.URLKey, *project, time.Now().UTC())
-	writeJSON(w, http.StatusOK, map[string]any{"diff": pulseDiffBetween(previous, next), "snapshot": next})
+	if s.finishResourceSubview(w, r, access) {
+		writeJSON(w, http.StatusOK, map[string]any{"diff": pulseDiffBetween(previous, next), "snapshot": next})
+	}
 }
 
 func (s *server) initiativeUpdateDiffPreview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	access, ok := s.beginResourceSubview(w, r, "initiatives", id)
+	if !ok {
+		return
+	}
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return
 	}
 	defer read.Close()
 	snapshot := read.Snapshot
-	id := r.PathValue("id")
 	initiative := pulseInitiativeIn(snapshot, id)
 	if initiative == nil {
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -246,7 +256,9 @@ func (s *server) initiativeUpdateDiffPreview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	next := initiativePulseSnapshot(&domain.Bootstrap{Projects: snapshot.Projects, Initiatives: snapshot.Initiatives, InitiativeRelations: snapshot.InitiativeRelations}, *initiative, time.Now().UTC())
-	writeJSON(w, http.StatusOK, map[string]any{"diff": pulseDiffBetween(previous, next), "snapshot": next})
+	if s.finishResourceSubview(w, r, access) {
+		writeJSON(w, http.StatusOK, map[string]any{"diff": pulseDiffBetween(previous, next), "snapshot": next})
+	}
 }
 
 func (s *server) pulseSourceRead(w http.ResponseWriter, r *http.Request) (*store.PulseRead, bool) {
@@ -315,13 +327,17 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 		s.listSelectedProjectUpdates(w, r)
 		return
 	}
+	id := r.PathValue("id")
+	access, ok := s.beginResourceSubview(w, r, "projects", id)
+	if !ok {
+		return
+	}
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return
 	}
 	defer read.Close()
 	snapshot := read.Snapshot
-	id := r.PathValue("id")
 	if pulseProjectIn(snapshot, id) == nil {
 		writeError(w, http.StatusNotFound, "resource not found")
 		return
@@ -383,10 +399,14 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 		updates[index].Snapshot = nil
 	}
 	if r.URL.Query().Get("window") == "1" {
-		s.scaleUpdatePage(w, r, "projects", updates)
+		s.scaleUpdatePage(w, r, "projects", updates, func(w http.ResponseWriter) bool {
+			return s.finishResourceSubview(w, r, access)
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, updates)
+	if s.finishResourceSubview(w, r, access) {
+		writeJSON(w, http.StatusOK, updates)
+	}
 }
 
 // listSelectedProjectUpdates is listProjectUpdates with bounded metadata. It
@@ -398,7 +418,21 @@ func (s *server) listProjectUpdates(w http.ResponseWriter, r *http.Request) {
 // updates. Selected-key reference and actor redaction is unchanged.
 func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
-	read, found, err := s.store.BeginPulseSourceRead(ctx, workspaceKey(r))
+	point := projectPointReadFor(r)
+	var read *store.PulseRead
+	var access store.AccessContext
+	var err error
+	found := true
+	if point != nil {
+		read, err = point.authority.BeginProjectUpdates(ctx)
+	} else {
+		var ok bool
+		access, ok = s.beginResourceSubview(w, r, "projects", id)
+		if !ok {
+			return
+		}
+		read, found, err = s.store.BeginPulseSourceRead(ctx, workspaceKey(r))
+	}
 	if err != nil {
 		issueRecordsError(w, err)
 		return
@@ -423,7 +457,7 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 	var references *store.NotificationVisibilityRead
 	var reference func(string, string) (bool, error)
 	if selected {
-		if point := projectPointReadFor(r); point != nil {
+		if point != nil {
 			reference = func(kind, id string) (bool, error) {
 				return point.authority.ProjectUpdateReferenceVisible(ctx, kind, id)
 			}
@@ -456,11 +490,12 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 				return false
 			}
 		}
-		if point := projectPointReadFor(r); point != nil {
-			if err := point.authority.Validate(ctx); err != nil {
-				issueRecordsErrorFor(w, r, err)
-				return false
-			}
+		if point == nil {
+			return s.finishResourceSubview(w, r, access)
+		}
+		if err := s.validatePointAuthorization(r, point.authority); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return false
 		}
 		return true
 	}
@@ -510,13 +545,17 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	access, ok := s.beginResourceSubview(w, r, "initiatives", id)
+	if !ok {
+		return
+	}
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return
 	}
 	defer read.Close()
 	snapshot := read.Snapshot
-	id := r.PathValue("id")
 	if pulseInitiativeIn(snapshot, id) == nil {
 		writeError(w, http.StatusNotFound, "resource not found")
 		return
@@ -576,10 +615,14 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 		updates[index].Snapshot = nil
 	}
 	if r.URL.Query().Get("window") == "1" {
-		s.scaleUpdatePage(w, r, "initiatives", updates)
+		s.scaleUpdatePage(w, r, "initiatives", updates, func(w http.ResponseWriter) bool {
+			return s.finishResourceSubview(w, r, access)
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, updates)
+	if s.finishResourceSubview(w, r, access) {
+		writeJSON(w, http.StatusOK, updates)
+	}
 }
 
 // withoutPulseSnapshot drops the stored snapshot from an update value before

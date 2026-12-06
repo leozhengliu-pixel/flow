@@ -97,9 +97,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		"document_detail_read.go": "33ab840c39a8b81f26c0c911178bb986cd389db3db2d8a6e6cd83a2f6886e84a",
-		// Point authorization retains an installed source, and validation drops
-		// any inherited SQL reader before checking the live stamp and epoch.
-		"point_authorization.go":                 "428645cdee3ecc0652de64c34c0dbd4f4db522e4a82c33ff32175e557d4f356b",
+		// Point authorization owns and releases its recovery snapshot before
+		// handing off the retained source and principal. Validation reads live.
+		"point_authorization.go":                 "4c266719da9a3c31d30223600aff9bf88c626cd182e52ad5e8644d731520844f",
 		"auth.go":                                "a1721e96318406ce3393860bceb39af43135d1d1e60c3e500893299a316124ac",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
@@ -130,7 +130,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "ae6a7078faa951386f3bbc4795894c00eecb8ce8609870cca95fbcaaa39252a0",
+		"resource_access.go":                                  "8592cdda74ae7f00cede5896f3bcca4285c11859096fbf41c9f5daf20ee3472d",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "e54d65fee0e249008b18183946dcfa13ea03e13fcb1587b012643b2715825ba0",
@@ -259,7 +259,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go:BeginProjectProgressRead:sql":             1,
 		"project_reads.go:InternalProjectPage:sql":                          1,
 		"directory_reads.go:ProjectDirectoryMetadata:metadata":              1,
-		"point_authorization.go:Validate:clear":                             1,
+		"point_authorization.go:beginPointAuthorization:sql":                1,
+		"point_authorization.go:validatePointRead:clear":                    1,
 		"snapshot_read.go:snapshotAt:metadata":                              1,
 		"read_leaf_rows.go:readLeafBegin:clear":                             1,
 		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,

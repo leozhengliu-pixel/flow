@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -60,18 +59,9 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 		if !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
 			break
 		}
-		if key != nil {
-			user, current, currentWorkspace, err := s.authenticateAPIKey(r)
-			if err != nil {
-				result.data, result.allowed, result.err = domain.Bootstrap{}, false, err
-				break
-			}
-			if current == nil || user.ID != userID || currentWorkspace != workspace || !apiKeyAllowsRequest(r, *current) {
-				result.data, result.allowed, result.err = domain.Bootstrap{}, false, store.ErrAuthForbidden
-				break
-			}
-			key = current
-			*r = *r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, *current))
+		if err := s.validateReadCredential(r); err != nil {
+			result.data, result.allowed, result.err = domain.Bootstrap{}, false, err
+			break
 		}
 	}
 	handOffResourceRead(r, result)
@@ -93,6 +83,10 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		}
 		return true
 	}
+	if err := s.validateResourceReadAccess(r, result.access); err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return true
+	}
 	var item any
 	if kind == "projects" && len(result.data.Projects) == 1 {
 		item = result.data.Projects[0]
@@ -106,6 +100,50 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		writeProjectDetail(w, project)
 	} else {
 		writeJSON(w, http.StatusOK, item)
+	}
+	return true
+}
+
+func (s *server) validateResourceReadAccess(r *http.Request, access store.AccessContext) error {
+	if err := s.validateReadCredential(r); err != nil {
+		return err
+	}
+	return s.store.ValidateAccess(r.Context(), access)
+}
+
+// Keep the source-resource decision through delivery, including when the
+// compatibility authorization did not hand an AccessContext to the handler.
+func (s *server) beginResourceSubview(w http.ResponseWriter, r *http.Request, kind, id string) (store.AccessContext, bool) {
+	if access, ok := requestPointResourceAuthority(r, kind, id); ok {
+		return access, true
+	}
+	if authenticated, _ := r.Context().Value(authenticatedCredentialKey{}).(bool); !authenticated {
+		return store.AccessContext{}, true
+	}
+	access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+	if err == nil {
+		var read *store.ResourceAuthorizationRead
+		read, err = s.store.BeginResourceAuthorizationRead(r.Context(), access, kind, id)
+		if err == nil {
+			allowed := read.Allowed
+			read.Close()
+			if !allowed {
+				err = store.ErrAuthForbidden
+			}
+		}
+	}
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+	}
+	return access, err == nil
+}
+
+func (s *server) finishResourceSubview(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
+	if access.WorkspaceID != "" {
+		if err := s.validateResourceReadAccess(r, access); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return false
+		}
 	}
 	return true
 }

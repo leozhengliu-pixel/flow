@@ -38,7 +38,7 @@ func pointTriageReference(r *http.Request) (string, bool) {
 }
 
 func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead, error) {
-	point, err := s.beginPointAuthorization(r)
+	point, err := s.beginPointAuthorization(r, "issueSuggestions", "projects")
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead,
 		err = store.ErrAuthForbidden
 	}
 	if err == nil {
-		err = point.Validate(r.Context())
+		err = s.validatePointAuthorization(r, point)
 	}
 	if err != nil {
 		point.Close()
@@ -119,10 +119,6 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 		}
 		suggestions = append(suggestions, item)
 	}
-	if err := point.Validate(ctx); err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return
-	}
 	workspace := point.Workspace.URLKey
 	key := triageRunKey(workspace, issue.ID)
 	failed := false
@@ -149,6 +145,10 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	}
 	if failed && !running {
 		response["failed"] = true
+	}
+	if err := s.validatePointAuthorization(r, point); err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, response)
 }
