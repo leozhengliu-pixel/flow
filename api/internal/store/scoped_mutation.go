@@ -375,6 +375,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
+		mutate := s.documentSubscriberCallback(ctx, tx, mutate)
 		var aggregateID string
 		if len(fields) > 0 && s.verifyMixedSourceMutation() {
 			aggregateID, err = s.verifyMutationCallback(ctx, tx, "scoped discussion", stored, &next, fields, payload, mutate)

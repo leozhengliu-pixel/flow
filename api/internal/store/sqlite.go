@@ -2012,7 +2012,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		}
-		aggregateID, err := mutate(&next)
+		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
 		next.CollaborationUpdates = nil
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
 		traceMark(ctx, "mutate")

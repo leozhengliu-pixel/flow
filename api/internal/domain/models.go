@@ -3195,6 +3195,9 @@ type Bootstrap struct {
 	// first use. The users collection keeps them, so references stay
 	// readable. Nil outside a write.
 	FormerMembers func() map[string]bool `json:"-"`
+	// ActiveDocumentSubscribers checks only the IDs passed by a document write
+	// callback, using the write's SQL reader. It is nil outside that callback.
+	ActiveDocumentSubscribers func(ids []string) (map[string]bool, error) `json:"-"`
 	// CollaborationUpdates reads accepted, uncompacted updates through the
 	// write's reader, so mention checks preserve the live document too.
 	CollaborationUpdates func(documentID string) ([][]byte, error) `json:"-"`

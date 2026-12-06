@@ -79,6 +79,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Each read still opens its policy snapshot and validates live authority.
 	// Bootstrap retries retain no snapshot across refresh. The document write
 	// epoch fence retains only a scalar inside the owning transaction.
+	// Subscriber validation borrows the mutation's SQL reader only for the
+	// callback and clears the lookup before any result can be published.
 	// Legacy selection and resource windows refuse an enclosing SQL reader.
 	// Both release their own reader before projecting or checking live access.
 	// A legacy document page refusal hands the fallback decision back to the
@@ -104,7 +106,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "cd76dda786f01b19d06ce9399fd2ae9d9d0c9d9c4c1747298de21d2a9fbae3dc",
-		"../../cmd/server/advanced_features.go":  "da7fa3e051bf75f17ea40256ad1f96338673f077cf009b72a14866eec8fa6305",
+		"../../cmd/server/advanced_features.go":  "e1c054ab8cd8f03dc81c785c91b879cf165fe07af1b177836df9a4f8add69f35",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "7beca559f43f4b24fad3f0456b33d4fe39d54dcf9368c4a018025b3038563d54",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
@@ -148,7 +150,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":                        "077b6112ff219edfaa4c65d18b0fc04521937ecf8403fa9fb572ede3947dfc3c",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
-		"cycle_schedule_write.go":                             "280d8e14868a8803e6eb4a4c2f85e3cdf73799c2ded4dde2a40a23614ce5aa39",
+		"cycle_schedule_write.go":                             "29a89aa6c94f2c8fa147b40b1e33a207556d824d951cd2bca9570de40ec50f22",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
