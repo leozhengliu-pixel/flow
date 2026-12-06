@@ -15,6 +15,16 @@ interface Scope { viewerId: string; workspaceId: string; workspaceKey: string }
 type Checkpoint = Pick<LocalResume, 'revision' | 'eventCursor'>
 type IssueManifest = LocalStoreAuthority & Checkpoint & { issueCount?: number; outbox: boolean }
 type JournalPage = SyncChanges & Checkpoint
+export class LocalStoreFavoritesRefresh extends LocalStoreRefreshRequired {
+  readonly head: string
+  readonly revision: string
+
+  constructor(head: string, revision: string) {
+    super('journal-invalidated', 'Favorites changed')
+    this.head = head
+    this.revision = revision
+  }
+}
 const confirmed = new WeakMap<BootstrapData, { checkpoint: LocalMeta; seeded: boolean }>()
 export const localStoreLoadedWorkspace = (data: BootstrapData) => confirmed.get(data)
 
@@ -91,6 +101,17 @@ function planIssueChanges(page: JournalPage, meta: LocalMeta) {
   }
   if (page.next === meta.head && page.revision !== meta.resume.revision) throw new LocalStoreRefreshRequired('directory-changed', 'Issue revision changed outside the journal')
   return writes
+}
+
+function onlyFavoritesChanged(page: JournalPage, meta: LocalMeta) {
+  if (!meta.resume || page.hasMore !== false || !page.transactions.length) return false
+  const [metadata, issues] = page.revision.split(':')
+  const [previousMetadata, previousIssues] = meta.resume.revision.split(':')
+  // An unexplained revision advance can include directory or issue access changes.
+  if (!decimal(previousMetadata) || issues !== previousIssues || BigInt(metadata) - BigInt(previousMetadata) !== BigInt(page.transactions.length)) return false
+  return page.transactions.some(tx => tx.invalidations.includes('favorite')) &&
+    page.transactions.every(({ invalidations, upserts, removals }) => !upserts.length && !removals.length &&
+      invalidations.length === 1 && (invalidations[0] === 'favorite' || invalidations[0] === LOCAL_STORE_PULSE_CURSOR))
 }
 
 async function loadIssues(scope: Scope, manifest: IssueManifest, signal?: AbortSignal) {
@@ -211,6 +232,11 @@ export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, sign
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const prefetched = pageNumber === 0 ? await firstPage : undefined
     const page = prefetched ?? await readLocalIssueChanges(meta, checkpoint, signal)
+    if (pageNumber === 0 && onlyFavoritesChanged(page, meta)) {
+      // Verify the cursors and transaction order before retaining the mounted view.
+      planLocalChanges({ ...page, transactions: page.transactions.map(tx => ({ ...tx, invalidations: [] })) }, meta.head, meta.authzEpoch, true)
+      throw new LocalStoreFavoritesRefresh(page.head, page.revision)
+    }
     const delta = planIssueChanges(page, checkpoint)
     for (const { invalidations } of page.transactions) {
       if (invalidations.includes(LOCAL_STORE_PULSE_CURSOR)) pulseWrites++

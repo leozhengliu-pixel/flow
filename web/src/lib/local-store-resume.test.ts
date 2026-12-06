@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountBootstrap } from '@/types/flow'
 import { LocalStoreDB, type LocalMeta } from './local-store-db'
-import { loadLocalWorkspace } from './local-store-resume'
+import { LocalStoreReset } from './local-store-model'
+import { catchUpLocalIssues, loadLocalWorkspace, LocalStoreFavoritesRefresh } from './local-store-resume'
 
 const account = {
   viewer: { id: 'viewer-1' },
@@ -68,5 +69,40 @@ describe('local issue startup budget', () => {
     }], 1024)
     expect(db.readIssueWorkspace).not.toHaveBeenCalled()
     expect(db.close).toHaveBeenCalledOnce()
+  })
+})
+
+describe('favorite invalidations in the local issue journal', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    { name: 'fully accounts for the revision', keepView: true, page: {} },
+    { name: 'shares a page with a Pulse delivery cursor', keepView: true, page: { invalidations: [['pulseDeliveryCursors'], ['favorites']] } },
+    { name: 'also invalidates issues', keepView: false, page: { invalidations: [['favorites', 'issues']] } },
+    { name: 'leaves another metadata change unexplained', keepView: false, page: { revision: '6:18' } },
+    { name: 'advances the issue revision', keepView: false, page: { revision: '5:19' } },
+    { name: 'ends before the journal head', keepView: false, page: { head: '19', hasMore: true } },
+    { name: 'contains an invalid transaction', keepView: false, page: { seq: '17' } },
+    { name: 'changes the access epoch', keepView: false, page: { authzEpoch: '3' } },
+  ])('$name', async ({ keepView, page: { invalidations = [['favorites']], seq = '18', ...stamp } }) => {
+    const meta: LocalMeta = {
+      ...authority, schema: 2, build: 'fixture', workspaceKey: 'acme', baseline: 'saved',
+      bootstrapAt: 0, lastAccessAt: 0, fullCollections: ['issue'], bytes: 0,
+      resume: { schema: 2, revision: '4:18', eventCursor: '12', issueCount: 1, issueFingerprint: 0 },
+    }
+    const head = String(17 + invalidations.length)
+    const revision = `${4 + invalidations.length}:18`
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      authzEpoch: '2', head, next: head, revision, eventCursor: '13', hasMore: false, resyncRequired: false, ...stamp,
+      transactions: invalidations.map((kinds, index) => ({
+        seq: String(Number(seq) + index), txId: `change-${index}`, invalidations: kinds, upserts: [], removals: [],
+      })),
+    })))
+    const writeWithinBudget = vi.fn()
+    const result = await catchUpLocalIssues({ writeWithinBudget } as unknown as LocalStoreDB, meta).catch((error: unknown) => error)
+    expect(result).toBeInstanceOf(LocalStoreReset)
+    expect(result instanceof LocalStoreFavoritesRefresh).toBe(keepView)
+    if (keepView) expect(result).toMatchObject({ head, revision })
+    expect(writeWithinBudget).not.toHaveBeenCalled()
   })
 })

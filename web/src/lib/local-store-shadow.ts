@@ -9,12 +9,14 @@ import {
   type LocalChange, type LocalStoreAuthority, type LocalStoreEraseReason,
 } from './local-store-model'
 import { modelChanges } from './sync-wire'
-import { catchUpLocalIssues, localStoreLoadedWorkspace, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
+import { catchUpLocalIssues, LocalStoreFavoritesRefresh, localStoreLoadedWorkspace, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
 import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-notice'
 
 const reconcileInterval = 60_000
 const manifestInterval = 24 * 60 * 60_000
-type ResumeReset = (viewerId: string, workspaceKey: string, status?: number, keepDatabase?: boolean) => void
+type ResumeReset = (viewerId: string, workspaceKey: string, reset?: {
+  status?: number; keepDatabase?: boolean; retainViewForBaseline?: string
+}) => void
 export type LocalIssueCommit = { changes: LocalChange[] } | { issues: Issue[] }
 type ResumeCommit = (meta: LocalMeta, update: LocalIssueCommit) => void
 
@@ -99,7 +101,7 @@ class ShadowRun {
     if (!db) {
       const retained = hasLocalStore(checkpoint.viewerId, checkpoint.workspaceId)
       this.stop('network-fallback')
-      this.onReset?.(this.viewerId, this.workspaceKey, undefined, retained)
+      this.onReset?.(this.viewerId, this.workspaceKey, { keepDatabase: retained })
       return
     }
     this.db = db
@@ -324,14 +326,14 @@ class ShadowRun {
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (this.meta?.resume && error instanceof LocalStoreReset) {
-        await this.recheckBaselineAuthority(this.meta, error.reason)
+        await this.recheckBaselineAuthority(this.meta, error.reason, error instanceof LocalStoreFavoritesRefresh ? error : undefined)
         return
       }
       if (this.meta?.resume && isLocalStoreQuotaError(error)) {
         if (!this.controller.signal.aborted) {
           measure('reset')
           this.stop('quota')
-          this.onReset?.(this.viewerId, this.workspaceKey, undefined, true)
+          this.onReset?.(this.viewerId, this.workspaceKey, { keepDatabase: true })
         }
       } else if (this.meta?.resume && error instanceof ApiError && [400, 401, 403, 404].includes(error.status)) {
         if (!this.controller.signal.aborted) {
@@ -339,7 +341,7 @@ class ShadowRun {
           const reason = error.status === 401 ? 'session-ended' : error.status === 400 ? 'journal-invalid' : 'access-revoked'
           void this.db?.discard(reason)
           this.stop(reason)
-          this.onReset?.(this.viewerId, this.workspaceKey, error.status)
+          this.onReset?.(this.viewerId, this.workspaceKey, { status: error.status })
         }
       } else if (error instanceof ApiError && error.status === 409) {
         // A busy workspace can change while the server projects the page.
@@ -353,17 +355,23 @@ class ShadowRun {
     }
   }
 
-  private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason) {
+  private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason, favorites?: LocalStoreFavoritesRefresh) {
     const { signal } = this.controller
     let keep = false
     let status: number | undefined
+    let retainViewForBaseline: string | undefined
     let discardReason: LocalStoreEraseReason = 'authority-changed'
     try {
       const manifest = await readLocalIssueManifest(meta, false, signal)
       const retained = retainedLocalAuthority(meta.viewerId, meta.workspaceId, meta.workspaceKey)
       // A browser can close this connection while the database and outbox remain authorized.
       keep = retained?.authzEpoch === manifest.authzEpoch
-      if (keep && this.db?.valid && manifest.authzEpoch === meta.authzEpoch) await this.db.invalidateReadModel(meta, reason)
+      if (keep && this.db?.valid && manifest.authzEpoch === meta.authzEpoch) {
+        const invalidated = await this.db.invalidateReadModel(meta, reason)
+        if (invalidated && favorites?.head === manifest.head && favorites.revision === manifest.revision) {
+          retainViewForBaseline = meta.baseline
+        }
+      }
     } catch (error) {
       if (error instanceof ApiError) status = error.status
       if (isConnectivityError(error) || status === 409 || status === 429) return
@@ -373,7 +381,7 @@ class ShadowRun {
     measure('reset')
     if (!keep) void this.db?.discard(discardReason)
     this.stop(keep ? reason : discardReason)
-    this.onReset?.(this.viewerId, this.workspaceKey, status, keep)
+    this.onReset?.(this.viewerId, this.workspaceKey, { status, keepDatabase: keep, retainViewForBaseline })
   }
 
   private async drainIssues(db: LocalStoreDB, meta: LocalMeta) {
@@ -480,7 +488,7 @@ class ShadowRun {
         }
       } else if (error instanceof ApiError && [403, 404].includes(error.status)) {
         this.stop('access-revoked')
-        this.onReset?.(this.viewerId, this.workspaceKey, error.status)
+        this.onReset?.(this.viewerId, this.workspaceKey, { status: error.status })
       }
     } finally { db?.close() }
     if (!signal.aborted && !hasLocalStore(this.viewerId, workspaceId)) this.stop('authority-changed')

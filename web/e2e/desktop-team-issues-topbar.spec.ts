@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import { readLocalRow } from './local-store/fixture'
 import { test } from './workspace-fixture'
 
 test.skip(({ isMobile }) => isMobile, 'desktop-only top bar parity')
@@ -165,4 +166,55 @@ test('keeps the team Issues top bar controls, view pills and tool group at the d
 
   await header.getByRole('link', { name: 'Setup team notifications' }).click()
   await expect(page).toHaveURL(new RegExp(`/${workspaceKey}/settings/teams/${teamKey}/notifications$`))
+})
+
+test('dismisses the team issue composer during a favorite refresh', async ({ page, request, workspaceKey }) => {
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  const { workspace, teams: [team] } = await (await request.get('/api/bootstrap', { headers })).json() as {
+    workspace: { id: string }; teams: Array<{ id: string; key: string }>
+  }
+  const favoritePath = `/api/favorites/team/${team.id}`
+  expect((await request.put(favoritePath, { headers })).status()).toBe(200)
+  await page.goto(`/${workspaceKey}/team/${team.key}/all`)
+  const header = page.locator('[data-content-view-header]')
+  await expect(header.getByRole('switch', { name: 'Remove from favorites' })).toBeVisible()
+  const checkpoint = async () => await readLocalRow(page, 'workspace', '_meta', workspace.id) as unknown as {
+    baseline: string; resume?: { schema: number }
+  } | undefined
+  const initial = await checkpoint()
+  expect(initial).toHaveProperty('resume.schema', 2)
+
+  const composer = page.locator('[data-flow-motion="create"]')
+  await header.getByRole('button', { name: 'New issue', exact: true }).click()
+  await expect(composer).toBeVisible()
+
+  const refreshStarted = Promise.withResolvers<void>()
+  const releaseRefresh = Promise.withResolvers<void>()
+  await page.route(url => url.pathname === '/api/issue-records/bootstrap', async route => {
+    refreshStarted.resolve()
+    await releaseRefresh.promise
+    await route.continue()
+  })
+  const bell = header.getByRole('link', { name: 'Setup team notifications', exact: true })
+  // Commit a favorite removal with the composer open and press Escape before the new directory arrives.
+  try {
+    expect((await request.delete(favoritePath, { headers })).status()).toBe(204)
+    await refreshStarted.promise
+    await expect(composer).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(composer).toHaveCount(0)
+    await expect(bell).toBeVisible()
+    await bell.click({ trial: true })
+  } finally {
+    releaseRefresh.resolve()
+  }
+
+  await expect.poll(async () => {
+    const next = await checkpoint()
+    return Boolean(next?.resume && next.baseline !== initial?.baseline)
+  }).toBe(true)
+  await expect(header.getByRole('switch', { name: 'Add to favorites' })).toHaveAttribute('aria-checked', 'false')
+  await expect(composer).toHaveCount(0)
+  await bell.click()
+  await expect(page).toHaveURL(`/${workspaceKey}/settings/teams/${team.key}/notifications`)
 })
