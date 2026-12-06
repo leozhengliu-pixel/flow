@@ -117,7 +117,7 @@ func (s *server) beginResourceSubview(w http.ResponseWriter, r *http.Request, ki
 	if access, ok := requestPointResourceAuthority(r, kind, id); ok {
 		return access, true
 	}
-	if authenticated, _ := r.Context().Value(authenticatedCredentialKey{}).(bool); !authenticated {
+	if _, authenticated := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); !authenticated {
 		return store.AccessContext{}, true
 	}
 	access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))

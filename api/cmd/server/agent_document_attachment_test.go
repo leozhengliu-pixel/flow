@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -281,6 +282,48 @@ func TestAgentDocumentAttachment(t *testing.T) {
 				t.Fatalf("file type status=%s, error=%q", call.Status, call.Error)
 			}
 		})
+		t.Run("PrivateTeamOutsider", func(t *testing.T) {
+			team := authRequest[domain.Team](t, f.owner.client, http.MethodPost, f.url+"/api/workspaces/"+attachmentTestWorkspace+"/teams", map[string]any{
+				"name": "Private documents", "key": "VAULT", "private": true,
+			}, attachmentTestWorkspace, http.StatusCreated)
+			private := authRequest[domain.Document](t, f.owner.client, http.MethodPost, f.url+"/api/documents", map[string]any{
+				"title": "Private briefing", "content": "Private body", "teamIds": []string{team.ID},
+			}, attachmentTestWorkspace, http.StatusCreated)
+			_, call := f.call(t, f.reader.client, fileCard(readerFile)+"\n\nAttach this file.", readerFile.URL, private.ID, "append")
+			if call.Status != "error" || call.Error != "This resource is outside your teams" {
+				t.Fatalf("private team status=%s, error=%q", call.Status, call.Error)
+			}
+			saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+private.ID, nil, attachmentTestWorkspace, http.StatusOK)
+			if len(saved.Attachments) != 0 || saved.Content != private.Content {
+				t.Fatalf("refused call wrote attachments=%+v or body=%q", saved.Attachments, saved.Content)
+			}
+		})
+		t.Run("RevokedSession", func(t *testing.T) {
+			editorFile := uploadPresentation(t, f.editor.client, f.url, presentation)
+			origin, err := url.Parse(f.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cookies := f.editor.client.Jar.Cookies(origin)
+			session := slices.IndexFunc(cookies, func(cookie *http.Cookie) bool { return cookie.Name == sessionCookieName })
+			if session < 0 {
+				t.Fatal("editor has no session cookie")
+			}
+			f.model.mu.Lock()
+			turn := len(f.model.inputs)
+			f.model.wait = func(n int) {
+				if n == turn {
+					if err := f.store.Logout(t.Context(), cookies[session].Value); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			f.model.mu.Unlock()
+			_, call := f.call(t, f.editor.client, fileCard(editorFile)+"\n\nAttach this file.", editorFile.URL, doc.ID, "append")
+			if call.Status != "error" || call.Error != "This resource is outside your teams" {
+				t.Fatalf("revoked session status=%s, error=%q", call.Status, call.Error)
+			}
+		})
 		saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, attachmentTestWorkspace, http.StatusOK)
 		if len(saved.Attachments) != 0 || saved.Content != doc.Content {
 			t.Fatalf("refused calls wrote attachments=%+v or body=%q", saved.Attachments, saved.Content)
@@ -288,7 +331,7 @@ func TestAgentDocumentAttachment(t *testing.T) {
 		if copies := countAgentDocumentAssets(t, f.uploadPath); copies != before {
 			t.Fatalf("refused calls wrote %d storage objects", copies-before)
 		}
-		t.Logf("6 refusals, attachments=%d, storage copies=0", len(saved.Attachments))
+		t.Logf("refused attachments=%d, storage copies=0", len(saved.Attachments))
 	})
 }
 
