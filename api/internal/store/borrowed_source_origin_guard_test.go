@@ -132,7 +132,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "8592cdda74ae7f00cede5896f3bcca4285c11859096fbf41c9f5daf20ee3472d",
+		"resource_access.go":                                  "ff60d66b791a14c75066cde3cf226ca9beba69e6d382828e691da70ea1533561",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "e54d65fee0e249008b18183946dcfa13ea03e13fcb1587b012643b2715825ba0",
@@ -176,10 +176,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go":  "b8d91432d6ad5743e7063b702b42936bc26bb5625dd95a59310b5fc502899212",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
-		"project_reads.go": "5aa45b4f0e610a0bc772419853a2ac652c95a5a04858fb9309fcafeaf4dca655",
+		"project_reads.go": "4edc9fcfd7e0aa0f5ec063f9d9affcb29d18a44711224f3f34898a1b1c5a1925",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "b0a1229d74ac4943e5fbebbfff3b7d9768734c006ec7eb6878191a025f7bbed7",
+		"../../cmd/server/internal_record_requirements.go": "65ffcf6f2743eb6d427e4d47c3f372a13d8de0cc90a6ada8f639a8331b1789e5",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
 		// A resource directory can replace its installed source with owned

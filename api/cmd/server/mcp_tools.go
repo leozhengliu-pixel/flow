@@ -41,6 +41,11 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	defer release()
 	started := time.Now()
 	result, err := s.runFlowTool(ctx, actor, name, args)
+	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
+		// Read again under the same admitted bearer. The first attempt has
+		// already released its output and did not run a mutation.
+		result, err = s.runFlowTool(ctx, actor, name, args)
+	}
 	if err != nil {
 		logger := requestLoggerFrom(ctx)
 		if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
@@ -65,10 +70,10 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		return s.attachAgentSessionFile(ctx, actor, args)
 	}
 	tool, known := flowToolByName(name)
-	if known && tool.Access == "write" || mcpIssueQueryTool(name) || mcpAgentSessionTool(name) || name == "list_projects" || name == "get_project" || name == "list_milestones" {
+	if known && tool.Access == "write" || mcpIssueQueryTool(name) || mcpAgentSessionTool(name) || mcpProjectReadTool(name) {
 		var err error
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {
-			authentication, authErr := s.store.AuthenticateAPIKeyRecord(ctx, actor.WorkspaceKey, actor.APIKey.SecretHash, applicationApproved)
+			authentication, authErr := s.recheckAdmittedAPIKey(ctx, actor.WorkspaceKey, authenticatedCredential{userID: actor.User.ID, apiKey: &actor.APIKey})
 			if authErr != nil {
 				return nil, fmt.Errorf("credential access was revoked")
 			}

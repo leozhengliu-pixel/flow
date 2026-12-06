@@ -168,10 +168,16 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 	return actor, nil
 }
 
-func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, bool, error) {
+func mcpProjectReadTool(name string) bool {
 	switch name {
 	case "list_projects", "get_project", "list_milestones":
-	default:
+		return true
+	}
+	return false
+}
+
+func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, bool, error) {
+	if !mcpProjectReadTool(name) {
 		return nil, false, nil
 	}
 	access, err := s.store.ResolveAccess(ctx, actor.WorkspaceKey, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID), &actor.APIKey)

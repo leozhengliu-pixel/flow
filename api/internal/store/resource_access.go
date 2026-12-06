@@ -252,6 +252,11 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 	if err != nil {
 		return err
 	}
+	if current.WorkspaceID == access.WorkspaceID && current.policy.stamp != p.stamp {
+		// Compatibility policy and record data are bound to the metadata
+		// revision. Reread both before deciding whether access changed.
+		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	}
 	if current.AuthzEpoch != access.AuthzEpoch {
 		return ErrAuthForbidden
 	}

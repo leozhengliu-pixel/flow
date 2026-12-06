@@ -97,10 +97,7 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			return true
 		}
 		if err := s.store.ValidateAccess(r.Context(), result.access); err != nil {
-			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-			if attempt == 0 && credential.apiKey != nil && !s.store.RecordJournalReady() && errors.Is(err, store.ErrAuthForbidden) {
-				// Without the journal, even a usage write can stale the policy.
-				// Discard the detail and reauthorize under the admitted credential.
+			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
 				result.release()
 				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
 					continue

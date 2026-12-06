@@ -331,7 +331,7 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects/{id}", service.getProjectRecord)
 
-	for _, change := range []string{"actor", "usage", "subject", "scopes", "teams", "revocation"} {
+	for _, change := range []string{"actor", "usage", "metadata", "subject", "scopes", "scope-removed", "teams", "revocation"} {
 		t.Run(change, func(t *testing.T) {
 			keyID := "key-delivery-" + change
 			bearer := "test-bearer-" + change
@@ -362,6 +362,10 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 					if lookups != 1 || change == "actor" {
 						return
 					}
+					if change == "metadata" {
+						writeUnrelatedAgentSkill(t, db, "during-project-delivery")
+						return
+					}
 					if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery_update", keyID, nil, func(data *domain.Bootstrap) error {
 						for i := range data.APIKeys {
 							key := &data.APIKeys[i]
@@ -375,6 +379,8 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 								key.SubjectUserID = actor.ID
 							case "scopes":
 								key.Scopes = []string{"read", "write"}
+							case "scope-removed":
+								key.Scopes = []string{"create_issues"}
 							case "teams":
 								key.TeamRestriction, key.TeamIDs = "selected", []string{teamID}
 							case "revocation":
@@ -390,14 +396,14 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 				mux.ServeHTTP(w, r)
 			})).ServeHTTP(w, r)
 			want := http.StatusForbidden
-			if change == "actor" || change == "usage" {
+			if change == "actor" || change == "usage" || change == "metadata" {
 				want = http.StatusOK
 			}
 			if w.Code != want || strings.Contains(w.Body.String(), description) != (want == http.StatusOK) {
 				t.Fatalf("project delivery status=%d, want %d: %.200s", w.Code, want, w.Body)
 			}
 			wantLookups := 1
-			if change == "usage" {
+			if change == "usage" || change == "metadata" {
 				wantLookups = 2
 			}
 			if lookups != wantLookups {
