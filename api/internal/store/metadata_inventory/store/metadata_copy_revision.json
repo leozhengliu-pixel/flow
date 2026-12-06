@@ -54,7 +54,7 @@
         "store/SQLiteStore.mutateProjectRecordSelection",
         "store/SQLiteStore.mutateTeamMetadata"
       ],
-      "reason": "No HOT route or ticker reaches this literal locked refresh with FLOW_BOUNDED_METADATA on: TestWriteChainHotBoundaries (cmd/server) walks every flag-on reference of cmd/server and internal/store back from the five legacy write/install/refresh targets with first-return dominance (TestGuardDetectsFlagOnReach probes it). Its HOT inventory caller mutateTeamMetadata is closed (no flag-on reference; dispatchMutation's always-returning bounded block is pinned, TestScaleTeamMetadataCallset) and mutateProjectRecordSelection's callers are flag-off or COLD. Its allow-list is empty; flag-off behaviour is unchanged."
+      "reason": "TestWriteChainHotBoundaries checks that no HOT route or ticker reaches the decoded copy refresh. TestScaleTeamMetadataCallset pins dispatch through the serving team writer. Decoded COLD facades still use locked refreshes where they own a callback copy."
     },
     "setWorkspaceLocked": {
       "owner": "P21",

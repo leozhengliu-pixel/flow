@@ -6,6 +6,10 @@ formats, public routes and wire negotiation also appear where they constrain a
 deletion. Trace those callers before deleting any code shared with bounded
 production traffic.
 
+The indexes preserve the baseline for the retirement work. See
+[Bounded Metadata](bounded-metadata.md) for current startup, preparation and
+recovery procedures.
+
 ## Settings
 
 SQLite, MySQL and PostgreSQL all default to the new residency, hydration, journal

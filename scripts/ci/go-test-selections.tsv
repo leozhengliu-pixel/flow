@@ -484,7 +484,7 @@ dialect	./cmd/server	TestScaleColdWritersPulseSchedulerWithApplicationMembers
 dialect	./cmd/server	TestScaleCommentActionClaimRaceOutcomes
 dialect	./cmd/server	TestScaleCommentActionGenerationOutcomes
 dialect	./cmd/server	TestScaleCommentActionResolutionOutcomes
-dialect	./cmd/server	TestScaleCommentActionSettingStartDifferential
+dialect	./cmd/server	TestScaleCommentActionSettingStartsGenerationAfterReopen
 dialect	./cmd/server	TestScaleCommitBeforePublishKill
 dialect	./cmd/server	TestScaleCommitChild
 dialect	./cmd/server	TestScaleCompactHeadAndMixedReaderEnvelope

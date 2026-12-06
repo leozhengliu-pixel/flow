@@ -20,7 +20,7 @@
     "Bootstrap": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "TestStoreWrapperHotBoundaries (cmd/server) type-checks cmd/server and internal/store together and walks every flag-on reference to this wrapper backwards: direct calls, function and method values, interface method sets, goroutine launches and captured literals, with flag-off-only branches (negated/conjoined flag conditions, flag locals, handled results, rebound function values, returning bounded branches) excluded. With FLOW_BOUNDED_METADATA on no HOT inventory route, ticker or consumer reaches it: PATCH /api/issues/{id} is rewritten to the record route before dispatch (updateIssue is unrouted), the coding runtime Bootstrap is internal/coding's protocol (pinned name collision), and every other caller (deleteIssue, MCP/agent tools) is COLD. The literal body is unchanged and still clones and hydrates; this review certifies only HOT unreachability, not a bounded body.",
+      "reason": "TestStoreWrapperHotBoundaries checks serving reachability through calls, function values, interfaces and goroutines. PATCH /api/issues/{id} dispatches to the record route. Bootstrap still clones and hydrates on a COLD facade for callers that own a full projection.",
       "accessors": [
         "Bootstrap",
         "BootstrapFor"

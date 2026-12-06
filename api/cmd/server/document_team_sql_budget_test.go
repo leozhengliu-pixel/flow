@@ -293,6 +293,7 @@ func portableTeamSettingsPatchStatement(query, dialect string) bool {
 		"INSERT INTO record_journal_events(event_id,journal_id,workspace_id)",
 		"DELETE FROM record_journal_event_pending WHERE tx_id=?",
 		"SELECT 1 FROM document_checkpoints LIMIT 1",
+		"SELECT LENGTH(r.data),r.collection_order, CASE WHEN LENGTH(r.data)<=4096 THEN r.data ELSE SUBSTR(r.data,1,64) END,COALESCE(c.omitted,0) FROM workspace_metadata_records r LEFT JOIN metadata_catalog c",
 		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?",
 		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
 	} {
@@ -315,7 +316,6 @@ func portableTeamSettingsPatchStatement(query, dialect string) bool {
 	case "mysql":
 		prefixes = []string{
 			"SELECT NOT EXISTS(SELECT 1 FROM metadata_catalog_collections WHERE workspace_key=? AND field=?) AND EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=?)",
-			"SELECT LENGTH(r.data),r.collection_order, CASE WHEN LENGTH(r.data)<=4096 THEN r.data ELSE SUBSTR(r.data,1,64) END,COALESCE(c.omitted,0) FROM workspace_metadata_records r LEFT JOIN metadata_catalog c",
 			"SELECT p.workspace_key,p.document_id FROM document_checkpoints p JOIN (SELECT workspace_key,record_key FROM record_journal_dirty WHERE tx_id=? AND field='documents')",
 			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teamSettings')),",
 			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teams')),",
