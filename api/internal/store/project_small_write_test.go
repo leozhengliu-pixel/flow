@@ -1,16 +1,140 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
+	for _, create := range []bool{true, false} {
+		name := "resource"
+		if create {
+			name = "create"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
+			const id = "prepared-project"
+			if !create {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "project resource fixture"), workspace, "project.created", id, nil, func(data *domain.Bootstrap) error {
+					data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Before"})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+				t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+			}
+			view := coldIncrementalReloadedView(t, f, workspace)
+			membershipReads, callbacks, events := 0, 0, 0
+			journalPrepared := false
+			view.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { events++ })
+			ctx := WithSQLStatementObserver(ContextWithActor(t.Context(), actor), func(q string) {
+				journalPrepared = journalPrepared || strings.HasPrefix(q, "INSERT INTO record_journal(")
+				if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM workspace_memberships") && strings.Contains(q, "status") {
+					membershipReads++
+					if view.dialect != "sqlite" && strings.Contains(q, " FOR SHARE") != (callbacks != 0) {
+						t.Errorf("unexpected membership lock at callback count %d: %s", callbacks, q)
+					}
+					if create && view.dialect == "mysql" && strings.Contains(q, " FOR SHARE") && !journalPrepared {
+						t.Error("project create took its membership lock before the journal was prepared")
+					}
+				}
+			})
+			prepare := func() error {
+				if membershipReads != 1 || callbacks != 0 {
+					t.Errorf("callback after %d membership reads and %d callbacks", membershipReads, callbacks)
+				}
+				callbacks++
+				if view.dialect == "sqlite" {
+					return nil
+				}
+				// This update must finish before the callback returns. The
+				// subsequent locking read must see and reject the suspension.
+				change, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				_, err := f.db.ExecContext(change, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, actor.ID)
+				return err
+			}
+			var err error
+			if create {
+				err = view.CreateProjectRecord(ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+					data.Projects = []domain.Project{{ID: id, Name: "Prepared", Position: *position}}
+					return id, prepare()
+				})
+			} else {
+				link := domain.ProjectResource{ID: "prepared-link", ProjectID: id, URL: "https://example.test/project"}
+				err = view.AddProjectResource(ctx, workspace, id, domain.ProjectResourceMutationInput{URL: &link.URL}, func(data *domain.Bootstrap) error {
+					data.Projects[0].Resources = append(data.Projects[0].Resources, link)
+					return prepare()
+				})
+			}
+			if view.dialect == "sqlite" {
+				if err != nil || events != 1 {
+					t.Fatalf("project write published %d events: %v", events, err)
+				}
+			} else if !errors.Is(err, ErrAuthForbidden) || events != 0 {
+				t.Fatalf("suspended actor's write published %d events: %v", events, err)
+			}
+			if create && view.dialect == "mysql" {
+				var writes int
+				if err := f.db.QueryRowContext(t.Context(), `SELECT
+					(SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?)+
+					(SELECT COUNT(*) FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?)+
+					(SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND aggregate_id=?)`,
+					workspace, id, workspace, id, f.data.Workspace.ID, id).Scan(&writes); err != nil || writes != 0 {
+					t.Fatalf("rejected create left %d writes: %v", writes, err)
+				}
+			}
+			if membershipReads != 2 || callbacks != 1 {
+				t.Fatalf("write made %d membership reads and %d callbacks", membershipReads, callbacks)
+			}
+		})
+	}
+}
+
+func TestSmallProjectCreateKeepsPreparationAcrossSQLiteActivity(t *testing.T) {
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
+		t.Skip("requires a SQLite write snapshot")
+	}
+	f := journalScaleDatabase(t)
+	workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	ctx := ContextWithActor(t.Context(), actor)
+	const id = "project-after-activity"
+	var callbacks, events int
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "project.created" {
+			events++
+		}
+	})
+	err := view.CreateProjectRecord(ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+		callbacks++
+		// This commit invalidates the SQLite write snapshot without changing
+		// the metadata revision or authority used to prepare the project.
+		_, err := f.db.ExecContext(ctx, `UPDATE workspace_memberships SET last_seen_at=? WHERE workspace_id=? AND user_id=?`,
+			formatStoredTime(time.Now().UTC().Add(time.Duration(callbacks)*time.Minute)), f.data.Workspace.ID, actor.ID)
+		data.Projects = []domain.Project{{ID: id, Name: "Prepared", Position: *position}}
+		return id, err
+	})
+	if err != nil || callbacks != 1 || events != 1 {
+		t.Fatalf("create ran %d callbacks and published %d events: %v", callbacks, events, err)
+	}
+}
 
 func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")

@@ -1107,14 +1107,13 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	}
 	e.candidate = nil
 	defer publication.Close()
-	if err := tx.Commit(); err != nil {
+	if err := tx.commit(func() error {
+		outcome.written = true
+		return publication.Install()
+	}); err != nil {
 		if errors.Is(err, ErrConcurrentWrite) {
 			return residentFallback("concurrent commit")
 		}
-		return err
-	}
-	outcome.written = true
-	if err := publication.Install(); err != nil {
 		return err
 	}
 	traceMark(ctx, "commit")

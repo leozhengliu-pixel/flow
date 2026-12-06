@@ -28,6 +28,9 @@ type IssueBootstrapRead struct {
 	body      *bootstrapBodyProjection
 	owner     *ResourceRead
 	access    AccessContext
+	epoch     string
+	head      string
+	keyed     bool
 	principal string
 	borrowed  bool
 	output    *issueBootstrapOutput
@@ -41,6 +44,7 @@ type IssueBootstrapRead struct {
 }
 
 type residentBootstrapKey struct{}
+type bootstrapJournalHeadKey struct{}
 
 var issueBootstrapOmissions = []string{
 	"ProjectUpdates", "InitiativeUpdates", "ProviderJobs", "CommentActions",
@@ -77,6 +81,15 @@ var residentBootstrapFields, residentAuthenticatedBootstrapFields, residentBoots
 // decoded image of the workspace's generation.
 func WithResidentBootstrap(ctx context.Context) context.Context {
 	return context.WithValue(ctx, residentBootstrapKey{}, true)
+}
+
+// WithBootstrapJournalHead captures a replay cursor in the bootstrap's SQL snapshot.
+func WithBootstrapJournalHead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, bootstrapJournalHeadKey{}, true)
+}
+
+func (r *IssueBootstrapRead) JournalSnapshot() (epoch, head string) {
+	return r.epoch, r.head
 }
 
 func residentBootstrapRequested(ctx context.Context) bool {
@@ -127,7 +140,7 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace string) (_ *sqlTx, err error) {
 	s := r.owner.store
 	resident := residentBootstrapRequested(ctx)
-	const snapshotAttempts = 6
+	const snapshotAttempts = 3
 	var tx *sqlTx
 	defer func() {
 		if err != nil && tx != nil {
@@ -146,8 +159,9 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			return nil, err
 		}
 		var stamp copyStamp
+		adopted := false
 		if s.RecordJournalReady() {
-			stamp, err = readMetadataStamp(ctx, tx, workspace)
+			stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
 			if err != nil {
 				return nil, err
 			}
@@ -167,6 +181,13 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		if !errors.Is(err, ErrResourceAccessChanged) {
 			return nil, accessChangedDuringRead(err)
 		}
+		if adopted = r.owner.adoptDirectorySnapshotSource(ctx, workspace, stamp); adopted {
+			// Match the snapshot before building or borrowing its image. An
+			// image build may wait for work admission, so do it after release.
+			if !resident {
+				return tx, nil
+			}
+		}
 		if !resident || attempt > snapshotAttempts {
 			defer telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover).End()
 			if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields); err != nil {
@@ -178,6 +199,9 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			return nil, err
 		}
 		tx = nil
+		if adopted {
+			continue
+		}
 		if attempt == snapshotAttempts {
 			refresh := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRefresh)
 			s.tryRefreshKnownMetadataSource(ctx, workspace)
@@ -316,7 +340,7 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID}
+	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID, keyed: key != nil}
 	defer func() {
 		if err != nil {
 			read.Close()
@@ -436,23 +460,48 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	snapshot = context.WithValue(snapshot, workspaceReadKey{}, workspaceRead{
 		database: s.db, workspace: workspace, reader: tx, metadata: read.Data,
 	})
-	// Access is retained for the encoding boundary. Its memo owns policy
-	// values until this read closes, including after the SQL snapshot ends.
-	memoContext, _ := withResourcePolicyMemo(snapshot, read.owner)
 	document := &DocumentRead{Data: read.Data, owner: read.owner}
-	if err := document.documentProjectionWork(memoContext, read.Data.Workspace.ID, userID); err != nil {
-		return nil, err
+	if read.epoch != "" {
+		// The policy snapshot already carries the live epoch for delivery.
+		// Use one admitted principal row for the viewer and avoid building a
+		// second team policy that neither projection nor encoding consumes.
+		user, role, _, principalErr := s.resourceAccessPrincipal(snapshot, read.Data.Workspace.ID, userID, func(bytes uint64) error {
+			return read.owner.reserve(snapshot, bytes)
+		})
+		if principalErr != nil {
+			return nil, principalErr
+		}
+		if err := document.documentDirectoryProjectionWork(snapshot, userID, role); err != nil {
+			return nil, err
+		}
+		data := CloneHydratedReadSnapshot(snapshot, read.Data)
+		stripTrashLinks(&data)
+		read.Data, err = s.pagedWorkspaceProjection(snapshot, data, userID, &domain.WorkspaceMember{User: user, Role: role})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Borrowed and compatibility reads retain the original access checks.
+		memoContext, _ := withResourcePolicyMemo(snapshot, read.owner)
+		if err := document.documentProjectionWork(memoContext, read.Data.Workspace.ID, userID); err != nil {
+			return nil, err
+		}
+		read.access, err = s.ResolveAccess(memoContext, workspace, userID, key)
+		if err != nil {
+			return nil, err
+		}
+		read.Data, err = s.PagedWorkspaceMetadata(memoContext, workspace, userID)
 	}
-	read.access, err = s.ResolveAccess(memoContext, workspace, userID, key)
-	if err != nil {
-		return nil, err
-	}
-	read.Data, err = s.PagedWorkspaceMetadata(memoContext, workspace, userID)
 	if outputErr := metadataOutputError(snapshot); outputErr != nil {
 		return nil, outputErr
 	}
 	if err != nil {
 		return nil, err
+	}
+	if read.epoch != "" && snapshot.Value(bootstrapJournalHeadKey{}) == true && key == nil {
+		if head, err := s.RecordJournalHead(snapshot, read.Data.Workspace.ID); err == nil {
+			read.head = head
+		}
 	}
 	read.Data.ProjectUpdates, read.Data.InitiativeUpdates = nil, nil
 	read.Data.ProviderJobs, read.Data.CommentActions = nil, nil
@@ -470,6 +519,17 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 
 func (r *IssueBootstrapRead) validateAccess(ctx context.Context) error {
 	s := r.owner.store
+	if r.epoch != "" {
+		workspaceID := r.Data.Workspace.ID
+		current, err := s.AuthzEpoch(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		if current == r.epoch || !r.keyed && s.sessionPolicyEpoch(ctx, workspaceID, r.epoch) != "" {
+			return nil
+		}
+		return ErrAccessChanged
+	}
 	err := s.ValidateAccess(ctx, r.access)
 	if errors.Is(err, ErrAuthForbidden) && s.SessionAccessEpoch(ctx, r.access) != "" {
 		return nil

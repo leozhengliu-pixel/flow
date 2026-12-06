@@ -127,7 +127,7 @@ func (r *AttachmentVisibilityRead) Project(ctx context.Context, userID string) (
 		return domain.Bootstrap{}, err
 	}
 	if err := s.ValidateAccess(ctx, access); err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, accessChangedDuringRead(err)
 	}
 	return data, ctx.Err()
 }

@@ -132,6 +132,10 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 	if !ok {
 		return data, ErrAuthForbidden
 	}
+	return s.pagedWorkspaceProjection(ctx, data, userID, nil)
+}
+
+func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember) (domain.Bootstrap, error) {
 	if err := s.mergeTeamDefaultFavorites(ctx, &data, userID); err != nil {
 		return data, err
 	}
@@ -150,7 +154,7 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 	// Customer requests linked to issues: the team filter below only sees the
 	// (empty) paged issue list, so their issues are checked by id instead.
 	customerRequests := slices.Clone(data.CustomerRequests)
-	data, ok, err := s.projectBootstrapForUser(ctx, data, userID)
+	data, ok, err := s.projectBootstrapForMembership(ctx, data, userID, viewer)
 	if err != nil {
 		return data, err
 	}

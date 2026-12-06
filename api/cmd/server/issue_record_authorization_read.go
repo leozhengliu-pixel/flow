@@ -58,19 +58,14 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				writeAuthorizationReadFailure(w, r, err)
 				return
 			}
-			if (directory || bootstrapRoute) && retry.workspace != "" && attempt < 2 {
-				reload := s.store.ReloadWorkspace
-				if issueBootstrap {
-					enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRefresh)
-					reload = s.store.RefreshInstalledMetadataSource
-				}
-				if err := reload(r.Context(), retry.workspace); err != nil {
+			if !issueBootstrap && (directory || bootstrapRoute) && retry.workspace != "" && attempt < 2 {
+				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
 					publicDirectoryError(w, r, err)
 					return
 				}
 			}
 		}
-		if !patch {
+		if !patch && !issueBootstrap {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}

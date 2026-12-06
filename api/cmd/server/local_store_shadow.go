@@ -71,14 +71,26 @@ func (s *server) stampLocalStoreResponse(w http.ResponseWriter, r *http.Request,
 		w.Header().Set(localStoreHeader, localStoreDisabledValue)
 		return
 	}
-	if r.Method != http.MethodGet || r.URL.Path != "/api/bootstrap" && r.URL.Path != "/api/issue-records/bootstrap" ||
-		requested != localStoreShadowCapability || r.Header.Get("X-Flow-Projection") != "" {
+	if !localStoreBootstrapRequested(r) || s.ownedIssueBootstrap(r) && !s.authDisabled {
 		return
 	}
 	stamp, ok := s.localStoreAuthority(r, workspace)
-	if !ok {
-		return
+	if ok {
+		writeLocalStoreStamp(w, stamp)
 	}
+}
+
+func localStoreBootstrapRequested(r *http.Request) bool {
+	return r.Method == http.MethodGet && (r.URL.Path == "/api/bootstrap" || r.URL.Path == "/api/issue-records/bootstrap") &&
+		r.Header.Get(localStoreHeader) == localStoreShadowCapability && r.Header.Get("X-Flow-Projection") == ""
+}
+
+func (s *server) bootstrapWantsJournalHead(r *http.Request) bool {
+	_, ready := s.syncV2Journal()
+	return ready && !s.authDisabled && localStoreBootstrapRequested(r) && localStoreBrowserViewer(r) != "" && s.localStoreAllowed(workspaceKey(r))
+}
+
+func writeLocalStoreStamp(w http.ResponseWriter, stamp localStoreStamp) {
 	raw, err := json.Marshal(stamp)
 	if err == nil {
 		w.Header().Set("Cache-Control", "private, no-store")

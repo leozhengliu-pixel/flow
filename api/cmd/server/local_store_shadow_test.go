@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func enableLocalStoreShadowTest(t *testing.T) {
@@ -92,6 +93,59 @@ func TestLocalStoreShadowAuthority(t *testing.T) {
 			f.service.syncManifest(w, r)
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("disabled issue manifest returned %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestLocalStoreShadowPagedBootstrapUsesReadAuthority(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := newScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			member := f.principals[2]
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &server{store: view}
+			want, ok := service.localStoreAuthority(member.request(workspace), workspace)
+			if !ok {
+				t.Fatal("could not read expected authority")
+			}
+			serve := func() (*httptest.ResponseRecorder, int) {
+				heads := 0
+				r := member.request(workspace)
+				ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+					if strings.Contains(query, "SELECT head FROM workspace_record_journal_heads") {
+						heads++
+					}
+				})
+				r = r.WithContext(ctx)
+				r.URL.Path = "/api/issue-records/bootstrap"
+				r.Header.Set(localStoreHeader, localStoreShadowCapability)
+				r, closeOutput := beginRequestResourceReads(r)
+				defer closeOutput()
+				w := httptest.NewRecorder()
+				service.stampLocalStoreResponse(w, r, workspace)
+				if heads != 0 || w.Header().Get(localStoreHeader) != "" {
+					t.Fatal("middleware resolved separate authority for the paged bootstrap")
+				}
+				service.issueRecordsBootstrap(w, r)
+				return w, heads
+			}
+			w, heads := serve()
+			var got localStoreStamp
+			if err := json.Unmarshal([]byte(w.Header().Get(localStoreHeader)), &got); w.Code != http.StatusOK || err != nil || got != want || heads != 1 {
+				t.Fatalf("paged bootstrap answered %d with stamp %+v, want %+v and one head read, got %d: %v", w.Code, got, want, heads, err)
+			}
+			if err := repo.RemoveMember(t.Context(), f.data.Workspace.ID, member.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			w, heads = serve()
+			if w.Code != http.StatusForbidden || w.Header().Get(localStoreHeader) != "" || heads != 0 {
+				t.Fatalf("revoked member got %d with %d head reads and stamp %q", w.Code, heads, w.Header().Get(localStoreHeader))
 			}
 		})
 	}

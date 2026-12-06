@@ -1,5 +1,5 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { toast } from '@/lib/toast'
 import { insertEmbedFiles } from './file-extension'
@@ -158,8 +158,14 @@ export const DescriptionImage = Node.create({
           if (!images.length && !rest.length) return false
           event.preventDefault()
           syncFilePasteCaret(view)
-          const uploaded = images.length ? insertImageFiles(view, images, editor.storage.image.upload) : false
-          return insertEmbedFiles(view, rest, editor.storage.image.upload) || uploaded
+          const { doc, selection } = view.state
+          const upload = editor.storage.image.upload
+          // Without a live text caret, a selected attachment is the insertion anchor.
+          const afterCard = selection instanceof NodeSelection && ['file', 'video', 'image'].includes(selection.node.type.name)
+            ? selection.to : undefined
+          const uploaded = insertImageFiles(view, images, upload, afterCard)
+          const embedPos = afterCard === undefined ? undefined : afterCard + view.state.doc.content.size - doc.content.size
+          return insertEmbedFiles(view, rest, upload, embedPos) || uploaded
         },
         handleDrop(view, event, _slice, moved) {
           if (moved) return false

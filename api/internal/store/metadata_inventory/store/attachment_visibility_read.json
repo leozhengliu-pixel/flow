@@ -9,7 +9,7 @@
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Owned source for upload visibility in GET /uploads/{name} and signed file reads.",
-      "callers": ["server/server.boundedWorkspaceAttachmentVisible"]
+      "callers": ["server/server.readWorkspaceAttachmentVisibility"]
     },
     "Project": {
       "owner": "P21",
@@ -18,7 +18,7 @@
       "accessors": ["PagedWorkspaceMetadata"],
       "temperature": "hot",
       "temperatureReason": "Viewer projection for upload visibility.",
-      "callers": ["server/server.boundedWorkspaceAttachmentVisible"]
+      "callers": ["server/server.readWorkspaceAttachmentVisibility"]
     }
   }
 }

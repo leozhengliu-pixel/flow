@@ -425,7 +425,7 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 				w := httptest.NewRecorder()
 				repo.MetadataWorkPeakForTesting()
 				began := time.Now()
-				handler.ServeHTTP(w, r)
+				handler.ServeHTTP(&writeAdmissionWriter{ResponseWriter: w, ctx: requestCtx, admission: admission}, r)
 				duration := time.Since(began)
 				work := repo.MetadataWorkPeakForTesting()
 				cancel()
@@ -435,7 +435,7 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 				}
 				repo.SetWorkspaceCoordinator(nil)
 				if w.Code != route.status {
-					t.Fatalf("response status = %d, want %d", w.Code, route.status)
+					t.Fatalf("response status = %d, want %d (server timing %q)", w.Code, route.status, w.Header().Values("Server-Timing"))
 				}
 				if _, count := admission.LockWait(); count != 0 {
 					t.Fatalf("point write waited %d times for writeMu", count)

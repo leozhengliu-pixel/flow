@@ -23,13 +23,21 @@ const issueBootstrapAttempts = 3
 // workspace (answered 404 "workspace not found").
 var errIssueBootstrapWorkspaceNotFound = errors.New("workspace not found")
 
+func (s *server) ownedIssueBootstrap(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/issue-records/bootstrap" && s.store.BoundedMetadataEnabled()
+}
+
 // The HTTP stream owns opaque body references. In-process bootstrap consumers
 // continue to use their independent typed input contract.
 func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	// The read may come from the workspace's resident decoded image; this
 	// handler then encodes Data itself, exactly as flag-off does.
-	resident := r.WithContext(store.WithResidentBootstrap(r.Context()))
+	ctx := store.WithResidentBootstrap(r.Context())
+	if s.bootstrapWantsJournalHead(r) {
+		ctx = store.WithBootstrapJournalHead(ctx)
+	}
+	resident := r.WithContext(ctx)
 	var read *store.IssueBootstrapRead
 	for attempt := 1; ; attempt++ {
 		var err error
@@ -69,12 +77,15 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer read.Close()
+	if epoch, head := read.JournalSnapshot(); head != "" {
+		writeLocalStoreStamp(w, localStoreStamp{ViewerID: read.Data.Viewer.ID, WorkspaceID: read.Data.Workspace.ID, AuthzEpoch: epoch, Head: head})
+	}
 	w.Header().Add("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	if read.Resident() {
 		s.bootstrapEncodings.write(w, r, read)
 		return
 	}
-	ctx := hydratedSigningContext(r.Context(), w)
+	ctx = hydratedSigningContext(r.Context(), w)
 	signing, _ := ctx.Value(hydratedURLSigningKey{}).(*hydratedURLSigning)
 	var rewrite store.MetadataJSONRewriter
 	if signing != nil && signing.key != nil {

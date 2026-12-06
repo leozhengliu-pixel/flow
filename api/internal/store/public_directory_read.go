@@ -260,6 +260,24 @@ func (r *ResourceRead) bindDirectorySnapshotSource(ctx context.Context, tx *sqlT
 	return err
 }
 
+// adoptDirectorySnapshotSource looks for a local install that raced the
+// snapshot's first read. The entire stamp must match before sharing frames.
+func (r *ResourceRead) adoptDirectorySnapshotSource(ctx context.Context, workspace string, stamp copyStamp) bool {
+	current, err := r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	if err != nil {
+		return false
+	}
+	if current.Stamp() != stamp || current.behind.Load() {
+		current.Release()
+		return false
+	}
+	if r.source != nil {
+		r.source.Release()
+	}
+	r.source = current
+	return true
+}
+
 // The revision selects a coherent projection. The policy epoch and credential
 // checks still protect delivery after this snapshot is released.
 func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string) error {
@@ -267,18 +285,14 @@ func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, wor
 }
 
 func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, normalize bool) error {
-	s := r.store
-	// A local writer may already have installed the snapshot's generation.
-	if current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace); err == nil {
-		if current.Stamp() == stamp && !current.behind.Load() {
-			if r.source != nil {
-				r.source.Release()
-			}
-			r.source = current
-			return nil
-		}
-		current.Release()
+	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
+		return nil
 	}
+	return r.readDirectorySource(ctx, tx, workspace, fields, normalize, nil)
+}
+
+func (r *ResourceRead) readDirectorySource(ctx context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, supplied map[string]reflect.Value) error {
+	s := r.store
 	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return err
@@ -289,7 +303,7 @@ func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, wo
 		part[field] = true
 	}
 	requireCoverage := s.metadataResidency != nil && s.metadataResidency.requireCoverage
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, nil, nil)
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, supplied, nil)
 	if err != nil {
 		return err
 	}

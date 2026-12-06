@@ -163,7 +163,7 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		t.Fatal(err)
 	}
 	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
-	err = repo.MutateWorkspace(store.ContextWithActor(t.Context(), member), other.Workspace.URLKey, "scale_p21.sw268_other", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), member)), other.Workspace.URLKey, "scale_p21.sw268_other", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: prefix + "other-project", Name: "Other", SlugID: prefix + "other", CommentAttachments: attachments("other-workspace"), CreatedAt: stamp, UpdatedAt: stamp})
 		return nil
 	})
@@ -178,10 +178,12 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		t.Fatal(err)
 	}
 	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, installed.UserID})
-	app, err := repo.UserByID(t.Context(), installed.UserID)
+	read, err := repo.BeginApplicationAccessRead(t.Context(), installed.UserID, "user")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the installed attachment principal: %v", err)
 	}
+	app := read.User
+	defer read.Close()
 	uploads := t.TempDir()
 	for _, url := range urls {
 		name := strings.TrimPrefix(url, "/uploads/")
@@ -347,5 +349,69 @@ func TestAttachmentVisibilityDifferential(t *testing.T) {
 			expect("other-workspace", "member-private-outsider", true)
 			expect("other-workspace", "admin-private-outsider", false)
 		}
+	}
+}
+
+func TestAttachmentVisibilityRetriesPolicyChange(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := attachmentVisibilitySeed(t, repo)
+			workspace := f.data.Workspace
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace.URLKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &server{store: view, uploadPath: f.uploads}
+			member, bystander := f.principals[2].user, f.principals[4].user
+			url := attachmentVisibilityURL("document-public")
+			for _, test := range []struct {
+				name    string
+				changes int
+				revoke  bool
+				status  int
+			}{
+				{"settles", 1, false, http.StatusOK},
+				{"keeps changing", 3, false, http.StatusServiceUnavailable},
+				{"revoked", 1, true, http.StatusNotFound},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					remaining, projected := test.changes, false
+					r := f.literalRequest(member, nil, nil)
+					r.Method, r.URL.Path = http.MethodGet, url
+					r.SetPathValue("name", strings.TrimPrefix(url, "/uploads/"))
+					ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+						if strings.Contains(query, ") projection_work") {
+							projected = true
+						}
+						if !projected || remaining == 0 || !strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+							return
+						}
+						projected = false
+						remaining--
+						if test.revoke {
+							if err := repo.SuspendMember(t.Context(), workspace.ID, member.ID); err != nil {
+								t.Fatal(err)
+							}
+							return
+						}
+						for _, role := range []string{"admin", "member"} {
+							if err := repo.UpdateMemberRole(t.Context(), workspace.ID, bystander.ID, role); err != nil {
+								t.Fatal(err)
+							}
+						}
+					})
+					r, closeOutput := beginRequestResourceReads(r.WithContext(ctx))
+					defer closeOutput()
+					w := httptest.NewRecorder()
+					service.serveUpload(w, r)
+					if w.Code != test.status || remaining != 0 || view.MetadataWorkUsedForTesting() != 0 {
+						t.Fatalf("download answered %d, remaining policy changes %d, work %d", w.Code, remaining, view.MetadataWorkUsedForTesting())
+					}
+					if test.status == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+						t.Fatal("missing retry header")
+					}
+				})
+			}
+		})
 	}
 }

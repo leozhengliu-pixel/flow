@@ -139,9 +139,13 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 			var ok bool
-			user, sessionToken, ok = s.authenticateSession(w, r)
+			var sessionActivity func()
+			user, sessionToken, sessionActivity, ok = s.authenticateSession(w, r)
 			if !ok {
 				return
+			}
+			if sessionActivity != nil {
+				defer sessionActivity()
 			}
 		}
 		if apiKey != nil && oauthCredentialPath(r.URL.Path) {
@@ -190,28 +194,34 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 	}))
 }
 
-func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (domain.User, string, bool) {
+func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (domain.User, string, func(), bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
 		writeError(w, http.StatusUnauthorized, "Sign in required")
-		return domain.User{}, "", false
+		return domain.User{}, "", nil, false
 	}
 	timing := telemetry.Begin(r.Context(), telemetry.Authentication)
 	ctx := telemetry.WithWork(r.Context(), telemetry.WorkAuth)
-	authenticate := s.store.AuthenticateSession
-	if agentTaskPoll(r) && r.Context().Value(legacyAgentTaskCredentialsKey{}) == nil {
-		authenticate = s.store.AuthenticatePollingSession
+	var user domain.User
+	var activity func()
+	switch {
+	case r.Method == http.MethodPatch && documentBodyRoute(r):
+		// A due session touch should not delay the save or race its SQL snapshot.
+		user, activity, err = s.store.AuthenticateSessionDeferredActivity(ctx, cookie.Value)
+	case agentTaskPoll(r) && r.Context().Value(legacyAgentTaskCredentialsKey{}) == nil:
+		user, err = s.store.AuthenticatePollingSession(ctx, cookie.Value)
+	default:
+		user, err = s.store.AuthenticateSession(ctx, cookie.Value)
 	}
-	user, err := authenticate(ctx, cookie.Value)
 	timing.End()
 	if err != nil {
 		if !writeAuthCheckFailure(w, err) {
 			clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, "Your session has expired")
 		}
-		return domain.User{}, "", false
+		return domain.User{}, "", nil, false
 	}
-	return user, cookie.Value, true
+	return user, cookie.Value, activity, true
 }
 
 func apiKeyRestrictedPersonalPath(path string) bool {
@@ -803,7 +813,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	_, settingsPatch := teamSettingsPatchRef(r)
 	settingsRead := settingsReadRequest(r)
 	manageTeam := teamManagementRequest(r) && !settingsRead
-	issuePolicy := boundedIssueAuthorizationRequest(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	issuePolicy := boundedIssueAuthorizationRequest(r) && !s.ownedIssueBootstrap(r) && !(s.pointRoute(r) && recentPointRequest(r))
 	if issuePolicy || boundedSettingsDeletionRequest(r) {
 		var accessErr error
 		data, _, accessErr = s.requestIssueQueryAccess(r)
@@ -1410,7 +1420,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	// Bootstrap performs the viewer projection itself. Repeating it here loads
 	// every issue and discussion once before the handler loads them again.
-	if r.URL.Path == "/api/bootstrap" {
+	if r.URL.Path == "/api/bootstrap" || s.ownedIssueBootstrap(r) {
 		return true
 	}
 	// The collection has no resource in its path. Workspace membership and

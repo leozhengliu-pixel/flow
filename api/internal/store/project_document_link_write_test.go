@@ -142,6 +142,64 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 	}
 }
 
+func TestPortfolioDocumentTrashKeepsSQLiteWriteSnapshot(t *testing.T) {
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
+		t.Skip("requires a SQLite write snapshot")
+	}
+	f := journalScaleDatabase(t)
+	scaleHotDocumentSeed(t, f, 90)
+	workspace := f.data.Workspace.URLKey
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	const documentID = "trash-with-concurrent-activity"
+	const projectID = "hot-project-0004"
+	at := time.Now().UTC()
+	projectLinkWrite(t, projectLinkCreate(view, workspace, documentID, []string{projectID}, at))
+	conn, err := f.db.DB.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), `PRAGMA busy_timeout=0`); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(t.Context(), `PRAGMA busy_timeout=5000`)
+	var attempts, events int
+	var touchErr error
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.deleted" {
+			events++
+		}
+	})
+	projectLinkWrite(t, func(ctx context.Context) error {
+		ctx = WithSQLStatementObserver(ctx, func(statement string) {
+			if !strings.HasPrefix(statement, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?") {
+				return
+			}
+			attempts++
+			if attempts != 1 {
+				return
+			}
+			// Try to commit activity after trash reads its snapshot.
+			// Activity alone leaves the workspace metadata revision unchanged.
+			_, touchErr = conn.ExecContext(t.Context(), `UPDATE workspace_memberships SET last_seen_at=? WHERE workspace_id=? AND user_id=?`,
+				formatStoredTime(at.Add(time.Minute)), f.data.Workspace.ID, f.data.Viewer.ID)
+		})
+		return projectLinkDelete(view, workspace, documentID, at.Add(time.Minute))(ctx)
+	})
+	if attempts != 1 || !sqliteBusy(touchErr) || events != 1 {
+		t.Fatalf("linked trash ran %d attempts and published %d events, concurrent activity error: %v", attempts, events, touchErr)
+	}
+	var persisted int
+	err = f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='document.deleted' AND aggregate_id=?`,
+		f.data.Workspace.ID, documentID).Scan(&persisted)
+	if err != nil || persisted != 1 {
+		t.Fatalf("linked trash persisted %d events: %v", persisted, err)
+	}
+}
+
 // projectLinkCreate creates document id linked to projects as the document
 // create callback does: the document first, a document resource on each
 // linked project.

@@ -207,7 +207,13 @@ var ErrTransactionWriteBudget = errors.New("transaction write budget exceeded")
 // (event_sequencer.go), and the rows every writer of a workspace shares (issue
 // counters, cache revisions) come last, so a writer holds them only while it
 // commits.
-func (tx *sqlTx) Commit() (err error) {
+func (tx *sqlTx) Commit() error { return tx.commit(nil) }
+
+func (tx *sqlTx) commit(install func() error) error {
+	return tx.commitChecked(install, nil)
+}
+
+func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	defer telemetry.Begin(tx.ctx, telemetry.Commit).End()
 	if telemetry.Enabled() {
 		defer func() { recordTransactionConflict(tx.ctx, tx.dialect, err, false) }()
@@ -226,8 +232,15 @@ func (tx *sqlTx) Commit() (err error) {
 		}
 	}
 	lateJournal := tx.journalToken != "" && tx.dialect == "sqlite" && !tx.journalRepair && tx.database.journalCommitHook.Load() == nil && tx.hooks() == nil
+	flushJournal := func() error {
+		if tx.journalToken == "" {
+			return nil
+		}
+		defer telemetry.Begin(tx.ctx, telemetry.CommitJournal).End()
+		return tx.flushRecordJournal()
+	}
 	if !lateJournal {
-		if err := tx.flushRecordJournal(); err != nil {
+		if err := flushJournal(); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -286,7 +299,7 @@ func (tx *sqlTx) Commit() (err error) {
 		// SQLite has one writer. After audit/count work and the copy's stamp
 		// read, bounded maintenance can also flush queued cache revisions.
 		tx.journalFinal = true
-		if err := tx.flushRecordJournal(); err != nil {
+		if err := flushJournal(); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -301,6 +314,12 @@ func (tx *sqlTx) Commit() (err error) {
 			write.fail()
 		}
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := tx.readMetadataCommitStamps(); err != nil {
 		_ = tx.Rollback()
@@ -317,7 +336,9 @@ func (tx *sqlTx) Commit() (err error) {
 		return ErrMetadataSQLStageOpen
 	}
 	tx.commitStarted = true
+	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
 	err = tx.Tx.Commit()
+	commit.End()
 	tx.endMeasuredWriteLock()
 	if tx.releaseCheckpointConn != nil {
 		tx.releaseCheckpointConn()
@@ -341,7 +362,19 @@ func (tx *sqlTx) Commit() (err error) {
 	if hooks != nil && hooks.afterCommit != nil {
 		hooks.afterCommit(tx)
 	}
-	tx.sequenceCommittedEvents()
+	if install != nil {
+		// Publish the committed metadata before the independent event
+		// numbering transaction. Readers can already see this stamp in SQL.
+		for _, capture := range tx.metadataCommitStamps {
+			capture.ready = true
+		}
+		err = install()
+	}
+	if len(tx.sequencing) != 0 {
+		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
+		tx.sequenceCommittedEvents()
+		sequencing.End()
+	}
 	if hooks != nil && hooks.afterSequence != nil {
 		hooks.afterSequence(tx)
 	}
@@ -354,7 +387,7 @@ func (tx *sqlTx) Commit() (err error) {
 	for _, capture := range tx.metadataCommitStamps {
 		capture.ready = true
 	}
-	return nil
+	return err
 }
 
 func (tx *sqlTx) hooks() *commitHooks {

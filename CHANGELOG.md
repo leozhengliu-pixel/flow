@@ -22,10 +22,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep authorized project and initiative details available when API key usage updates race a read, and refuse delivery when key permissions change.
 - Keep the document and its Template menu open while a startup timezone save refreshes the workspace's resource windows.
 - Drain credential activity before shared API test fixtures erase their workspaces and accounts.
+- Keep SQLite document trash within its SQL budget when membership activity overlaps the write.
+- Keep prepared SQLite projects through concurrent session activity and recheck authorization before saving.
+- Queue session activity updates after document saves so authentication can proceed without a session write.
 - Let the agent attach conversation files to documents the requester can edit and report the actual upload rejection reason.
 - Keep project list issue counts scoped to the page, including checks for inherited issue access.
 - Recover point authorization from SQL during concurrent metadata writes, and recheck live policy and credentials after loading protected content.
 - Keep project detail retries on the bounded point reader and release discarded reads before checking credentials again.
+- Keep pending file cards through attachment events and expired sync baselines, and preserve the selected card when pasting without an active text caret.
 - Open the project composer with the keyboard while a directory refresh is pending.
 - Check the current resource window when a tab joins the shared stream.
 - Load large inline document editor snapshots with their revision and access epoch.
@@ -34,6 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Resolve legacy document references from the SQL snapshot during concurrent writes, and recheck document and resource-window access before returning content.
 - Accept follow-up replies as soon as a loop run or its previous reply finishes.
 - Keep member and resource windows available when unrelated writes advance the metadata revision. Bind recovered windows to their SQL snapshot and check the policy epoch before returning them.
+- Shorten project creation and link writes under concurrent traffic, and keep bootstrap, attachment downloads, and label lists available while workspace changes are being committed.
 - Keep public saved views available during concurrent edits and recheck the share token and privacy before returning the definition.
 - Check that document point authorization skips retries for API key usage updates and that the legacy document migration persists creator owner grants.
 - Keep project filters, page rows, and sync versions consistent during concurrent edits. Recheck access after loading project, milestone, and customer data before returning a page.

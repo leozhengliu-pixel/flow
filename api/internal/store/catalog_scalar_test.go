@@ -103,6 +103,57 @@ func TestCatalogScalarOtherBranches(t *testing.T) {
 	}
 }
 
+func TestScaleCatalogSummaryReusesSmallCanonicalRow(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	for _, test := range []struct {
+		name        string
+		description string
+		stream      bool
+	}{
+		{"small", "A project", false},
+		{"large", strings.Repeat("x", 3*metadataRecordChunkBytes), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := f.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			project := domain.Project{ID: "journal-summary", Name: "Summary", Description: test.description, LabelIDs: []string{"one"}}
+			raw, err := marshalMetadataRecord(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'projects',?,0,?)`, workspace, project.ID, raw); err != nil {
+				t.Fatal(err)
+			}
+			chunks := 0
+			observed := WithSQLStatementObserver(ctx, func(query string) {
+				if strings.HasPrefix(query, "SELECT SUBSTR(") {
+					chunks++
+				}
+			})
+			if err := tx.maintainRecordSummary(observed, recordJournalDirty{workspace: workspace, field: "projects", id: project.ID}, false); err != nil {
+				t.Fatal(err)
+			}
+			if (chunks > 0) != test.stream {
+				t.Errorf("canonical chunk queries: %d, want streaming=%v", chunks, test.stream)
+			}
+			var version string
+			var summary []byte
+			if err := tx.QueryRowContext(ctx, `SELECT version,summary FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project.ID).Scan(&version, &summary); err != nil {
+				t.Fatal(err)
+			}
+			var got domain.Project
+			if err := json.Unmarshal(summary, &got); err != nil || got.Name != project.Name || got.Description != "" || !reflect.DeepEqual(got.LabelIDs, project.LabelIDs) || version != metadataFingerprint(raw) {
+				t.Fatalf("unexpected summary %s or fingerprint %s: %v", summary, version, err)
+			}
+		})
+	}
+}
+
 func TestCatalogWorkspaceSettingsLifecycle(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
