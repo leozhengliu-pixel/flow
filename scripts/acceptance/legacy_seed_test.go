@@ -97,12 +97,20 @@ func TestAcceptanceSeed(t *testing.T) {
 		actors = append(actors, person.User)
 		fixture.Identities = append(fixture.Identities, loadRigIdentity{ID: person.User.ID, Role: person.Role, TeamIDs: person.TeamIDs})
 	}
+	// SeedScalePrincipals writes memberships directly and skips the directory
+	// sync that normally follows a join.
+	if err := repo.AppendAcceptanceRows(ctx, workspace, "users", actors[1:]); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)
 	}
 	data, ok := repo.BootstrapFor(workspace)
 	if !ok {
 		t.Fatal("legacy workspace missing")
+	}
+	if len(data.Users) != userCount {
+		t.Fatalf("legacy workspace directory has %d users, want %d", len(data.Users), userCount)
 	}
 	fixture.WorkspaceID = data.Workspace.ID
 	if profile == "authorization" {

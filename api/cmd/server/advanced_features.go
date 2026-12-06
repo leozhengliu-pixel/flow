@@ -449,7 +449,7 @@ func refreshProjectDocuments(data *domain.Bootstrap, projectID string) {
 	}
 }
 
-func documentCreateCallback(input documentInput, viewer templateAccess, result *domain.Document) func(*domain.Bootstrap) (string, error) {
+func (s *server) documentCreateCallback(input documentInput, viewer templateAccess, result *domain.Document) func(*domain.Bootstrap) (string, error) {
 	return func(data *domain.Bootstrap) (string, error) {
 		now := time.Now().UTC()
 		title := ""
@@ -529,11 +529,12 @@ func documentCreateCallback(input documentInput, viewer templateAccess, result *
 		if err := refuseNewFormerMemberMentions(data, nil, created.ContentData); err != nil {
 			return "", err
 		}
-		if input.SubscriberIDs != nil && validateResourceIDs(data, "user", *input.SubscriberIDs) {
-			if err := refuseNewFormerMembers(data, nil, *input.SubscriberIDs...); err != nil {
+		if input.SubscriberIDs != nil {
+			subscribers, err := s.documentSubscriberIDs(data, *input.SubscriberIDs, nil)
+			if err != nil {
 				return "", err
 			}
-			created.SubscriberIDs = normalizedStrings(*input.SubscriberIDs)
+			created.SubscriberIDs = subscribers
 		}
 		if input.Favorite != nil {
 			created.Favorite = *input.Favorite
@@ -741,6 +742,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
 	scope = store.WithDocumentUpdateWrite(scope, request)
+	if input.SubscriberIDs != nil && !s.authDisabled {
+		scope = store.WithDocumentSubscriberValidation(scope)
+	}
 	var replace store.DocumentBodyReplacement
 	if bodyPatch && !mergedBody {
 		scope = store.WithDocumentBodyReplacement(scope, &replace)
@@ -904,13 +908,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			inheritDocumentTeams(data, document)
 		}
 		if input.SubscriberIDs != nil {
-			if !validateResourceIDs(data, "user", *input.SubscriberIDs) {
-				return errInvalid
-			}
-			if err := refuseNewFormerMembers(data, document.SubscriberIDs, *input.SubscriberIDs...); err != nil {
+			subscribers, err := s.documentSubscriberIDs(data, *input.SubscriberIDs, before.SubscriberIDs)
+			if err != nil {
 				return err
 			}
-			document.SubscriberIDs = normalizedStrings(*input.SubscriberIDs)
+			document.SubscriberIDs = subscribers
 		}
 		if input.Favorite != nil {
 			document.Favorite = *input.Favorite

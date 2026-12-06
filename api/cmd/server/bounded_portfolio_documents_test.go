@@ -185,7 +185,12 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 				t.Error("incorrect template defaults, link inheritance or subscribers")
 			}
 		}},
-		{"unknown-subscriber", create(owner, false, `{"title":"Markdown","content":"Body","subscriberIds":["missing"]}`), 201, nil},
+		{"unknown-subscriber", create(owner, false, `{"title":"Markdown","content":"Body","subscriberIds":["missing"]}`), 400, func(t *testing.T, got routeSweepOutcome) {
+			var response struct{ Error string }
+			if json.Unmarshal([]byte(got.Body), &response) != nil || !strings.Contains(response.Error, `"missing"`) {
+				t.Errorf("expected an error naming the unknown subscriber, got %s", got.Body)
+			}
+		}},
 		{"unknown-template", create(owner, false, `{"templateId":"missing"}`), 400, nil},
 		{"hidden-template", create(member, false, body(map[string]any{"templateId": templateID})), 400, nil},
 		{"outside-key-team", create(member, true, body(map[string]any{"teamIds": []string{private}})), 403, nil},

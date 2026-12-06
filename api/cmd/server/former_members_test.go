@@ -62,7 +62,10 @@ func testFormerMembersAreNotNewlyAssignedOrNotified(t *testing.T, repo *store.SQ
 		refused(http.MethodPost, "/api/issues", map[string]any{"title": "Assigned on create", "teamId": team.ID, "assigneeId": person.ID})
 	}
 	document := authRequest[domain.Document](t, admin, http.MethodPost, api("/api/documents"), map[string]any{"title": "Former subscribers " + suffix, "subscriberIds": []string{stays.ID}}, "test-workspace", http.StatusCreated)
-	refused(http.MethodPatch, "/api/documents/"+document.ID, map[string]any{"subscriberIds": []string{stays.ID, paused.ID}})
+	result := authRequest[map[string]string](t, admin, http.MethodPatch, api("/api/documents/"+document.ID), map[string]any{"subscriberIds": []string{stays.ID, paused.ID}}, "test-workspace", http.StatusBadRequest)
+	if !strings.Contains(result["error"], paused.ID) {
+		t.Fatalf("document subscriber error does not name the suspended member: %q", result["error"])
+	}
 	// gone is a member already (kept); paused would be a new one.
 	refused(http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"memberIds": []string{gone.ID, paused.ID}})
 	refused(http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"leadId": gone.ID})

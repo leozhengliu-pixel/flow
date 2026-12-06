@@ -63,16 +63,20 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 	if input.ProjectIDs != nil {
 		selection.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
-	if input.SubscriberIDs != nil {
-		selection.SubscriberIDs = *input.SubscriberIDs
-	}
 	ctx := r.Context()
+	if input.SubscriberIDs != nil {
+		if s.authDisabled {
+			selection.SubscriberIDs = normalizedStrings(*input.SubscriberIDs)
+		} else {
+			ctx = store.WithDocumentSubscriberValidation(ctx)
+		}
+	}
 	if s.store.BoundedMetadataEnabled() {
 		var closeOutputs func()
 		ctx, closeOutputs = beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 	}
-	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, documentCreateCallback(input, viewer, &created))
+	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, s.documentCreateCallback(input, viewer, &created))
 	respondMutation(w, err, http.StatusCreated, created)
 }
 

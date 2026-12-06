@@ -628,7 +628,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
-		aggregate, callbackErr := mutate(&attempt.data)
+		aggregate, callbackErr := s.documentSubscriberCallback(ctx, tx, mutate)(&attempt.data)
 		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
 		if !deleting {
 			if err := attempt.lookups.check(); err != nil {
@@ -878,9 +878,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		// falls back, by the scoped writer below.
 		resident := false
 		if updatingDocument {
-			if checkpointDocumentWrite(attemptCtx) != nil {
+			switch {
+			case checkpointDocumentWrite(attemptCtx) != nil:
 				traceDocumentFallback(attemptCtx, "checkpoint fold", "scoped")
-			} else {
+			case validatesDocumentSubscribers(attemptCtx):
+				// Validate live membership in the scoped write transaction.
+				traceDocumentFallback(attemptCtx, "subscriber validation", "scoped")
+			default:
 				outcome := residentWriteOutcome{}
 				resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
 				if outcome.written {
@@ -1130,7 +1134,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
-		aggregate, callbackErr := mutate(&attempt.data)
+		aggregate, callbackErr := s.documentSubscriberCallback(ctx, s.db, mutate)(&attempt.data)
 		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
