@@ -377,7 +377,7 @@ async function profileRun(profile) {
   }
   const observe = page => steps(warm, page, warmMonitor, output, profile.name, recordJourney, profile.mobile)
   const primeMeter = observe(priming)
-  let load, cold, coldMonitor, warmPage
+  let load, cold, coldMonitor
   const prefix = `AC-${runId}-${profile.name}`
   try {
     await warm.tracing.start({ screenshots: false, snapshots: true, sources: false })
@@ -431,6 +431,15 @@ async function profileRun(profile) {
       })
     })
 
+    const warmContext = record.warm.before ? warm : cold
+    const monitor = warmContext === warm ? warmMonitor : coldMonitor
+    if (warmContext === warm) {
+      // End the cold run before changing the team for the stale reopen.
+      await cold.tracing.stop()
+      await cold.close()
+      cold = undefined
+    }
+
     // A separate authenticated connection changes the server after all warm
     // context tabs are closed. The real browser's storage can neither ingest
     // that change nor receive realtime events while it has zero pages.
@@ -444,15 +453,8 @@ async function profileRun(profile) {
         record.warm.serverName = changed.name
       } catch (error) { record.warm.editError = error.message }
     }
-    const warmContext = record.warm.before ? warm : cold
-    const monitor = warmContext === warm ? warmMonitor : coldMonitor
-    warmPage = warmContext === warm ? await warm.newPage() : coldPage
-    if (warmContext === warm) {
-      await cold.tracing.stop()
-      await cold.close()
-      cold = undefined
-      await network(warmPage, warm, profile)
-    }
+    const warmPage = warmContext === warm ? await warm.newPage() : coldPage
+    if (warmContext === warm) await network(warmPage, warm, profile)
     const meter = warmContext === warm ? observe(warmPage) : coldMeter
     await meter.run('stale-reopen-and-create', async () => {
       const newDoc = warmPage.getByRole('button', { name: /^(New document|新建文档)$/ }).filter({ visible: true }).first()

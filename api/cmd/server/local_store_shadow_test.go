@@ -98,6 +98,66 @@ func TestLocalStoreShadowAuthority(t *testing.T) {
 	}
 }
 
+func TestLocalStoreShadowManifestReadsMembershipWithHead(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := newScaleFixture(t, repo)
+			workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+			member, guest := f.principals[2], f.principals[3]
+			before, ok := f.service.localStoreAuthority(member.request(workspace), workspace)
+			if !ok {
+				t.Fatal("member did not get an authorized baseline")
+			}
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &server{store: view}
+			manifest := func(change func()) *httptest.ResponseRecorder {
+				t.Helper()
+				r := member.request(workspace)
+				r.URL.Path = "/api/sync/manifest"
+				query := r.URL.Query()
+				query.Set("surface", "local-store")
+				r.URL.RawQuery = query.Encode()
+				if change != nil {
+					r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+						if change != nil && strings.Contains(query, "workspace_record_journal_heads") {
+							change()
+							change = nil
+						}
+					}))
+				}
+				w := httptest.NewRecorder()
+				service.syncManifest(w, r)
+				return w
+			}
+			w := manifest(func() {
+				if err := repo.RemoveMember(t.Context(), workspaceID, guest.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var got localStoreStamp
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+				t.Fatalf("another member's departure broke the manifest: %d %s", w.Code, w.Body.String())
+			}
+			want, ok := service.localStoreAuthority(member.request(workspace), workspace)
+			if !ok || got != want || got.AuthzEpoch == before.AuthzEpoch {
+				t.Fatalf("manifest did not read the new journal authority: got %+v, want %+v (formerly %+v)", got, want, before)
+			}
+			w = manifest(func() {
+				if err := repo.RemoveMember(t.Context(), workspaceID, member.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("manifest issued authority after the caller's departure: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestLocalStoreShadowPagedBootstrapUsesReadAuthority(t *testing.T) {
 	enableLocalStoreShadowTest(t)
 	for driver, repo := range scaleServerTestStores(t) {

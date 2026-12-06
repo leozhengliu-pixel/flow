@@ -16,20 +16,22 @@ export function watch(context, origin) {
   let pageCount = 0
   const tabs = new WeakMap()
   const navigations = new WeakMap()
-  function endDocument(tab, boundary, before = Infinity) {
+  function endRequests(boundary, matches = () => true) {
     const now = Date.now()
     for (const [request, item] of pending) {
-      if (item.tab !== tab || item.ordinal >= before) continue
+      if (!matches(item)) continue
       item.ms = now - item.at
       item.error = 'net::ERR_ABORTED'
       item.completionBoundary = boundary
       pending.delete(request)
     }
   }
+  // Worker fetches can outlive their pages, but closing the context ends them.
+  context.on('close', () => endRequests('context-closed'))
   context.on('page', page => {
     const tab = ++pageCount
     tabs.set(page, tab)
-    page.on('close', () => endDocument(tab, 'page-closed'))
+    page.on('close', () => endRequests('page-closed', item => item.tab === tab))
     page.on('framenavigated', frame => {
       if (frame !== page.mainFrame()) return
       const navigation = navigations.get(page)
@@ -39,7 +41,7 @@ export function watch(context, origin) {
       if (url.href !== navigation.url) return
       navigations.delete(page)
       // Chromium can discard a document without a terminal event for every request.
-      endDocument(tab, 'new-document', navigation.ordinal)
+      endRequests('new-document', item => item.tab === tab && item.ordinal < navigation.ordinal)
     })
     page.on('pageerror', error => errors.push({ at: Date.now(), tab: tabs.get(page), message: error.message }))
     page.on('console', entry => {
@@ -111,33 +113,44 @@ export function route(page, pattern) {
   return () => page.waitForURL(pattern, { timeout, waitUntil: 'commit' })
 }
 
-function armVisibleFeedback(trigger, { selector, text, limit }) {
+export function armVisibleFeedback(trigger, { selector, text, key, path, hidden, limit }) {
   let finish
   const result = new Promise(resolve => { finish = resolve })
+  const input = key ? 'keydown' : 'click'
   let frame, clickAt
   function stop(ms = null) {
     clearTimeout(deadline)
     cancelAnimationFrame(frame)
-    trigger.removeEventListener('click', measure, true)
+    trigger.removeEventListener(input, measure, true)
     finish(ms)
   }
+  function hasBox(element, inViewport) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || !element.checkVisibility({ opacityProperty: inViewport, visibilityProperty: true })) return false
+    return !inViewport || rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth
+  }
   function measure(event) {
+    if (key && event.key !== key) return
+    trigger.removeEventListener(input, measure, true)
     clickAt = Date.now()
     const observe = () => {
-      const visible = Array.from(document.querySelectorAll(selector)).some(element => {
-        const content = element instanceof HTMLInputElement ? element.value : element.textContent
-        if (text && !content?.includes(text)) return false
-        const rect = element.getBoundingClientRect()
-        return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
-          rect.right > 0 && rect.left < innerWidth && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      })
-      if (visible) stop(performance.now() - event.timeStamp)
-      else frame = requestAnimationFrame(observe)
+      if (!path || location.pathname === path) {
+        const shown = Array.from(document.querySelectorAll(selector)).some(element => {
+          const content = element instanceof HTMLInputElement ? element.value : element.textContent
+          return (!text || content?.includes(text)) && hasBox(element, true)
+        })
+        const gone = hidden && !Array.from(document.querySelectorAll(hidden)).some(element => hasBox(element, false))
+        if (shown || gone) {
+          stop(performance.now() - event.timeStamp)
+          return
+        }
+      }
+      frame = requestAnimationFrame(observe)
     }
     frame = requestAnimationFrame(observe)
   }
   const deadline = setTimeout(stop, limit)
-  trigger.addEventListener('click', measure, { capture: true, once: true })
+  trigger.addEventListener(input, measure, true)
   return { get clickAt() { return clickAt }, result, stop }
 }
 
@@ -171,16 +184,15 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
     let response, frameObserver
     try {
       let handle
-      if (click) {
-        await click.waitFor({ state: 'visible', timeout })
-        if (frameFeedback) {
-          frameObserver = await click.evaluateHandle(armVisibleFeedback, { ...frameFeedback, limit: timeout })
-        } else {
-          handle = `${scenario}-${journey}${label()}`
-          await click.evaluate((element, key) => element.addEventListener('click', () => {
-            window[key] = Date.now()
-          }, { capture: true, once: true }), handle)
-        }
+      if (click) await click.waitFor({ state: 'visible', timeout })
+      if (frameFeedback) {
+        const trigger = click ?? page.locator('html')
+        frameObserver = await trigger.evaluateHandle(armVisibleFeedback, { ...frameFeedback, limit: timeout })
+      } else if (click) {
+        handle = `${scenario}-${journey}${label()}`
+        await click.evaluate((element, key) => element.addEventListener('click', () => {
+          window[key] = Date.now()
+        }, { capture: true, once: true }), handle)
       }
       entry.at = Date.now()
       const sent = write ? responseFor(page, write) : Promise.resolve()

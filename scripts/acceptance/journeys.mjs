@@ -9,7 +9,8 @@ export function documentCanvasFeedback(page, title) {
   const selector = '.document-page .document-title'
   return { feedback: visible(page.locator(selector)), frameFeedback: { selector, text: title } }
 }
-const issueTitle = page => page.locator('[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]').filter({ visible: true }).first()
+const issueTitleSelector = '[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]'
+const issueTitle = page => page.locator(issueTitleSelector).filter({ visible: true }).first()
 const documentButton = /^(New document|新建文档)$/
 const docsMenu = /^(Documents|文档)$/
 const post = (path, status = 201) => ({ method: 'POST', path, status, unique: status === 201 })
@@ -206,9 +207,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const title = `${prefix} project handbook`
     await dialog.getByLabel(/^(URL|网址)$/).fill(url)
     await dialog.getByRole('textbox').nth(1).fill(title)
-    const linkRow = page.locator(`.project-overview__resource a[href="${url}"]`)
+    const linkSelector = `.project-overview__resource a[href="${url}"]`
+    const linkRow = page.locator(linkSelector)
     const resources = `/api/projects/${seed.project}/resources`
-    const resource = await click('Save the project link', button(/^(Add link|Add|添加链接|添加)$/, dialog), visible(linkRow), { write: post(resources), feedback: gone(dialog) })
+    const resource = await click('Save the project link', button(/^(Add link|Add|添加链接|添加)$/, dialog), visible(linkRow), {
+      write: post(resources), feedback: gone(dialog),
+      frameFeedback: { selector: linkSelector, hidden: '.project-detail-page__form-dialog[role="dialog"]' },
+    })
     const resourceMenu = linkRow.locator('..').locator('button').first()
     const pinTo = menu(/Pin to team|固定到团队/)
     const selectedTeam = checked => page.getByRole('menuitemcheckbox', { name: asText(seed.teamNames[0]), checked }).first()
@@ -256,7 +261,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const title = issueTitle(page)
     const create = page.locator('[data-board-add-issue]:visible, [data-team-add-issue]:visible').first()
     if (mobile && await create.isVisible()) await click('Open issue composer', create, visible(title))
-    else await act('Open issue composer with C', () => page.keyboard.press('c'), visible(title))
+    else await act('Open issue composer with C', () => page.keyboard.press('c'), visible(title), {
+      frameFeedback: { key: 'c', selector: issueTitleSelector },
+    })
     const name = `${prefix} issue`
     await title.fill(name)
     const dialog = page.getByRole('dialog').filter({ has: title }).first()
@@ -348,7 +355,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     ]) {
       const choice = page.getByText(target, { exact: true }).filter({ visible: true }).last()
       await click('Open Display options', display, visible(choice))
-      await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()))
+      await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()), { frameFeedback: { selector: result } })
       await page.keyboard.press('Escape')
     }
     await open('Open workspace Issues for the cross-team filters', `${root}/issues/all`, issueRows(page))
@@ -374,7 +381,10 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     if (!mobile) {
       await step('Render the selected issue in the right pane', { act: () => Promise.resolve(), done: visible(detail) })
       const before = await detail.getAttribute('href')
-      await act('Select the next issue with ArrowDown', () => page.keyboard.press('ArrowDown'), visible(page.locator(`.issue-breadcrumb-current:not([href="${before}"]):visible`).first()))
+      const selected = `.issue-breadcrumb-current:not([href="${before}"])`
+      await act('Select the next issue with ArrowDown', () => page.keyboard.press('ArrowDown'), visible(page.locator(`${selected}:visible`).first()), {
+        frameFeedback: { key: 'ArrowDown', selector: selected },
+      })
     } else {
       const unselected = page.locator('a[data-issue-row-id]:not([aria-current=true], [data-active=true])').first()
       const href = await unselected.getAttribute('href', { timeout })
@@ -382,7 +392,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await click('Open a different issue from split view on the phone', unselected.locator('[data-row-title]'), async () => {
         await route(page, url => url.pathname === href)()
         await visible(issueTitle(page))()
-      })
+      }, { frameFeedback: { selector: issueTitleSelector, path: href } })
     }
   })
 
@@ -398,8 +408,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
 
   await run('inbox-notification', async () => {
     const notification = page.locator('[data-notification-id] .flow-inbox-row').filter({ visible: true }).first()
+    const title = '.flow-inbox-detail .title-editor'
     await open('Open Inbox with seeded notifications', `${root}/inbox`, notification)
-    await click('Open the first notification', notification, visible(page.locator('.flow-inbox-detail .title-editor').filter({ visible: true }).first()))
+    await click('Open the first notification', notification, visible(page.locator(title).filter({ visible: true }).first()), { frameFeedback: { selector: title } })
   })
 
   let createdProject

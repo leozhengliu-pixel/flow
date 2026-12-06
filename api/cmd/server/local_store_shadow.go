@@ -51,16 +51,11 @@ func (s *server) localStoreAuthority(r *http.Request, workspace string) (localSt
 	if _, ready := s.syncV2Journal(); !ready {
 		return localStoreStamp{}, false
 	}
-	ctx := r.Context()
-	access, err := s.store.ResolveAccess(ctx, workspace, viewer, nil)
-	if err != nil || access.AuthzEpoch == "" {
+	workspaceID, epoch, head, err := s.store.ReadMemberJournalStamp(r.Context(), workspace, viewer)
+	if err != nil {
 		return localStoreStamp{}, false
 	}
-	head, err := s.store.RecordJournalHead(ctx, access.WorkspaceID)
-	if err != nil || s.store.ValidateAccess(ctx, access) != nil {
-		return localStoreStamp{}, false
-	}
-	return localStoreStamp{ViewerID: viewer, WorkspaceID: access.WorkspaceID, AuthzEpoch: access.AuthzEpoch, Head: head}, true
+	return localStoreStamp{ViewerID: viewer, WorkspaceID: workspaceID, AuthzEpoch: epoch, Head: head}, true
 }
 
 func (s *server) stampLocalStoreResponse(w http.ResponseWriter, r *http.Request, workspace string) {
