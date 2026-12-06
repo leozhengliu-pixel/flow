@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -53,10 +54,16 @@ func internalProjectFilterMetadata(p *resourceAccessPolicy, source domain.Bootst
 // projectReadStamp certifies the data source independently of retained policy.
 func (s *SQLiteStore) projectReadStamp(ctx context.Context, tx *sqlTx, access AccessContext) (copyStamp, error) {
 	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, access.policy.workspace)
-	if err == nil && (stamp.workspaceID != access.WorkspaceID || epoch != "" && epoch != access.AuthzEpoch || epoch == "" && stamp != access.policy.stamp) {
-		err = ErrAuthForbidden
+	if err != nil {
+		return stamp, err
 	}
-	return stamp, err
+	if stamp.workspaceID != access.WorkspaceID || epoch != "" && epoch != access.AuthzEpoch {
+		return stamp, ErrAuthForbidden
+	}
+	if epoch == "" && stamp != access.policy.stamp {
+		return stamp, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	}
+	return stamp, nil
 }
 
 // InternalProjectPage reads filter identities and page values from one

@@ -8,6 +8,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
+import type { CollaborativeEditorProps } from './collaborative-editor'
 
 const api = vi.hoisted(() => ({
   refreshResourcePreferences: vi.fn().mockResolvedValue(undefined),
@@ -32,7 +33,7 @@ vi.mock('@/lib/resource-window-adapters', async importOriginal => ({
 }))
 
 vi.mock('@/components/documents/collaborative-editor', () => ({
-  CollaborativeEditor: ({ value }: { value: string }) => <div aria-label="Document content" className="flow-prosemirror">{value.split('\n\n').filter(Boolean).map(text => <p key={text}>{text}</p>)}</div>,
+  CollaborativeEditor: ({ value, document, editorKey }: CollaborativeEditorProps) => <div key={editorKey} aria-label="Document content" className="flow-prosemirror" data-content-state={document.contentState} data-content-version={document.contentVersion}>{value.split('\n\n').filter(Boolean).map(text => <p key={text}>{text}</p>)}</div>,
 }))
 vi.mock('@/components/issue/issue-description-editor', () => ({
   IssueDescriptionEditor: (props: { readOnly?: boolean; value: string }) => <div aria-label="Read-only content" data-readonly={String(Boolean(props.readOnly))}>{props.value}</div>,
@@ -52,7 +53,7 @@ vi.mock('@/lib/api', async importOriginal => ({
   ...api,
 }))
 
-import { requestDocumentUiAction } from './document-actions'
+import { DOCUMENT_TEMPLATE_APPLIED_EVENT, requestDocumentUiAction } from './document-actions'
 import { DocumentPage, type DocumentPageProps } from './document-page'
 
 const flowDocument = {
@@ -141,6 +142,20 @@ describe('DocumentPage header', () => {
     const fresh = { ...flowDocument, content: 'Server body' }
     rerender(<I18nProvider><DocumentPage {...props} document={fresh} bodyPending={false}/></I18nProvider>)
     expect(await screen.findByLabelText('Document content')).toHaveTextContent('Server body')
+  })
+
+  it('gives the mounted editor the saved template body and collaboration state together', async () => {
+    const blank = { ...flowDocument, version: 1, contentVersion: 0 }
+    const { rerender, props } = renderPage({ document: blank })
+    const editor = await screen.findByLabelText('Document content')
+    const saved = { ...blank, title: 'Kickoff', content: '# Goals', version: 2, contentVersion: 1, contentState: 'saved-state', collaborationId: blank.id }
+    act(() => { window.dispatchEvent(new CustomEvent<FlowDocument>(DOCUMENT_TEMPLATE_APPLIED_EVENT, { detail: saved })) })
+    expect(screen.getByLabelText('Document content')).toBe(editor)
+    expect(editor).toHaveTextContent('# Goals')
+    expect(editor).toHaveAttribute('data-content-version', '1')
+    expect(editor).toHaveAttribute('data-content-state', 'saved-state')
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...saved }}/></I18nProvider>)
+    expect(screen.getByLabelText('Document content')).toBe(editor)
   })
 
   it.each(['Server body', ''])('shows an independently fetched body %j before bootstrap confirms the snapshot', async content => {

@@ -2125,12 +2125,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           // The feed and unread counts already handled this event. A summary
           // delivery does not change the open document or its permissions.
           if (activeSync.surface === 'document-detail' && event.type === 'pulse.summary_scheduled') return;
-          // A named attachment event can arrive before the upload response.
-          // Replace the authorized document without unmounting its editor.
+          // These writes can notify the page before their responses arrive.
+          // Replace the authorized document without unmounting the page during the read.
           const removed = event.payload && 'removed' in event.payload && event.payload.removed === true;
           if (activeSync.surface === 'document-detail' && pageDocument && !pageDocument.deletedAt &&
               event.aggregateId === pageDocument.id && !removed &&
-              (event.type === 'document.updated' || /^document\.attachment_(created|saved|deleted)$/.test(event.type) || documentAccessChanged)) {
+              (event.type === 'document.updated' || event.type === 'document.revision_restored' ||
+                /^document\.attachment_(created|saved|deleted)$/.test(event.type) || documentAccessChanged)) {
             await refreshOpenResourceDocument(activeSync, pageDocument.id);
             return;
           }

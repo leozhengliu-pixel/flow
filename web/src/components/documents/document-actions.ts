@@ -35,6 +35,21 @@ export interface DocumentActionContext {
 
 /* ---------- pure helpers ---------- */
 
+type DocumentBody = Partial<Pick<FlowDocument, 'content' | 'contentData' | 'contentState'>>
+
+/** A body nobody has typed into, including one with only empty paragraphs. */
+export function isEmptyDocumentBody({ content, contentData }: DocumentBody) {
+  if (content?.trim()) return false
+  const nodes = (contentData?.content as Array<{ type?: string; content?: unknown[] }> | undefined) ?? []
+  return nodes.every(node => node.type === 'paragraph' && !(node.content?.length))
+}
+
+/** Markdown-only documents and templates can have an empty rich projection. */
+export function documentRichBody({ content, contentData, contentState }: DocumentBody) {
+  if (content?.trim() && !contentState && isEmptyDocumentBody({ contentData })) return undefined
+  return contentData
+}
+
 /** Documents created from "New document" start untitled; lists show a fallback. */
 export function documentDisplayTitle(document: Pick<FlowDocument, 'title'>, t: Translate) {
   return document.title.trim() || t('Untitled')
@@ -232,26 +247,20 @@ export async function createTemplateFromDocument(ctx: DocumentActionContext, doc
   }, ctx.t('Template created'), 'Could not create template')
 }
 
-/**
- * Replaces the document's title, icon and body with a template's. The body goes
- * as Markdown only: the server then starts a new realtime generation and the
- * open editor reloads from it (sending editor state would not reach an editor
- * that is already mounted on the old collaborative document).
- */
-/** Fired after a template was applied, so an open document page can show the new body right away. */
+/** Delivers the confirmed write to an open document page before its background refresh. */
 export const DOCUMENT_TEMPLATE_APPLIED_EVENT = 'flow:document-template-applied'
-export type DocumentTemplateAppliedDetail = { documentId: string; template: DocumentTemplate }
 
 export async function applyTemplateToDocument(ctx: DocumentActionContext, document: FlowDocument, template: DocumentTemplate) {
-  const applied = await guarded(ctx, () => updateDocument(document.id, {
-    title: template.title ?? '', icon: template.icon ?? '', content: template.content ?? '',
-    ...(template.color ? { color: template.color } : {}),
-    // The template's editor state keeps rich content (mentions, tables) exactly; Markdown alone would flatten it.
-    ...(template.contentData ? { contentData: template.contentData } : {}),
-    ...(template.contentState ? { contentState: template.contentState } : {}),
-  }), ctx.t('Template applied'), 'Could not apply template')
-  if (applied) window.dispatchEvent(new CustomEvent<DocumentTemplateAppliedDetail>(DOCUMENT_TEMPLATE_APPLIED_EVENT, { detail: { documentId: document.id, template } }))
-  return applied
+  return guarded(ctx, async () => {
+    const contentData = documentRichBody(template)
+    const saved = await updateDocument(document.id, {
+      title: template.title ?? '', icon: template.icon ?? '', content: template.content ?? '',
+      ...(template.color ? { color: template.color } : {}),
+      ...(contentData ? { contentData } : {}),
+      ...(template.contentState ? { contentState: template.contentState } : {}),
+    })
+    window.dispatchEvent(new CustomEvent<FlowDocument>(DOCUMENT_TEMPLATE_APPLIED_EVENT, { detail: saved }))
+  }, ctx.t('Template applied'), 'Could not apply template')
 }
 
 export type DocumentMoveTarget = { type: 'team' | 'project' | 'initiative'; id: string }

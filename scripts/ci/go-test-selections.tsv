@@ -410,6 +410,8 @@ dialect	./cmd/server	TestRequestActorDifferential
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
+dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
+dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesDifferential
 dialect	./cmd/server	TestRestoreTeamDifferential

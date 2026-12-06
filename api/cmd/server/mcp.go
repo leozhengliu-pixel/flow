@@ -257,6 +257,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				return
 			}
 			ctx := context.WithValue(r.Context(), authUserContextKey{}, actor.User)
+			ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: actor.User.ID, apiKey: &actor.APIKey})
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
 			ctx = store.ContextWithActor(ctx, actor.User)
@@ -551,7 +552,11 @@ func (s *server) writeMCPToolResult(w http.ResponseWriter, r *http.Request, id a
 // the result cannot be encoded.
 func mcpToolCallResult(result any, err error, extra map[string]any) (map[string]any, bool) {
 	if err != nil {
-		return map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}, true
+		message := err.Error()
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			message = "Workspace data changed during the read. Try again in a moment."
+		}
+		return map[string]any{"content": []map[string]string{{"type": "text", "text": message}}, "isError": true}, true
 	}
 	raw, marshalErr := json.Marshal(result)
 	if marshalErr != nil {
@@ -631,6 +636,15 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		err = errors.New(content)
 	} else {
 		result, changes, err = s.callAgentRunTool(r, grant, tool.Name, args)
+		if mcpProjectReadTool(tool.Name) && errors.Is(err, store.ErrResourceAccessChanged) {
+			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+			current, authErr := s.authenticateAgentRunToken(r.Context(), strings.TrimSpace(token))
+			if authErr != nil || current.run.ID != grant.run.ID || !current.allows(s, tool, readonly) {
+				err = fmt.Errorf("the run's user or application no longer has access")
+			} else {
+				result, changes, err = s.callAgentRunTool(r, current, tool.Name, args)
+			}
+		}
 		if err != nil {
 			s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, publicToolError(r.Context(), tool.Name, err).Error(), true)
 		} else {

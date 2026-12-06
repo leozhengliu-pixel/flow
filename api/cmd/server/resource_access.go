@@ -83,33 +83,46 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 	if _, _, ok := recordAccessRoute(r); !ok {
 		return false
 	}
-	result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
-	defer result.releaseUnscoped()
-	if result.err != nil {
-		if !writeAuthorizationReadFailure(w, r, result.err) {
-			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
+	for attempt := 0; ; attempt++ {
+		result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
+		defer result.releaseUnscoped()
+		if result.err != nil {
+			if !writeAuthorizationReadFailure(w, r, result.err) {
+				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
+			}
+			return true
+		}
+		if err := s.validateResourceReadCredential(r); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return true
+		}
+		if err := s.store.ValidateAccess(r.Context(), result.access); err != nil {
+			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
+				result.release()
+				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+					continue
+				}
+			} else {
+				issueRecordsErrorFor(w, r, err)
+			}
+			return true
+		}
+		var item any
+		if kind == "projects" && len(result.data.Projects) == 1 {
+			item = result.data.Projects[0]
+		}
+		if kind == "initiatives" && len(result.data.Initiatives) == 1 {
+			item = result.data.Initiatives[0]
+		}
+		if item == nil {
+			writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
+		} else if project, ok := item.(domain.Project); ok {
+			writeProjectDetail(w, project)
+		} else {
+			writeJSON(w, http.StatusOK, item)
 		}
 		return true
 	}
-	if err := s.validateResourceReadAccess(r, result.access); err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return true
-	}
-	var item any
-	if kind == "projects" && len(result.data.Projects) == 1 {
-		item = result.data.Projects[0]
-	}
-	if kind == "initiatives" && len(result.data.Initiatives) == 1 {
-		item = result.data.Initiatives[0]
-	}
-	if item == nil {
-		writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
-	} else if project, ok := item.(domain.Project); ok {
-		writeProjectDetail(w, project)
-	} else {
-		writeJSON(w, http.StatusOK, item)
-	}
-	return true
 }
 
 func (s *server) validateResourceReadAccess(r *http.Request, access store.AccessContext) error {
