@@ -45,6 +45,8 @@ throwaway MySQL 8.4, PostgreSQL 16, and Redis 7 containers on dynamic localhost
 ports, and removes only those containers and their volumes on exit. Databases,
 test binaries, and filtered reports stay under its printed `/tmp` directory.
 All model responses are scripted; no paid or local-proxy model calls are made.
+The current runner measures changed, repeated, and stale saves through the
+required writer. The historical full-writer measurements are recorded below.
 
 ## Measurements
 

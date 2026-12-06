@@ -641,7 +641,7 @@ dialect	./cmd/server	TestScaleMetadataWriteHistoryProjection
 dialect	./cmd/server	TestScaleMinimalPresenceCompatibilityAndNoRosterScan
 dialect	./cmd/server	TestScaleMinimalPresenceNegotiation
 dialect	./cmd/server	TestScaleMixedReplicaWrites
-dialect	./cmd/server	TestScaleMutationSideEffectsDifferentialMutationInputs
+dialect	./cmd/server	TestScaleMutationSideEffectsOutcomes
 dialect	./cmd/server	TestScalePortfolioMutationsGolden
 dialect	./cmd/server	TestScaleDocumentSideEffectsGolden
 dialect	./cmd/server	TestScaleNormalizeScanMatchesRegexp

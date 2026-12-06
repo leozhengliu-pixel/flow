@@ -28,15 +28,17 @@ type teamDocumentReader struct {
 }
 
 func TestScaleTeamDocumentRestrictions(t *testing.T) {
-	for driver, repo := range scaleServerTestStores(t) {
-		for _, mode := range []string{"legacy", "bounded"} {
-			t.Run(driver+"/"+mode, func(t *testing.T) { checkTeamDocumentRestrictions(t, repo, mode == "bounded") })
-		}
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			checkTeamDocumentRestrictions(t, config, phase == "reopened")
+		})
 	}
 }
 
-func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounded bool) {
+func checkTeamDocumentRestrictions(t *testing.T, config store.DatabaseConfig, reopen bool) {
 	t.Helper()
+	repo := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, repo)
 	workspace := f.data.Workspace.URLKey
 	filing, sharing := idgen.New("filing-"), idgen.New("sharing-")
@@ -74,7 +76,7 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 		if err != nil || !found {
 			t.Fatal("could not resolve test credential", err)
 		}
-		// Settle credential activity before opening the bounded read view.
+		// Settle credential activity before reopening the store.
 		if err := repo.RecordAPIKeyUse(t.Context(), workspace, saved.ID, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -95,12 +97,8 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 	adminOther.role = ""
 
 	reader := repo
-	if bounded {
-		var err error
-		reader, err = repo.BoundedMetadataViewForTesting(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
+	if reopen {
+		reader = openScaleServerTestStore(t, config)
 	}
 	s := &server{store: reader, uploadPath: t.TempDir(), realtime: newRealtimeHub(), documentTeamRestrictions: true}
 	handler := newTestHandler(t, s)
@@ -224,26 +222,18 @@ func checkTeamDocumentRestrictions(t *testing.T, repo *store.SQLiteStore, bounde
 			}
 		}
 	}
-	if bounded {
-		if err := reader.CompleteMetadataCatalogForTesting(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	// Exercise the same saved restriction with the setting off. No
 	// reader should make a saved ACL conditional on the write gate.
 	s.documentTeamRestrictions = false
 	teamRestrictionResponse(t, call(t, owner, http.MethodPost, path+"/comments", map[string]string{"body": "Shared discussion"}), http.StatusCreated, nil)
 	teamRestrictionResponse(t, call(t, owner, http.MethodPost, "/api/realtime/presence", map[string]string{"clientId": "owner", "documentId": doc.ID}), http.StatusOK, nil)
-	if bounded {
-		var catalog bool
-		res := call(t, filed, http.MethodGet, "/api/search?q=restriction%20visibility&types=document", nil, func(query string) {
-			catalog = catalog || strings.Contains(query, "summary AS data FROM metadata_catalog")
-		})
-		teamRestrictionResponse(t, res, http.StatusOK, nil)
-		if !catalog || strings.Contains(res.Body.String(), doc.ID) {
-			t.Fatal("search must honor the saved restriction through a complete document catalog")
-		}
+	var catalog bool
+	res := call(t, filed, http.MethodGet, "/api/search?q=restriction%20visibility&types=document", nil, func(query string) {
+		catalog = catalog || strings.Contains(query, "summary AS data FROM metadata_catalog")
+	})
+	teamRestrictionResponse(t, res, http.StatusOK, nil)
+	if !catalog || strings.Contains(res.Body.String(), doc.ID) {
+		t.Fatal("search must honor the saved restriction through a complete document catalog")
 	}
 	for _, actor := range []teamDocumentReader{owner, admin, closedAdmin, filed, outsider, guest, direct, team, filedAll, filedSelected, adminAll, directSelected, teamSelected, adminOther} {
 		t.Run(actor.name, func(t *testing.T) {

@@ -60,7 +60,7 @@ run_gate() {
   rg 'CONTRACT_(SEED|MEASURE|REPLICAS)' "$scratch/$label.log"
 }
 run_gate seed env FLOW_LOOP_CONTRACT_GATE=seed "$scratch/store.test" -test.run='^TestLoopContractScaleSeed$' -test.v
-for mode in full narrow repeat stale; do
+for mode in narrow repeat stale; do
   run_gate "$mode" env FLOW_LOOP_CONTRACT_GATE="$mode" "$scratch/store.test" -test.run='^TestLoopContractScaleMeasure$' -test.v
 done
 export FLOW_LOOP_CONTRACT_REPLICAS=1

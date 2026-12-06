@@ -105,16 +105,6 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 }
 
 func TestIssueActivityRulesPersistAcrossStores(t *testing.T) {
-	for _, mode := range []string{"on", "off", "records"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode == "records" {
-			}
-			testIssueActivityRulesPersistAcrossStores(t)
-		})
-	}
-}
-
-func testIssueActivityRulesPersistAcrossStores(t *testing.T) {
 	type edit struct {
 		at       time.Duration
 		actor    string
@@ -193,9 +183,16 @@ func testIssueActivityRulesPersistAcrossStores(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					warm, err := writer.IssueHistoryPage(t.Context(), workspace, issue.ID, "", "")
+					if err != nil {
+						t.Fatal(err)
+					}
 					history, err := reader.IssueHistoryPage(t.Context(), workspace, issue.ID, "", "")
 					if err != nil {
 						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(history.Activities, warm.Activities) {
+						t.Fatal("the peer read different committed activity IDs, contents, or order")
 					}
 					var events []domain.ActivityEvent
 					for _, event := range history.Activities {

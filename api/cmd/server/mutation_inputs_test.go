@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,7 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strings"
+	"sync"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -19,66 +18,35 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleMutationSideEffectsDifferentialMutationInputs(t *testing.T) {
-	for _, script := range []struct {
-		name string
-		run  func(*testing.T) mutationScriptResult
-	}{
-		{"hotWrites", func(t *testing.T) mutationScriptResult { return scaleHotWriteScript(t, false) }},
-		{"hotWritesFresh", func(t *testing.T) mutationScriptResult { return scaleHotWriteScript(t, true) }},
-		{"teamAdministration", func(t *testing.T) mutationScriptResult { return runTeamAdministrationScript(t, true, false) }},
-	} {
-		t.Run(script.name, func(t *testing.T) {
-			legacy := script.run(t)
-			narrow := script.run(t)
-			compareMutationLists(t, "realtime", narrow.events, legacy.events)
-			compareMutationLists(t, "webhook", narrow.webhooks, legacy.webhooks)
-			if !reflect.DeepEqual(narrow.state, legacy.state) {
-				for key, value := range legacy.state {
-					if narrow.state[key] != value {
-						other := narrow.state[key]
-						i := 0
-						for i < len(value) && i < len(other) && value[i] == other[i] {
-							i++
-						}
-						t.Errorf("state %s differs at byte %d:\nlegacy %.1000s\nnarrow %.1000s", key, i, value[i:], other[i:])
-					}
-				}
-			}
-		})
-	}
+func TestScaleMutationSideEffectsOutcomes(t *testing.T) {
+	t.Run("hotWrites", func(t *testing.T) { checkHotWriteOutcomes(t, false) })
+	t.Run("hotWritesFresh", func(t *testing.T) { checkHotWriteOutcomes(t, true) })
 }
 
-func scaleHotWriteScript(t *testing.T, fresh bool) mutationScriptResult {
+func checkHotWriteOutcomes(t *testing.T, fresh bool) {
 	t.Helper()
 	database := newScaleDatabase(t)
 	repo := database.repo
 	handler := database.handler(t, true)
-	result := mutationScriptResult{state: map[string]string{}}
 	data, _ := repo.BootstrapFor(database.key)
-	// The fixture replaces its initial generated team with team_test but
-	// retains that team's settings. Keep its ID distinct from teams created
-	// by this script; collapsing both map keys would discard one at random.
-	var fixtureTeamIDs, substitutions []string
-	for id := range data.TeamSettings {
-		if mutationNanoID.MatchString(id) {
-			fixtureTeamIDs = append(fixtureTeamIDs, id)
-		}
+	before, err := repo.RecordJournalHead(t.Context(), database.workspaceID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(fixtureTeamIDs)
-	for i, id := range fixtureTeamIDs {
-		substitutions = append(substitutions, id, fmt.Sprintf("fixture_team_%d", i))
-	}
-	for i, user := range database.users {
-		substitutions = append(substitutions, user.ID, fmt.Sprintf("fixture_user_%d", i), user.Email, fmt.Sprintf("fixture-user-%d@example.test", i))
-	}
-	fixtureIDs := strings.NewReplacer(substitutions...)
-	normalizeIdentity := func(raw []byte) string { return scaleNormalize([]byte(fixtureIDs.Replace(string(raw)))) }
+	var deliveries sync.Mutex
+	var realtime []domain.RealtimeEvent
+	var webhooks []domain.DomainEvent
+	publisher := &server{store: repo}
 	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-		result.events = append(result.events, event.Type+" "+mutationNanoID.ReplaceAllString(event.AggregateID, "<n>")+" "+normalizeIdentity(event.Payload))
+		publisher.stampChangeCursor(&event)
+		deliveries.Lock()
+		defer deliveries.Unlock()
+		realtime = append(realtime, event)
 	})
 	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-		result.webhooks = append(result.webhooks, event.Type+" "+mutationNanoID.ReplaceAllString(event.AggregateID, "<n>")+" "+normalizeIdentity(event.Payload)+" "+normalizeIdentity(event.PreviousValues))
+		deliveries.Lock()
+		defer deliveries.Unlock()
+		webhooks = append(webhooks, event)
 	})
 	team, recipient := data.Teams[0], data.Users[1]
 	requestJSON[any](t, handler, http.MethodPost, "/api/loops", map[string]any{"name": "P04 watcher", "status": "published", "triggerType": "issue", "triggerConfig": map[string]any{"event": "updated"}, "instructions": "Watch"}, http.StatusCreated)
@@ -111,53 +79,103 @@ func scaleHotWriteScript(t *testing.T, fresh bool) mutationScriptResult {
 		t.Fatalf("document lost an inherited issue or project team: %v", linked.InheritedTeamIDs)
 	}
 	requestJSON[domain.Team](t, handler, http.MethodPatch, "/api/workspaces/test-workspace/teams/"+team.ID, map[string]any{"name": "P04 renamed team"}, http.StatusOK)
+	warm := hotMutationRows(t, database)
+	head, err := repo.RecordJournalHead(t.Context(), database.workspaceID)
+	if err != nil || head == before {
+		t.Fatalf("committed journal cursor = %q, before %q: %v", head, before, err)
+	}
+	epoch, err := repo.AuthzEpoch(t.Context(), database.workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := repo.ReadCommittedChanges(t.Context(), database.workspaceID, before, 100, store.MetadataRecordPageMaxBytes)
+	if err != nil || changes.ResyncRequired || changes.HasMore || changes.Next != head || changes.Head != head || changes.AuthzEpoch != epoch || len(changes.Transactions) == 0 {
+		t.Fatalf("journal from %q: %d commits, next %q, head %q, epoch %q, resync %t, more %t: %v", before, len(changes.Transactions), changes.Next, changes.Head, changes.AuthzEpoch, changes.ResyncRequired, changes.HasMore, err)
+	}
+	deliveries.Lock()
+	live, hooks := slices.Clone(realtime), slices.Clone(webhooks)
+	deliveries.Unlock()
+	if len(live) == 0 || len(hooks) == 0 {
+		t.Fatal("the writer did not publish realtime and webhook events")
+	}
+	stored := make(map[string][]sql.NullString, len(warm["events"]))
+	for _, row := range warm["events"] {
+		stored[row[0].String] = row
+	}
+	var sequence int64
+	for _, event := range live {
+		if ephemeralRealtimeEvent(event.Type) {
+			if event.Seq != 0 {
+				t.Fatalf("ephemeral event %s has replay cursor %d", event.Type, event.Seq)
+			}
+			continue
+		}
+		if row := stored[event.ID]; len(row) != 0 {
+			if event.Seq <= sequence || row[1].String != fmt.Sprint(event.Seq) || row[2].String != event.Type || row[3].String != event.AggregateID {
+				t.Fatalf("realtime event %s at %d followed %d, stored sequence %s", event.Type, event.Seq, sequence, row[1].String)
+			}
+			sequence = event.Seq
+		}
+	}
+	if sequence == 0 {
+		t.Fatal("no journaled realtime events were published")
+	}
+	for _, event := range hooks {
+		if row := stored[event.ID]; len(row) == 0 || row[2].String != event.Type || row[3].String != event.AggregateID || row[5].String != string(event.PreviousValues) {
+			t.Fatalf("webhook event %s lost its persisted identity or previous values", event.Type)
+		}
+	}
 	database.reopen(t)
 	repo = database.repo
+	if reopened, err := repo.RecordJournalHead(t.Context(), database.workspaceID); err != nil || reopened != head {
+		t.Fatalf("reopened journal cursor = %q, want %q: %v", reopened, head, err)
+	}
+	if replayed, err := repo.ReadCommittedChanges(t.Context(), database.workspaceID, before, 100, store.MetadataRecordPageMaxBytes); err != nil || !reflect.DeepEqual(replayed, changes) {
+		t.Fatalf("reopen changed ordered journal transactions or epoch: %v", err)
+	}
+	reopenedRows := hotMutationRows(t, database)
+	for name, rows := range warm {
+		if !reflect.DeepEqual(rows, reopenedRows[name]) {
+			t.Errorf("reopen changed ordered %s rows", name)
+		}
+	}
 	data, _ = repo.BootstrapFor(database.key)
+	moved := slices.IndexFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == parent.ID })
+	if moved < 0 || data.Issues[moved].Title != "P04 renamed" || data.Issues[moved].Team.ID != target.ID || data.Issues[moved].State.Type != "completed" {
+		t.Fatal("reopened issue lost its rename, move, or completed state")
+	}
+	if comments := data.Comments[parent.ID]; len(comments) != 2 || comments[0].ID != comment.ID || comments[0].Body != "P04 edited" || comments[1].Body != "P04 reply" {
+		t.Fatal("reopened issue lost the ordered comment and reply")
+	}
 	renamed := slices.ContainsFunc(data.Activities[parent.ID], func(activity domain.ActivityEvent) bool {
 		return activity.Type == "issue.updated" && activity.Metadata["title"] == "P04 renamed"
 	})
 	if want := !fresh; renamed != want {
 		t.Fatalf("creator's rename recorded update activity %t, want %t", renamed, want)
 	}
-	normalize := func(raw []byte) string {
-		for _, document := range data.Documents {
-			if document.SlugID != "" {
-				raw = bytes.ReplaceAll(raw, []byte(document.SlugID), []byte("<slug:"+document.ID+">"))
-			}
-		}
-		return scaleNormalize([]byte(fixtureIDs.Replace(string(raw))))
-	}
 	if !slices.ContainsFunc(data.Notifications, func(n domain.Notification) bool {
 		return n.IssueID == parent.ID && n.Category == "mentions" && n.RecipientID == recipient.ID
 	}) {
 		t.Fatal("mention notification did not persist")
 	}
-	if len(data.NotificationDeliveries) == 0 || len(result.webhooks) == 0 {
-		t.Fatal("missing deliveries or webhooks")
+	if len(data.NotificationDeliveries) == 0 {
+		t.Fatal("reopening lost the notification deliveries")
 	}
-	for key, value := range map[string]any{
-		"issues": data.Issues, "comments": data.Comments, "activities": data.Activities,
-		"notifications": data.Notifications, "notificationDeliveries": data.NotificationDeliveries,
-		"teams": data.Teams, "teamSettings": data.TeamSettings, "auditLog": data.AuditLog,
-		"documents": data.Documents,
-	} {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result.state[key] = normalize(raw)
-	}
+}
+
+func hotMutationRows(t *testing.T, database *scaleDatabase) map[string][][]sql.NullString {
+	t.Helper()
+	result := make(map[string][][]sql.NullString)
 	for name, query := range map[string]string{
-		"rootSQL":     "SELECT data FROM workspace_states WHERE workspace_key=?",
-		"metadataSQL": "SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key",
-		"issueSQL":    "SELECT id,data FROM issue_records WHERE workspace_key=? ORDER BY id",
-		"contentSQL":  "SELECT kind,resource_id,id,data FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,created_at,id",
-		"searchSQL":   "SELECT issue_id,content FROM issue_search_documents WHERE workspace_key=? ORDER BY issue_id",
-		"eventsSQL":   "SELECT event_type,aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? ORDER BY seq,id",
+		"root":     "SELECT data FROM workspace_states WHERE workspace_key=?",
+		"metadata": "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,collection_order,record_key",
+		"issues":   "SELECT id,data FROM issue_records WHERE workspace_key=? ORDER BY id",
+		"content":  "SELECT kind,resource_id,id,data FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,created_at,id",
+		"search":   "SELECT issue_id,content FROM issue_search_documents WHERE workspace_key=? ORDER BY issue_id",
+		"events":   "SELECT id,seq,event_type,aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? ORDER BY seq,id",
 	} {
 		var arg any = database.key
-		if name == "eventsSQL" {
+		if name == "events" {
 			arg = database.workspaceID
 		}
 		rows := database.query(t, query, arg)
@@ -165,7 +183,6 @@ func scaleHotWriteScript(t *testing.T, fresh bool) mutationScriptResult {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var records [][]string
 		for rows.Next() {
 			values := make([]sql.NullString, len(columns))
 			args := make([]any, len(columns))
@@ -175,18 +192,12 @@ func scaleHotWriteScript(t *testing.T, fresh bool) mutationScriptResult {
 			if err := rows.Scan(args...); err != nil {
 				t.Fatal(err)
 			}
-			record := make([]string, len(columns))
-			for i, value := range values {
-				record[i] = normalize([]byte(value.String))
-			}
-			records = append(records, record)
+			result[name] = append(result[name], values)
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
 		rows.Close()
-		raw, _ := json.Marshal(records)
-		result.state[name] = string(raw)
 	}
 	return result
 }
@@ -237,40 +248,32 @@ func scaleNormalize(raw []byte) string {
 }
 
 func TestScalePermissionMatrixMutationInputs(t *testing.T) {
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			for _, item := range []struct {
-				name string
-				run  func(*testing.T)
-			}{
-				{"adminPrivateOutsiderAndMember", TestPrivateTeamAccessSplitsAdminSettingsFromContent},
-				{"explicitGrant", TestPrivateIssueExplicitShareAndTeamOwnerInheritance},
-				{"guestWriteAndRevoke", scaleGuestWriteAndRevoke},
-				{"apiKeysAndHiddenReferences", TestIssueDetailHTTPHistoryAndVisibilityHonorSharesAndAPIKeyScopes},
-				{"apiKeyEmptyAndSelected", TestAPIKeyScopesAndTeamProjection},
-				{"inheritance", TestSubTeamInheritsSettingsLabelsAndCycles},
-				{"oldIdentifierAndTeamMove", TestIssuePatchMovesIssueToAnotherTeam},
-				{"notificationAudience", TestIssueMoveNotifiesInvitedSubscribersWhoCanOpenIt},
-				{"queuedRevocation", TestCollaborationIssueAccessRevocationReachesOpenSockets},
-				{"replay", TestRealtimeReplayAndPeerEventsFollowReadAccess},
-				{"workspaceIsolation", TestWorkspaceAccessStatusBranches},
-			} {
-				t.Run(item.name, item.run)
-			}
-		})
+	for _, item := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"adminPrivateOutsiderAndMember", TestPrivateTeamAccessSplitsAdminSettingsFromContent},
+		{"explicitGrant", TestPrivateIssueExplicitShareAndTeamOwnerInheritance},
+		{"guestWriteAndRevoke", scaleGuestWriteAndRevoke},
+		{"apiKeysAndHiddenReferences", TestIssueDetailHTTPHistoryAndVisibilityHonorSharesAndAPIKeyScopes},
+		{"apiKeyEmptyAndSelected", TestAPIKeyScopesAndTeamProjection},
+		{"inheritance", TestSubTeamInheritsSettingsLabelsAndCycles},
+		{"oldIdentifierAndTeamMove", TestIssuePatchMovesIssueToAnotherTeam},
+		{"notificationAudience", TestIssueMoveNotifiesInvitedSubscribersWhoCanOpenIt},
+		{"queuedRevocation", TestCollaborationIssueAccessRevocationReachesOpenSockets},
+		{"replay", TestRealtimeReplayAndPeerEventsFollowReadAccess},
+		{"workspaceIsolation", TestWorkspaceAccessStatusBranches},
+	} {
+		t.Run(item.name, item.run)
 	}
 }
 
 func TestScaleRequestAttribution(t *testing.T) {
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Run("chat", TestAgentChatToolCallsAttributeHistoryToFlowOnBehalfOfTheUser)
-			t.Run("thread", TestAgentThreadToolCallsAttributeHistoryToFlowOnBehalfOfTheInvoker)
-			t.Run("worker", TestAgentRunTokenActsLikeTheInProcessChatAgent)
-			t.Run("oauth", TestOAuthViaApplicationAttribution)
-			t.Run("appMentions", TestMCPSaveCommentAppMentions)
-		})
-	}
+	t.Run("chat", TestAgentChatToolCallsAttributeHistoryToFlowOnBehalfOfTheUser)
+	t.Run("thread", TestAgentThreadToolCallsAttributeHistoryToFlowOnBehalfOfTheInvoker)
+	t.Run("worker", TestAgentRunTokenActsLikeTheInProcessChatAgent)
+	t.Run("oauth", TestOAuthViaApplicationAttribution)
+	t.Run("appMentions", TestMCPSaveCommentAppMentions)
 }
 
 func scaleGuestWriteAndRevoke(t *testing.T) {

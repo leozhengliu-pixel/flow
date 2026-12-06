@@ -171,11 +171,9 @@ SELECT DISTINCT workspace_key FROM record_journal_dirty;
 
 The `GROUP BY` form above is valid on PostgreSQL, MySQL and SQLite. The
 same checks, with the journal coverage (`record_journal_coverage` and
-`record_journal_dirty` must be empty too), give the `ready` field of
-`server metadata-prepare`, and a worker pass that ends with `skipped=0`
-after the repair pass found nothing left is the signal in the logs. Each
-replica applies the full check per workspace and refuses a workspace that
-fails it.
+`record_journal_dirty` must be empty too), contribute to the `ready` field of
+`server metadata-prepare`. Require `ready: true` and exit 0. Each replica
+applies the full check per workspace and refuses a workspace that fails it.
 
 ## Startup refusals
 
@@ -196,8 +194,8 @@ prefix:
 | Message | Meaning |
 | --- | --- |
 | `record journal is not authoritative` | The replica could not certify journal readiness. |
-| `record journal authority: ...` (`record journal writer coverage is incomplete`) | The journal's writer coverage for the workspace is incomplete: the journal was enabled on existing data, or old replicas wrote to it. Run `server metadata-prepare` or the catalog worker, which run the journal repair. |
-| `canonical records, catalog or old-writer repair is incomplete for "<workspace>"` | The catalog is not complete or repair is pending. Run `server metadata-prepare` (or the catalog step) again and fix the records it reports as skipped. |
+| `record journal authority: ...` (`record journal writer coverage is incomplete`) | Journal activation or writes from older replicas left gaps in coverage. Run `server metadata-prepare` to repair them. |
+| `canonical records, catalog or old-writer repair is incomplete for "<workspace>"` | Repair is pending or the catalog is incomplete. Run `server metadata-prepare` again and fix the records it reports as skipped. |
 | `canonical field "<name>" is outside the collection manifest` | The workspace holds a collection this build does not know. |
 | `unsplit field "<name>"` | A large legacy field has not been split into records. |
 

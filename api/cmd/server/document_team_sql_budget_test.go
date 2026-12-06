@@ -62,11 +62,6 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	for _, size := range []string{"small", "enlarged"} {
 		t.Run(size, func(t *testing.T) {
 			if size == "enlarged" {
-				// The bounded view wrote to the same database. Refresh the legacy
-				// copy before measuring a patch without a write conflict.
-				if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-					t.Fatal(err)
-				}
 				if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_team_noise", "", nil, func(data *domain.Bootstrap) error {
 					body := strings.Repeat("unrelated fixture content ", 256)
 					for i := range 100 {
@@ -81,19 +76,12 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, mode := range []string{"off", "on"} {
-				t.Run(mode, func(t *testing.T) {
-					repo := db.repo
-					if mode == "on" {
-						if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-							t.Fatal(err)
-						}
-						var err error
-						repo, err = db.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), db.key)
-						if err != nil {
-							t.Fatal(err)
-						}
+			for _, phase := range []string{"warm", "reopened"} {
+				t.Run(phase, func(t *testing.T) {
+					if phase == "reopened" {
+						db.reopen(t)
 					}
+					repo := db.repo
 					service := &server{store: repo, uploadPath: t.TempDir()}
 					handler := newHandler(service)
 					// Measure request work without asynchronous event deliveries.
@@ -129,9 +117,12 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					if settings.DefaultIssueTemplateForMembersID != issueTemplateID || settings.DefaultIssueTemplateForNonMembersID != "" || settings.DefaultProjectTemplateID != "" {
 						t.Fatal("settings did not filter default templates by visibility")
 					}
+					if phase == "reopened" && settings.Description != size+"-warm" {
+						t.Fatalf("reopened settings description = %q", settings.Description)
+					}
 					observe(http.MethodHead, teamPath, "", http.StatusOK, false)
 					observe(http.MethodPatch, "/api/teams/budget-parent-0%2Fprivate/settings", `{"description":"denied"}`, http.StatusForbidden, false)
-					description := size + "-" + mode
+					description := size + "-" + phase
 					patch := fmt.Sprintf(`{"description":%q}`, description)
 					observe(http.MethodPatch, teamPath, patch, http.StatusOK, false)
 					settings = decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
@@ -151,6 +142,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 	statements, memberships, writerMemberships, workspaceRoles := 0, 0, 0, 0
 	patch := method == http.MethodPatch && status == http.StatusOK
+	checkpointRecovery := s.store.DocumentCheckpointRecoveryEnabled()
 	request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 		statements++
 		compact := strings.Join(strings.Fields(query), " ")
@@ -167,6 +159,8 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		case strings.Contains(compact, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(compact, "FROM auth_users WHERE id=?"),
 			strings.Contains(compact, "FROM auth_session_security WHERE token_hash=?"), strings.Contains(compact, "r.field='identityProviders'"):
 		case document && (strings.Contains(compact, "FROM workspace_states CROSS JOIN record_journal_mode") || strings.Contains(compact, "FROM team_default_favorites d")):
+		case document && checkpointRecovery && (compact == "SELECT 1 FROM document_checkpoints WHERE workspace_key=? LIMIT 1" ||
+			compact == "SELECT workspace_key,document_id,receipt,sequence_no,total_bytes,first_at,updated_at,retry_at FROM document_checkpoints WHERE workspace_key=? AND document_id=? ORDER BY sequence_no DESC LIMIT 1"):
 		case patch && teamSettingsPatchStatement(compact, dialect):
 		default:
 			t.Errorf("%s %s accessed unrelated SQL: %s", method, path, compact)
@@ -186,6 +180,9 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	budget := 7 // Cookie authentication, sign-in policy, workspace role and team grants.
 	if document {
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
+		if checkpointRecovery {
+			budget += 2 // Probe the selected receipt and the workspace's pending checkpoints.
+		}
 		if status == http.StatusOK {
 			budget += 3 // Recheck the session, account and policy epoch before delivery.
 		}
@@ -204,10 +201,8 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		case "mysql":
 			budget = 61
 		}
-		if s.store.BoundedMetadataEnabled() {
-			budget += 24 // Includes publication of the team and settings changes.
-			wantColdSlots = 1
-		}
+		budget += 28 // Includes publication and validation of the installed generation.
+		wantColdSlots = 1
 		t.Logf("%s %s used %d SQL statements on %s (budget %d)", method, path, statements, dialect, budget)
 	}
 	if statements > budget || memberships != 1 || workspaceRoles != 1 || writerMemberships != wantWriterMemberships {
@@ -249,6 +244,9 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		"INSERT INTO domain_events(",
 		"INSERT INTO account_state(",
 		"INSERT INTO record_journal_commit_v3(",
+		"SELECT (SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=?",
+		"SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?) THEN 1 ELSE 0 END + CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records r LEFT JOIN record_versions v ON",
+		"INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)",
 		"SELECT workspace_id,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions",
 		"SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1",
 		"SELECT LENGTH(CAST(data AS BLOB)),CASE WHEN LENGTH(CAST(data AS BLOB))<=? THEN data ELSE NULL END FROM workspace_states",
@@ -267,7 +265,8 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	if dialect != "sqlite" {
 		return portableTeamSettingsPatchStatement(query, dialect)
 	}
-	return false
+	return strings.HasPrefix(query, "WITH keys AS MATERIALIZED ( SELECT workspace_key,field,record_key FROM record_journal_dirty ") &&
+		strings.Contains(query, ") INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)")
 }
 
 func portableTeamSettingsPatchStatement(query, dialect string) bool {
@@ -293,6 +292,7 @@ func portableTeamSettingsPatchStatement(query, dialect string) bool {
 		"INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at)",
 		"INSERT INTO record_journal_events(event_id,journal_id,workspace_id)",
 		"DELETE FROM record_journal_event_pending WHERE tx_id=?",
+		"SELECT 1 FROM document_checkpoints LIMIT 1",
 		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?",
 		"SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
 	} {
@@ -314,6 +314,9 @@ func portableTeamSettingsPatchStatement(query, dialect string) bool {
 		}
 	case "mysql":
 		prefixes = []string{
+			"SELECT NOT EXISTS(SELECT 1 FROM metadata_catalog_collections WHERE workspace_key=? AND field=?) AND EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=?)",
+			"SELECT LENGTH(r.data),r.collection_order, CASE WHEN LENGTH(r.data)<=4096 THEN r.data ELSE SUBSTR(r.data,1,64) END,COALESCE(c.omitted,0) FROM workspace_metadata_records r LEFT JOIN metadata_catalog c",
+			"SELECT p.workspace_key,p.document_id FROM document_checkpoints p JOIN (SELECT workspace_key,record_key FROM record_journal_dirty WHERE tx_id=? AND field='documents')",
 			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teamSettings')),",
 			"SELECT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4), '$._flowCollections.teams')),",
 			"SELECT MAX(LENGTH(record_key)) FROM workspace_metadata_records WHERE workspace_key=? AND field=?",

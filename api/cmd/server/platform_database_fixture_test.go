@@ -219,12 +219,17 @@ func TestScaleFixturePreservesExistingAccountPlatformDatabaseFixture(t *testing.
 func scaleServerTestStores(t *testing.T) map[string]*store.SQLiteStore {
 	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	return map[string]*store.SQLiteStore{config.Driver: openScaleServerTestStore(t, config)}
+}
+
+func openScaleServerTestStore(t *testing.T, config store.DatabaseConfig) *store.SQLiteStore {
+	t.Helper()
 	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
-	return map[string]*store.SQLiteStore{config.Driver: repo}
+	return repo
 }
 
 func newScalePeerServers(t *testing.T) peerServers {
