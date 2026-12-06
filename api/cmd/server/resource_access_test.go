@@ -313,6 +313,100 @@ func TestScaleResourceReadHandoffRevocation(t *testing.T) {
 	}
 }
 
+func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	db := newScaleDatabase(t)
+	repo, owner, actor := db.repo, db.users[0], db.users[1]
+	service := &server{store: repo}
+	const id, slug, description = "key-delivery-project", "renamed-000000000003", "Key delivery detail"
+	var teamID string
+	if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery_project", id, nil, func(data *domain.Bootstrap) error {
+		teamID = data.Teams[0].ID
+		data.Projects = append(data.Projects, domain.Project{ID: id, SlugID: slug, PreviousSlugIDs: []string{"previous-name"}, TeamIDs: []string{teamID}, Description: description})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects/{id}", service.getProjectRecord)
+
+	for _, change := range []string{"actor", "usage", "subject", "scopes", "teams", "revocation"} {
+		t.Run(change, func(t *testing.T) {
+			keyID := "key-delivery-" + change
+			bearer := "test-bearer-" + change
+			if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery", id, nil, func(data *domain.Bootstrap) error {
+				data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: owner.ID, SecretHash: secretHash(bearer), Scopes: []string{"read"}, TeamRestriction: "all"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects/"+slug, nil)
+			r.Header.Set("X-Workspace-Key", db.key)
+			r.Header.Set("Authorization", "Bearer "+bearer)
+			// Keep automatic usage logging out of the interleaving below.
+			r, release := beginRequestResourceReads(r)
+			defer release()
+			lookups := 0
+			w := httptest.NewRecorder()
+			service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if change == "actor" {
+					r.Header.Del("Authorization")
+					r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, actor))
+				}
+				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+					if !strings.Contains(query, "FROM api_key_lookup locator") {
+						return
+					}
+					lookups++
+					if lookups != 1 || change == "actor" {
+						return
+					}
+					if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery_update", keyID, nil, func(data *domain.Bootstrap) error {
+						for i := range data.APIKeys {
+							key := &data.APIKeys[i]
+							if key.ID != keyID {
+								continue
+							}
+							switch change {
+							case "usage":
+								key.LastUsedAt = new(time.Now().UTC())
+							case "subject":
+								key.SubjectUserID = actor.ID
+							case "scopes":
+								key.Scopes = []string{"read", "write"}
+							case "teams":
+								key.TeamRestriction, key.TeamIDs = "selected", []string{teamID}
+							case "revocation":
+								key.RevokedAt = new(time.Now().UTC())
+							}
+							return nil
+						}
+						return fmt.Errorf("fixture key missing")
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}))
+				mux.ServeHTTP(w, r)
+			})).ServeHTTP(w, r)
+			want := http.StatusForbidden
+			if change == "actor" || change == "usage" {
+				want = http.StatusOK
+			}
+			if w.Code != want || strings.Contains(w.Body.String(), description) != (want == http.StatusOK) {
+				t.Fatalf("project delivery status=%d, want %d: %.200s", w.Code, want, w.Body)
+			}
+			wantLookups := 1
+			if change == "usage" {
+				wantLookups = 2
+			}
+			if lookups != wantLookups {
+				t.Fatalf("delivery checked credential %d times, want %d", lookups, wantLookups)
+			}
+		})
+	}
+}
+
 func TestScaleResourceAccessPeerRevocation(t *testing.T) {
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)

@@ -52,7 +52,7 @@ func (s *server) authorizeTeamSettingsPatch(w http.ResponseWriter, r *http.Reque
 	access := store.TeamSettingsPatchAuthorization{WorkspaceID: read.Access.WorkspaceID, OwnersOnly: ownersOnly, Key: documentRecordCredential(r)}
 	if key := access.Key; key != nil && key.SecretHash != "" {
 		access.CheckCredential = func(ctx context.Context) error {
-			return s.requestAPIKeyCredentialValid(ctx, r, *key, authUser(r).ID)
+			return s.requestAPIKeyCredentialValid(ctx, r)
 		}
 	}
 	*r = *r.WithContext(context.WithValue(r.Context(), teamSettingsPatchAuthorizationKey{}, &access))
@@ -77,7 +77,7 @@ func (s *server) readTeamSettings(r *http.Request, ref string, authorizationOnly
 	// PATCH rechecks the credential in the writer. Internal callers may carry
 	// a synthetic key whose scope still applies.
 	if err == nil && !authorizationOnly && key != nil && key.SecretHash != "" {
-		err = s.requestAPIKeyCredentialValid(r.Context(), r, *key, authUser(r).ID)
+		err = s.requestAPIKeyCredentialValid(r.Context(), r)
 		if err != nil {
 			read.Close()
 			return nil, err

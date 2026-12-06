@@ -404,6 +404,7 @@ dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestRequestActorDifferential
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResourceAuthorizationSQL
+dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesDifferential
 dialect	./cmd/server	TestRestoreTeamDifferential

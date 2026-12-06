@@ -57,8 +57,8 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			}
 		}
 		if result.err == nil {
+			result.released = false
 			if result.owner != nil {
-				result.released = false
 				result.data, result.allowed = result.owner.Data, result.owner.Allowed
 			}
 			break
@@ -83,33 +83,49 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 	if _, _, ok := recordAccessRoute(r); !ok {
 		return false
 	}
-	result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
-	defer result.releaseUnscoped()
-	if result.err != nil {
-		if !writeAuthorizationReadFailure(w, r, result.err) {
-			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
+	for attempt := 0; ; attempt++ {
+		result := s.requestResourceRead(r, workspaceKey(r), authUser(r).ID)
+		defer result.releaseUnscoped()
+		if result.err != nil {
+			if !writeAuthorizationReadFailure(w, r, result.err) {
+				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
+			}
+			return true
+		}
+		if err := s.validateResourceReadCredential(r); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return true
+		}
+		if err := s.store.ValidateAccess(r.Context(), result.access); err != nil {
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			if attempt == 0 && credential.apiKey != nil && !s.store.RecordJournalReady() && errors.Is(err, store.ErrAuthForbidden) {
+				// Without the journal, even a usage write can stale the policy.
+				// Discard the detail and reauthorize under the admitted credential.
+				result.release()
+				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+					continue
+				}
+			} else {
+				issueRecordsErrorFor(w, r, err)
+			}
+			return true
+		}
+		var item any
+		if kind == "projects" && len(result.data.Projects) == 1 {
+			item = result.data.Projects[0]
+		}
+		if kind == "initiatives" && len(result.data.Initiatives) == 1 {
+			item = result.data.Initiatives[0]
+		}
+		if item == nil {
+			writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
+		} else if project, ok := item.(domain.Project); ok {
+			writeProjectDetail(w, project)
+		} else {
+			writeJSON(w, http.StatusOK, item)
 		}
 		return true
 	}
-	if err := s.validateResourceReadAccess(r, result.access); err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return true
-	}
-	var item any
-	if kind == "projects" && len(result.data.Projects) == 1 {
-		item = result.data.Projects[0]
-	}
-	if kind == "initiatives" && len(result.data.Initiatives) == 1 {
-		item = result.data.Initiatives[0]
-	}
-	if item == nil {
-		writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
-	} else if project, ok := item.(domain.Project); ok {
-		writeProjectDetail(w, project)
-	} else {
-		writeJSON(w, http.StatusOK, item)
-	}
-	return true
 }
 
 func (s *server) validateResourceReadAccess(r *http.Request, access store.AccessContext) error {
@@ -120,7 +136,8 @@ func (s *server) validateResourceReadAccess(r *http.Request, access store.Access
 }
 
 func (s *server) validateResourceReadCredential(r *http.Request) error {
-	if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); key && s.store.BoundedMetadataEnabled() {
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if credential.apiKey != nil && s.store.BoundedMetadataEnabled() {
 		ctx, release := beginIndependentMetadataOutputReads(r.Context())
 		defer release()
 		r = r.WithContext(ctx)
