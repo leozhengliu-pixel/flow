@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Save issue edits while the browser rebuilds an authorized local issue cache.
 - Save requested document subscribers using active workspace membership and return a `400` that names IDs that cannot be added.
 - Keep browser sync manifests available to workspace members when a concurrent permission change advances the journal epoch.
 - Keep authorized project and initiative details available when API key usage updates race a read with the record journal disabled.

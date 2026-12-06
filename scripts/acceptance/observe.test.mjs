@@ -107,3 +107,19 @@ test('frame feedback still measures a slow action when neither signal appears ea
   observation.stop()
   assert.equal(await observation.result, 340)
 })
+
+for (const input of ['contextmenu', 'pointerdown']) {
+  test(`menu feedback starts at ${input} and measures a slow paint`, async () => {
+    const browser = frameFixture()
+    const observation = browser.arm({ selector: '#menu-item', input })
+    browser.send('click')
+    browser.paint(450)
+    assert.equal(observation.clickAt, undefined)
+
+    browser.send(input)
+    browser.paint(500)
+    browser.show('#menu-item')
+    browser.paint(790)
+    assert.equal(await observation.result, 340)
+  })
+}
