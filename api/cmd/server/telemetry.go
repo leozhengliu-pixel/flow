@@ -276,7 +276,7 @@ func (s *server) ingestTelemetry(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
-	if _, ok := s.authenticateSession(w, r); !ok {
+	if _, _, ok := s.authenticateSession(w, r); !ok {
 		return
 	}
 	if !b.limiter.Allow() {

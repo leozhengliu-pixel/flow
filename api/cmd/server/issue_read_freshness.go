@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -117,19 +116,14 @@ func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, rea
 // Authentication preceded the SQL snapshot. Recheck the credential as well
 // as the epoch so a revocation in that interval cannot authorize delivery.
 func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) error {
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
-			return store.ErrAuthForbidden
-		}
-		secret := strings.TrimSpace(header[len("Bearer "):])
-		return s.requestAPIKeyCredentialValid(ctx, r, key, secretHash(secret))
-	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil {
+	credential, ok := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if !ok {
 		return store.ErrAuthForbidden
 	}
-	valid, err := s.store.SessionValid(ctx, cookie.Value, authUser(r).ID)
+	if key := credential.apiKey; key != nil {
+		return s.requestAPIKeyCredentialValid(ctx, r, *key, credential.userID)
+	}
+	valid, err := s.store.SessionValid(ctx, credential.sessionToken, credential.userID)
 	if err != nil {
 		return err // A failed session read is not a denial (database outages answer 503).
 	}
@@ -142,7 +136,7 @@ func (s *server) issueReadCredentialValid(ctx context.Context, r *http.Request) 
 // Direct consumers can supply an already authorized principal without an
 // HTTP credential. Recheck credentials admitted by the HTTP middleware.
 func (s *server) validateReadCredential(r *http.Request) error {
-	if authenticated, _ := r.Context().Value(authenticatedCredentialKey{}).(bool); authenticated {
+	if _, authenticated := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); authenticated {
 		err := s.issueReadCredentialValid(r.Context(), r)
 		if errors.Is(err, store.ErrAuthInvalid) || errors.Is(err, store.ErrAuthExpired) || errors.Is(err, sql.ErrNoRows) {
 			return store.ErrAuthForbidden
@@ -152,12 +146,12 @@ func (s *server) validateReadCredential(r *http.Request) error {
 	return nil
 }
 
-func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request, key domain.APIKey, hash string) error {
-	current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), hash, applicationApproved)
+func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Request, key domain.APIKey, userID string) error {
+	current, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), key.SecretHash, applicationApproved)
 	if err != nil {
 		return err
 	}
-	if current.Key.ID != key.ID || current.Key.Actor != key.Actor || current.User.ID != authUser(r).ID || !apiKeyAllowsRequest(r, current.Key) ||
+	if current.Key.ID != key.ID || current.Key.Actor != key.Actor || current.User.ID != userID || !apiKeyAllowsRequest(r, current.Key) ||
 		!slices.Equal(current.Key.Scopes, key.Scopes) || apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) {
 		return store.ErrAuthForbidden
 	}

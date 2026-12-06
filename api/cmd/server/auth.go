@@ -85,6 +85,14 @@ type apiKeyContextKey struct{}
 type workspaceKeyContextKey struct{}
 type authenticatedCredentialKey struct{}
 
+// An internal tool request can have a different actor and headers. Keep the
+// credential that admitted the HTTP request for later revocation checks.
+type authenticatedCredential struct {
+	userID       string
+	sessionToken string
+	apiKey       *domain.APIKey
+}
+
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return s.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil && s.store.BoundedMetadataEnabled() {
@@ -119,6 +127,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 		user, apiKey, apiWorkspace, keyErr := s.authenticateAPIKey(r)
+		var sessionToken string
 		if writeAuthorizationBodyError(w, r) {
 			return
 		}
@@ -130,7 +139,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 			var ok bool
-			user, ok = s.authenticateSession(w, r)
+			user, sessionToken, ok = s.authenticateSession(w, r)
 			if !ok {
 				return
 			}
@@ -163,7 +172,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
-		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, true)
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey})
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)
@@ -181,11 +190,11 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 	}))
 }
 
-func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (domain.User, bool) {
+func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (domain.User, string, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
 		writeError(w, http.StatusUnauthorized, "Sign in required")
-		return domain.User{}, false
+		return domain.User{}, "", false
 	}
 	timing := telemetry.Begin(r.Context(), telemetry.Authentication)
 	ctx := telemetry.WithWork(r.Context(), telemetry.WorkAuth)
@@ -200,9 +209,9 @@ func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (do
 			clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, "Your session has expired")
 		}
-		return domain.User{}, false
+		return domain.User{}, "", false
 	}
-	return user, true
+	return user, cookie.Value, true
 }
 
 func apiKeyRestrictedPersonalPath(path string) bool {

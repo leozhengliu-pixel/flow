@@ -169,7 +169,7 @@ func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
 	mux.HandleFunc("GET /api/documents/{id}", service.getDocument)
 	mux.HandleFunc("GET /api/documents/{id}/history", service.documentContentHistory)
 	ctx := context.WithValue(t.Context(), authUserContextKey{}, viewer)
-	ctx = context.WithValue(ctx, authenticatedCredentialKey{}, true)
+	ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: viewer.ID, sessionToken: session})
 	check := func(code int) {
 		t.Helper()
 		for _, route := range []struct{ method, path, input string }{
