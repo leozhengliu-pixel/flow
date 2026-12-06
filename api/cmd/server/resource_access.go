@@ -36,30 +36,38 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			return result
 		}
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		if result.bounded {
-			result.release()
-		}
-		point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/") && (attempt == 0 || key != nil)
+	// The point reader can recover a fresh SQL snapshot on retry, even when
+	// a cookie request's installed source is behind.
+	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
+	for attempt := 0; ; attempt++ {
 		if point {
 			result.owner, result.access, result.err = s.store.BeginPointProjectRead(r.Context(), workspace, userID, key, ref)
 		}
 		if !point || errors.Is(result.err, store.ErrPointAuthorizationSource) {
-			result.access, result.err = s.store.ResolveAccess(r.Context(), workspace, userID, key)
+			ctx := r.Context()
+			if result.bounded {
+				// Policy resolution can retain application metadata as well as the detail reader.
+				ctx, result.closeOutputs = beginIndependentMetadataOutputReads(ctx)
+			}
+			result.access, result.err = s.store.ResolveAccess(ctx, workspace, userID, key)
 			if result.err == nil && result.bounded {
-				result.owner, result.err = s.store.BeginResourceRead(r.Context(), result.access, kind, ref)
+				result.owner, result.err = s.store.BeginResourceRead(ctx, result.access, kind, ref)
 			} else if result.err == nil {
-				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(r.Context(), result.access, kind, ref)
+				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(ctx, result.access, kind, ref)
 			}
 		}
-		if result.err == nil && result.owner != nil {
-			result.released = false
-			result.data, result.allowed = result.owner.Data, result.owner.Allowed
+		if result.err == nil {
+			if result.owner != nil {
+				result.released = false
+				result.data, result.allowed = result.owner.Data, result.owner.Allowed
+			}
+			break
 		}
+		result.release()
 		if !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
 			break
 		}
-		if err := s.validateReadCredential(r); err != nil {
+		if err := s.validateResourceReadCredential(r); err != nil {
 			result.data, result.allowed, result.err = domain.Bootstrap{}, false, err
 			break
 		}
@@ -105,10 +113,19 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 }
 
 func (s *server) validateResourceReadAccess(r *http.Request, access store.AccessContext) error {
-	if err := s.validateReadCredential(r); err != nil {
+	if err := s.validateResourceReadCredential(r); err != nil {
 		return err
 	}
 	return s.store.ValidateAccess(r.Context(), access)
+}
+
+func (s *server) validateResourceReadCredential(r *http.Request) error {
+	if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); key && s.store.BoundedMetadataEnabled() {
+		ctx, release := beginIndependentMetadataOutputReads(r.Context())
+		defer release()
+		r = r.WithContext(ctx)
+	}
+	return s.validateReadCredential(r)
 }
 
 // Keep the source-resource decision through delivery, including when the

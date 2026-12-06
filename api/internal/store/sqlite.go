@@ -87,8 +87,8 @@ type SQLiteStore struct {
 	workers          sync.WaitGroup
 	apiKeyUseMu      sync.Mutex
 	apiKeyUseTimes   map[string]time.Time
-	apiKeyUseQueue   chan apiKeyUse
-	sessionTouches   chan sessionTouch
+	apiKeyUseQueue   chan credentialActivity[apiKeyUse]
+	sessionTouches   chan credentialActivity[sessionTouch]
 	sessionTouchKeys map[string]bool
 	teamMembershipMu sync.Mutex
 	// changeLogMinRows: see SetChangeLogMinRows.

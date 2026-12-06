@@ -729,7 +729,7 @@ dialect	./cmd/server	TestScaleResourceConnectionsSigningFallback
 dialect	./cmd/server	TestScaleResourceRelationListBorrowedSQLPoolOne
 dialect	./cmd/server	TestScaleResourceRelationListDifferential
 dialect	./cmd/server	TestScaleResourceRequestLifetime
-dialect	./cmd/server	TestScaleResourceRequestOffContextAndHTTPParity
+dialect	./cmd/server	TestScaleResourceRequestWireOutcomes
 dialect	./cmd/server	TestScaleReusedBootstrapPermissionDifferential
 dialect	./cmd/server	TestScaleRevokeWhileDeltaReadAndDurableReplay
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites

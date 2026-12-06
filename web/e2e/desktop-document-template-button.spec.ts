@@ -1,7 +1,9 @@
 import { expect } from '@playwright/test'
 import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
 import { test } from './workspace-fixture'
-import type { FlowDocument } from '../src/types/flow'
+import type { FlowDocument, SyncChanges } from '../src/types/flow'
+
+const kickoffTemplate = { name: 'Kickoff plan', teamId: '', title: 'Project kickoff', content: '# Goals\n\nWrite the goals here.', contentData: { type: 'doc', content: [{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Goals' }] }, { type: 'paragraph', content: [{ type: 'text', text: 'Write the goals here.' }] }] } }
 
 for (const profile of acceptanceProfiles) test.describe(`document template button ${profile.name}`, () => {
   test.use({ viewport: profile.viewport, colorScheme: profile.colorScheme, hasTouch: profile.phone, isMobile: profile.phone })
@@ -11,7 +13,7 @@ for (const profile of acceptanceProfiles) test.describe(`document template butto
     const bootstrap = await workspaceBootstrap(request, workspaceKey)
     const team = bootstrap.teams[0]
     for (const template of [
-      { name: 'Kickoff plan', teamId: '', title: 'Project kickoff', content: '# Goals\n\nWrite the goals here.', contentData: { type: 'doc', content: [{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Goals' }] }, { type: 'paragraph', content: [{ type: 'text', text: 'Write the goals here.' }] }] } },
+      kickoffTemplate,
       { name: 'Team retro', teamId: team.id, title: 'Retro', content: '# What went well', contentData: { type: 'doc', content: [{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'What went well' }] }] } },
     ]) expect((await request.post('/api/document-templates', { headers, data: template })).status()).toBe(201)
     const created = await request.post('/api/documents', { headers, data: { title: '', teamIds: [team.id] } })
@@ -67,4 +69,84 @@ for (const profile of acceptanceProfiles) test.describe(`document template butto
     await page.goto(`/${workspaceKey}/document/${blank.slugId}`)
     await expect(page.locator('.document-template-button')).toBeVisible()
   })
+})
+
+test('keeps the open Template menu through the startup timezone refresh', async ({ page, request, workspaceKey }) => {
+  const headers = workspaceHeaders(workspaceKey)
+  const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
+  expect((await request.post('/api/document-templates', { headers, data: kickoffTemplate })).status()).toBe(201)
+  const created = await request.post('/api/documents', { headers, data: { title: '', teamIds: [team.id] } })
+  expect(created.status()).toBe(201)
+  const doc = await created.json() as FlowDocument
+  const timezone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await setAcceptanceAppearance(page, { locale: 'en-US', colorScheme: 'light' }, workspaceKey)
+  expect((await request.patch('/api/account/settings', { headers, data: { timezone: timezone === 'UTC' ? 'Asia/Tokyo' : 'UTC' } })).ok()).toBe(true)
+
+  const saveTimezone = Promise.withResolvers<void>()
+  const checkHead = Promise.withResolvers<void>()
+  const refreshStarted = Promise.withResolvers<void>()
+  const finishRefresh = Promise.withResolvers<void>()
+  const resourceSync = (name: string) => (url: URL) => url.pathname === `/api/sync/${name}` && url.searchParams.get('surface') === 'resource-window'
+  const changes = resourceSync('changes')
+  let changeReads = 0, manifests = 0
+  await page.route(url => url.pathname === '/api/account/settings', async route => {
+    if (route.request().method() === 'PATCH' && route.request().postDataJSON()?.timezone === timezone) await saveTimezone.promise
+    await route.continue()
+  })
+  await page.route(changes, async route => {
+    if (++changeReads === 2) await checkHead.promise
+    await route.continue()
+  })
+  await page.route(resourceSync('manifest'), async route => {
+    if (++manifests > 1) {
+      refreshStarted.resolve()
+      await finishRefresh.promise
+    }
+    await route.continue()
+  })
+
+  const button = page.getByRole('button', { name: 'Template', exact: true })
+  const menu = page.getByRole('listbox')
+  try {
+    const [initialResponse] = await Promise.all([
+      page.waitForResponse(response => changes(new URL(response.url()))),
+      page.goto(`/${workspaceKey}/document/${doc.slugId}`),
+    ])
+    const initial = await initialResponse.json() as SyncChanges
+    expect(initial.resyncRequired).toBe(false)
+    await button.click()
+    await expect(menu).toBeVisible()
+    const original = await button.elementHandle()
+
+    // Let the real timezone save advance the head before SSE's catch-up read.
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/account/settings' && response.request().method() === 'PATCH')
+    saveTimezone.resolve()
+    expect((await saved).ok()).toBe(true)
+    const checked = page.waitForResponse(response => changes(new URL(response.url())))
+    checkHead.resolve()
+    const change = await (await checked).json() as SyncChanges
+    expect(change).toMatchObject({ authzEpoch: initial.authzEpoch, resyncRequired: true })
+    expect(change.head).not.toBe(initial.head)
+    await refreshStarted.promise
+    expect(await original.isVisible()).toBe(true)
+    await expect(menu).toBeVisible()
+    await acceptanceShot(page, 'document-template-refresh', 'desktop-en-US-light')
+
+    const resumed = page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname === '/api/realtime/events' && url.searchParams.get('since') === change.head
+    })
+    finishRefresh.resolve()
+    await resumed
+    expect(await original.isVisible()).toBe(true)
+    await menu.getByRole('option', { name: 'Kickoff plan', exact: true }).click()
+    await expect(page.getByRole('textbox', { name: 'Document title' })).toHaveValue('Project kickoff')
+    await expect(page.locator('.document-editor')).toContainText('Write the goals here.')
+    await expect(button).toHaveCount(0)
+  } finally {
+    saveTimezone.resolve()
+    checkHead.resolve()
+    finishRefresh.resolve()
+  }
 })

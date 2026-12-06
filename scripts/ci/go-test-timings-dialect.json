@@ -554,7 +554,7 @@
     "TestScaleResourceRelationListBorrowedSQLPoolOne": 0.92,
     "TestScaleResourceRelationListDifferential": 51.07,
     "TestScaleResourceRequestLifetime": 1.64,
-    "TestScaleResourceRequestOffContextAndHTTPParity": 1.4,
+    "TestScaleResourceRequestWireOutcomes": 1.4,
     "TestScaleReusedBootstrapPermissionDifferential": 3.61,
     "TestScaleRevokeWhileDeltaReadAndDurableReplay": 1.4,
     "TestScaleRoutineCredentialEventsStaySilent": 0.96,
