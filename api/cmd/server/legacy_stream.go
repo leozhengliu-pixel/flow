@@ -53,6 +53,11 @@ type legacyResponseSpool struct {
 // Called by the bounded paged bootstrap after its read and output admission.
 // Send one page while the producer is active, then detach the remaining body.
 func streamIssueBootstrapFirstPage(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	for w != nil {
 		if spool, ok := w.(*legacyResponseSpool); ok {
 			spool.firstPageBytes = 64 << 10
@@ -144,10 +149,17 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		}
 	}
 	if w.firstPageBytes > 0 && w.status == http.StatusOK && len(p) != 0 && (w.signing == nil || w.signing.encoded) {
-		w.sendHeader()
+		dst := w.ResponseWriter
+		if !w.headerSent {
+			dst.Header().Set("Content-Type", "application/json; charset=utf-8")
+			dst.Header().Set("X-Content-Type-Options", "nosniff")
+			w.sendHeader()
+		}
 		size := min(len(p), w.firstPageBytes)
-		n, err := w.writeDirect(p[:size])
+		written, err := io.Copy(dst, bytes.NewReader(p[:size]))
+		n := int(written)
 		if err != nil {
+			w.err = err
 			return n, err
 		}
 		w.firstPageBytes -= n
@@ -167,12 +179,9 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 }
 
 func (w *legacyResponseSpool) writeDirect(p []byte) (int, error) {
-	n, err := w.ResponseWriter.Write(p)
-	if err == nil && n != len(p) {
-		err = io.ErrShortWrite
-	}
+	n, err := io.Copy(w.ResponseWriter, bytes.NewReader(p))
 	w.err = err
-	return n, err
+	return int(n), err
 }
 
 func (w *legacyResponseSpool) writeBody(p []byte) (int, error) {

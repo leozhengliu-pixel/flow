@@ -254,6 +254,10 @@ func testHTTPDocumentCreateRetry(t *testing.T) {
 		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
 			t.Fatalf("create did not return a document: %d %s", w.Code, w.Body.String())
 		}
+		header := w.Result().Header
+		if header.Get("Content-Type") != "application/json; charset=utf-8" || header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("create result has incorrect response headers: %v", header)
+		}
 		return result.ID
 	}
 	id := readID(post(t.Context(), "first-document-submit", input))
