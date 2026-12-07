@@ -257,7 +257,7 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	// migrations, including the credential exchange access key collection (1043).
 	want := 58
 	if recordJournalMode("sqlite") != "off" {
-		want += 2 // Content-key and scoped policy migrations run with journal triggers.
+		want += 3 // Content-key and authorization policy migrations run with journal triggers.
 	}
 	if count != want {
 		t.Fatalf("schema migration count = %d, want %d", count, want)
