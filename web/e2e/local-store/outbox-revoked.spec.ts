@@ -104,11 +104,16 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
     ...headers, 'X-Flow-Local-Store': member.id, 'X-Flow-Local-Mutation': queuedId, 'X-Flow-Local-Authz-Epoch': before.authzEpoch,
   }, data: input })
   expect(refused.status()).toBe(403)
-  let rebuildStatus: number | undefined
+  const legacyPage = await context.request.get('/api/sync/records', {
+    headers: { ...headers, 'X-Flow-Local-Store': member.id },
+    params: { surface: 'local-store', kind: 'issues', workspaceId: workspace.id, authzEpoch: authority.authzEpoch, revision: before.resume.revision },
+  })
+  expect(legacyPage.status()).toBe(409)
+  let rebuild: { status: number; body: unknown } | undefined
   const reopened = await context.newPage()
-  await reopened.exposeFunction('reportFixtureRebuild', (status: number) => { rebuildStatus = status })
+  await reopened.exposeFunction('reportFixtureRebuild', (status: number, body: unknown) => { rebuild = { status, body } })
   await reopened.addInitScript(revision => {
-    const fixture = window as Window & { reportFixtureRebuild(status: number): Promise<void> }
+    const fixture = window as Window & { reportFixtureRebuild(status: number, body: unknown): Promise<void> }
     const fetch = window.fetch.bind(window)
     let stale = true
     window.fetch = async (input, init) => {
@@ -119,14 +124,14 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
       // Ask the real server for the old revision to exercise a raced page.
       url.searchParams.set('revision', revision)
       const response = await fetch(url.pathname + url.search, init)
-      await fixture.reportFixtureRebuild(response.status)
+      await fixture.reportFixtureRebuild(response.status, await response.clone().json())
       return response
     }
   }, before.resume.revision)
   canReplay = true
   await reopened.goto(list, { waitUntil: 'commit' })
   await expect(reopened.getByText(keep.title, { exact: true })).toBeVisible()
-  await expect.poll(() => rebuildStatus).toBe(409)
+  await expect.poll(() => rebuild).toEqual({ status: 200, body: { resyncRequired: true } })
   await expect.poll(() => readLocalRow(reopened, 'workspace', '_meta', workspace.id)).toMatchObject({ authzEpoch: authority.authzEpoch, resume: { schema: 2 } })
   expect(await readLocalRow(reopened, queuedId, '_outbox', workspace.id)).toBeUndefined()
   expect(attempts).toBe(attemptsAtClose)
