@@ -274,6 +274,26 @@ func TestScaleAuthorizationWriters(t *testing.T) {
 	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, user := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer.ID
+	checkWrite := func(name string, advance bool, query string, args ...any) {
+		t.Run(name, func(t *testing.T) {
+			before, err := f.AuthzEpoch(t.Context(), workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := scaleHead(t, f)
+			if _, err := f.db.ExecContext(t.Context(), query, args...); err != nil {
+				t.Fatal(err)
+			}
+			current, err := f.AuthzEpoch(t.Context(), workspaceID)
+			if err != nil || (before != current) != advance {
+				t.Fatalf("epoch %s -> %s, want advance=%t: %v", before, current, advance, err)
+			}
+			page, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096)
+			if err != nil || len(page.Transactions) != 1 || page.Transactions[0].AuthzEpoch != current {
+				t.Fatalf("writer not journaled atomically: %+v %v", page, err)
+			}
+		})
+	}
 	// Enumerate ACL, key, membership and account writers. Use one identity
 	// with its own workspace; never assume a seeded admin exists in CI.
 	writes := []struct {
@@ -295,33 +315,39 @@ func TestScaleAuthorizationWriters(t *testing.T) {
 		{"key-scope", `UPDATE workspace_metadata_records SET data='{"id":"p09-key","scopes":["read","write"],"teamRestriction":"selected","teamIds":["p09-private"]}' WHERE workspace_key=? AND field='apiKeys' AND record_key='p09-key'`, []any{workspace}},
 		{"key-revoke", `UPDATE workspace_metadata_records SET data='{"id":"p09-key","revokedAt":"2026-11-11T00:00:00Z"}' WHERE workspace_key=? AND field='apiKeys' AND record_key='p09-key'`, []any{workspace}},
 		{"key-delete", `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key='p09-key'`, []any{workspace}},
-		{"document-acl", `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'documents','p09-document',0,'{"id":"p09-document","permissions":[{"subjectType":"user","subjectId":"guest","role":"viewer"}]}')`, []any{workspace}},
-		{"document-acl-update", `UPDATE workspace_metadata_records SET data='{"id":"p09-document","permissions":[]}' WHERE workspace_key=? AND field='documents' AND record_key='p09-document'`, []any{workspace}},
-		{"document-acl-delete", `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key='p09-document'`, []any{workspace}},
 		{"issue-acl-insert", `INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,'p09-issue','user','guest','viewer')`, []any{workspace}},
 		{"issue-acl-update", `UPDATE issue_permission_records SET role='editor' WHERE workspace_key=? AND issue_id='p09-issue'`, []any{workspace}},
 		{"issue-acl-delete", `DELETE FROM issue_permission_records WHERE workspace_key=? AND issue_id='p09-issue'`, []any{workspace}},
 	}
 	for _, write := range writes {
-		t.Run(write.name, func(t *testing.T) {
-			before, err := f.AuthzEpoch(t.Context(), workspaceID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			after := scaleHead(t, f)
-			if _, err := f.db.ExecContext(t.Context(), write.query, write.args...); err != nil {
-				t.Fatal(err)
-			}
-			current, err := f.AuthzEpoch(t.Context(), workspaceID)
-			if err != nil || before == current {
-				t.Fatalf("writer did not advance epoch: %s -> %s %v", before, current, err)
-			}
-			page, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096)
-			if err != nil || len(page.Transactions) != 1 || page.Transactions[0].AuthzEpoch != current {
-				t.Fatalf("writer not journaled atomically: %+v %v", page, err)
-			}
-		})
+		checkWrite(write.name, true, write.query, write.args...)
 	}
+	const insertDocument = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'documents',?,0,?)`
+	const document = `{"id":"p09-document","permissions":[{"subjectType":"user","subjectId":"guest","role":"viewer"}]}`
+	checkWrite("document-first-insert", false, insertDocument, workspace, "p09-document", []byte(document))
+	checkWrite("document-acl-update", true, `UPDATE workspace_metadata_records SET data='{"id":"p09-document","permissions":[]}' WHERE workspace_key=? AND field='documents' AND record_key='p09-document'`, workspace)
+	checkWrite("document-delete", true, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key='p09-document'`, workspace)
+	checkWrite("document-reinsert", true, insertDocument, workspace, "p09-document", []byte(document))
+
+	var rootBytes []byte
+	var root map[string]json.RawMessage
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&rootBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rootBytes, &root); err != nil {
+		t.Fatal(err)
+	}
+	root["documents"] = json.RawMessage(`[{"id":"p09-inline-document","permissions":[]}]`)
+	inline, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const updateRoot = `UPDATE workspace_states SET data=? WHERE workspace_key=?`
+	checkWrite("document-inline-insert", true, updateRoot, inline, workspace)
+	checkWrite("document-split-over-inline", true, insertDocument, workspace, "p09-inline-document",
+		[]byte(`{"id":"p09-inline-document","permissions":[{"subjectType":"user","subjectId":"guest","role":"viewer"}]}`))
+	checkWrite("document-inline-remove", true, updateRoot, rootBytes, workspace)
+
 	before, _ := f.AuthzEpoch(t.Context(), workspaceID)
 	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET last_seen_at=? WHERE workspace_id=? AND user_id=?`, time.Now().UTC().Format(time.RFC3339Nano), workspaceID, user); err != nil {
 		t.Fatal(err)
