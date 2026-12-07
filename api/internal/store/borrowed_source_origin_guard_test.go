@@ -135,7 +135,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_access.go":                                  "ff60d66b791a14c75066cde3cf226ca9beba69e6d382828e691da70ea1533561",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
-		"query_window_metadata.go":                            "2e1b6f3a7c6174cbe7a0b2644838da46ab8624ad951223dd68199de916f11262",
+		"query_window_metadata.go":                            "65a6d1706d8d69d998e65eca1a6bbd053b1dc6c0edbeaa68d2e60e82108246d8",
 		"record_selection.go":                                 "8e360c45b341a07f25c07876e08907c104d404faf8666cb6ff318c9ed4831d20",
 		"resource_reads.go":                                   "a08fcfe09547f40d3d74fce414bc3f415f92d2fd51ae34225d6fc6a627c0c32d",
 		"issue_authorization_read.go":                         "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
@@ -172,7 +172,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "e32eb162a5c35bf1d68a071cbc2ae05273dfb999d8503408e8dd6adaaa67fcca",
 		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
-		"snapshot_read.go":            "efd6996740d756677ee98ad02b3c4766aca41af1db446ddd32c8b563f85e3a36",
+		"snapshot_read.go":            "518bcb9cd0feb401dd043b0a55fba22b298f7a98ebf85909fdf121b3f4813a1e",
 		"project_directory_query.go":  "b8d91432d6ad5743e7063b702b42936bc26bb5625dd95a59310b5fc502899212",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.

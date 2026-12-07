@@ -39,8 +39,20 @@ var snapshotFields = []string{
 	"invitations",
 }
 
+var projectsManifestFields = slices.DeleteFunc(slices.Clone(snapshotFields), omittedFromProjectsManifest)
+
 // Recovery uses workflow states to normalize missing team settings.
 var snapshotRecoveryFields = append(slices.Clone(snapshotFields), "states")
+var projectsManifestRecoveryFields = append(slices.Clone(projectsManifestFields), "states")
+
+// Project references are needed for visibility checks and favorite navigation.
+// The directory page supplies the fields used to render and sort its rows.
+var projectsManifestProjectFields = []string{"ID", "Name", "SlugID", "PreviousSlugIDs", "Icon", "Color", "TeamIDs", "LabelIDs", "ArchivedAt"}
+var projectsManifestInitiativeFields = []string{"ID", "Name", "SlugID", "Icon", "Color", "Status", "ParentInitiativeIDs", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs", "LabelIDs"}
+
+func omittedFromProjectsManifest(field string) bool {
+	return slices.Contains([]string{"projectUpdates", "initiativeUpdates", "projectRelations", "customerRequests"}, field)
+}
 
 var snapshotInitiativeFields = directoryOutputFields(reflect.TypeFor[domain.Initiative](),
 	"Description", "DescriptionHistory", "Resources", "Comments", "CommentAttachments")
@@ -108,6 +120,12 @@ func (s *SQLiteStore) beginSnapshotRead(ctx context.Context, workspace, principa
 
 func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string, projectsManifest bool) (_ *SnapshotRead, err error) {
 	r := &SnapshotRead{owner: &ResourceRead{store: s}}
+	fields, recoveryFields := snapshotFields, snapshotRecoveryFields
+	limit := uint64(snapshotMaxWork)
+	if projectsManifest {
+		fields, recoveryFields = projectsManifestFields, projectsManifestRecoveryFields
+		limit = projectsManifestMaxWork
+	}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -145,19 +163,21 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 			}
 			return nil, ErrResourceAccessChanged
 		}
-		if err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, snapshotRecoveryFields); err != nil {
+		if err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, recoveryFields); err != nil {
+			return nil, err
+		}
+	}
+	if projectsManifest {
+		fields, err = r.seedEmptyManifestCollections(ctx, fields)
+		if err != nil {
 			return nil, err
 		}
 	}
 	// The native readers admit the decoded graph. Reserve one more allowance
 	// for normalization and projection, including the viewer's snapshot copy.
 	// Sync response encoding is admitted by the server's JSON writer.
-	limit := uint64(snapshotMaxWork)
-	if projectsManifest {
-		limit = projectsManifestMaxWork
-	}
 	preflight := telemetry.Begin(ctx, telemetry.ScaleSnapshotPreflight)
-	projected, err := r.projectedWork(ctx, (limit-r.work)/2, projectsManifest)
+	projected, err := r.projectedWork(ctx, fields, (limit-r.work)/2, projectsManifest)
 	if errors.Is(err, ErrScaleSnapshotLimit) {
 		preflight.EndKind("snapshot_ceiling")
 	} else {
@@ -170,7 +190,7 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 		return nil, err
 	}
 	r.work += projected * 2
-	if err = r.load(ctx); err != nil {
+	if err = r.load(ctx, fields, projectsManifest); err != nil {
 		return nil, err
 	}
 	// load owns all decoded containers, so defaults can be applied in place.
@@ -210,6 +230,38 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	return r, nil
 }
 
+// Recreate empty native containers from their headers. The fixed snapshot
+// allowance covers these allocations, so they need no decode reservation.
+func (r *SnapshotRead) seedEmptyManifestCollections(ctx context.Context, fields []string) ([]string, error) {
+	selected := make([]string, 0, len(fields))
+	target := reflect.ValueOf(&r.Snapshot.Data).Elem()
+	for _, name := range fields {
+		index, field, _ := metadataLogicalField(name)
+		node := r.owner.source.fields[index]
+		kind := field.Type.Kind()
+		if node.generic || node.blocked || node.unavailable || node.size > metadataLogicalCollectionHeaderBytes ||
+			(kind != reflect.Slice && kind != reflect.Map) || name == "projects" {
+			selected = append(selected, name)
+			continue
+		}
+		count, present, err := metadataLogicalCollectionSize(ctx, node)
+		if err != nil {
+			return nil, err
+		}
+		if count != 0 {
+			selected = append(selected, name)
+		} else if present {
+			value := target.Field(field.Index[0])
+			if kind == reflect.Slice {
+				value.Set(reflect.MakeSlice(field.Type, 0, 0))
+			} else {
+				value.Set(reflect.MakeMap(field.Type))
+			}
+		}
+	}
+	return selected, ctx.Err()
+}
+
 func snapshotHeaderWork(ctx context.Context, node metadataLogicalNode, fields []string) (uint64, error) {
 	cost := uint64(snapshotHeaderBaseWork)
 	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
@@ -237,7 +289,24 @@ func (r *SnapshotRead) firstUpdate(ctx context.Context, updates metadataLogicalN
 	return err
 }
 
-func (r *SnapshotRead) projectedWork(ctx context.Context, limit uint64, projectsManifest bool) (uint64, error) {
+func snapshotSummaryFields(collection string, projectsManifest bool) []string {
+	switch collection {
+	case "projects":
+		if projectsManifest {
+			return projectsManifestProjectFields
+		}
+		return projectDirectoryListFields
+	case "initiatives":
+		if projectsManifest {
+			return projectsManifestInitiativeFields
+		}
+		return snapshotInitiativeFields
+	default:
+		return snapshotDocumentFields
+	}
+}
+
+func (r *SnapshotRead) projectedWork(ctx context.Context, fields []string, limit uint64, projectsManifest bool) (uint64, error) {
 	cost := uint64(4096)
 	add := func(part uint64, err error) error {
 		if err != nil {
@@ -249,7 +318,7 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, limit uint64, projects
 		cost += part
 		return nil
 	}
-	for _, name := range snapshotFields {
+	for _, name := range fields {
 		index, _, _ := metadataLogicalField(name)
 		node := r.owner.source.fields[index]
 		var err error
@@ -266,17 +335,12 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, limit uint64, projects
 					return 0, ErrScaleSnapshotLimit
 				}
 			}
+			summaryFields := snapshotSummaryFields(name, projectsManifest)
 			err = r.owner.nativeArray(ctx, node, func(_ int, item metadataLogicalNode) error {
-				fields := projectDirectoryListFields
-				if name == "initiatives" {
-					fields = snapshotInitiativeFields
-				} else if name == "documents" {
-					fields = snapshotDocumentFields
-				}
-				if err := add(snapshotHeaderWork(ctx, item, fields)); err != nil {
+				if err := add(snapshotHeaderWork(ctx, item, summaryFields)); err != nil {
 					return err
 				}
-				if name != "projects" {
+				if name != "projects" || projectsManifest {
 					return nil
 				}
 				return item.Children(ctx, func(key reflect.Value, milestones metadataLogicalNode) error {
@@ -314,10 +378,10 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, limit uint64, projects
 	return cost, ctx.Err()
 }
 
-func (r *SnapshotRead) load(ctx context.Context) error {
+func (r *SnapshotRead) load(ctx context.Context, fields []string, projectsManifest bool) error {
 	target := reflect.ValueOf(&r.Snapshot.Data).Elem()
 	header := &DocumentDirectoryRead{owner: r.owner}
-	for _, name := range snapshotFields {
+	for _, name := range fields {
 		index, field, _ := metadataLogicalField(name)
 		node := r.owner.source.fields[index]
 		switch name {
@@ -334,19 +398,16 @@ func (r *SnapshotRead) load(ctx context.Context) error {
 					value.Set(reflect.MakeSlice(value.Type(), 0, 0))
 				}
 			}
+			summaryFields := snapshotSummaryFields(name, projectsManifest)
 			if err := r.owner.nativeArray(ctx, node, func(_ int, item metadataLogicalNode) error {
 				var result reflect.Value
 				var err error
-				if name == "projects" {
+				if name == "projects" && !projectsManifest {
 					var project domain.Project
-					project, err = projectDirectoryNative(ctx, r.owner, item, projectDirectoryListFields, true)
+					project, err = projectDirectoryNative(ctx, r.owner, item, summaryFields, true)
 					result = reflect.ValueOf(project)
 				} else {
-					fields := snapshotInitiativeFields
-					if name == "documents" {
-						fields = snapshotDocumentFields
-					}
-					result, err = header.header(ctx, item, fields)
+					result, err = header.header(ctx, item, summaryFields)
 				}
 				if err == nil {
 					value.Set(reflect.Append(value, result))
