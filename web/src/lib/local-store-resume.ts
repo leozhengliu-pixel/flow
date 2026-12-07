@@ -129,12 +129,15 @@ async function loadIssues(scope: Scope, manifest: IssueManifest, signal?: AbortS
   let cursor = ''
   for (let pageNumber = 0; pageNumber < 10_000; pageNumber++) {
     const { url, init } = endpoint(scope, 'records', {
-      kind: 'issues', authzEpoch: manifest.authzEpoch, revision: manifest.revision, limit: '100', ...(cursor ? { cursor } : {}),
+      kind: 'issues', authzEpoch: manifest.authzEpoch, revision: manifest.revision, onStale: 'reset', limit: '100', ...(cursor ? { cursor } : {}),
     }, signal)
-    const wire = await requestRetryingBusy<{
+    const wire = await requestRetryingBusy<{ resyncRequired: true } | {
       items: SyncWireRecord[]
       authzEpoch: string; revision: string; hasMore: boolean; next: string
+      resyncRequired?: false
     }>(url, init)
+    // Discard all pages from this checkpoint and reacquire the manifest.
+    if (wire.resyncRequired === true) throw new LocalStoreRefreshRequired('checkpoint-changed', 'Issue bootstrap checkpoint changed while paging')
     if (wire.authzEpoch !== manifest.authzEpoch) throw new LocalStoreReset('authority-changed', 'Issue bootstrap authority changed while paging')
     if (!Array.isArray(wire.items) || wire.revision !== manifest.revision) throw new LocalStoreReset('checkpoint-changed', 'Issue bootstrap changed while paging')
     const page = modelRecordPage(wire)

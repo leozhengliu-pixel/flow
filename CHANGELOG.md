@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open large project directories in List, Board, and Timeline using ordered pages after a bounded startup read.
 - Reuse paged issue bootstrap images across concurrent writes to unrelated fields, and deliver the first JSON page while the rest of the response encodes (#309).
 - Save authorized issue edits when a new document is created in the background.
+- Discard an incomplete local issue baseline when its checkpoint changes during paging.
 - Keep an open issue's label picker mounted while its authorized local records rebuild.
 - Rebuild the browser's local issue store after an authorization change and discard edits queued under the previous grant.
 - Create team-restricted personal API keys in workspaces with large team directories. Return a retryable `503` when the selection exceeds the metadata page budget (#313).
