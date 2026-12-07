@@ -396,7 +396,7 @@ func (s *SQLiteStore) loadLegacyCommentCreationInputs(ctx context.Context, tx *s
 	return recipients, nil
 }
 
-const issueCommentSubscriptionIndexVersion = 48
+const issueCommentSubscriptionIndexVersion = 49
 
 // The notification callback uses subscriptions as a set. Asking SQL for
 // collection order can lead it to scan the entire collection in order.

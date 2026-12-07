@@ -603,7 +603,6 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"ensureIssueStats", s.ensureIssueStats},
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
-		{"ensureIssueCommentSubscriptionIndex", s.ensureIssueCommentSubscriptionIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureRecordJournal", func(ctx context.Context) error {
@@ -619,6 +618,7 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 			slog.Warn("MySQL record journal trigger permission denied. Using legacy metadata and sync")
 			return nil
 		}},
+		{"ensureIssueCommentSubscriptionIndex", s.ensureIssueCommentSubscriptionIndex},
 		{"checkDocumentCheckpointPrerequisites", func(ctx context.Context) error {
 			if bounded && s.RecordJournalReady() {
 				return nil
