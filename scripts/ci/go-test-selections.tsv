@@ -205,6 +205,7 @@ dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
+dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
@@ -762,6 +763,7 @@ dialect	./cmd/server	TestScaleSparseInvisibleChangesAdvanceScannedCursor
 dialect	./cmd/server	TestScaleStaleSourceBuildSkipsProjection
 dialect	./cmd/server	TestScaleSummaryBoundsAndPartialRecordContract
 dialect	./cmd/server	TestScaleSyncAPIKeyTeamScopeRoutes
+dialect	./cmd/server	TestScaleSyncFirstDocumentInsertKeepsEpoch
 dialect	./cmd/server	TestScaleSyncManifestViewerCredentialScope
 dialect	./cmd/server	TestScaleSyncRaceProofAndCoverageReset
 dialect	./cmd/server	TestScaleSyncResponseBudget
