@@ -6098,6 +6098,7 @@ Object.assign(zhCN, {
 // Project resource / document menus (reminders, workspace templates, toasts).
 Object.assign(zhCN, {
   "Moved to {name}": "已移至 {name}",
+  "Moving to {name}…": "正在移至 {name}…",
   'Delete "{name}"?': "删除“{name}”？",
   "Reminder set": "已设置提醒",
   "Could not set reminder": "无法设置提醒",
