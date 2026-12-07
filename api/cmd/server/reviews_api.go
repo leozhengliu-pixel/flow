@@ -1,11 +1,13 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,15 +29,35 @@ type reviewInput struct {
 }
 
 func (s *server) listReviews(w http.ResponseWriter, r *http.Request) {
-	// Reviews use the full issue projection to redact links. The paged
-	// authorization projection does not have the same review semantics.
-	if !s.store.BoundedMetadataEnabled() && !acquireProjection(r) {
-		if !writeProjectionRefusal(w, r) {
-			writeRequestCanceled(w, r.Context().Err())
+	workspace := workspaceKey(r)
+	if workspace == "" && s.authDisabled {
+		if data, ok := s.store.WorkspaceSettingsMetadata(""); ok {
+			workspace = data.Workspace.URLKey
 		}
+	}
+	query := r.URL.Query()
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	var credential *domain.APIKey
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		credential = &key
+	}
+	page, err := s.store.ReviewListPage(r.Context(), workspace, authUser(r).ID, credential, s.authDisabled, limit, query.Get("cursor"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.workspaceData(r).Reviews)
+	if err == nil {
+		err = s.validateReadCredential(r)
+	}
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
+	if page.NextCursor != "" {
+		w.Header().Set("X-Next-Cursor", page.NextCursor)
+		w.Header().Add("Access-Control-Expose-Headers", "X-Next-Cursor")
+	}
+	writeJSON(w, http.StatusOK, page.Items)
 }
 
 func (s *server) getReview(w http.ResponseWriter, r *http.Request) {

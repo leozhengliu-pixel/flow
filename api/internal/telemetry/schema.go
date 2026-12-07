@@ -123,6 +123,10 @@ const (
 	CommitSQL
 	CommitEvents
 	ScaleSnapshotPreflight
+	ReviewListPolicy
+	ReviewListRows
+	ReviewListLinkedIssues
+	ReviewListFavorites
 	stageCount
 )
 
@@ -151,6 +155,7 @@ var stageNames = [stageCount]string{
 	"document.policy.snapshot.refresh", "document.policy.snapshot.recover",
 	"db.commit.journal", "db.commit.sql", "db.commit.events",
 	"sync.snapshot.preflight",
+	"reviews.list.policy", "reviews.list.rows", "reviews.list.linked_issues", "reviews.list.favorites",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

@@ -715,7 +715,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Review actions change `data.reviews` and, when a pull request merges or
   // closes, the issues it links: refetch the reviews list and those issues.
   const reloadReviews = useCallback(async (workspaceKey: string) => {
-    const reviews = await listReviews();
+    const reviews = await listReviews(workspaceKey);
     const previous = new Map((dataRef.current?.reviews ?? []).map(review => [review.id, review]));
     const changedIssueIds = [...new Set(reviews.filter(review => previous.get(review.id)?.status !== review.status).flatMap(review => review.issueIds ?? []))];
     setData(current => current?.workspace.urlKey === workspaceKey ? { ...current, reviews } : current);

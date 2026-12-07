@@ -1401,9 +1401,10 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		noteAuthorizationError(r, err)
 		return err == nil && status == "active" && role != "guest"
 	}
-	legacyListRead := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-		(r.URL.Path == "/api/reviews" || r.URL.Path == "/api/search/filter-suggestions")
-	if r.URL.Path == "/api/workspace/preferences" || !s.store.BoundedMetadataEnabled() && (draftRecordWriteRequest(r) || legacyListRead) {
+	listRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+	reviewList := listRead && r.URL.Path == "/api/reviews"
+	legacyListRead := listRead && r.URL.Path == "/api/search/filter-suggestions"
+	if r.URL.Path == "/api/workspace/preferences" || reviewList || !s.store.BoundedMetadataEnabled() && (draftRecordWriteRequest(r) || legacyListRead) {
 		// The handlers decide resource visibility from their own projection.
 		data, ok := s.store.WorkspaceSettingsMetadata(workspace)
 		if !ok {

@@ -211,6 +211,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
+		// The review list binds its own SQL reader for one page and its
+		// linked issues. Only decoded reviews outlive the snapshot.
+		"review_list.go": "5bab2dc9daad134de2889443a2a76dd38dd6c775a888f9420570ac51e39a73e2",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",
@@ -270,6 +273,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
+		"review_list.go:ReviewListPage:sql":                                 1,
 		"sync_requests.go:visitRequest:sql":                                 1,
 		"team_mutation.go:mutateTeamMetadata:sql":                           1,
 		"triage_suggestion_read.go:ViewerProjectionScope:metadata":          1,

@@ -1,6 +1,6 @@
 {
   "source": "server/reviews_api.go",
-  "unmigrated": 6,
+  "unmigrated": 5,
   "consumers": {
     "commentOnReview": {
       "owner": "P21",
@@ -26,18 +26,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "GET /api/reviews/{id} (server/main.go:742)"
-      ]
-    },
-    "listReviews": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "GET /api/reviews (server/main.go:741)"
       ]
     },
     "resolveReviewThread": {
