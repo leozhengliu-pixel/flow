@@ -44,12 +44,28 @@ Heavy commands ran through `~/.flow-local/heavy.sh` with `GOFLAGS=-p=2`. The SQL
 | `go test -p 1 ./cmd/server ./internal/store ./internal/telemetry -run '^TestScale(ReviewList|Hot.*Review)' -count=1 -v` | `0` on MySQL, `0` on PostgreSQL, including embedded SQLite cases |
 | MySQL `go test -p 1 <package> -run '<CI dialect shard selector>' -count=1 -v` for server shard 11/12 and store shard 4/4 | `0`, `0` |
 | PostgreSQL `go test -p 1 <package> -run '<CI dialect shard selector>' -count=1 -v` for server shard 11/12 and store shard 4/4, first runs | `1`, `1` |
+| PostgreSQL `go test -p 1 ./internal/store -run '^TestScaleDocumentCheckpointTransactions$' -count=1 -v` on a fresh container | `0` |
+| PostgreSQL `go test -p 1 <package> -run '<failed CI shard cases>' -count=1 -v`, server and store retries | `1`, `1`, memory limit reproduced |
+| PostgreSQL `go test -p 1 <package> -run '<CI cases interrupted by recovery>' -count=1 -v`, server and store follow-ups | Server `0`, store `1` then `0` after recovery completed |
+| PostgreSQL `go test -p 1 ./cmd/server -run '<TestScale group>' -count=1 -v -timeout=27m`, groups 1–2, 3–4, 5, 6–7, and 8 | `1`, `1`, `1`, `1`, `0` |
+| PostgreSQL `go test -p 1 ./cmd/server -run '<PostgreSQL recovery cases from TestScale groups 1–2 and 3–4>' -count=1 -v` | `0`, `0` |
+| PostgreSQL `go test -p 1 ./internal/store -run '<remaining TestScale cases>' -count=1 -v -timeout=27m` | `0` |
+| MySQL `go test -p 1 ./cmd/server -run '<TestScale group>' -count=1 -v -timeout=27m`, groups 1–8 | `0`, `0`, `0`, `0`, `1`, `0`, `1`, `1` |
+| `go test -overlay=<base>.json -p 1 ./cmd/server -run '^TestScale(DocumentCheckpointConvertsInlineBody\|QueuedKeyRechecksCurrentScope)$' -count=1 -v` | `1` on MySQL and PostgreSQL, both failures reproduced on `088e1bbef` |
+| MySQL `go test -p 1 ./cmd/server -run '<27 failed group 8 TestScale cases>' -count=1 -v -timeout=27m` | `0` after restarting MySQL with smaller buffers |
+| MySQL `go test -p 1 ./internal/store -run '<remaining TestScale cases>' -count=1 -v -timeout=27m` | `1`, two tests needed scratch database privileges |
+| MySQL `go test -p 1 ./internal/store -run '^TestScaleDocument(CheckpointRollout\|UnpackResumesAndPreservesHistory)$' -count=1 -v` | `0` with privileges for `flow_prepare_*` in the disposable container |
+| `go test -p 1 ./internal/telemetry -run TestScale -count=1 -v` | `0` on MySQL and PostgreSQL, no matching tests |
 | `node scripts/generate-openapi.mjs` and `node scripts/generate.mjs` in `sdk/typescript`, plus each `--check` | `0` throughout, generated files clean |
 | Web `npm ci`, `npm run typecheck`, and `npm run lint` | `0`, `0`, `0` |
 | Web `npx vitest run --maxWorkers=2 src/lib/api.test.ts src/lib/route-preload.test.ts src/components/reviews/reviews-page.test.tsx src/components/settings/review-import-settings.test.tsx` | `0`, 67 passed |
 | Playwright Chromium `node node_modules/@playwright/test/cli.js test -c review-list-312.probe.config.ts --workers=1` | `0`, 2 passed |
 
 The initial PostgreSQL shard runs hit the 1,500 MB container limit during `TestCycleScheduleFullScopeFallback` in the server shard and `TestScopedReadWindows` in the store shard. Those tests lost their connections and subsequent tests encountered a database in recovery. The store run also reported a missing `test-workspace` fixture in `TestScaleDocumentCheckpointTransactions` before the PostgreSQL restart. Both review-list tests passed in the focused PostgreSQL invocation.
+
+`TestScaleDocumentCheckpointConvertsInlineBody` failed on both databases with a document PATCH `503` and `database_busy`. `TestScaleQueuedKeyRechecksCurrentScope` received a credential revocation error on both databases. Both failures reproduced with the source from `088e1bbef`. The local `origin/main` includes `b1f040cc4`, which updates queued MCP credential handling and that test. During MySQL group 8 the kernel killed MySQL at the 1,500 MB container limit while `TestScaleTeamDocumentRestrictions` was running. All 27 failed cases from that group passed after the restart.
+
+PostgreSQL's cycle and scoped-read fixtures hit the same limit with smaller buffers. `TestScaleHotOAuthLogoAccessDifferential` also hit the limit in server groups 1–2. The tests interrupted by the restarts passed when rerun against the recovered database.
 
 ## Browser verification
 
