@@ -50,8 +50,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM --platform=$BUILDPLATFORM alpine:3.24 AS certificates
 RUN apk add --no-cache ca-certificates && \
-    mkdir -p /out/data/uploads && \
-    chown -R 65532:65532 /out/data
+    mkdir -p /out/data/uploads /out/rootfs/tmp && \
+    chown -R 65532:65532 /out/data && \
+    chmod 1777 /out/rootfs/tmp
 
 FROM scratch
 
@@ -62,6 +63,7 @@ COPY --from=web-build /src/web/dist /app/web
 COPY --from=release-assets /out/web-previous /app/web-previous
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=certificates --chown=65532:65532 /out/data /app/data
+COPY --from=certificates /out/rootfs/ /
 
 ENV FLOW_DATABASE_DRIVER=sqlite
 ENV FLOW_DATABASE_PATH=/app/data/flow.db
