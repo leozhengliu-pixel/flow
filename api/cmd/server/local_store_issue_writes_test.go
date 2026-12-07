@@ -74,6 +74,9 @@ func TestLocalStoreIssueWriteReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			document := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{
+				"title": "Document created after the outbox checked its grant", "teamIds": []string{f.data.Teams[0].ID},
+			}, workspace, http.StatusCreated)
 			updated := send(t, legacy, viewer, access.AuthzEpoch, "", "One committed edit", created.Version, http.StatusOK)
 			later := authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+issuePath, map[string]any{
 				"title": "Later ordinary edit", "expectedVersion": updated.Version,
@@ -93,6 +96,9 @@ func TestLocalStoreIssueWriteReplay(t *testing.T) {
 					}
 				})
 			}
+			authRequest[domain.Document](t, f.admin, http.MethodPatch, f.host.URL+"/api/documents/"+document.ID,
+				map[string]any{"teamIds": []string{}}, workspace, http.StatusOK)
+			send(t, legacy, viewer, access.AuthzEpoch, "", "Retired grant", created.Version, http.StatusForbidden)
 		})
 	}
 }

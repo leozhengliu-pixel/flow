@@ -192,7 +192,9 @@ func checkWorkspaceAuthorizationEpochScope(t *testing.T, repo *SQLiteStore, work
 		{"labels", "epoch-label", `{"id":"epoch-label","name":"Before"}`, `{"id":"epoch-label","name":"After"}`, ""},
 	} {
 		t.Run(test.field+"/"+test.key, func(t *testing.T) {
-			if err := put(test.field, test.key, test.initial, 0); err != nil {
+			if test.field == "documents" {
+				check(t, false, func() error { return put(test.field, test.key, test.initial, 0) })
+			} else if err := put(test.field, test.key, test.initial, 0); err != nil {
 				t.Fatal(err)
 			}
 			check(t, false, func() error { return put(test.field, test.key, test.edit, 1) })
@@ -204,6 +206,15 @@ func checkWorkspaceAuthorizationEpochScope(t *testing.T, repo *SQLiteStore, work
 	if version, _, err := repo.RecordVersion(ctx, workspace, RecordKey{"documents", "epoch-doc"}); err != nil || version != "3" {
 		t.Fatalf("document version = %s, want 3, err=%v", version, err)
 	}
+	t.Run("restore document with an existing version", func(t *testing.T) {
+		check(t, true, func() error {
+			_, err := repo.db.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key='epoch-doc'`, workspace)
+			return err
+		})
+		check(t, true, func() error {
+			return put("documents", "epoch-doc", `{"id":"epoch-doc","title":"Restored","teamIds":["private"]}`, 0)
+		})
+	})
 	t.Run("legacy inline document", func(t *testing.T) {
 		var original []byte
 		if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&original); err != nil {
@@ -228,6 +239,9 @@ func checkWorkspaceAuthorizationEpochScope(t *testing.T, repo *SQLiteStore, work
 		})
 		check(t, true, func() error {
 			return write("documents", `[{"id":"inline","title":"After","restricted":true,"teamIds":["open"]}]`)
+		})
+		check(t, true, func() error {
+			return put("documents", "inline", `{"id":"inline","title":"Split","teamIds":["private"]}`, 0)
 		})
 		if _, err := repo.db.ExecContext(ctx, `UPDATE workspace_states SET data=? WHERE workspace_key=?`, original, workspace); err != nil {
 			t.Fatal(err)

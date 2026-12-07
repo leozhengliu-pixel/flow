@@ -22,6 +22,7 @@ const sqliteRecordJournalPolicyEpochVersion = 35
 const recordJournalScopedPolicyVersion = 45
 const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
+const recordJournalDocumentCreationVersion = 48
 
 var errRecordJournalTriggerPermission = errors.New("record journal trigger permission denied")
 
@@ -36,6 +37,7 @@ type recordJournalTriggerMigration struct {
 var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
 	{recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", false},
 	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
+	{recordJournalDocumentCreationVersion, "keep authorization current on first document insert", false},
 }
 
 type journalStartupStageObserverKey struct{}
@@ -707,6 +709,13 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					}
 					isPolicy := func(row string) string { return journalMetadataPolicyRowSQL(row+".field", row+".record_key") }
 					condition := isPolicy(row)
+					if event == "INSERT" {
+						// A new document has no existing readers to revoke. A reinsert
+						// or a legacy inline collection may still change authorization.
+						condition += ` AND (` + field + `<>'documents' OR NOT EXISTS (SELECT 1 FROM record_versions v
+							JOIN workspace_states w ON w.workspace_key=v.workspace_key WHERE v.workspace_key=` + workspace +
+							` AND v.field='documents' AND v.record_key=` + id + ` AND v.version=1 AND (` + journalNoInlineDocumentsSQL(dialect, "w.data") + `)))`
+					}
 					if event == "UPDATE" {
 						condition = `(` + journalPolicyDistinct(dialect, policy("NEW"), policy("OLD")) + `) OR ((` + isPolicy("NEW") + ` OR ` + isPolicy("OLD") + `) AND (` + journalColumnsChanged(dialect, "workspace_key", "field", "record_key") + `))`
 						spec.body += journalEpochWhen(dialect, isPolicy("OLD")+` AND OLD.workspace_key<>NEW.workspace_key`, workspaceID("OLD.workspace_key"), epoch)

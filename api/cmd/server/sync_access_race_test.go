@@ -197,6 +197,8 @@ func testSyncChangesResetAfterDocumentScopeRace(t *testing.T, surface string) {
 	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+		document := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]any{"title": "Document whose scope changes", "teamIds": []string{f.data.Teams[0].ID}}, workspace, http.StatusCreated)
 		cursor := syncAccessRaceCursor(t, f)
 		access, err := repo.ResolveEventAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
 		if err != nil {
@@ -216,8 +218,8 @@ func testSyncChangesResetAfterDocumentScopeRace(t *testing.T, surface string) {
 					t.Fatalf("the poll must start at head %q and epoch %q: %+v", cursor, access.AuthzEpoch, page)
 				}
 				// Commit after the journal page was read and before its delivery check.
-				authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
-					map[string]any{"title": "Document changing the authorization epoch", "teamIds": []string{f.data.Teams[0].ID}}, workspace, http.StatusCreated)
+				authRequest[domain.Document](t, f.admin, http.MethodPatch, f.host.URL+"/api/documents/"+document.ID,
+					map[string]any{"teamIds": []string{}}, workspace, http.StatusOK)
 			}
 			return page, err
 		})

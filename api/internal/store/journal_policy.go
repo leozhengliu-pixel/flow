@@ -137,6 +137,20 @@ func journalPolicyDistinct(dialect, left, right string) string {
 	}
 }
 
+// A legacy inline collection can contain a document without its own version.
+func journalNoInlineDocumentsSQL(dialect, data string) string {
+	collection := journalPolicyExtract(dialect, data, "documents")
+	switch dialect {
+	case "mysql":
+		return "CASE WHEN JSON_VALID(CONVERT(" + data + " USING utf8mb4)) THEN COALESCE(CAST(" + collection + " AS CHAR),'null') IN ('null','[]') ELSE FALSE END"
+	case "postgres":
+		return "COALESCE(CAST(" + collection + " AS TEXT),'null') IN ('null','[]')"
+	default:
+		root := "CAST(" + data + " AS TEXT)"
+		return "CASE WHEN json_valid(" + root + ") THEN COALESCE(" + root + "->'$.documents','null') IN ('null','[]') ELSE FALSE END"
+	}
+}
+
 func journalRootPolicySQL(dialect, data string) string {
 	paths := []string{"workspace.id", "workspace.urlKey", "workspace.deletionRequestedAt", "settings.applicationPolicies"}
 	for _, key := range journalWorkspacePolicyKeys {
