@@ -88,11 +88,7 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return nil, errMetadataLogicalClosed
 	}
-	if size == 0 || size > uint64(metadataWorkBytes()) {
-		return nil, ErrMetadataWorkBudget
-	}
-	_, release, err := r.owner.store.tryAdmitAdditionalMetadataWork(ctx, int(size))
-	return release, err
+	return r.owner.retain(ctx, size)
 }
 
 // BeginResourceDirectoryRead preserves the public connections' caller-snapshot
@@ -143,15 +139,17 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	}()
 	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	borrowing := held.database == s.db && held.workspace == r.workspace
+	var labelAllowance *resourceReadAllowance
 	if kind == "labels" && mode != resourceDirectoryDefault && !borrowing {
 		// Admit the snapshot parser before borrowing a connection. Catalog
-		// recovery reuses this allowance for its streaming header projection.
+		// recovery streams to disk, then the decoded output reuses its allowance.
 		var release func()
 		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
 		if err != nil {
 			return nil, err
 		}
-		defer release()
+		labelAllowance = &resourceReadAllowance{available: 2 << 20, owners: 1, release: release}
+		r.owner.release = append(r.owner.release, func() { labelAllowance.close(0) })
 	} else {
 		if err = r.owner.reserve(ctx, 2<<20); err != nil {
 			return nil, err
@@ -159,6 +157,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	}
 	if userID == "" && handed == nil {
 		r.trusted = true
+		r.owner.allowance = labelAllowance
 		if err = r.nativePolicy(ctx); err != nil {
 			return nil, err
 		}
@@ -225,6 +224,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		if err != nil {
 			return nil, err
 		}
+		r.owner.allowance = labelAllowance
 		r.Data.Workspace = domain.Workspace{ID: r.stamp.workspaceID, URLKey: r.workspace}
 		if err = r.owner.directoryPrincipal(snapshot, &r.Data, userID); err != nil {
 			return nil, err
@@ -294,6 +294,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			return nil, err
 		}
 	}
+	r.owner.allowance = labelAllowance
 	if err = r.nativePolicy(snapshot); err != nil {
 		return nil, err
 	}
@@ -824,7 +825,7 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	if !allowed {
 		return nil, errors.Join(ErrAuthForbidden, ErrMetadataRecordQuery)
 	}
-	v := &ResourceDirectoryValue{Token: token, owner: &ResourceRead{store: r.owner.store}}
+	v := &ResourceDirectoryValue{Token: token, owner: &ResourceRead{store: r.owner.store, allowance: r.owner.allowance}}
 	defer func() {
 		if err != nil {
 			v.Close()

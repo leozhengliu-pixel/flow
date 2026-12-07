@@ -13,7 +13,8 @@ import (
 )
 
 var labelDirectoryNativeFields = append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
-var labelDirectorySnapshotFields = slices.Concat(labelDirectoryNativeFields, []string{"projects", "initiatives", "labels", "labelGroups"})
+var labelDirectoryCoreFields = slices.Concat(labelDirectoryNativeFields, []string{"labels", "labelGroups"})
+var labelDirectorySnapshotFields = slices.Concat(labelDirectoryCoreFields, []string{"projects", "initiatives"})
 
 func (r *ResourceDirectoryRead) beginLabelDirectorySnapshot(ctx context.Context) (*sqlTx, func(), error) {
 	s := r.owner.store
@@ -60,23 +61,41 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 			return err
 		}
 		if err == nil {
+			collections := []string{"projects", "initiatives"}
+			var complete []string
+			for _, kind := range collections {
+				covered, err := labelCatalogCollectionComplete(ctx, r.owner.store, tx, r.workspace, kind)
+				if err != nil {
+					return err
+				}
+				if covered {
+					complete = append(complete, kind)
+				}
+			}
+			if len(complete) == len(collections) {
+				// Projects are also needed for the visibility of labeled
+				// initiatives. Omit both collections only if neither links labels.
+				var linked bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata_catalog_relations
+					WHERE workspace_key=? AND field IN ('projects','initiatives') AND relation='labelIds')`, r.workspace).Scan(&linked)
+				if err != nil {
+					return err
+				}
+				if !linked {
+					return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectoryCoreFields, true, nil)
+				}
+			}
 			builder, err := newMetadataLogicalBuilder(r.owner.store.metadataLogicalScratchContext(ctx, r.workspace))
 			if err != nil {
 				return err
 			}
 			defer builder.Close()
-			for _, kind := range []string{"projects", "initiatives"} {
-				complete, err := labelCatalogCollectionComplete(ctx, r.owner.store, tx, r.workspace, kind)
-				if err != nil {
+			for _, kind := range complete {
+				if err := r.writeLabelCountHeaders(ctx, tx, kind, builder); err != nil {
 					return err
 				}
-				if complete {
-					if err := r.writeLabelCountHeaders(ctx, tx, kind, builder); err != nil {
-						return err
-					}
-					index, _, _ := metadataLogicalField(kind)
-					shared[kind] = builder.source.fields[index]
-				}
+				index, _, _ := metadataLogicalField(kind)
+				shared[kind] = builder.source.fields[index]
 			}
 			if err := builder.storage.settle(); err != nil {
 				return err

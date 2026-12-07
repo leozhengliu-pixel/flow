@@ -4,12 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
 
-const labelIssueCascadeBatch = contentRecordWriteBatchSize
+func (tx *sqlTx) labelIssueCascadeBatch() int {
+	if tx.dialect == "mysql" && !tx.captureApplication() {
+		// The trigger path can update a larger batch without allocating
+		// capture preimages or constructing per-row capture statements.
+		return 512
+	}
+	return contentRecordWriteBatchSize
+}
 
 func (s *SQLiteStore) dropIssueLabelReferences(ctx context.Context, tx *sqlTx, workspace string, ids []string, admit bool) error {
 	deleted := make(map[string]bool, len(ids))
@@ -20,22 +28,30 @@ func (s *SQLiteStore) dropIssueLabelReferences(ctx context.Context, tx *sqlTx, w
 	}
 	applied, appliedArgs := bindList("label_id", ids)
 	suggested, suggestedArgs := bindList("field", fields)
-	query := `SELECT issue_id FROM issue_label_records WHERE workspace_key=? AND issue_id>? AND ` + applied + `
-		UNION SELECT issue_id FROM issue_attribute_records WHERE workspace_key=? AND issue_id>? AND value='true' AND ` + suggested + `
-		ORDER BY issue_id LIMIT ?`
-	now := time.Now().UTC()
+	appliedTable, suggestedTable := "issue_label_records", "issue_attribute_records"
+	if tx.dialect == "mysql" && len(ids) == 1 {
+		appliedTable += " FORCE INDEX (issue_labels_label_idx)"
+		suggestedTable += " FORCE INDEX (issue_attributes_value_idx)"
+	}
+	appliedQuery := `SELECT DISTINCT issue_id FROM ` + appliedTable + ` WHERE workspace_key=? AND issue_id>? AND ` + applied + ` ORDER BY issue_id LIMIT ?`
+	suggestedQuery := `SELECT DISTINCT issue_id FROM ` + suggestedTable + ` WHERE workspace_key=? AND issue_id>? AND value='true' AND ` + suggested + ` ORDER BY issue_id LIMIT ?`
+	// A key outside the first page of either input cannot be in the first
+	// page of their union. Avoid sorting all remaining matches on every page.
+	query := `SELECT issue_id FROM (` + appliedQuery + `) applied
+		UNION SELECT issue_id FROM (` + suggestedQuery + `) suggested ORDER BY issue_id LIMIT ?`
+	limit := tx.labelIssueCascadeBatch()
 	last := ""
 	for {
 		args := append([]any{workspace, last}, appliedArgs...)
-		args = append(append(args, workspace, last), suggestedArgs...)
-		batch, err := labelReferenceIDs(ctx, tx, query, append(args, labelIssueCascadeBatch)...)
+		args = append(append(args, limit, workspace, last), suggestedArgs...)
+		batch, err := labelReferenceIDs(ctx, tx, query, append(args, limit, limit)...)
 		if err != nil || len(batch) == 0 {
 			return err
 		}
-		if err := s.dropIssueLabelBatch(ctx, tx, workspace, batch, deleted, ids, fields, now, admit); err != nil {
+		if err := s.dropIssueLabelBatch(ctx, tx, workspace, batch, deleted, ids, fields, admit); err != nil {
 			return err
 		}
-		if len(batch) < labelIssueCascadeBatch {
+		if len(batch) < limit {
 			return nil
 		}
 		last = batch[len(batch)-1]
@@ -69,22 +85,35 @@ type issueLabelPatch struct {
 	pendingTeam    string
 }
 
-func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, labels, suggested []string, now time.Time, admit bool) error {
+func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, labels, suggested []string, admit bool) error {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
-	lock := " FOR UPDATE"
+	table, lock := "issue_records", " FOR UPDATE"
 	if tx.dialect == "sqlite" {
 		lock = ""
 	}
 	where, args := bindList("id", batch)
-	columns := "id,version," + s.jsonText("data", "labels") + "," + s.jsonText("data", "suggestedLabelIds") + `,
-		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + s.jsonText("data", "triagedAt") + ` IS NULL AND ` +
-		s.jsonText("data", "suggestionsGeneratedAt") + ` IS NULL THEN team_id ELSE '' END`
-	rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, append([]any{workspace}, args...)...)
+	// The list projection carries the same labels and suggestion state
+	// without the issue body. Older rows can lack a list projection.
+	payload := "COALESCE(list_data,data)"
+	applied, hints := s.jsonText(payload, "labels"), s.jsonText(payload, "suggestedLabelIds")
+	triaged, generated := s.jsonText(payload, "triagedAt"), s.jsonText(payload, "suggestionsGeneratedAt")
+	if tx.dialect == "mysql" {
+		// Parse the projection once and lock only the matching issue rows.
+		table += ` FORCE INDEX (PRIMARY) JOIN JSON_TABLE(CONVERT(` + payload + ` USING utf8mb4), '$' COLUMNS (
+			labels JSON PATH '$.labels', hints JSON PATH '$.suggestedLabelIds',
+			triaged_at JSON PATH '$.triagedAt', suggestions_at JSON PATH '$.suggestionsGeneratedAt')) AS label_fields ON TRUE`
+		applied, hints, triaged, generated = "label_fields.labels", "label_fields.hints", "label_fields.triaged_at", "label_fields.suggestions_at"
+	}
+	columns := "id,version," + applied + "," + hints + `,
+		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + triaged + ` IS NULL AND ` +
+		generated + ` IS NULL THEN team_id ELSE '' END`
+	rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	now := time.Now().UTC()
 	patches := make([]issueLabelPatch, 0, len(batch))
 	for rows.Next() {
 		var row issueLabelPatch
@@ -189,20 +218,36 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		return nil
 	}
 	ids := make([]string, 0, len(patches))
-	args := make([]any, 0, 2*len(patches))
-	for _, patch := range patches {
-		ids = append(ids, patch.id)
-		args = append(args, patch.id, patch.json)
+	byPatch := make(map[string][]string)
+	for _, row := range patches {
+		ids = append(ids, row.id)
+		byPatch[row.json] = append(byPatch[row.json], row.id)
 	}
-	patch := "CASE id" + strings.Repeat(" WHEN ? THEN ?", len(patches)) + " END"
+	// Rows losing their only label often have identical patches. Bind that
+	// patch once per projection and only evaluate CASE for distinct results.
+	patch := "?"
+	var args []any
+	if len(byPatch) == 1 {
+		args = []any{patches[0].json}
+	} else {
+		var expr strings.Builder
+		expr.WriteString("CASE")
+		for _, value := range sortedKeys(byPatch) {
+			where, keys := bindList("id", byPatch[value])
+			expr.WriteString(" WHEN " + where + " THEN ?")
+			args = append(append(args, keys...), value)
+		}
+		expr.WriteString(" END")
+		patch = expr.String()
+	}
 	apply := func(column string) string {
 		switch tx.dialect {
 		case "mysql":
-			return "JSON_MERGE_PATCH(CONVERT(" + column + " USING utf8mb4), " + patch + ")"
+			return "JSON_MERGE_PATCH(CONVERT(" + column + " USING utf8mb4)," + patch + ")"
 		case "postgres":
 			return "convert_to(((flow_utf8(" + column + ")::jsonb || (" + patch + ")::jsonb) - CASE WHEN (" + patch + ")::jsonb -> 'suggestedLabelIds' = 'null'::jsonb THEN ARRAY['suggestedLabelIds'] ELSE ARRAY[]::text[] END)::text,'UTF8')"
 		default:
-			return "CAST(json_patch(" + column + ", " + patch + ") AS BLOB)"
+			return "CAST(json_patch(" + column + "," + patch + ") AS BLOB)"
 		}
 	}
 	where, idArgs := bindList("id", ids)
@@ -211,11 +256,22 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		updateArgs = slices.Concat(updateArgs, args, args)
 	}
 	updateArgs = append(append(updateArgs, now.Format(issueRecordTimestamp), workspace), idArgs...)
-	if _, err := tx.ExecContext(ctx, `UPDATE issue_records SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
-		version=CASE WHEN version=0 THEN 2 ELSE version+1 END,updated_at=? WHERE workspace_key=? AND `+where, updateArgs...); err != nil {
+	result, err := tx.ExecContext(ctx, `UPDATE issue_records SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
+		version=CASE WHEN version=0 THEN 2 ELSE version+1 END,updated_at=? WHERE workspace_key=? AND `+where, updateArgs...)
+	if err != nil {
 		return err
 	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected != int64(len(patches)) {
+		return fmt.Errorf("label cascade updated %d of %d issues: %w", affected, len(patches), ErrConcurrentWrite)
+	}
 	queueIssueCountRevision(ctx, tx, workspace)
+	if tx.dialect == "mysql" {
+		return writeMySQLIssueLabelHistory(ctx, tx, workspace, patches, now)
+	}
+	// Load the history after locking the issues. A concurrent issue writer
+	// may have changed the history while this batch waited for its row locks.
 	histories, err := scopedContentChunked[issueFieldHistory](ctx, tx, workspace, issueFieldHistoryKind, ids)
 	if err != nil {
 		return err
@@ -233,6 +289,38 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		rows = append(rows, row)
 	}
 	return writeContentRecordRows(ctx, tx, rows)
+}
+
+func writeMySQLIssueLabelHistory(ctx context.Context, tx *sqlTx, workspace string, patches []issueLabelPatch, now time.Time) error {
+	tuples := make([]string, 0, len(patches))
+	args := make([]any, 0, len(patches)*10)
+	for _, patch := range patches {
+		history := nextIssueFieldHistory(patch.id, now, patch.version, patch.version+1, nil)
+		if patch.labelsChanged {
+			history.Fields["labelIds"] = history.Version
+		}
+		raw, err := json.Marshal(history)
+		if err != nil {
+			return err
+		}
+		row := contentRecordRow{workspace: workspace, kind: issueFieldHistoryKind, resource: patch.id, id: patch.id,
+			created: now.Format(issueRecordTimestamp), raw: raw}
+		tuples = append(tuples, contentRecordTuple)
+		args = append(args, row.args()...)
+	}
+	// The issue locks already order history writers. Merge a matching
+	// checkpoint as part of the upsert, without reading it back into Go.
+	const stored = "CONVERT(data USING utf8mb4)"
+	const incoming = "CONVERT(VALUES(data) USING utf8mb4)"
+	const version = "JSON_EXTRACT(" + stored + ", '$.version')"
+	const base = "JSON_EXTRACT(" + incoming + ", '$.baseVersion')"
+	const storedBase = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(" + stored + ", '$.baseVersion')) AS SIGNED), 0)"
+	const fields = "JSON_MERGE_PATCH(COALESCE(JSON_EXTRACT(" + stored + ", '$.fields'), JSON_OBJECT()), JSON_EXTRACT(" + incoming + ", '$.fields'))"
+	_, err := tx.ExecContext(ctx, contentRecordUpsertPrefix+strings.Join(tuples, ",")+` ON DUPLICATE KEY UPDATE
+		created_at=VALUES(created_at), owner_id='', parent_id='', status='', next_attempt_at='', record_version=1,
+		data=CASE WHEN `+version+`=`+base+` THEN JSON_SET(`+incoming+`, '$.baseVersion', `+storedBase+`, '$.fields', `+fields+`)
+		ELSE VALUES(data) END`, args...)
+	return err
 }
 
 func writeIssueLabelAttributes(ctx context.Context, tx *sqlTx, workspace string, patches []issueLabelPatch, now time.Time) error {

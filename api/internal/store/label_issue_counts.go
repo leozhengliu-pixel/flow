@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // VisibleLabelIssueCounts is the issue term of refreshResourceCounts over a
@@ -18,6 +19,59 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 		return counts, ctx.Err()
 	}
 	query := IssueRecordQuery{Workspace: workspace, Access: access, TeamIDs: teamIDs}
+	if access == nil || issueRecordSQLSnapshot(ctx) {
+		return s.readVisibleLabelIssueCounts(ctx, query)
+	}
+	revision, err := s.issueCountRevision(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	cacheQuery := query
+	cacheQuery.GroupBy = "visibleLabelIssueCounts"
+	if access.Admin {
+		cacheQuery.Access = &IssueRecordAccess{WorkspaceID: access.WorkspaceID, Admin: true, ArchivedTeamIDs: access.ArchivedTeamIDs}
+	}
+	key := issueGroupCountKey(cacheQuery, revision)
+	cache := &s.issueGroupCounts
+	for attempt := 0; ; attempt++ {
+		result := cache.loading.DoChan(string(key[:]), func() (any, error) {
+			now := time.Now()
+			if groups, ok := cache.get(key, now); ok {
+				return groups, nil
+			}
+			counts, err := s.readVisibleLabelIssueCounts(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			groups := make([]IssueRecordGroup, 0, len(counts))
+			for id, count := range counts {
+				groups = append(groups, IssueRecordGroup{Value: id, Count: int64(count)})
+			}
+			if len(groups) <= 256 {
+				cache.put(key, workspace, groups, now)
+			}
+			return groups, nil
+		})
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case loaded := <-result:
+			if loaded.Err != nil {
+				// A requesting reader can leave while another still needs the count.
+				if attempt == 0 && ctx.Err() == nil && (errors.Is(loaded.Err, context.Canceled) || errors.Is(loaded.Err, context.DeadlineExceeded)) {
+					continue
+				}
+				return nil, loaded.Err
+			}
+			for _, group := range loaded.Val.([]IssueRecordGroup) {
+				counts[group.Value] = int(group.Count)
+			}
+			return counts, ctx.Err()
+		}
+	}
+}
+
+func (s *SQLiteStore) readVisibleLabelIssueCounts(ctx context.Context, query IssueRecordQuery) (map[string]int, error) {
 	where, args, err := issueRecordWhere(query)
 	if err != nil {
 		return nil, err
@@ -25,13 +79,24 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 	prefix, prefixArgs := issueAccessCTE(query)
 	// Label IDs are grouped exactly, not by a case-insensitive collation.
 	label := "l.label_id"
+	from := "issue_records i JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id"
 	if s.dialect == "mysql" {
 		label = "BINARY l.label_id"
+		// Walk the label index in issue order. A workspace-wide count only
+		// needs the issue's archived flag and, for scoped reads, its team.
+		index := "issue_records_label_cover_idx"
+		if len(query.TeamIDs) == 0 && (query.Access == nil || query.Access.Admin && len(query.Access.ArchivedTeamIDs) == 0) {
+			index = "issue_records_search_ids_idx"
+		}
+		from = "issue_label_records l FORCE INDEX (PRIMARY) STRAIGHT_JOIN issue_records i FORCE INDEX (" + index + ") ON i.workspace_key=l.workspace_key AND i.id=l.issue_id"
+		where = "l.workspace_key=? AND " + where
+		args = append([]any{query.Workspace}, args...)
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM issue_records i JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id WHERE `+where+` GROUP BY `+label, append(prefixArgs, args...)...)
+	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM `+from+` WHERE `+where+` GROUP BY `+label, append(prefixArgs, args...)...)
 	if err != nil {
 		return nil, err
 	}
+	counts := map[string]int{}
 	for rows.Next() {
 		var id string
 		var count int

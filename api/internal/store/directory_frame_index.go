@@ -23,7 +23,7 @@ type directoryFrameIndex struct {
 // Reuse one parser and release each temporary header's allowance after its
 // visitor retains the fields it needs in the index.
 func visitDirectoryHeaders(ctx context.Context, owner *ResourceRead, field string, names []string, visit func(metadataLogicalNode, reflect.Value) error) error {
-	scratch := &ResourceRead{store: owner.store}
+	scratch := &ResourceRead{store: owner.store, allowance: owner.allowance}
 	defer scratch.Close()
 	return owner.visitNative(ctx, field, func(_ int, node metadataLogicalNode) error {
 		value, err := scratch.projectNode(ctx, node, names...)

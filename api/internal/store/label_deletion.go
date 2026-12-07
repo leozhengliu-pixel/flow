@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
@@ -20,15 +22,50 @@ import (
 // In particular, deleting an unused project label never reads issue bodies,
 // discussion records, or serializes the workspace snapshot.
 func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
-	// Queue cascades before opening a transaction so overlapping label
-	// deletions do not hold connections or issue locks while they wait.
-	s.db.labelDeleteOnce.Do(func() { s.db.labelDeleteSlot = make(chan struct{}, 1) })
-	select {
-	case s.db.labelDeleteSlot <- struct{}{}:
-		defer func() { <-s.db.labelDeleteSlot }()
-	case <-ctx.Done():
-		return ctx.Err()
+	// Keep the queue outside the connection pool. Single-label MySQL
+	// cascades can work on disjoint issue rows in parallel. Group deletes
+	// and the legacy workspace writer retain exclusive admission.
+	s.db.labelDeleteOnce.Do(func() {
+		limit := 1
+		if s.dialect == "mysql" {
+			limit = max(1, min(4, s.db.Stats().MaxOpenConnections/4))
+			if limit > 1 {
+				s.db.labelCascadeSlots = semaphore.NewWeighted(int64(limit / 2))
+			}
+		}
+		s.db.labelDeleteLimit = int64(limit)
+		s.db.labelDeleteSlots = semaphore.NewWeighted(int64(limit))
+		s.db.labelDeleteMetadata = semaphore.NewWeighted(1)
+	})
+	weight := s.db.labelDeleteLimit
+	if s.metadataResidency != nil && !group {
+		weight = 1
+		if workspace != "" && s.db.labelCascadeSlots != nil {
+			// Keep a slot available for deletes that have no issue work.
+			// This is only a scheduling hint; the transaction rechecks both indexes.
+			if err := s.db.labelDeleteSlots.Acquire(ctx, 1); err != nil {
+				return err
+			}
+			var referenced bool
+			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_label_records
+				WHERE workspace_key=? AND label_id=?) OR EXISTS(SELECT 1 FROM issue_attribute_records
+				WHERE workspace_key=? AND field=? AND value='true')`, workspace, id, workspace, indexKey("suggestedLabel:"+id)).Scan(&referenced)
+			s.db.labelDeleteSlots.Release(1)
+			if err != nil {
+				return err
+			}
+			if referenced {
+				if err := s.db.labelCascadeSlots.Acquire(ctx, 1); err != nil {
+					return err
+				}
+				defer s.db.labelCascadeSlots.Release(1)
+			}
+		}
 	}
+	if err := s.db.labelDeleteSlots.Acquire(ctx, weight); err != nil {
+		return err
+	}
+	defer s.db.labelDeleteSlots.Release(weight)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -52,7 +89,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		if !ok {
 			return sql.ErrNoRows
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil)
+		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -102,7 +139,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 // metadata projections. Issue rows only lose references to the deleted IDs.
 // It returns the deleted label IDs and the metadata records it changed
 // (field, key, written value; nil when deleted).
-func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead) ([]string, map[string]map[string]json.RawMessage, error) {
+func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead, beforeMetadata func() error) ([]string, map[string]map[string]json.RawMessage, error) {
 	reserve := func(cost uint64) error {
 		if work == nil {
 			return nil
@@ -156,6 +193,16 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	for _, label := range base.Labels {
 		ids = append(ids, label.ID)
 		issueLabels = issueLabels || label.ResourceType != "project"
+	}
+	if issueLabels {
+		if err := s.dropIssueLabelReferences(ctx, tx, workspace, ids, work != nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	if beforeMetadata != nil {
+		if err := beforeMetadata(); err != nil {
+			return nil, nil, err
+		}
 	}
 	changes := map[string]map[string]json.RawMessage{}
 	remember := func(field, key string, value json.RawMessage) {
@@ -211,11 +258,6 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		return err
 	}, work); err != nil {
 		return nil, nil, err
-	}
-	if issueLabels {
-		if err := s.dropIssueLabelReferences(ctx, tx, workspace, ids, work != nil); err != nil {
-			return nil, nil, err
-		}
 	}
 	for _, labelID := range ids {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`, workspace, labelID); err != nil {

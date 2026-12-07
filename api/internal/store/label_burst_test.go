@@ -101,10 +101,10 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 	statements, updates := 0, 0
 	request := WithSQLStatementObserver(telemetry.WithRecorder(ctx, recorder), func(query string) {
 		statements++
-		if observed.IsZero() && strings.Contains(query, "UPDATE issue_records SET data=") {
-			observed = time.Now()
-		}
-		if strings.Contains(query, "UPDATE issue_records SET data=") {
+		if strings.HasPrefix(query, "UPDATE issue_records ") {
+			if observed.IsZero() {
+				observed = time.Now()
+			}
 			updates++
 		}
 	})
@@ -113,9 +113,14 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batches := (count + labelIssueCascadeBatch - 1) / labelIssueCascadeBatch
+	batchSize := (&sqlTx{database: f.db, dialect: f.dialect}).labelIssueCascadeBatch()
+	batches := (count + batchSize - 1) / batchSize
 	t.Logf("%s: %d references, %d statements (%d issue updates), held %s", f.dialect, count, statements, updates, duration)
-	if updates != batches || statements > 12*batches+150 || duration <= 0 {
+	perBatch := 12
+	if f.db.appCapture.Load() {
+		perBatch += 10 // Capture reads and journals both changed row sets.
+	}
+	if updates != batches || statements > perBatch*batches+150 || duration <= 0 {
 		t.Fatalf("want %d issue updates and bounded statements with measured lock hold", batches)
 	}
 	checkLabelBurstRefs(t, f, labels[0].ID, 0, 0, 1)
@@ -173,11 +178,70 @@ func checkLabelBurstRefs(t *testing.T, f scaleFixture, label string, applied, su
 	}
 }
 
+func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
+	f, labels := labelBurstFixture(t, 1)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	public := labelBurstIssue(f, 0)
+	shared := labelBurstIssue(f, 1)
+	shared.Team.ID = "count-scope-private"
+	shared.Permissions = []domain.IssuePermission{{SubjectType: "user", SubjectID: "count-scope-viewer", Role: "viewer"}}
+	public.Labels, shared.Labels = labels, labels
+	if err := f.ImportIssues(ctx, workspace, []domain.Issue{public, shared}); err != nil {
+		t.Fatal(err)
+	}
+	peer := prepareLabelBurstView(t, f)
+	reader := coldIncrementalReloadedView(t, f, workspace)
+	label := labels[0].ID
+	countQueries := 0
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "COUNT(*) FROM") && strings.Contains(query, "issue_label_records l") {
+			countQueries++
+		}
+	})
+	check := func(access IssueRecordAccess, selected []string, want int) {
+		t.Helper()
+		access.WorkspaceID = f.data.Workspace.ID
+		counts, err := reader.VisibleLabelIssueCounts(ctx, workspace, &access, selected)
+		if err != nil || counts[label] != want {
+			t.Fatalf("counts for %+v with selected teams %v: got %d, want %d (%v)", access, selected, counts[label], want, err)
+		}
+	}
+	admin := IssueRecordAccess{Admin: true, UserID: f.data.Viewer.ID}
+	check(admin, nil, 2)
+	check(IssueRecordAccess{Admin: true, UserID: "another-admin"}, nil, 2)
+	if countQueries != 1 {
+		t.Fatalf("two unrestricted reads at the same revision ran %d count queries", countQueries)
+	}
+	check(admin, []string{public.Team.ID}, 1)
+	check(admin, []string{}, 0)
+	check(IssueRecordAccess{Admin: true, ArchivedTeamIDs: []string{shared.Team.ID}}, nil, 1)
+	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 1)
+	check(IssueRecordAccess{UserID: "count-scope-outsider"}, nil, 0)
+	if err := peer.MutateLabelDeletion(ctx, workspace, "label.deleted", label, false, removeTestLabel(label)); err != nil {
+		t.Fatal(err)
+	}
+	check(admin, nil, 0)
+	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 0)
+}
+
 func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	const deletes, referenced = 45, 23
 	f, labels := labelBurstFixture(t, deletes+1)
+	if f.dialect == "mysql" {
+		f.db.SetMaxOpenConns(20)
+	}
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	keep := labels[deletes]
+	if err := f.MutateWorkspace(ctx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
+		name := strings.Repeat("project name ", 360)
+		for i := range 128 {
+			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("burst-project-%03d", i), Name: name})
+		}
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "burst-initiative", ProjectIDs: []string{"burst-project-000"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for i := range referenced {
 		issue := labelBurstIssue(f, i)
 		issue.Labels = []domain.IssueLabel{labels[i], labels[(i+1)%referenced], keep}
@@ -188,6 +252,21 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	}
 	view := prepareLabelBurstView(t, f)
 	reader := coldIncrementalReloadedView(t, f, workspace)
+	// Keep the reader's installed generation stale even if it opens its
+	// first snapshot before any of the concurrent deletes have committed.
+	if err := f.MutateWorkspace(ctx, workspace, "label.updated", keep.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Labels {
+			if data.Labels[i].ID == keep.ID {
+				data.Labels[i].Name = "Surviving label"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Two concurrent readers have room for a parser each. Neither can
+	// retain a reservation for every catalog header in the SQL snapshot.
+	t.Cleanup(reader.SetMetadataWorkLimitForTesting(6 << 20))
 	var mu sync.Mutex
 	published := map[string]int{}
 	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -212,11 +291,23 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 		if page {
 			begin = reader.BeginIssueLabelDirectoryRead
 		}
-		read, err := begin(ctx, workspace, f.data.Viewer.ID, nil, nil)
+		headers, contributionChecks := 0, 0
+		observed := WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT summary FROM metadata_catalog WHERE") {
+				headers++
+			}
+			if strings.HasPrefix(query, "SELECT EXISTS(SELECT 1 FROM metadata_catalog_relations") {
+				contributionChecks++
+			}
+		})
+		read, err := begin(observed, workspace, f.data.Viewer.ID, nil, nil)
 		if err != nil {
 			return err
 		}
 		defer read.Close()
+		if headers != 0 || contributionChecks != 1 {
+			return fmt.Errorf("stale label directory ran %d catalog header scans and %d contribution checks, want 0 and 1", headers, contributionChecks)
+		}
 		var tokens []ResourceDirectoryToken
 		if err := read.Visit(ctx, func(row *ResourceDirectoryValue) error {
 			if row.Label.ID == keep.ID {

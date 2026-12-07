@@ -663,7 +663,7 @@ func (entry recordJournalEntry) delta() (RecordDelta, error) {
 // Drain consecutive dirty keys together without rebuilding catalog rows.
 func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJournalEntry, start int, pending *pendingRecordJournal) (int, error) {
 	first := batch[start]
-	ids := make([]string, 0, len(batch)-start)
+	end := start
 	for _, entry := range batch[start:] {
 		if entry.workspace != first.workspace || entry.field != first.field || entry.source != first.source {
 			break
@@ -673,12 +673,17 @@ func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJourn
 			return 0, err
 		}
 		pending.add(delta)
-		ids = append(ids, entry.id)
+		end++
 	}
-	where, args := bindList("record_key", ids)
-	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND `+where,
-		append([]any{tx.journalToken, first.workspace, first.field}, args...)...)
-	return start + len(ids), err
+	query := `DELETE FROM record_journal_dirty`
+	if tx.dialect == "mysql" {
+		// The workspace index includes other writers' dirty rows. Drain
+		// only this transaction's primary-key range under concurrent writes.
+		query = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)`
+	}
+	_, err := tx.ExecContext(ctx, query+` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`,
+		tx.journalToken, first.workspace, first.field, first.id, batch[end-1].id)
+	return end, err
 }
 
 // flushIssueSuggestionJournal reads versions and small canonical payloads
@@ -1006,7 +1011,9 @@ func recordJournalCoverageSQL(reader metadataRowReader, workspace string) (strin
 	} else if db, ok := reader.(*sqlDatabase); ok {
 		sqlite = db.dialect == "sqlite"
 	}
-	query := `(SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?))+(SELECT 1-enabled FROM record_journal_mode WHERE id=1)`
+	query := `CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?)
+		OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?))
+		OR NOT EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1) THEN 1 ELSE 0 END`
 	args := []any{workspace, workspace, token, token}
 	if sqlite {
 		query += `+(SELECT COUNT(*) FROM record_journal_context i,json_each(i.keys) k WHERE i.id=1 AND json_extract(k.value,'$.workspace')=? AND (?='' OR (SELECT tx_id FROM record_journal_context WHERE id=1)<>?))
