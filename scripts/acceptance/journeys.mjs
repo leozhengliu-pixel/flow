@@ -474,7 +474,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await composer.fill(body)
     const timeline = page.locator('.project-activity__update').filter({ hasText: body }).first()
     const path = `/api/projects/${p.id}/updates`
-    const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), { write: post(path), feedback: visible(promisedNotice) })
+    const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), {
+      write: post(path),
+      frameFeedback: {
+        selector: '.project-activity__composer[data-mode="update"] .is-submit:disabled, .project-activity__update .project-activity__rich',
+        text: new RegExp(`^(Posting…|正在发布…|${asText(body).source})$`),
+      },
+    })
     await click('Open the update menu', button(/Open update menu|打开更新菜单/, timeline), visible(menu(/^(Edit|编辑)$/)), {
       frameFeedback: { selector: '.project-detail-page__menu [role="menuitem"]:first-child', input: 'pointerdown' },
     })
