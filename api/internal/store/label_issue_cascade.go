@@ -76,66 +76,23 @@ func labelReferenceIDs(ctx context.Context, tx *sqlTx, query string, args ...any
 }
 
 type issueLabelPatch struct {
-	id, json       string
-	version        int64
-	labelsChanged  bool
-	firstChanged   bool
-	first          string
-	clearSuggested bool
-	pendingTeam    string
+	id, json           string
+	version            int64
+	labelsJSON         string
+	firstChanged       bool
+	first              string
+	suggestionsChanged bool
+	clearSuggested     bool
+	pendingTeam        string
 }
 
 func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, labels, suggested []string, admit bool) error {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
-	table, lock := "issue_records", " FOR UPDATE"
-	if tx.dialect == "sqlite" {
-		lock = ""
-	}
-	where, args := bindList("id", batch)
-	// The list projection carries the same labels and suggestion state
-	// without the issue body. Older rows can lack a list projection.
-	payload := "COALESCE(list_data,data)"
-	applied, hints := s.jsonText(payload, "labels"), s.jsonText(payload, "suggestedLabelIds")
-	triaged, generated := s.jsonText(payload, "triagedAt"), s.jsonText(payload, "suggestionsGeneratedAt")
-	if tx.dialect == "mysql" {
-		table += " FORCE INDEX (PRIMARY)"
-	}
-	columns := "id,version," + applied + "," + hints + `,
-		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + triaged + ` IS NULL AND ` +
-		generated + ` IS NULL THEN team_id ELSE '' END`
-	rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, append([]any{workspace}, args...)...)
+	patches, now, err := s.readIssueLabelPatches(ctx, tx, workspace, batch, deleted, owner, admit)
 	if err != nil {
-		return fmt.Errorf("lock issue label projections: %w", err)
-	}
-	defer rows.Close()
-	now := time.Now().UTC()
-	patches := make([]issueLabelPatch, 0, len(batch))
-	for rows.Next() {
-		var row issueLabelPatch
-		var applied, hints sql.RawBytes
-		if err := rows.Scan(&row.id, &row.version, &applied, &hints, &row.pendingTeam); err != nil {
-			return err
-		}
-		if admit {
-			if err := owner.reserve(ctx, 6*uint64(len(applied)+len(hints))+2048); err != nil {
-				return err
-			}
-		}
-		if row.version == 0 {
-			row.version = 1
-		}
-		if err := row.removeReferences(applied, hints, deleted, now); err != nil {
-			return err
-		}
-		if row.json != "" {
-			patches = append(patches, row)
-		}
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows.Close()
 	if err := writeIssueLabelPatches(ctx, tx, workspace, patches, now); err != nil {
 		return err
 	}
@@ -151,6 +108,127 @@ func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, worksp
 		}
 	}
 	return writeIssueLabelAttributes(ctx, tx, workspace, patches, now)
+}
+
+func (s *SQLiteStore) readIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, owner *ResourceRead, admit bool) ([]issueLabelPatch, time.Time, error) {
+	patches := make([]issueLabelPatch, 0, len(batch))
+	var fallbackIDs []string
+	var now time.Time
+	query := func(ids []string, fallback bool) error {
+		rows, err := s.lockIssueLabelProjections(ctx, tx, workspace, ids, fallback)
+		if err != nil {
+			return fmt.Errorf("lock issue label projections: %w", err)
+		}
+		defer rows.Close()
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		for rows.Next() {
+			var row issueLabelPatch
+			var applied, hints sql.RawBytes
+			if tx.dialect == "mysql" && !fallback {
+				var raw sql.RawBytes
+				if err := rows.Scan(&row.id, &row.version, &raw, &row.pendingTeam); err != nil {
+					return err
+				}
+				if raw == nil {
+					fallbackIDs = append(fallbackIDs, row.id)
+					continue
+				}
+				applied, hints, err = s.decodeIssueLabelProjection(ctx, &row, raw, admit)
+				if err != nil {
+					return err
+				}
+			} else if err := rows.Scan(&row.id, &row.version, &applied, &hints, &row.pendingTeam); err != nil {
+				return err
+			}
+			if admit {
+				if err := owner.reserve(ctx, 6*uint64(len(applied)+len(hints))+2048); err != nil {
+					return err
+				}
+			}
+			if row.version == 0 {
+				row.version = 1
+			}
+			if err := row.removeReferences(applied, hints, deleted, now); err != nil {
+				return err
+			}
+			if row.json != "" {
+				patches = append(patches, row)
+			}
+		}
+		return rows.Err()
+	}
+	if err := query(batch, false); err != nil {
+		return nil, now, err
+	}
+	if len(fallbackIDs) != 0 {
+		if err := query(fallbackIDs, true); err != nil {
+			return nil, now, err
+		}
+		slices.SortFunc(patches, func(a, b issueLabelPatch) int { return strings.Compare(a.id, b.id) })
+	}
+	return patches, now, nil
+}
+
+func (s *SQLiteStore) decodeIssueLabelProjection(ctx context.Context, row *issueLabelPatch, raw []byte, admit bool) ([]byte, []byte, error) {
+	if admit {
+		work := &ResourceRead{store: s}
+		defer work.Close()
+		if err := work.reserve(ctx, 2*uint64(len(raw))); err != nil {
+			return nil, nil, err
+		}
+	}
+	var projection struct {
+		Labels        json.RawMessage  `json:"labels"`
+		Suggestions   json.RawMessage  `json:"suggestedLabelIds"`
+		TriagedAt     *json.RawMessage `json:"triagedAt"`
+		SuggestionsAt *json.RawMessage `json:"suggestionsGeneratedAt"`
+	}
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		return nil, nil, err
+	}
+	if projection.TriagedAt != nil || projection.SuggestionsAt != nil {
+		row.pendingTeam = ""
+	}
+	return projection.Labels, projection.Suggestions, nil
+}
+
+func (s *SQLiteStore) lockIssueLabelProjections(ctx context.Context, tx *sqlTx, workspace string, ids []string, fallback bool) (*sql.Rows, error) {
+	where, args := bindList("id", ids)
+	args = append([]any{workspace}, args...)
+	if tx.dialect == "mysql" {
+		const eligible = `i.state_type='backlog' AND i.archived=0 AND i.creator_id<>''`
+		if !fallback {
+			// Decode small list projections in Go. Extract only the arrays
+			// at SQL for wide and legacy rows to cap the locking read size.
+			return tx.QueryContext(ctx, `SELECT i.id,i.version,
+				CASE WHEN OCTET_LENGTH(i.list_data)<=8192 THEN i.list_data END,
+				CASE WHEN `+eligible+` THEN i.team_id ELSE '' END
+				FROM issue_records i FORCE INDEX (PRIMARY)
+				WHERE i.workspace_key=? AND `+where+` ORDER BY i.id FOR UPDATE`, args...)
+		}
+		return tx.QueryContext(ctx, `SELECT i.id,i.version,p.labels,p.hints,
+			CASE WHEN `+eligible+` AND p.triaged_at IS NULL AND p.suggestions_at IS NULL THEN i.team_id ELSE '' END
+			FROM issue_records i FORCE INDEX (PRIMARY)
+			LEFT JOIN JSON_TABLE(CONVERT(COALESCE(i.list_data,i.data) USING utf8mb4),'$' COLUMNS(
+				labels JSON PATH '$.labels', hints JSON PATH '$.suggestedLabelIds',
+				triaged_at JSON PATH '$.triagedAt', suggestions_at JSON PATH '$.suggestionsGeneratedAt')) p ON TRUE
+			WHERE i.workspace_key=? AND `+where+` ORDER BY i.id FOR UPDATE OF i`, args...)
+	}
+	table, lock := "issue_records", " FOR UPDATE"
+	if tx.dialect == "sqlite" {
+		lock = ""
+	}
+	// The list projection carries the same labels and suggestion state
+	// without the issue body. Older rows can lack a list projection.
+	payload := "COALESCE(list_data,data)"
+	applied, hints := s.jsonText(payload, "labels"), s.jsonText(payload, "suggestedLabelIds")
+	triaged, generated := s.jsonText(payload, "triagedAt"), s.jsonText(payload, "suggestionsGeneratedAt")
+	columns := "id,version," + applied + "," + hints + `,
+		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + triaged + ` IS NULL AND ` +
+		generated + ` IS NULL THEN team_id ELSE '' END`
+	return tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, args...)
 }
 
 func (p *issueLabelPatch) removeReferences(applied, hints []byte, deleted map[string]bool, now time.Time) error {
@@ -185,17 +263,21 @@ func (p *issueLabelPatch) removeReferences(applied, hints []byte, deleted map[st
 	}
 	previousHints := len(suggestions)
 	suggestions = slices.DeleteFunc(suggestions, func(id string) bool { return deleted[id] })
-	p.labelsChanged = len(kept) != len(labels)
 	p.firstChanged = p.first != previousFirst
-	suggestionsChanged := len(suggestions) != previousHints
-	if !p.labelsChanged && !suggestionsChanged {
+	p.suggestionsChanged = len(suggestions) != previousHints
+	if len(kept) == len(labels) && !p.suggestionsChanged {
 		return nil
 	}
 	patch := map[string]any{"version": p.version + 1, "updatedAt": now}
-	if p.labelsChanged {
-		patch["labels"] = kept
+	if len(kept) != len(labels) {
+		raw, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		p.labelsJSON = string(raw)
+		patch["labels"] = json.RawMessage(raw)
 	}
-	if suggestionsChanged {
+	if p.suggestionsChanged {
 		p.clearSuggested = !slices.ContainsFunc(suggestions, func(id string) bool { return id != "" })
 		if len(suggestions) == 0 {
 			suggestions = nil // SQL removes the omitted field.
@@ -215,16 +297,25 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 	}
 	ids := make([]string, 0, len(patches))
 	byPatch := make(map[string][]string)
+	labelsOnly := tx.dialect == "mysql" && !slices.ContainsFunc(patches, func(p issueLabelPatch) bool {
+		return p.suggestionsChanged || p.labelsJSON == ""
+	})
 	for _, row := range patches {
 		ids = append(ids, row.id)
-		byPatch[row.json] = append(byPatch[row.json], row.id)
+		value := row.json
+		if labelsOnly {
+			value = row.labelsJSON
+		}
+		byPatch[value] = append(byPatch[value], row.id)
 	}
 	// Rows losing their only label often have identical patches. Bind that
 	// patch once per projection and only evaluate CASE for distinct results.
 	patch := "?"
 	var args []any
 	if len(byPatch) == 1 {
-		args = []any{patches[0].json}
+		for value := range byPatch {
+			args = []any{value}
+		}
 	} else {
 		var expr strings.Builder
 		expr.WriteString("CASE")
@@ -239,6 +330,9 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 	apply := func(column string) string {
 		switch tx.dialect {
 		case "mysql":
+			if labelsOnly {
+				return "JSON_SET(CONVERT(" + column + " USING utf8mb4),'$.labels',CAST(" + patch + " AS JSON),'$.version',IF(version=0,2,version+1),'$.updatedAt',?)"
+			}
 			return "JSON_MERGE_PATCH(CONVERT(" + column + " USING utf8mb4)," + patch + ")"
 		case "postgres":
 			return "convert_to(((flow_utf8(" + column + ")::jsonb || (" + patch + ")::jsonb) - CASE WHEN (" + patch + ")::jsonb -> 'suggestedLabelIds' = 'null'::jsonb THEN ARRAY['suggestedLabelIds'] ELSE ARRAY[]::text[] END)::text,'UTF8')"
@@ -247,6 +341,9 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		}
 	}
 	where, idArgs := bindList("id", ids)
+	if labelsOnly {
+		args = append(args, now.Format(time.RFC3339Nano))
+	}
 	updateArgs := slices.Concat(args, args)
 	if tx.dialect == "postgres" {
 		updateArgs = slices.Concat(updateArgs, args, args)
@@ -281,7 +378,7 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 	rows := make([]contentRecordRow, 0, len(patches))
 	for _, patch := range patches {
 		history := nextIssueFieldHistory(patch.id, now, patch.version, patch.version+1, histories[patch.id])
-		if patch.labelsChanged {
+		if patch.labelsJSON != "" {
 			history.Fields["labelIds"] = history.Version
 		}
 		row, err := contentRecordRowFor(workspace, issueFieldHistoryKind, patch.id, history)
@@ -298,7 +395,7 @@ func writeMySQLIssueLabelHistory(ctx context.Context, tx *sqlTx, workspace strin
 	args := make([]any, 0, len(patches)*10)
 	for _, patch := range patches {
 		history := nextIssueFieldHistory(patch.id, now, patch.version, patch.version+1, nil)
-		if patch.labelsChanged {
+		if patch.labelsJSON != "" {
 			history.Fields["labelIds"] = history.Version
 		}
 		raw, err := json.Marshal(history)

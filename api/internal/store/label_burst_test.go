@@ -64,7 +64,7 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 		}
 		issue.SuggestedLabelIDs = []string{labels[0].ID}
 		if i == 2 {
-			// Exercise a label-only patch on a large list projection.
+			// Exercise the cascade on a large list projection.
 			issue.Team.Name = strings.Repeat("team name ", 1800)
 		}
 		return issue
@@ -88,6 +88,10 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 		}
 	}
 	view := prepareLabelBurstView(t, f)
+	// Install a legacy row after preparation so startup cannot repair it.
+	if _, err := f.db.ExecContext(ctx, `UPDATE issue_records SET list_data=NULL WHERE workspace_key=? AND id=?`, workspace, issueAt(3).ID); err != nil {
+		t.Fatal(err)
+	}
 	journalKey := RecordKey{Kind: "issues", ID: labelBurstIssue(f, 0).ID}
 	before, deleted, err := view.RecordVersion(ctx, workspace, journalKey)
 	if err != nil || before == "" || deleted {
@@ -190,6 +194,31 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 			t.Fatalf("field history for %s: %+v, %v", issue.ID, history, err)
 		}
 	}
+	legacy, err := view.IssueRecord(ctx, workspace, issueAt(3).ID)
+	if err != nil || legacy.Version != 2 || len(legacy.SuggestedLabelIDs) != 0 {
+		t.Fatalf("cascade without a stored list projection: version=%d suggestions=%v (%v)", legacy.Version, legacy.SuggestedLabelIDs, err)
+	}
+	updated, err := view.IssueRecord(ctx, workspace, issueAt(0).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, view.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, check := range []struct {
+		input domain.IssueUpdateInput
+		want  error
+	}{
+		{domain.IssueUpdateInput{LabelIDs: new([]string{labels[0].ID})}, ErrIssueVersion},
+		{domain.IssueUpdateInput{Title: new("Older title")}, ErrIssueVersion},
+		{domain.IssueUpdateInput{Priority: new(2)}, nil},
+	} {
+		if err := checkIssueFieldVersion(ctx, tx, workspace, updated, 1, check.input); !errors.Is(err, check.want) {
+			t.Fatalf("field CAS after cascade with %+v: got %v, want %v", check.input, err, check.want)
+		}
+	}
 }
 
 func checkLabelBurstRefs(t *testing.T, f scaleFixture, label string, applied, suggested, events int) {
@@ -212,17 +241,25 @@ func checkLabelBurstRefs(t *testing.T, f scaleFixture, label string, applied, su
 }
 
 func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
-	f, labels := labelBurstFixture(t, 1)
+	f, labels := labelBurstFixture(t, 3)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	public := labelBurstIssue(f, 0)
 	shared := labelBurstIssue(f, 1)
 	shared.Team.ID = "count-scope-private"
 	shared.Permissions = []domain.IssuePermission{{SubjectType: "user", SubjectID: "count-scope-viewer", Role: "viewer"}}
-	public.Labels, shared.Labels = labels, labels
+	public.Labels, shared.Labels = []domain.IssueLabel{labels[2], labels[0], labels[1]}, labels[:1]
 	if err := f.ImportIssues(ctx, workspace, []domain.Issue{public, shared}); err != nil {
 		t.Fatal(err)
 	}
+	// Rows written before field checkpoints must still get a baseline on
+	// cascade alongside rows that already have a checkpoint.
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, shared.ID, shared.ID); err != nil {
+		t.Fatal(err)
+	}
 	peer := prepareLabelBurstView(t, f)
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_content_records SET record_version=0 WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, public.ID, public.ID); err != nil {
+		t.Fatal(err)
+	}
 	reader := coldIncrementalReloadedView(t, f, workspace)
 	label := labels[0].ID
 	countQueries := 0
@@ -252,6 +289,40 @@ func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
 	check(IssueRecordAccess{UserID: "count-scope-outsider"}, nil, 0)
 	if err := peer.MutateLabelDeletion(ctx, workspace, "label.deleted", label, false, removeTestLabel(label)); err != nil {
 		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		before domain.Issue
+		labels []domain.IssueLabel
+	}{{public, []domain.IssueLabel{labels[2], labels[1]}}, {shared, []domain.IssueLabel{}}} {
+		id := check.before.ID
+		var detailRaw, listRaw []byte
+		if err := f.db.QueryRowContext(ctx, `SELECT data,list_data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&detailRaw, &listRaw); err != nil {
+			t.Fatal(err)
+		}
+		var detail, list domain.Issue
+		for i, raw := range [][]byte{detailRaw, listRaw} {
+			issue := []*domain.Issue{&detail, &list}[i]
+			if err := json.Unmarshal(raw, issue); err != nil || issue.Version != 2 || issue.Labels == nil || !slices.EqualFunc(issue.Labels, check.labels, func(a, b domain.IssueLabel) bool {
+				return a.ID == b.ID && a.Name == b.Name
+			}) {
+				t.Fatalf("applied-only cascade on %s projection %d: version=%d labels=%+v (%v)", id, i, issue.Version, issue.Labels, err)
+			}
+		}
+		if detail.Description != check.before.Description || !detail.UpdatedAt.Equal(list.UpdatedAt) {
+			t.Fatalf("applied-only cascade changed %s body or diverged from the list projection", id)
+		}
+		var raw []byte
+		var recordVersion int
+		if err := f.db.QueryRowContext(ctx, `SELECT data,record_version FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, id, id).Scan(&raw, &recordVersion); err != nil {
+			t.Fatal(err)
+		}
+		var history issueFieldHistory
+		if err := json.Unmarshal(raw, &history); err != nil || recordVersion != 1 || history.ID != id || history.Version != 2 || history.BaseVersion != 1 || history.Fields["labelIds"] != 2 {
+			t.Fatalf("applied-only history for %s: record version %d, %+v (%v)", id, recordVersion, history, err)
+		}
+		if id == public.ID && (history.Fields["title"] != 1 || !history.CreatedAt.Equal(detail.UpdatedAt)) {
+			t.Fatalf("applied-only cascade lost the existing checkpoint for %s: %+v", id, history)
+		}
 	}
 	check(admin, nil, 0)
 	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 0)
@@ -311,6 +382,12 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 		defer mu.Unlock()
 		published[event.AggregateID]++
 	})
+	issueID := labelBurstIssue(f, 0).ID
+	const historyQuery = `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`
+	var historyBefore, historyAfter []byte
+	if err := f.db.QueryRowContext(ctx, historyQuery, workspace, issueFieldHistoryKind, issueID, issueID).Scan(&historyBefore); err != nil {
+		t.Fatal(err)
+	}
 	cancelled, cancel := context.WithCancel(ctx)
 	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(*sqlTx) { cancel() }})
 	err := view.MutateLabelDeletion(cancelled, workspace, "label.deleted", labels[0].ID, false, removeTestLabel(labels[0].ID))
@@ -323,7 +400,10 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	if len(published) != 0 {
 		t.Fatalf("cancelled delete published %v", published)
 	}
-	issue, err := view.IssueRecord(ctx, workspace, labelBurstIssue(f, 0).ID)
+	if err := f.db.QueryRowContext(ctx, historyQuery, workspace, issueFieldHistoryKind, issueID, issueID).Scan(&historyAfter); err != nil || !slices.Equal(historyBefore, historyAfter) {
+		t.Fatalf("cancelled delete changed field history: %v", err)
+	}
+	issue, err := view.IssueRecord(ctx, workspace, issueID)
 	if err != nil || issue.Version != 1 || len(issue.Labels) != 3 || !slices.Equal(issue.SuggestedLabelIDs, []string{labels[0].ID, keep.ID}) {
 		t.Fatalf("cancelled delete changed the issue projection: version=%d labels=%v suggestions=%v (%v)", issue.Version, issue.Labels, issue.SuggestedLabelIDs, err)
 	}
