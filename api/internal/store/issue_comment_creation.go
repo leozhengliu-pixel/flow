@@ -402,7 +402,7 @@ const issueCommentSubscriptionIndexVersion = 48
 // collection order can lead it to scan the entire collection in order.
 const commentSubscriptionLookupSQL = `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions' AND `
 const sqliteCommentSubscriptionKey = `json_extract(data,'$.commentId')`
-const mysqlCommentSubscriptionKey = `CAST(CASE WHEN field='threadSubscriptions' THEN UNHEX(SHA2(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4),'$.commentId')),256)) END AS BINARY(32))`
+const mysqlCommentSubscriptionKey = `issue_comment_subscription_key`
 const postgresCommentSubscriptionKey = `flow_comment_subscription_key(data)`
 
 func (s *SQLiteStore) commentSubscriptionKey(root string) (string, any) {
@@ -425,7 +425,13 @@ func (s *SQLiteStore) ensureIssueCommentSubscriptionIndex(ctx context.Context) e
 	var statements []string
 	switch s.dialect {
 	case "mysql":
-		statements = []string{`CREATE INDEX issue_comment_subscription_idx ON workspace_metadata_records(workspace_key,field, (` + mysqlCommentSubscriptionKey + `))`}
+		// A typed column lets MySQL match the indexed key directly in the lookup.
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE workspace_metadata_records ADD COLUMN `+mysqlCommentSubscriptionKey+` BINARY(32)
+			GENERATED ALWAYS AS (CASE WHEN field='threadSubscriptions' THEN UNHEX(SHA2(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(data USING utf8mb4),'$.commentId')),256)) END) VIRTUAL`); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+		statements = []string{`CREATE INDEX issue_comment_subscription_idx ON workspace_metadata_records(workspace_key,field,` + mysqlCommentSubscriptionKey + `)`}
 	case "postgres":
 		// The decoder's repair version handles previously invalid UTF-8.
 		// Both versions return identical text for valid stored subscriptions.
