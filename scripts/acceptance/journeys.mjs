@@ -348,7 +348,14 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await click('Open the Team picker', teamPicker, visible(option(asText(seed.teamNames[1]))))
     }
     const target = seed.teams[1]
-    const moved = await click('Move to the second team', option(asText(seed.teamNames[1])), route(page, new RegExp(`/issue/${target.key}-`)), { write: patch(issueAPI()) })
+    const teamName = asText(seed.teamNames[1]).source
+    const moved = await click('Move to the second team', option(asText(seed.teamNames[1])), route(page, new RegExp(`/issue/${target.key}-`)), {
+      write: patch(issueAPI()),
+      frameFeedback: {
+        selector: '[data-issue-team-move-pending], [data-flow-toast]:is([data-kind="loading"], [data-kind="success"]) .flow-toast__title',
+        text: new RegExp(`^(Moving to ${teamName}…|正在移至 ${teamName}…|Moved to ${teamName}|已移至 ${teamName})$`),
+      },
+    })
     assert.equal(moved.team.id, target.id)
     await twoTabs(`${root}/issue/${moved.identifier}`, tab => visible(tab.locator('.issue-breadcrumb-current').filter({ hasText: moved.identifier }))())
   })

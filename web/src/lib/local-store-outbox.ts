@@ -15,7 +15,9 @@ export type LocalOutboxView = { scope: LocalStoreScope; token: string; edits: Ou
 type EditConfirmation = { issue: Issue } | { rebaseVersion?: number }
 
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
-  if (input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
+  // A team move can retire the outbox's own grant. Its caller also needs the
+  // server's new issue identifier, which the cross-tab receipt doesn't carry.
+  if (input.teamId !== undefined || input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
   return tab ? tab.enqueue(issueId, input) : Promise.resolve(undefined)
 }
