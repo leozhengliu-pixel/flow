@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -28,11 +29,16 @@ func TestScaleReviewListPages(t *testing.T) {
 			public := data.Teams[0]
 			private := authRequest[domain.Team](t, owner, http.MethodPost,
 				host.URL+"/api/workspaces/"+workspace+"/teams", map[string]any{"name": "Private reviews", "key": "PRV", "private": true}, "", http.StatusCreated)
+			retired := authRequest[domain.Team](t, owner, http.MethodPost,
+				host.URL+"/api/workspaces/"+workspace+"/teams", map[string]any{"name": "Retired reviews", "key": "RET"}, "", http.StatusCreated)
 			member, viewer := databaseScaleJoin(t, owned, host.URL, workspace, owner, "Review reader", "member", public.ID)
+			admin, adminViewer := databaseScaleJoin(t, owned, host.URL, workspace, owner, "Review admin", "admin", public.ID)
 			allowed := authRequest[domain.Issue](t, owner, http.MethodPost, host.URL+"/api/issues",
 				map[string]any{"title": "Public review link", "teamId": public.ID}, workspace, http.StatusCreated)
 			hidden := authRequest[domain.Issue](t, owner, http.MethodPost, host.URL+"/api/issues",
 				map[string]any{"title": "Private review link", "teamId": private.ID}, workspace, http.StatusCreated)
+			retiredIssue := authRequest[domain.Issue](t, owner, http.MethodPost, host.URL+"/api/issues",
+				map[string]any{"title": "Retired review link", "teamId": retired.ID}, workspace, http.StatusCreated)
 			parent := authRequest[domain.Issue](t, owner, http.MethodPost, host.URL+"/api/issues",
 				map[string]any{"title": "Shared parent", "teamId": private.ID}, workspace, http.StatusCreated)
 			child := authRequest[domain.Issue](t, owner, http.MethodPost, host.URL+"/api/issues",
@@ -42,10 +48,16 @@ func TestScaleReviewListPages(t *testing.T) {
 
 			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), data.Viewer))
 			if err := repo.MutateWorkspace(ctx, workspace, "test.review_list", "", nil, func(data *domain.Bootstrap) error {
+				for i := range data.Teams {
+					if data.Teams[i].ID == retired.ID {
+						when := time.Now().UTC()
+						data.Teams[i].RetiredAt = &when
+					}
+				}
 				data.Reviews = []domain.CodeReview{
 					{ID: "hidden-review", IssueIDs: []string{hidden.ID}},
-					{ID: "mixed", SlugID: "mixed-slug", IssueIDs: []string{allowed.ID, hidden.ID, "missing"},
-						IssueLinkTypes: map[string]string{allowed.ID: "resolves", hidden.ID: "related", child.ID: "related", "missing": "related"},
+					{ID: "mixed", SlugID: "mixed-slug", IssueIDs: []string{allowed.ID, hidden.ID, retiredIssue.ID, "missing"},
+						IssueLinkTypes: map[string]string{allowed.ID: "resolves", hidden.ID: "related", retiredIssue.ID: "related", child.ID: "related", "missing": "related"},
 						TeamReviewers:  []string{public.ID, private.ID}},
 					{ID: "inherited", IssueIDs: []string{child.ID}},
 					{ID: "unlinked", Favorite: true},
@@ -115,6 +127,14 @@ func TestScaleReviewListPages(t *testing.T) {
 			legacy, found, err := repo.BootstrapForUser(t.Context(), workspace, viewer.ID)
 			if err != nil || !found || !reflect.DeepEqual(items, legacy.Reviews) {
 				t.Fatalf("member page differs from the workspace projection, legacy items = %d, err = %v", len(legacy.Reviews), err)
+			}
+			adminItems := authRequest[[]domain.CodeReview](t, admin, http.MethodGet, host.URL+"/api/reviews?limit=4", nil, workspace, http.StatusOK)
+			adminLegacy, found, err := repo.BootstrapForUser(t.Context(), workspace, adminViewer.ID)
+			if err != nil || !found || !reflect.DeepEqual(adminItems, adminLegacy.Reviews) {
+				t.Fatalf("admin page differs from the workspace projection, legacy items = %d, err = %v", len(adminLegacy.Reviews), err)
+			}
+			if len(adminItems) != 2 || adminItems[0].ID != "mixed" || !slices.Equal(adminItems[0].IssueIDs, []string{allowed.ID, retiredIssue.ID}) {
+				t.Fatal("admin page lost a retired team's link or admitted a closed team's link")
 			}
 			get("/api/reviews?cursor=bad", "", http.StatusBadRequest)
 

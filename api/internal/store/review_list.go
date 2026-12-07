@@ -137,7 +137,16 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 
 func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
 	data := policy.metadata
-	access := issueAccessFromPolicy(data, policy.principal, data.ViewerRole)
+	admin := isWorkspaceAdminRole(data.ViewerRole)
+	access := IssueRecordAccess{
+		UserID:          policy.principal,
+		WorkspaceID:     data.Workspace.ID,
+		Admin:           admin && len(policy.teams.AdminClosed) == 0,
+		WorkspaceAdmin:  admin,
+		VisibleTeamIDs:  slices.Sorted(maps.Keys(policy.teams.Content)),
+		ArchivedTeamIDs: ArchivedTeamIDs(data),
+		closedTeamIDs:   slices.Sorted(maps.Keys(policy.teams.AdminClosed)),
+	}
 	query := IssueRecordQuery{Workspace: policy.workspace, Access: &access}
 	if policy.selected() {
 		query.AllowedTeamIDs = append([]string{}, policy.key.TeamIDs...)
