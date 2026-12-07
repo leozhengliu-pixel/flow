@@ -83,6 +83,9 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 			t.Fatalf("thread lookup does not seek by workspace, field and comment: %s", raw)
 		}
 	case "postgres":
+		if _, err := f.db.ExecContext(ctx, `REINDEX INDEX `+index); err != nil {
+			t.Fatal(err)
+		}
 		var plan string
 		if err := f.db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+query, workspace, key).Scan(&plan); err != nil {
 			t.Fatal(err)

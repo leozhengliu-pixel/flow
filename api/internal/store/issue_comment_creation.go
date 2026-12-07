@@ -435,8 +435,10 @@ func (s *SQLiteStore) ensureIssueCommentSubscriptionIndex(ctx context.Context) e
 	case "postgres":
 		// The decoder's repair version handles previously invalid UTF-8.
 		// Both versions return identical text for valid stored subscriptions.
+		// Keep the schema path available when PostgreSQL maintains the index.
 		statements = []string{
-			`CREATE OR REPLACE FUNCTION flow_comment_subscription_key(body BYTEA) RETURNS TEXT IMMUTABLE LANGUAGE SQL AS $$ SELECT flow_utf8(body)::json ->> 'commentId' $$`,
+			`CREATE OR REPLACE FUNCTION flow_comment_subscription_key(body BYTEA) RETURNS TEXT IMMUTABLE LANGUAGE SQL
+				SET search_path FROM CURRENT AS $$ SELECT flow_utf8(body)::json ->> 'commentId' $$`,
 			`CREATE INDEX IF NOT EXISTS issue_comment_subscription_idx ON workspace_metadata_records(workspace_key, (` + postgresCommentSubscriptionKey + `)) WHERE field='threadSubscriptions'`,
 		}
 	default:
