@@ -16,6 +16,101 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestLocalStoreIssuePageResetsRacedCheckpoint(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			workspace := f.data.Workspace.URLKey
+			member := f.principals[2].user
+			authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+				map[string]string{"title": "Issue in the first page", "teamId": f.public}, workspace, http.StatusCreated)
+			request := func() *http.Request {
+				r := f.literalRequest(member, nil, nil)
+				r.Method = http.MethodGet
+				access, err := f.service.resolveSyncAccess(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.URL.Path = "/api/sync/records"
+				r.URL.RawQuery = (url.Values{"surface": {"local-store"}, "kind": {"issues"}, "onStale": {"reset"}, "limit": {"1"},
+					"workspaceId": {access.WorkspaceID}, "authzEpoch": {access.AuthzEpoch}, "revision": {localStoreIssueRevision(access)}}).Encode()
+				r.Header.Set(localStoreHeader, member.ID)
+				return r
+			}
+			read := func(r *http.Request) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				f.service.syncRecords(w, r)
+				return w
+			}
+			assertReset := func(w *httptest.ResponseRecorder) {
+				t.Helper()
+				var body map[string]any
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || len(body) != 1 || body["resyncRequired"] != true {
+					t.Fatalf("expected only a reset marker: %d %s", w.Code, w.Body)
+				}
+			}
+			race := func(r *http.Request, write func()) *httptest.ResponseRecorder {
+				t.Helper()
+				wrote := false
+				ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+					if !wrote && strings.HasPrefix(query, "SELECT version,deleted FROM record_versions") {
+						wrote = true
+						write()
+					}
+				})
+				w := read(r.WithContext(ctx))
+				if !wrote {
+					t.Fatalf("did not reach record projection: %d %s", w.Code, w.Body)
+				}
+				return w
+			}
+			r := request()
+			assertReset(race(r, func() {
+				authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+					map[string]string{"title": "Created while projecting the page", "teamId": f.public}, workspace, http.StatusCreated)
+			}))
+			assertReset(read(r)) // An already retired revision also requires a new manifest.
+			r = request()
+			resetSyncAccessCache(f.service)
+			attempts, failure := setSyncAccessRaceHook(t, func(_ context.Context, attempt int) error {
+				authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+					map[string]any{"title": "Document created during access resolution " + strconv.Itoa(attempt)}, workspace, http.StatusCreated)
+				return nil
+			})
+			resolved := read(r)
+			syncAccessSourceSelectedHook = nil
+			if attempts() != syncAccessAttempts || failure() != nil {
+				t.Fatalf("did not exhaust the existing access proof attempts: %d, %v", attempts(), failure())
+			}
+			assertReset(resolved)
+			malformed := request()
+			query := malformed.URL.Query()
+			query.Set("cursor", "invalid")
+			malformed.URL.RawQuery = query.Encode()
+			if w := read(malformed); w.Code != http.StatusBadRequest {
+				t.Fatalf("malformed cursor received %d: %s", w.Code, w.Body)
+			}
+			r = request()
+			w := race(r, func() {
+				if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.public, member.ID, "member", false); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if w.Code != http.StatusForbidden && w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), `"items"`) {
+				t.Fatalf("authority lost during projection received %d: %s", w.Code, w.Body)
+			}
+			assertReset(read(r)) // Current workspace members can start over without the old page.
+			if err := repo.RemoveMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
+				t.Fatal(err)
+			}
+			if w := read(r); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), `"items"`) {
+				t.Fatalf("revoked workspace membership received %d: %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestLocalStoreIssueReadSeparatesSourceRaceFromRevocation(t *testing.T) {
 	enableLocalStoreShadowTest(t)
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
