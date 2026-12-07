@@ -266,10 +266,14 @@ type httpCreateReceipt struct {
 
 func (result httpCreateReceipt) write(w http.ResponseWriter) {
 	maps.Copy(w.Header(), result.Header)
-	w.WriteHeader(result.Status)
-	if len(result.Body) != 0 {
-		_, _ = w.Write(result.Body)
+	if len(result.Body) == 0 {
+		w.WriteHeader(result.Status)
+		return
 	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(result.Status)
+	_, _ = w.Write(result.Body)
 }
 
 func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) http.Handler {

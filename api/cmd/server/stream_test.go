@@ -228,6 +228,10 @@ func TestScaleIssueBootstrapFirstPageDetachesRemainder(t *testing.T) {
 				if !w.Flushed {
 					t.Fatal("producer finished without flushing the first JSON page")
 				}
+				header := w.Result().Header
+				if header.Get("Content-Type") != "application/json; charset=utf-8" || header.Get("X-Content-Type-Options") != "nosniff" {
+					t.Fatalf("first page has incorrect response headers: %v", header)
+				}
 				var err error
 				page, err = readBootstrapTestGzip(w.Body.Bytes())
 				if len(page) != 64<<10 || !errors.Is(err, io.ErrUnexpectedEOF) {
