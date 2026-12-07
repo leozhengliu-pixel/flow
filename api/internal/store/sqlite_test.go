@@ -252,7 +252,7 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// The 35 core schema entries include the issue comment thread lookup (48).
+	// The 35 core schema entries include the issue comment thread lookup (49).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
 	want := 59
@@ -323,6 +323,44 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 			}
 		})
 	}
+	t.Run("issue comment lookup after journal version 48", func(t *testing.T) {
+		ctx := t.Context()
+		path := filepath.Join(t.TempDir(), "flow.db")
+		previous, err := OpenSQLiteTestFixture(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = previous.Close() })
+		for _, statement := range []string{
+			`DROP INDEX issue_comment_subscription_idx`,
+			`DELETE FROM schema_migrations WHERE version IN (48, 49)`,
+		} {
+			if _, err := previous.db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const journalName = "keep authorization current on first document insert"
+		appliedAt := formatStoredTime(time.Now())
+		if _, err := previous.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(48,?,?)`, journalName, appliedAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := previous.Close(); err != nil {
+			t.Fatal(err)
+		}
+		upgraded, err := OpenSQLiteTestFixture(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer upgraded.Close()
+		var count int
+		if err := upgraded.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations
+			WHERE (version=48 AND name=? AND applied_at=?) OR (version=49 AND name='issue comment thread lookup')`, journalName, appliedAt).Scan(&count); err != nil || count != 2 {
+			t.Fatalf("journal and thread lookup migration rows = %d, want 2: %v", count, err)
+		}
+		if err := upgraded.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='issue_comment_subscription_idx'`).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("thread lookup indexes = %d, want 1: %v", count, err)
+		}
+	})
 }
 
 func TestCoordinatedStoresReloadBeforeMutation(t *testing.T) {
