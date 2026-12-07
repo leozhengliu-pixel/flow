@@ -1,5 +1,5 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test'
-import { expect } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import type { BootstrapData } from '../src/types/flow'
 
 const viewports = [
@@ -51,6 +51,38 @@ export async function acceptanceCrop(region: Locator, subject: string) {
   if (process.env.FLOW_ACCEPTANCE_SHOTS) {
     await region.screenshot({ path: `${process.env.FLOW_ACCEPTANCE_SHOTS}/crop-${subject}.png`, animations: 'disabled' })
   }
+}
+
+type Feedback = { selector: string; text?: string; hidden?: boolean }
+
+export async function withinBudget(page: Page, label: string, trigger: Locator, event: 'click' | 'pointerover' | 'keydown' | 'blur', act: () => Promise<unknown>, feedback: Feedback, triggerSelector?: string) {
+  await expect(trigger).toBeVisible()
+  await trigger.evaluate((element, { event, feedback, label, triggerSelector }) => {
+    const source = triggerSelector ? element.ownerDocument : element
+    const onInput = (input: Event) => {
+      if (triggerSelector && !input.composedPath().some(target => target instanceof Element && target.matches(triggerSelector))) return
+      source.removeEventListener(event, onInput, true)
+      const start = input.timeStamp
+      const observeFrame = () => {
+        const shown = Array.from(document.querySelectorAll(feedback.selector)).some(target => {
+          const text = target instanceof HTMLInputElement ? target.value : target.textContent
+          if (feedback.text && !text?.includes(feedback.text)) return false
+          const rect = target.getBoundingClientRect()
+          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
+            rect.right > 0 && rect.left < innerWidth && target.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        })
+        if (shown !== Boolean(feedback.hidden)) performance.measure(label, { start })
+        else if (performance.now() - start < 3000) requestAnimationFrame(observeFrame)
+      }
+      requestAnimationFrame(observeFrame)
+    }
+    source.addEventListener(event, onInput, true)
+  }, { event, feedback, label, triggerSelector })
+  await act()
+  const measured = await page.waitForFunction(name => performance.getEntriesByName(name)[0]?.duration, label, { timeout: 3500 })
+  const ms = await measured.jsonValue()
+  test.info().annotations.push({ type: 'visible feedback', description: `${label}: ${Math.round(ms)} ms` })
+  expect(ms, label).toBeLessThan(300)
 }
 
 export const workspaceHeaders = (key: string) => ({ 'X-Workspace-Key': key })

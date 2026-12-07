@@ -5,6 +5,7 @@ export const desktopPerformanceSpecs = [
   '**/desktop-timeline-performance.spec.ts',
   '**/desktop-document-first-paint.spec.ts',
   '**/desktop-journey-feedback.spec.ts',
+  '**/desktop-issue-navigation-feedback.spec.ts',
 ]
 const standaloneSpecs = ['**/security/**', '**/local-store/**', '**/telemetry/**', '**/auth-creates/**', ...desktopPerformanceSpecs]
 const browserMode = process.env.FLOW_E2E_WEB_MODE === 'preview' ? 'preview' : 'dev'

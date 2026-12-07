@@ -5,6 +5,7 @@ import { LocalStoreDB, retainedLocalAuthority, retainedLocalHead } from './local
 import { localStoreEnabled } from './local-store-model'
 import { readLocalIssueManifest } from './local-store-resume'
 import { localArchiveSliceKey, localHistorySliceKey, localSliceStamp, matchesSliceStamp, type LocalSlice, type LocalSliceKind } from './local-store-slice-model'
+import type { SyncClient } from './sync-client'
 
 export type LocalSliceScope = { viewerId: string; workspaceId: string; workspaceKey: string }
 type HistoryCursor = Pick<IssueHistoryPage, 'commentsCursor' | 'activitiesCursor'>
@@ -99,47 +100,53 @@ function readIssueHistory(id: string, scope?: LocalSliceScope, signal?: AbortSig
   }), signal, refresh)
 }
 
-export type LocalIssueVisit = ReturnType<typeof preloadLocalIssueVisit>
+export type IssueVisit = ReturnType<typeof preloadIssueVisit>
 
-export function preloadLocalIssueVisit(issue: Issue, scope: LocalSliceScope) {
+export function preloadIssueVisit(issue: Issue, scope: LocalSliceScope, retained: boolean, syncClient?: SyncClient) {
   const { viewerId, workspaceId, workspaceKey } = scope
-  const authority = () => retainedLocalAuthority(viewerId, workspaceId, workspaceKey)
-  const token = authority()?.token
+  const authorityToken = () => retained ? retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token : undefined
+  const token = authorityToken()
+  const key = { kind: 'issue', id: issue.id }
+  const syncVersion = syncClient?.get(key)?.version
   const controller = new AbortController()
-  const { signal } = controller
-  const startRecord = issue.isSummary || issue.needsDetailRefresh ? fetchIssueRecord(issue.id, signal, workspaceKey) : undefined
-  let finishLookup: () => void = () => {}
-  const lookup = new Promise<void>(resolve => { finishLookup = resolve })
-  let history: Promise<IssueHistoryPage> | undefined = readIssueHistory(issue.id, scope, signal, undefined, false, finishLookup)
-  void history.then(finishLookup, finishLookup)
-  const recordAfterLookup = async (value: Issue) => {
-    // Mount the editor with its history when both reads are ready. A network
-    // history miss or a slow local lookup must not block the editor.
-    let timer: number | undefined
-    try {
-      await Promise.race([lookup, new Promise<void>(resolve => { timer = window.setTimeout(resolve, 40) })])
-    } finally { clearTimeout(timer) }
-    signal.throwIfAborted()
-    if (!token || authority()?.token !== token) throw new ApiError('Sync authorization changed', 403)
-    return value
+  const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal
+  let record = issue.isSummary || issue.needsDetailRefresh ? fetchIssueRecord(issue.id, signal, workspaceKey) : undefined
+  let history: Promise<IssueHistoryPage> | undefined
+  if (retained) {
+    let finishLookup: () => void = () => {}
+    const lookup = new Promise<void>(resolve => { finishLookup = resolve })
+    history = readIssueHistory(issue.id, scope, signal, undefined, false, finishLookup)
+    void history.then(finishLookup, finishLookup)
+    record = record?.then(async value => {
+      // Mount the editor with local history when it is ready. A cache miss
+      // or a slow lookup must not block the editor.
+      let timer: number | undefined
+      try {
+        await Promise.race([lookup, new Promise<void>(resolve => { timer = window.setTimeout(resolve, 40) })])
+      } finally { clearTimeout(timer) }
+      signal.throwIfAborted()
+      if (!token || authorityToken() !== token) throw new ApiError('Sync authorization changed', 403)
+      return value
+    })
   }
-  let record = startRecord?.then(recordAfterLookup)
   // Route rendering may wait for a lazy chunk. The loaders can run during that
   // wait, with the same viewer and workspace checks as a direct navigation.
   void Promise.allSettled([record, history])
   const deadline = performance.now() + 1500
-  const matches = (id: string, viewer: string, workspace: string) => id === issue.id && viewer === viewerId && workspace === workspaceKey &&
-    performance.now() < deadline && token === authority()?.token && !signal.aborted
+  const matches = (id: string, active: LocalSliceScope, client?: SyncClient) => id === issue.id &&
+    active.viewerId === viewerId && active.workspaceId === workspaceId && active.workspaceKey === workspaceKey &&
+    syncClient === client && syncVersion === client?.get(key)?.version && performance.now() < deadline &&
+    !signal.aborted && (!retained || Boolean(token) && authorityToken() === token)
   return {
     abort: () => controller.abort(),
-    takeRecord(id: string, viewer: string, workspace: string) {
-      if (!matches(id, viewer, workspace)) return
+    takeRecord(id: string, active: LocalSliceScope, version: Issue['version'], client?: SyncClient) {
+      if (!matches(id, active, client) || version !== issue.version) return
       const result = record
       record = undefined
       return result
     },
-    takeHistory(id: string, viewer: string, workspace: string) {
-      if (!matches(id, viewer, workspace)) return
+    takeHistory(id: string, active: LocalSliceScope, client?: SyncClient) {
+      if (!matches(id, active, client)) return
       const result = history
       history = undefined
       return result

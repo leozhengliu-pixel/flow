@@ -1,43 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type Locator, type Page } from '@playwright/test'
 import type { AccountBootstrap } from '../src/types/flow'
-import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders, workspaceRead } from './acceptance-fixture'
+import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, withinBudget, workspaceBootstrap, workspaceHeaders, workspaceRead } from './acceptance-fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
 
 // Let Playwright intercept the API requests this spec holds open in the production preview.
 test.use({ serviceWorkers: 'block' })
-
-type Feedback = { selector: string; text?: string; hidden?: boolean }
-
-async function withinBudget(page: Page, label: string, trigger: Locator, event: 'click' | 'pointerover' | 'keydown' | 'blur', act: () => Promise<unknown>, feedback: Feedback, triggerSelector?: string) {
-  await expect(trigger).toBeVisible()
-  await trigger.evaluate((element, { event, feedback, label, triggerSelector }) => {
-    const source = triggerSelector ? element.ownerDocument : element
-    const onInput = (input: Event) => {
-      if (triggerSelector && !input.composedPath().some(target => target instanceof Element && target.matches(triggerSelector))) return
-      source.removeEventListener(event, onInput, true)
-      const start = input.timeStamp
-      const observeFrame = () => {
-        const shown = Array.from(document.querySelectorAll(feedback.selector)).some(target => {
-          const text = target instanceof HTMLInputElement ? target.value : target.textContent
-          if (feedback.text && !text?.includes(feedback.text)) return false
-          const rect = target.getBoundingClientRect()
-          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
-            rect.right > 0 && rect.left < innerWidth && target.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        })
-        if (shown !== Boolean(feedback.hidden)) performance.measure(label, { start })
-        else if (performance.now() - start < 3000) requestAnimationFrame(observeFrame)
-      }
-      requestAnimationFrame(observeFrame)
-    }
-    source.addEventListener(event, onInput, true)
-  }, { event, feedback, label, triggerSelector })
-  await act()
-  const measured = await page.waitForFunction(name => performance.getEntriesByName(name)[0]?.duration, label, { timeout: 3500 })
-  const ms = await measured.jsonValue()
-  test.info().annotations.push({ type: 'visible feedback', description: `${label}: ${Math.round(ms)} ms` })
-  expect(ms, label).toBeLessThan(300)
-}
 
 async function holdRequest(page: Page, path: RegExp, method: string, reject: boolean | number = false) {
   let release!: () => void
@@ -370,8 +338,9 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await page.goto(`/${workspaceKey}/issues/all`)
     const addFilter = page.locator('[data-filter-menu-trigger]:visible').first()
     for (const [category, name] of [['Assignee', viewer.displayName], ['Team', team.name]]) {
-      await activate(addFilter)
-      const row = page.locator(`[data-variant=root] [data-value="${category}"]`).first()
+      const categorySelector = `[data-variant=root] [data-value="${category}"]`
+      await withinBudget(page, `Open filters for ${category}`, addFilter, 'click', () => activate(addFilter), { selector: categorySelector })
+      const row = page.locator(`${categorySelector}[aria-disabled=false]`).first()
       const submenu = `[data-field="${category.toLowerCase()}"]`
       const choice = page.locator(submenu).getByRole('option', { name, exact: true }).first()
       await withinBudget(page, `Open ${category} filter`, row, profile.phone ? 'click' : 'pointerover', () => profile.phone ? row.tap() : row.hover(), { selector: `${submenu} [role="option"]`, text: name })

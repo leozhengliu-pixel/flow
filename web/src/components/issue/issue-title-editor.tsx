@@ -13,18 +13,19 @@ interface IssueTitleEditorProps {
   onEnter?: () => void
   onSubmit?: () => void
   autoFocus?: boolean
+  immediatelyRender?: boolean
   className?: string
   editorRef?: (editor: Editor | null) => void
   readOnly?: boolean
 }
 
-export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, autoFocus = false, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
+export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, autoFocus = false, immediatelyRender = autoFocus, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
   const { t } = useI18n()
   const titleLabel = t('Issue title')
   const enterRef = useLatestRef(onEnter)
   const submitRef = useLatestRef(onSubmit)
   const editor = useEditor({
-    immediatelyRender: autoFocus,
+    immediatelyRender,
     editable: !readOnly,
     extensions: [
       FlowStarterKit.configure({

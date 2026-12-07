@@ -241,11 +241,15 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   const isHidden = (group: MyIssuesGroupData) => hiddenGroupIds.includes(group.id) || (!showEmptyGroups && !(group.totalCount ?? group.issues.length) && !revealedIds.includes(group.id))
   const visibleGroups = groups.filter(group => !isHidden(group))
   const hiddenGroups = groups.filter(isHidden)
+  // Share the eager card limit across columns so the first render stays bounded.
+  const populatedColumns = visibleGroups.filter(group => group.issues.length > 0).length
+  const eagerCardsPerColumn = Math.floor(CARD_VIRTUALIZATION_THRESHOLD / Math.max(1, populatedColumns))
 
   const renderColumn = (group: MyIssuesGroupData) => (
     <IssueBoardColumn
       key={group.id}
       group={group}
+      eagerCards={eagerCardsPerColumn}
       createIssueLabel={createIssueLabel}
       properties={properties}
       propertyOptions={propertyOptions}
@@ -305,9 +309,10 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
     </section>
 }
 
-function IssueBoardColumn({ cell, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
+function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
   /** A row's cell under the shared column header: the cards only. */
   cell?: boolean
+  eagerCards?: number
   group: MyIssuesGroupData
   createIssueLabel: string
   properties: ReadonlySet<MyIssuesProperty>
@@ -326,7 +331,7 @@ function IssueBoardColumn({ cell, group, createIssueLabel, properties, propertyO
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
 }) {
   const { t } = useI18n()
-  const virtualizeCards = !cell && group.issues.length > CARD_VIRTUALIZATION_THRESHOLD
+  const virtualizeCards = !cell && group.issues.length > eagerCards
   const estimateSettingsFor = useTeamEstimateSettings()
   const estimateSum = properties.has('estimate') ? sumEstimatePoints(group.issues, estimateSettingsFor) : undefined
   const card = (issue: MyIssuesRowData, index: number) => (

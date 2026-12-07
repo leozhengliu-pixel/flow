@@ -185,6 +185,15 @@ func TestSyncChangesAccessRaceWithAPIKeyUse(t *testing.T) {
 }
 
 func TestSyncChangesResetAfterDocumentScopeRace(t *testing.T) {
+	for _, surface := range []string{"sync-v2", "local-issues"} {
+		t.Run(surface, func(t *testing.T) {
+			testSyncChangesResetAfterDocumentScopeRace(t, surface)
+		})
+	}
+}
+
+func testSyncChangesResetAfterDocumentScopeRace(t *testing.T, surface string) {
+	t.Helper()
 	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -213,7 +222,12 @@ func TestSyncChangesResetAfterDocumentScopeRace(t *testing.T) {
 			return page, err
 		})
 		w := httptest.NewRecorder()
-		(&server{store: repo, realtime: newRealtimeHub()}).syncChangesWithJournal(w, r, journal)
+		service := &server{store: repo, realtime: newRealtimeHub()}
+		if surface == "local-issues" {
+			service.localStoreIssueChanges(w, r, journal, workspaceID)
+		} else {
+			service.syncChangesWithJournal(w, r, journal)
+		}
 		epoch, err := repo.AuthzEpoch(t.Context(), workspaceID)
 		if err != nil || epoch == access.AuthzEpoch {
 			t.Fatalf("document scope write did not advance epoch: %q -> %q (%v)", access.AuthzEpoch, epoch, err)

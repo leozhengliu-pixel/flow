@@ -82,10 +82,17 @@ func (s *server) localStoreIssueChanges(w http.ResponseWriter, r *http.Request, 
 			s.writeSyncJSON(w, r, result, syncV2DeltaBytes)
 			return
 		}
-		if attempt == syncChangesAttempts || !errors.Is(err, store.ErrMetadataCursor) {
-			writeSyncError(w, err)
+		if errors.Is(err, store.ErrMetadataCursor) && attempt < syncChangesAttempts {
+			continue
+		}
+		// The page lost its authorization proof. Send only a reset if live
+		// workspace and team access still match the original request.
+		if reset, ok := s.syncChangesResyncAfterPolicyRace(r, access, journal, after, err); ok {
+			s.writeSyncJSON(w, r, localStoreIssueDelta{syncV2ChangesResponse: reset}, syncV2DeltaBytes)
 			return
 		}
+		writeSyncError(w, err)
+		return
 	}
 }
 

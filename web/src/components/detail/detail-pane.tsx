@@ -97,6 +97,16 @@ export function DetailPane({issue,data,comments,activities,historyLoading=false,
   const{t}=useI18n(),phoneLayout=usePhoneLayout(),[title,setTitle]=useState(issue.title),[subOpen,setSubOpen]=useState(false),[subEditorKey,setSubEditorKey]=useState(0),[linkOpen,setLinkOpen]=useState(false),[subCollapsed,setSubCollapsed]=useState(false),[subSelected,setSubSelected]=useState(new Set<string>()),[subDisplay,setSubDisplay]=useState<SubIssueDisplay>({ordering:'priority',direction:'asc',completed:'all',nested:true,properties:new Set(['status','labels','assignee'])}),[relationType,setRelationType]=useState<IssueRelationType|null>(null),[uploadState,setUploadState]=useState<AttachmentUploadState>()
   const peoplePresence=workspacePresence??presence
   const desktopLayout=useDesktopLayout()
+  const deferEditors = phoneLayout && full && !embedded && !triageView
+  const [secondaryEditorsReady, setSecondaryEditorsReady] = useState(false)
+  useEffect(() => {
+    if (!deferEditors || secondaryEditorsReady) return
+    // Give the title and properties a frame before initializing the other editors.
+    let nextFrame = 0
+    const frame = requestAnimationFrame(() => { nextFrame = requestAnimationFrame(() => setSecondaryEditorsReady(true)) })
+    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(nextFrame) }
+  }, [deferEditors, secondaryEditorsReady])
+  const showSecondaryEditors = !deferEditors || secondaryEditorsReady
   const inTriage=isIssueInTriage(issue,data.teamSettings)
   const viewRef=useRef<HTMLElement>(null)
   const canEditIssue=viewerCanEditIssue(issue,data)
@@ -183,7 +193,7 @@ export function DetailPane({issue,data,comments,activities,historyLoading=false,
     />}
     <div className="issue-scroll"><div className="issue-layout">
       <IssueAgentTasksProvider key={`${data.workspace.id}:${issue.id}`} issue={issue} data={data} onUpload={uploadCommentFile}><article className="issue-document">
-        <IssueTitleEditor readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={()=>void flush()} onEnter={()=>void flush()}/>
+        <IssueTitleEditor immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={()=>void flush()} onEnter={()=>void flush()}/>
         {parentIssue&&<IssueParentContext parent={parentIssue} issues={data.issues} workspaceKey={data.workspace.urlKey} onOpen={()=>openIssue(parentIssue)}/>}
         {embedded&&triageActions&&<div className="issue-triage-embedded-actions"><span>{t('Triage')}</span>{triageActions}</div>}
         {!triageView&&<TriageIntelligenceSuggestions issue={issue} data={data} inTriage={inTriage} onIssueUpdated={onIssueUpdated}/>}
@@ -205,7 +215,7 @@ export function DetailPane({issue,data,comments,activities,historyLoading=false,
           editorRef={editor=>{descriptionEditor.current=editor}}
           readOnly={Boolean(issue.archivedAt)||!canEditIssue}
           selectionActions={issue.archivedAt?undefined:descriptionSelection.actions}
-          loading={issue.isSummary}
+          loading={issue.isSummary || !showSecondaryEditors}
           users={data.users}
           onInsertImage={async (file, onProgress) => {
             const attachment = await upload(file, { embed: false, onProgress })
@@ -244,13 +254,13 @@ export function DetailPane({issue,data,comments,activities,historyLoading=false,
         {historyError&&!historyLoading&&<div className="issue-history-state" role="alert"><span>{t('Could not load activity')}: {historyError}</span>{onRetryHistory&&<Button variant="ghost" size="sm" onClick={onRetryHistory}><RotateCw size={14}/>{t('Retry')}</Button>}</div>}
         {/* An issue made from a comment's selection is a sub-issue of this one, in its team and project. */}
         <SelectionIssueProvider value={{ teamId: issue.team.id, projectId: issue.project?.id, parentId: issue.id }}>
-        <IssueActivityContent phone={phoneLayout} composer={<Composer mobileIssue={phoneLayout} drafts={data.drafts} draftMetadata={{ resourceType: 'issue' }} draftResourceId={issue.id} draftTitle={issue.title} draftType="comment" onSubmit={onComment} onUpload={uploadCommentFile}/>}><div className="detail-pane__activity"><ClientEditorProvider issueId={issue.id} onUploadFile={onUpload}><PagedActivityTimeline issueId={issue.id} parentId={issue.id} parentType="issue" cursors={data.issueHistoryCursors?.[issue.id]} highlightTarget={highlightTarget} events={activities} comments={comments} viewerId={data.viewer.id} context={phoneLayout ? {...data,issues:[...data.issues,...relatedIssues.values()]} : data} threadSummariesEnabled={threadSummariesEnabled} renderAgentThread={(_comment,controls,threadIds)=><IssueAgentTasks issue={issue} data={data} commentId={threadIds} threadControls={controls} teamId={issue.team.id}/>} renderAgentSession={taskId=><IssueAgentTasks issue={issue} data={data} taskId={taskId} teamId={issue.team.id}/>} onReply={(body,bodyData,parentId)=>onComment(body,bodyData,parentId)} onEdit={onEditComment} onDelete={onDeleteComment} onReaction={onReactComment} onResolve={onResolveComment} onUpload={uploadCommentFile} threadSubscriptions={data.threadSubscriptions} onThreadSubscription={async (commentId, state) => { await setThreadSubscription(issue.id, commentId, state); toast.success(state === 'muted' ? t('Thread muted') : state ? t('Subscribed to thread') : t('Thread subscription removed')) }}/></ClientEditorProvider></div></IssueActivityContent>
+        <IssueActivityContent phone={phoneLayout} composer={showSecondaryEditors && <Composer mobileIssue={phoneLayout} drafts={data.drafts} draftMetadata={{ resourceType: 'issue' }} draftResourceId={issue.id} draftTitle={issue.title} draftType="comment" onSubmit={onComment} onUpload={uploadCommentFile}/>}><div className="detail-pane__activity"><ClientEditorProvider issueId={issue.id} onUploadFile={onUpload}><PagedActivityTimeline issueId={issue.id} parentId={issue.id} parentType="issue" cursors={data.issueHistoryCursors?.[issue.id]} highlightTarget={highlightTarget} events={activities} comments={comments} viewerId={data.viewer.id} context={phoneLayout ? {...data,issues:[...data.issues,...relatedIssues.values()]} : data} threadSummariesEnabled={threadSummariesEnabled} renderAgentThread={(_comment,controls,threadIds)=><IssueAgentTasks issue={issue} data={data} commentId={threadIds} threadControls={controls} teamId={issue.team.id}/>} renderAgentSession={taskId=><IssueAgentTasks issue={issue} data={data} taskId={taskId} teamId={issue.team.id}/>} onReply={(body,bodyData,parentId)=>onComment(body,bodyData,parentId)} onEdit={onEditComment} onDelete={onDeleteComment} onReaction={onReactComment} onResolve={onResolveComment} onUpload={uploadCommentFile} threadSubscriptions={data.threadSubscriptions} onThreadSubscription={async (commentId, state) => { await setThreadSubscription(issue.id, commentId, state); toast.success(state === 'muted' ? t('Thread muted') : state ? t('Subscribed to thread') : t('Thread subscription removed')) }}/></ClientEditorProvider></div></IssueActivityContent>
         </SelectionIssueProvider>
       </article></IssueAgentTasksProvider>
       {/* The issue page has no docked agent: the floating chat (⌘J) is the agent, with this issue as context. */}
-      <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
+      {!phoneLayout && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
         <IssueProperties issue={issue} data={data} activities={activities} onOpenIssue={openIssue} onDeleteRelation={onDeleteRelation} presence={peoplePresence} releasesEnabled={releasesEnabled} onCreateMilestone={onCreateProjectMilestone} onCreateProject={onCreateProject} onCreateLabel={createLabel} onUpdate={onUpdate} onToggleLabel={toggleLabel}/>
-      </div></fieldset>
+      </div></fieldset>}
     </div></div>
     {relationType&&<RelationPicker open onOpenChange={open=>!open&&setRelationType(null)} type={relationType} issueId={issue.id} issues={data.issues} onSelect={id=>onRelation(relationType,id)}/>}
   </section>

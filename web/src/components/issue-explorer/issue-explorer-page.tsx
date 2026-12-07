@@ -135,7 +135,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!personalViewKey && !duplicateFrom && !creatingView) setDisplay(readDisplay(`${preferencesKey}:display`, view, boardRoute, serverTeamDefault, defaultDisplayOverrides))
   })
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop, () => false)
-  const detailsKey = detailsStorageKey ?? `${data.workspace.urlKey}:issue-explorer:${savedView && desktop ? `view:${savedView.id}:desktop` : storageScope}:details`
+  const detailsScope = refreshing ? preferenceScope ?? storageScope : storageScope
+  const detailsKey = detailsStorageKey ?? `${data.workspace.urlKey}:issue-explorer:${savedView && desktop ? `view:${savedView.id}:desktop` : detailsScope}:details`
   const defaultDetailsOpen = Boolean(savedView && desktop)
   const [detailsPreference, setDetailsPreference] = useState(() => ({ key: detailsKey, open: readBoolean(detailsKey, defaultDetailsOpen) }))
   let storedDetailsOpen = detailsPreference.open

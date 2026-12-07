@@ -72,13 +72,25 @@ function frameFixture() {
       callback?.()
     },
     location,
-    show: selector => elements.set(selector, [{
+    show: (selector, textContent) => elements.set(selector, [{
+      textContent,
       getBoundingClientRect: () => ({ top: 0, bottom: 10, left: 0, right: 10, width: 10, height: 10 }),
       checkVisibility: () => true,
     }]),
     remove: selector => elements.delete(selector),
   }
 }
+
+test('localized layout feedback measures when the requested tab appears', async () => {
+  const browser = frameFixture()
+  const observation = browser.arm({ selector: '[role=tab]', text: /^(Board|\u770b\u677f)$/ })
+  browser.send('click')
+  browser.show('[role=tab]', 'List')
+  browser.paint(150)
+  browser.show('[role=tab]', '\u770b\u677f')
+  browser.paint(330)
+  assert.equal(await observation.result, 330)
+})
 
 test('keyboard feedback waits for the requested key and destination', async () => {
   const browser = frameFixture()

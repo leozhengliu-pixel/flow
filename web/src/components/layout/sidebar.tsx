@@ -205,7 +205,7 @@ export function Sidebar({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSearch: () => void;
-  onCreate: () => void;
+  onCreate?: () => void;
   onOpenSettings: (page?: "workspace" | "members") => void;
   onSwitchWorkspace: (workspace: Workspace) => void;
   onCreateWorkspace: () => void;
@@ -735,7 +735,8 @@ export function Sidebar({
                 className="sidebar-top-action sidebar-compose"
                 type="button"
                 aria-label="Create new issue"
-                onClick={() => { close(); onCreate() }}
+                disabled={!onCreate}
+                onClick={() => { close(); onCreate?.() }}
               >
                 <ComposeIcon />
               </button>

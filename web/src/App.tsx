@@ -165,7 +165,6 @@ import type {
 import { deriveResourceCounts } from "@/lib/resource-counts";
 import { resolvedTeamSettings } from "@/lib/team-hierarchy";
 import { Sidebar, type PageId } from "@/components/layout/sidebar";
-import { SidebarShell } from '@/components/layout/sidebar-shell';
 import { SkipToContent } from "@/components/layout/skip-to-content";
 import { workspaceFeatureEnabled } from "@/components/layout/sidebar-customization-state";
 import { issueListContextPath, issueReturnPath } from '@/lib/issue-navigation-context';
@@ -387,7 +386,7 @@ import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
-import { loadLocalIssueHistory, localSliceScope, preloadLocalIssueVisit, type LocalIssueVisit } from '@/lib/local-store-slices'
+import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
@@ -403,6 +402,7 @@ import { createRealtimeCoalescer } from '@/lib/realtime-bootstrap-coalescer'
 import { applyMemberStatusChange, memberStatusChange } from '@/lib/member-status-realtime'
 import { ActiveTeamProvider } from '@/lib/active-team'
 import { TeamPagesLayout } from '@/components/team/team-pages-layout'
+import { teamContentAccessible } from '@/lib/team-access'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail } from '@/lib/issue-detail-cache'
@@ -543,8 +543,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (openLocalWorkspace && openLocalViewer) return keepLocalWorkspaceOpen(openLocalViewer, openLocalWorkspace);
   }, [openLocalWorkspace, openLocalViewer]);
   const localCheckpointRef = useRef<(ReturnType<typeof localStoreCursor> & { invalidated?: true }) | undefined>(localStoreCursor(localStartup?.checkpoint));
-  const workspaceIssuesRoute = useLatestRef(route.kind === 'workspace-issues');
-  const [issueRefresh, setIssueRefresh] = useState<{ locationKey: string; view: BootstrapData }>();
+  const issuesRoute = useLatestRef(route.kind === 'workspace-issues' || route.kind === 'team-issues' || route.kind === 'team-board' ? route : undefined);
+  const [issueRefresh, setIssueRefresh] = useState<{ locationKey: string; view: BootstrapData; preferenceScope?: string }>();
   const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline, verifiedWorkspaceId } = {}) => {
     const current = dataRef.current;
     if (current?.viewer.id !== viewerId || current.workspace.urlKey !== workspaceKey) return;
@@ -561,8 +561,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     } else {
       localCheckpointRef.current = undefined;
       // Keep the route's controls mounted while the verified workspace rebuilds its rows.
-      setIssueRefresh(workspaceIssuesRoute.current && verifiedWorkspaceId === current.workspace.id ? {
+      const issueRoute = issuesRoute.current;
+      const teamKey = issueRoute && 'teamKey' in issueRoute ? issueRoute.teamKey.toLowerCase() : undefined;
+      const team = teamKey ? current.teams.find(team => team.key.toLowerCase() === teamKey) : undefined;
+      const wasVisible = issueRoute?.kind === 'workspace-issues' || (team && teamContentAccessible(current, team));
+      setIssueRefresh(wasVisible && verifiedWorkspaceId === current.workspace.id ? {
         locationKey: locationKey.current, view: workspaceIssuesRefreshView(current),
+        preferenceScope: team ? `team:${team.id}` : undefined,
       } : undefined);
       setData(null);
     }
@@ -1690,8 +1695,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
   const historyRefreshSequence = useRef(0);
-  const localIssueVisit = useRef<LocalIssueVisit | undefined>(undefined);
-  useEffect(() => () => localIssueVisit.current?.abort(), []);
+  const issueVisit = useRef<IssueVisit | undefined>(undefined);
+  useEffect(() => () => issueVisit.current?.abort(), [openLocalWorkspace, session?.user.id]);
   const recordIdentifier = route.kind === 'issue' ? route.identifier : '';
   const detailWorkspaceKey = route.kind === 'issue' ? route.workspaceSlug : '';
   const detailKey = `${detailWorkspaceKey}:${recordIdentifier}`;
@@ -1707,11 +1712,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = `${detailWorkspaceKey}:${recordIdentifier}`;
     const controller = new AbortController();
     const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    const warmRecord = localIssueVisit.current?.takeRecord(detailLookupId, viewerId, detailWorkspaceKey);
+    const workspaceId = dataRef.current?.workspace.id;
+    const warmRecord = workspaceId && detailVersion !== undefined
+      ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
+      : undefined;
     if (!warmRecord) setIssueContextLoading(true);
     void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
-      if (warmRecord) performance.mark('flow:local-store:detail-record-ready');
+      if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
       issueContextKey.current = key;
       initialIssueRef.current={key,viewerId,issue};
       setInitialIssue({key,viewerId,issue});
@@ -1758,7 +1766,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const controller=new AbortController();
     const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
     const sequence=++historyRefreshSequence.current;
-    const warmHistory = scope && localIssueVisit.current?.takeHistory(id, viewerId, workspace);
+    const warmHistory = scope && issueVisit.current?.takeHistory(id, scope, syncClient);
     if (!warmHistory) setIssueHistoryState({key,loading:true,error:false});
     void (warmHistory ?? loadLocalIssueHistory(id,scope,signal)).then(history=>{
       if(signal.aborted || sequence!==historyRefreshSequence.current || !syncScopeMatches(dataRef.current,syncClient))return;
@@ -5586,6 +5594,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {other}
     </Suspense>
   );
+  const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && (
+    <Sidebar
+      onReload={refreshing ? undefined : teamId => refreshMembershipBehindWrite(snapshot.workspace.urlKey, teamId)}
+      account={account}
+      data={snapshot}
+      page={page}
+      sourcePath={sidebarOriginPath(location.state, location.pathname, snapshot.workspace.urlKey) ?? (page === 'issue-detail' && selectedIssue ? issueReturnPath(location.state, snapshot.workspace.urlKey, selectedIssue) : undefined)}
+      open={mobileSidebarOpen}
+      onOpenChange={setMobileSidebarOpen}
+      onSearch={() => navigateTo(searchPath(snapshot.workspace.urlKey))}
+      onCreate={refreshing ? undefined : () => openCreateIssue()}
+      onOpenSettings={(page = 'workspace') => navigateTo(settingsPath(snapshot.workspace.urlKey, snapshot.viewerRole === 'admin' ? page : 'preferences'))}
+      onSwitchWorkspace={switchWorkspace}
+      onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
+      onLogout={async () => {
+        await logoutAccount();
+        setSession(null);
+        setAccount(null);
+        setData(null);
+        clearNavigationCache();
+        navigateTo('/login', { replace: true });
+      }}
+    />
+  );
   const workspaceIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
     if (route.kind !== 'workspace-issues') return null;
     const refreshing = onOpenIssue === undefined;
@@ -5610,7 +5642,46 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       onCreateSavedView={refreshing ? undefined : addSavedView}
       onUpdateSavedView={refreshing ? undefined : changeSavedView}
       onDeleteSavedView={refreshing ? undefined : removeSavedView}
-      onOpenSidebar={refreshing ? undefined : () => setMobileSidebarOpen(true)}
+      onOpenSidebar={() => setMobileSidebarOpen(true)}
+      onOpenIssue={onOpenIssue ?? (() => undefined)}
+      renderIssuePreview={refreshing ? undefined : renderIssuePreview}
+      onCreateIssue={refreshing ? undefined : openCreateIssue}
+      onUpdateIssue={updateIssueFromPage}
+      onUpdateIssues={updateIssuesFromPage}
+      onDeleteIssues={deleteIssuesFromPage}
+      onConvertIssue={convertIssue}
+    />;
+  };
+  const teamIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
+    if (route.kind !== 'team-issues' && route.kind !== 'team-board') return null;
+    const teamKey = route.teamKey;
+    const team = snapshot.teams.find(item => item.key.toLowerCase() === teamKey.toLowerCase());
+    const refreshing = onOpenIssue === undefined;
+    if (!team && !refreshing) return null;
+    const boardRoute = route.kind === 'team-board';
+    const workspaceKey = snapshot.workspace.urlKey;
+    const preferenceScope = team ? `team:${team.id}` : issueRefresh?.preferenceScope;
+    const view = boardRoute ? 'all' : route.view;
+    const viewHref: IssueExplorerPageProps['viewHref'] = view => teamIssuesPath(workspaceKey, teamKey, view);
+    return <IssueExplorerPage
+      key={`${workspaceKey}:${preferenceScope}:${boardRoute ? 'board' : view}`}
+      boardRoute={boardRoute}
+      data={snapshot}
+      refreshing={refreshing}
+      preferenceScope={preferenceScope}
+      windowedList={localBaselineCursor !== undefined}
+      initialStatusId={new URLSearchParams(location.search).get('status') ?? undefined}
+      scope={team ? { kind: 'team', team } : { kind: 'workspace' }}
+      view={view}
+      viewHref={viewHref}
+      savedViews={team ? issueSavedViews.filter(view => view.scope === 'team' && view.teamId === team.id) : undefined}
+      savedViewHref={view => teamSavedViewPath(workspaceKey, teamKey, savedViewPathId(view))}
+      onNavigateView={view => navigateTo(viewHref(view))}
+      onNavigateSavedView={refreshing ? undefined : view => navigateTo(savedIssuePathFor(view))}
+      onCreateSavedView={refreshing ? undefined : addSavedView}
+      onUpdateSavedView={refreshing ? undefined : changeSavedView}
+      onDeleteSavedView={refreshing ? undefined : removeSavedView}
+      onOpenSidebar={() => setMobileSidebarOpen(true)}
       onOpenIssue={onOpenIssue ?? (() => undefined)}
       renderIssuePreview={refreshing ? undefined : renderIssuePreview}
       onCreateIssue={refreshing ? undefined : openCreateIssue}
@@ -5757,12 +5828,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   }
   if (data?.sync && data.sync.surface !== syncSurface) return withStore(error ? <ErrorState retry={load} /> : <AppStartup />);
-  if (!data && !error && route.kind === 'workspace-issues' && issueRefresh?.locationKey === location.key &&
+  if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
       account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {
     return withWorkspaceFrame(undefined, <>
-      <SidebarShell />
-      {workspaceMain(workspaceIssuePage(issueRefresh.view))}
+      {workspaceSidebar(issueRefresh.view, pageForRoute(route), true)}
+      {workspaceMain(workspaceIssuePage(issueRefresh.view), <TeamPagesLayout data={issueRefresh.view} onNavigate={navigateTo}><>
+        {teamIssuePage(issueRefresh.view)}
+      </></TeamPagesLayout>)}
     </>);
   }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
@@ -6092,13 +6165,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     </>;
   };
   const openIssue = (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor, sibling = false) => {
-    if (data.issueCollectionPaged) setData(current => current ? { ...current, issues: [issue, ...current.issues.filter(item => item.id !== issue.id)].slice(0, 2000) } : current);
-    const scope = localCheckpointRef.current && localSliceScope(data);
-    localIssueVisit.current?.abort();
-    localIssueVisit.current = scope ? preloadLocalIssueVisit(issue, scope) : undefined;
-    if (!scope) rememberResult("issue", issue.id);
-    navigateTo(issuePath(data.workspace.urlKey, issue), {
-      state: sequence || sibling ? { issueSequence: sequence?.slice(0, 1000), issueNavigation: cursor, issueSibling: sibling } : undefined,
+    const { id: workspaceId, urlKey: workspaceKey } = data.workspace;
+    const viewerId = data.viewer.id;
+    const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
+    issueVisit.current?.abort();
+    issueVisit.current = viewerId === sessionViewerRef.current && (retained || issue.isSummary || issue.needsDetailRefresh)
+      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient) : undefined;
+    if (!retained) rememberResult("issue", issue.id);
+    // Install the selected summary in the same transition as its route.
+    // Updating it first would render the list we are about to leave again.
+    startTransition(() => {
+      if (data.issueCollectionPaged) setData(current => current?.workspace.id === workspaceId && current.viewer.id === viewerId && syncScopeMatches(current, syncClient)
+        ? { ...current, issues: [issue, ...current.issues.filter(item => item.id !== issue.id)].slice(0, 2000) } : current);
+      navigateTo(issuePath(workspaceKey, issue), {
+        state: sequence || sibling ? { issueSequence: sequence?.slice(0, 1000), issueNavigation: cursor, issueSibling: sibling } : undefined,
+      });
     });
   };
   const openProject = (project: Project) => {
@@ -6259,35 +6340,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       )
     : issueSavedViews.filter((view) => view.scope !== "team");
   return withWorkspaceFrame(data, <>
-      <Sidebar
-        onReload={(teamId) => refreshMembershipBehindWrite(data.workspace.urlKey, teamId)}
-        account={account}
-        data={data}
-        page={page}
-        sourcePath={sidebarOriginPath(location.state, location.pathname, data.workspace.urlKey) ?? (page === 'issue-detail' && selectedIssue ? issueReturnPath(location.state, data.workspace.urlKey, selectedIssue) : undefined)}
-        open={mobileSidebarOpen}
-        onOpenChange={setMobileSidebarOpen}
-        onSearch={() => navigateTo(searchPath(data.workspace.urlKey))}
-        onCreate={() => openCreateIssue()}
-        onOpenSettings={(page = "workspace") =>
-          navigateTo(
-            settingsPath(
-              data.workspace.urlKey,
-              data.viewerRole === "admin" ? page : "preferences",
-            ),
-          )
-        }
-        onSwitchWorkspace={switchWorkspace}
-        onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
-        onLogout={async () => {
-          await logoutAccount();
-          setSession(null);
-          setAccount(null);
-          setData(null);
-          clearNavigationCache();
-          navigateTo("/login", { replace: true });
-        }}
-      />
+      {workspaceSidebar(data, page)}
       {error ? (
         <main className="main-panel">
           <ErrorState retry={load} />
@@ -6297,7 +6350,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           data={data}
           teamKey={teamPagesTeamKey}
           onNavigate={navigateTo}
-        >
+        ><>
+        {page === 'team-issues' && teamIssuePage(data, openIssue)}
         {page === "search" && route.kind === "search" && (
           <WorkspaceSearchPage
             onOpenSidebar={() => setMobileSidebarOpen(true)}
@@ -7223,65 +7277,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             />
           );
         })()}
-        {page === "team-issues" && (route.kind === "team-issues" || route.kind === "team-board") && (
-          <IssueExplorerPage
-            key={`${route.teamKey}-${route.kind === "team-board" ? "board" : route.view}`}
-            boardRoute={route.kind === "team-board"}
-            data={data}
-            windowedList={localBaselineCursor !== undefined}
-            initialStatusId={
-              new URLSearchParams(location.search).get("status") ?? undefined
-            }
-            scope={{
-              kind: "team",
-              team: data.teams.find(
-                (team) =>
-                  team.key.toLowerCase() === route.teamKey.toLowerCase(),
-              )!,
-            }}
-            view={route.kind === "team-board" ? "all" : route.view}
-            viewHref={(view) =>
-              teamIssuesPath(data.workspace.urlKey, route.teamKey, view)
-            }
-            savedViews={issueSavedViews.filter(
-              (view) =>
-                view.scope === "team" &&
-                view.teamId ===
-                  data.teams.find(
-                    (team) =>
-                      team.key.toLowerCase() === route.teamKey.toLowerCase(),
-                  )!.id,
-            )}
-            savedViewHref={(view) =>
-              teamSavedViewPath(
-                data.workspace.urlKey,
-                route.teamKey,
-                savedViewPathId(view),
-              )
-            }
-            onNavigateView={(view) =>
-              navigateTo(
-                teamIssuesPath(data.workspace.urlKey, route.teamKey, view),
-              )
-            }
-            onNavigateSavedView={(view) =>
-              navigateTo(savedIssuePathFor(view))
-            }
-            onCreateSavedView={addSavedView}
-            onUpdateSavedView={changeSavedView}
-            onDeleteSavedView={removeSavedView}
-            onOpenSidebar={() => setMobileSidebarOpen(true)}
-            onOpenIssue={openIssue}
-            renderIssuePreview={renderIssuePreview}
-            onCreateIssue={(context) => {
-              openCreateIssue(context);
-            }}
-            onUpdateIssue={updateIssueFromPage}
-            onUpdateIssues={updateIssuesFromPage}
-            onDeleteIssues={deleteIssuesFromPage}
-            onConvertIssue={convertIssue}
-          />
-        )}
         {page === "workspace-issues" &&
           route.kind === "workspace-saved-view" &&
           selectedSavedView && (
@@ -8079,7 +8074,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               description="This project view does not exist or is no longer available."
             />
           )}
-      </TeamPagesLayout>)}
+      </></TeamPagesLayout>)}
       <Suspense fallback={null}>
         {selected.size > 0 && (
           <BulkActionBar

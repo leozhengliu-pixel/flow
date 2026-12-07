@@ -1,8 +1,58 @@
 import { randomUUID } from 'node:crypto'
 import { expect } from '@playwright/test'
 import { acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
+import { readLocalRow } from './local-store/fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
 import type { FlowDocument } from '../src/types/flow'
+
+test('keeps the workspace menu open during a verified team Issues rebuild', async ({ page, request, workspaceKey }) => {
+  const { workspace, viewer, teams: [team], states } = await workspaceBootstrap(request, workspaceKey)
+  const next = await createFixtureWorkspace(request, 'Field Office', `browser-${randomUUID()}`)
+  const headers = workspaceHeaders(workspaceKey)
+  const destination = await request.post(`/api/workspaces/${workspaceKey}/teams`, { headers, data: { name: 'Destination', key: 'DST' } })
+  expect(destination.status()).toBe(201)
+  const { id: teamId } = await destination.json()
+  const stateId = states.find(state => !state.teamId && state.type === 'unstarted')!.id
+  const issue = await request.post('/api/issue-records', { headers, data: { title: 'Move during workspace switch', teamId: team.id, stateId } })
+  expect(issue.status()).toBe(201)
+  const { id: issueId, title } = await issue.json()
+  const timezone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+  expect((await request.patch('/api/account/settings', { headers, data: { language: 'en-US', pulseSchedule: 'never', timezone } })).ok()).toBe(true)
+  await page.addInitScript(({ workspaceKey, viewerId, timezone }) => {
+    sessionStorage.setItem(`flow.timezone-saved:${workspaceKey}:${viewerId}`, timezone)
+  }, { workspaceKey, viewerId: viewer.id, timezone })
+  await page.goto(`/${workspaceKey}/team/${team.key}/all`)
+  await expect(page.getByText(title, { exact: true })).toBeVisible()
+  await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toMatchObject({ resume: { schema: 2 } })
+
+  const trigger = page.locator('.workspace-menu-trigger:visible')
+  const originalTrigger = await trigger.elementHandle()
+  await trigger.click()
+  const switcher = page.locator('[data-workspace-switch-trigger]')
+  await expect(switcher).toBeVisible()
+
+  const replacementStarted = Promise.withResolvers<void>()
+  const releaseReplacement = Promise.withResolvers<void>()
+  await page.route(url => url.pathname === '/api/sync/records' && url.searchParams.get('mode') === 'issues' && url.searchParams.get('workspaceId') === workspace.id, async route => {
+    replacementStarted.resolve()
+    await releaseReplacement.promise
+    await route.continue()
+  })
+  try {
+    expect((await request.patch(`/api/issues/${issueId}`, { headers, data: { teamId, stateId } })).ok()).toBe(true)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await replacementStarted.promise
+    await expect(page.locator('[data-issue-row-id]')).toHaveCount(0)
+    expect(await originalTrigger.evaluate(element => element.isConnected)).toBe(true)
+    await expect(switcher).toBeVisible()
+    await switcher.press('ArrowRight')
+    await page.getByText(`Field Office ${next.urlKey.slice(-8)}`, { exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`/${next.urlKey}/`))
+    await expect(trigger).toContainText('Field Office')
+  } finally {
+    releaseReplacement.resolve()
+  }
+})
 
 for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
   test.use({ viewport: profile.viewport, colorScheme: profile.colorScheme, hasTouch: profile.phone, isMobile: profile.phone })

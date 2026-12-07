@@ -360,16 +360,22 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       ['Board', /^(Board|看板)$/, '[data-board-add-issue], [role="list"][aria-label="Issue board"], [role="list"][aria-label="事项看板"]'],
       ['List', /^(List|列表)$/, '[data-issue-row-id]'],
     ]) {
-      const choice = page.getByText(target, { exact: true }).filter({ visible: true }).last()
-      await click('Open Display options', display, visible(choice))
+      const choice = page.getByRole('tab', { name: target }).filter({ visible: true }).last()
+      await click('Open Display options', display, visible(choice), {
+        frameFeedback: { selector: '[data-issue-display-menu] [role="tablist"] [role="tab"]', text: target },
+      })
       await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()), { frameFeedback: { selector: result } })
       await page.keyboard.press('Escape')
     }
     await open('Open workspace Issues for the cross-team filters', `${root}/issues/all`, issueRows(page))
     const addFilter = page.locator('[data-filter-menu-trigger]:visible').first()
     for (const [category, name] of [['Assignee', 'Acceptance Owner'], ['Team', seed.teamNames[0]]]) {
-      const categoryRow = page.locator(`[data-variant=root] [data-value="${category}"]`).first()
-      await click('Open filter menu', addFilter, visible(categoryRow))
+      const categorySelector = `[data-variant=root] [data-value="${category}"]`
+      await click('Open filter menu', addFilter, visible(page.locator(categorySelector).first()), {
+        frameFeedback: { selector: categorySelector },
+      })
+      const categoryRow = page.locator(`${categorySelector}[aria-disabled=false]`).first()
+      await visible(categoryRow)()
       const submenu = page.locator(`[data-field="${category.toLowerCase()}"]:visible`).first()
       await act(`Open ${category} filter`, () => mobile ? categoryRow.tap() : categoryRow.hover(), visible(submenu))
       const person = submenu.getByRole('option', { name: asText(name) }).first()
