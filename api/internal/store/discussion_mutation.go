@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"flow/api/internal/domain"
@@ -71,9 +72,6 @@ func IsIssueDiscussionMutation(ctx context.Context) bool {
 // subscriptions see all participants. Unchanged comments are not rewritten.
 func loadDiscussionComment(ctx context.Context, tx *sqlTx, workspace, issue, commentID string) (map[string][]domain.Comment, error) {
 	result := map[string][]domain.Comment{}
-	if commentID == "" {
-		return result, nil
-	}
 	load := func(id string) (*domain.Comment, error) {
 		var raw []byte
 		err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?`, workspace, issue, id).Scan(&raw)
@@ -88,6 +86,26 @@ func loadDiscussionComment(ctx context.Context, tx *sqlTx, workspace, issue, com
 			return nil, err
 		}
 		return &comment, nil
+	}
+	if issueCommentCreation(ctx) != nil {
+		if key := CommentCreationKey(ctx); key != "" {
+			existing, err := load(key)
+			if err != nil {
+				return nil, err
+			}
+			if existing != nil {
+				result[issue] = []domain.Comment{*existing}
+				return result, nil
+			}
+		}
+		comments, err := loadCommentCreationThread(ctx, tx, workspace, issue, commentID, nil)
+		if len(comments) > 0 {
+			result[issue] = comments
+		}
+		return result, err
+	}
+	if commentID == "" {
+		return result, nil
 	}
 	target, err := load(commentID)
 	if err != nil || target == nil {
@@ -182,23 +200,42 @@ func persistDiscussion(ctx context.Context, tx *sqlTx, workspace, issue, comment
 	return nil
 }
 
-func (s *SQLiteStore) activeDiscussionNotifications(ctx context.Context, tx *sqlTx, workspace, issue string) (map[string][]domain.Notification, error) {
+// Each set of recipients is independent for notification aggregation. Batching
+// keeps a large thread's recipient predicate within SQL parameter limits.
+func visitDiscussionAudience(where string, args []any, recipients map[string]bool, visit func(string, []any) error) error {
+	if recipients == nil {
+		return visit(where, args)
+	}
+	for users := range slices.Chunk(sortedKeys(recipients), 500) {
+		filter, values := bindList("owner_id", users)
+		if err := visit(where+" AND "+filter, append(append([]any(nil), args...), values...)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) activeDiscussionNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, recipients map[string]bool) (map[string][]domain.Notification, error) {
 	result := map[string][]domain.Notification{}
-	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND status='unread' AND `+s.timestampTextKey(s.jsonText("data", "updatedAt"))+`>=? ORDER BY created_at,id`, workspace, issue, formatStoredTime(time.Now().Add(-6*time.Hour)))
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var notification domain.Notification
-		if err := rows.Scan(&raw); err != nil {
-			return result, err
+	where := "workspace_key=? AND kind='notification' AND resource_id=? AND status='unread' AND " + s.timestampTextKey(s.jsonText("data", "updatedAt")) + ">=?"
+	err := visitDiscussionAudience(where, []any{workspace, issue, formatStoredTime(time.Now().Add(-6 * time.Hour))}, recipients, func(filter string, args []any) error {
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE `+filter+` ORDER BY created_at,id`, args...)
+		if err != nil {
+			return err
 		}
-		if err := json.Unmarshal(raw, &notification); err != nil {
-			return result, err
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			var notification domain.Notification
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &notification); err != nil {
+				return err
+			}
+			result[issue] = append(result[issue], notification)
 		}
-		result[issue] = append(result[issue], notification)
-	}
-	return result, rows.Err()
+		return rows.Err()
+	})
+	return result, err
 }

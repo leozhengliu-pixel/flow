@@ -603,6 +603,7 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"ensureIssueStats", s.ensureIssueStats},
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
+		{"ensureIssueCommentSubscriptionIndex", s.ensureIssueCommentSubscriptionIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
 		{"ensureRecordJournal", func(ctx context.Context) error {

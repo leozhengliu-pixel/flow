@@ -38,6 +38,7 @@ func scopedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string
 
 func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	discussion, discussionOnly := ctx.Value(discussionMutationKey{}).(discussionMutation)
+	creation := issueCommentCreation(ctx)
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	if len(ids) == 0 || len(ids) > 1000 {
 		return fmt.Errorf("invalid issue mutation scope")
@@ -80,7 +81,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		}
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspace)
-		data, fields := issueScopeCallbackInput(current, discussionOnly)
+		var fields []string
+		data := domain.Bootstrap{Workspace: current.Workspace, Viewer: current.Viewer, ViewerRole: current.ViewerRole, Members: current.Members}
+		if creation == nil {
+			data, fields = issueScopeCallbackInput(current, discussionOnly)
+		}
 		originalRole := data.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
 			actor = mutationInputActor(actor)
@@ -96,6 +101,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		storedMembers, storedTeamMembers := data.Members, data.TeamMembers
 		if err := s.loadMemberAccess(ctx, &data); err != nil {
 			return err
+		}
+		if creation != nil {
+			traceLoadMark(ctx, "actor")
+		} else if discussionOnly {
+			traceLoadMark(ctx, "metadata_inputs")
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
@@ -326,6 +336,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			keys = append(keys, id)
 			data.Issues = append(data.Issues, issue)
 		}
+		if discussionOnly {
+			traceLoadMark(ctx, "issue")
+		}
 		var notifications map[string][]domain.Notification
 		if relationOnly {
 			data.Comments = map[string][]domain.Comment{}
@@ -337,7 +350,18 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				return err
 			}
 			data.Activities = map[string][]domain.ActivityEvent{}
-			notifications, err = s.activeDiscussionNotifications(ctx, tx, workspace, ids[0])
+			traceLoadMark(ctx, "discussion")
+			var audience map[string]bool
+			if creation != nil {
+				recipients, err := s.loadLegacyCommentCreationInputs(ctx, tx, current, &data, workspace, ids[0], creation)
+				if err != nil {
+					return err
+				}
+				delete(recipients, data.Viewer.ID)
+				audience = recipients
+				traceLoadMark(ctx, "recipient_inputs")
+			}
+			notifications, err = s.activeDiscussionNotifications(ctx, tx, workspace, ids[0], audience)
 		} else {
 			data.Comments, err = scopedContent[domain.Comment](ctx, tx, workspace, "comment", keys)
 			if err != nil {
@@ -364,14 +388,29 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		for _, delivery := range data.NotificationDeliveries {
 			oldDeliveries[delivery.ID] = true
 		}
+		if discussionOnly {
+			traceLoadMark(ctx, "notification_records")
+		}
 		if len(fields) > 0 {
 			copyMutationProjects(&data, current)
 		}
+		if creation != nil {
+			// Member records are needed only for the former-member lookup.
+			// The installed membership slice stays owned by current.
+			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
+			data.Members = nil
+		}
 		refreshDisplayReferences(&data)
 		refreshIssueReferences(&data)
+		if discussionOnly {
+			traceLoadMark(ctx, "references")
+		}
 		traceMark(ctx, "load")
-		data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
+		if creation == nil {
+			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
+		}
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
+		commentCount := len(data.Comments[ids[0]])
 		var aggregate string
 		if len(fields) > 0 && s.verifyMixedSourceMutation() {
 			aggregate, err = s.verifyMutationCallback(ctx, tx, "discussion", current, &data, fields, payload, mutate)
@@ -392,12 +431,17 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err != nil {
 			return err
 		}
+		if creation != nil && (len(data.Issues) != 1 || data.Issues[0].ID != ids[0]) {
+			return ErrBoundedMetadataCoverage
+		}
 		remaining := map[string]bool{}
 		for _, issue := range data.Issues {
 			remaining[issue.ID] = true
 		}
-		if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, stored); err != nil {
-			return err
+		if creation == nil {
+			if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, stored); err != nil {
+				return err
+			}
 		}
 		if issueRenumbering(ctx) {
 			if err := advanceIssueNumberSequence(ctx, tx, workspace, data.Issues); err != nil {
@@ -450,7 +494,14 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 		} else if discussionOnly {
-			if err := persistDiscussion(ctx, tx, workspace, ids[0], discussion.CommentID, data); err != nil {
+			commentID := discussion.CommentID
+			if creation != nil {
+				if err := keepCreatedComment(&data, ids[0], commentCount); err != nil {
+					return err
+				}
+				commentID = ""
+			}
+			if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
 				return err
 			}
 		} else {
@@ -488,8 +539,10 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			}
 			after = data.Issues
 		}
-		if err := s.rebaseIssueMetadata(ctx, tx, workspace, &current, &data, before, after); err != nil {
-			return err
+		if creation == nil {
+			if err := s.rebaseIssueMetadata(ctx, tx, workspace, &current, &data, before, after); err != nil {
+				return err
+			}
 		}
 		if progressEvent(eventType) {
 			if _, err = refreshIssueProjectProgress(ctx, tx, workspace, &data, before, after, time.Now().UTC()); err != nil {
@@ -502,11 +555,13 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw, CreatedAt: time.Now().UTC()}
 		realtime = enrichRealtimePayload(payloadRaw, aggregateJSONValue(data, aggregate), eventType)
-		data = collectionMetadata(data)
 		// Issue writes rarely touch metadata; persist only the fields the
 		// callback changed instead of re-encoding every metadata record.
-		if err := s.persistMetadataTx(ctx, tx, workspace, current, &data); err != nil {
-			return err
+		if creation == nil {
+			data = collectionMetadata(data)
+			if err := s.persistMetadataTx(ctx, tx, workspace, current, &data); err != nil {
+				return err
+			}
 		}
 		if eventType == "issue.reaction_toggled" {
 			if err := installScopedIssueProjectCounts(ctx, tx, workspace, &data, after); err != nil {
@@ -520,7 +575,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		traceMark(ctx, "persist")
-		s.installWrittenWorkspace(workspace, data, false, copyWrite)
+		if creation == nil {
+			s.installWrittenWorkspace(workspace, data, false, copyWrite)
+		}
 		metadataWritten = tx.metadataWritten
 		return nil
 	}, func(err error) error {
@@ -538,14 +595,8 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		}
 		return err
 	}
-	s.invalidateHotCache(ctx, workspace, eventType, event.AggregateID)
-	if sink := s.webhook(); sink != nil {
-		sink(workspace, webhookEvent(ctx, event, realtime))
-	}
-	if sink := s.realtime(); sink != nil {
-		actor, _ := actorFromContext(ctx)
-		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: realtime, CreatedAt: event.CreatedAt})
-	}
+	s.publishMutation(ctx, workspace, event, realtime)
+	traceMark(ctx, "publish")
 	return nil
 }
 

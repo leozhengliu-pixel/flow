@@ -616,6 +616,7 @@ dialect	./cmd/server	TestScaleIssueBootstrapAccessChangedDuringRead
 dialect	./cmd/server	TestScaleIssueBootstrapLargeProjectHistory
 dialect	./cmd/server	TestScaleIssueBootstrapRetryWithCurrentSource
 dialect	./cmd/server	TestScaleIssueCollaborationJoinDifferential
+dialect	./cmd/server	TestScaleIssueCommentCreationLoad
 dialect	./cmd/server	TestScaleIssueEditorDescriptionStateReadsCRDT
 dialect	./cmd/server	TestScaleIssueLabelConnectionDifferential
 dialect	./cmd/server	TestScaleIssueLabelConnectionWorkBudget

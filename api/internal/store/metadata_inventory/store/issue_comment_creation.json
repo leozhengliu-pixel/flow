@@ -1,0 +1,15 @@
+{
+  "source": "store/issue_comment_creation.go",
+  "unmigrated": 0,
+  "consumers": {
+    "MutateIssueCommentCreation": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Routes issue comment creation through the scoped discussion transaction. The validated issue, reply headers, author, subscribers, and mentions supply the callback inputs. Creation-key replay reads the saved comment by ID. The transaction writes the new comment, activity, notifications, deliveries, and event. The discussion goldens cover response ownership, authorization, notification aggregation, thread muting, retry, and publication. TestScaleIssueCommentCreationLoad checks the SQL statement count after seeding unrelated issues and discussions.",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "hot",
+      "temperatureReason": "Issue comment creation routes.",
+      "callers": ["server/server.createComment"]
+    }
+  }
+}

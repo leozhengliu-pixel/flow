@@ -73,21 +73,6 @@
         "POST /api/issues/{id}/attachments (server/main.go:1086)"
       ]
     },
-    "createComment": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "discussion routes compares the actual ordinary handler's create, reply and creation-key retry responses, canonical issue/content/subscription rows, primary events and complete webhook/realtime effects against the legacy path. Its unchanged callback now uses the independently proven ordinary legacy discussion writer with exact installed actors, reference/count closure and previous/postimages; discussion write/discussion writer retain the scoped alias, permission and ownership proof. issue child authorization/direct comment baseline preserve production middleware behavior. Output remains admitted through response release with zero full workspace decodes. Asynchronous comment-action generation has its own independent guard; flag-off remains literal.",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Reachable from POST /api/issue-records/{id}/comments",
-      "callers": [
-        "POST /api/issue-records/{id}/comments (server/main.go:933)",
-        "POST /api/issues/{id}/comments (server/main.go:1074)"
-      ]
-    },
     "createCustomer": {
       "owner": "P21",
       "status": "unmigrated",

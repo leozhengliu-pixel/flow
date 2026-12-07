@@ -116,6 +116,7 @@ func (r *boundedDiscussionAttempt) reserveCallbackNotifications(ctx context.Cont
 // captured result pointers cannot be proven reset when an attempt retries.
 func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	discussion, discussionOnly := ctx.Value(discussionMutationKey{}).(discussionMutation)
+	creation := issueCommentCreation(ctx)
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	if !s.BoundedMetadataEnabled() || !discussionOnly || !boundedIssueDiscussionEvent(eventType) ||
 		len(ids) != 1 || ids[0] == "" || mutate == nil || issueRenumbering(ctx) {
@@ -219,6 +220,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			}
 			data.ViewerRole = role
 		}
+		traceLoadMark(ctx, "actor")
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
@@ -250,12 +252,29 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			data.Issues = append(data.Issues, record.issue)
 			stored[id] = record.raw
 		}
+		traceLoadMark(ctx, "issue")
 		data.Comments, err = attempt.rows.loadDiscussionComment(ctx, ids[0], discussion.CommentID)
 		if err != nil {
 			return err
 		}
+		commentCount := len(data.Comments[ids[0]])
 		data.Activities = map[string][]domain.ActivityEvent{}
-		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0])
+		traceLoadMark(ctx, "discussion")
+		var audience map[string]bool
+		if creation != nil {
+			if err := source.Retain(); err != nil {
+				return err
+			}
+			attempt.inputs = &issueHotInputs{store: s, source: source}
+			recipients, err := s.loadCommentCreationInputs(ctx, tx, attempt.inputs, &data, workspace, ids[0], creation)
+			if err != nil {
+				return err
+			}
+			delete(recipients, data.Viewer.ID)
+			audience = recipients
+			traceLoadMark(ctx, "metadata_inputs")
+		}
+		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
 		if err != nil {
 			return err
 		}
@@ -277,9 +296,13 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		for _, delivery := range data.NotificationDeliveries {
 			oldDeliveries[delivery.ID] = true
 		}
-		attempt.inputs, err = s.loadIssueDiscussionInputs(ctx, workspace, &data)
-		if err != nil {
-			return err
+		traceLoadMark(ctx, "notification_records")
+		if creation == nil {
+			attempt.inputs, err = s.loadIssueDiscussionInputs(ctx, workspace, &data)
+			if err != nil {
+				return err
+			}
+			traceLoadMark(ctx, "metadata_inputs")
 		}
 		metadataBefore := domain.Bootstrap{Workspace: data.Workspace, Viewer: nativeViewer, ViewerRole: nativeRole, ThreadSubscriptions: data.ThreadSubscriptions}
 		if err := attempt.reserveValue(ctx, metadataBefore); err != nil {
@@ -288,7 +311,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		metadataBefore = cloneBootstrap(metadataBefore)
 		refreshDisplayReferences(&data)
 		refreshIssueReferences(&data)
-		traceMark(ctx, "load")
+		traceLoadMark(ctx, "references")
 		var target domain.Issue
 		if len(data.Issues) != 0 {
 			target = data.Issues[0]
@@ -314,6 +337,8 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			return err
 		}
 		metadataInput = cloneBootstrap(metadataInput)
+		traceLoadMark(ctx, "callback_inputs")
+		traceMark(ctx, "load")
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
 		}
@@ -331,6 +356,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err := validateDiscussionThreadEdits(metadataInput.ThreadSubscriptions, data.ThreadSubscriptions, ids[0]); err != nil {
 			return err
 		}
+		if creation != nil && !reflect.DeepEqual(metadataInput.ThreadSubscriptions, data.ThreadSubscriptions) {
+			return fmt.Errorf("%w: comment creation changed thread subscriptions", ErrBoundedMetadataCoverage)
+		}
 		for _, field := range changedMetadataFields(metadataInput, collectionMetadata(data)) {
 			if field.name != "threadSubscriptions" {
 				return fmt.Errorf("%w: discussion callback changed metadata %s", ErrBoundedMetadataCoverage, field.name)
@@ -347,10 +375,18 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err := attempt.reserveContent(ctx, data, payload); err != nil {
 			return err
 		}
-		if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, stored); err != nil {
-			return err
+		commentID := discussion.CommentID
+		if creation == nil {
+			if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, stored); err != nil {
+				return err
+			}
+		} else {
+			if err := keepCreatedComment(&data, ids[0], commentCount); err != nil {
+				return err
+			}
+			commentID = ""
 		}
-		if err := persistDiscussion(ctx, tx, workspace, ids[0], discussion.CommentID, data); err != nil {
+		if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
 			return err
 		}
 		for _, delivery := range data.NotificationDeliveries {
@@ -435,6 +471,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		return err
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
+	traceMark(ctx, "publish")
 	return nil
 }
 

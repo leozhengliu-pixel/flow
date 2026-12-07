@@ -5448,7 +5448,7 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	var comment domain.Comment
 	// The event names the created comment beside the input (comment_events.go).
 	payload := &commentCreatedPayload{CommentCreateInput: &input}
-	err := s.store.MutateWorkspace(store.ContextWithMutationResults(r.Context(), &comment), workspaceKey(r), "comment.created", id, payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateIssueCommentCreation(store.ContextWithMutationResults(r.Context(), &comment), workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
