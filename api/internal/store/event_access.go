@@ -208,11 +208,11 @@ func (s *SQLiteStore) ResolveEventAccess(ctx context.Context, workspace, princip
 	}
 }
 
-// RefreshEventResetAccess proves that a SQLite session can request a new
+// RefreshEventResetAccess proves that a session can request a new
 // baseline after an authorization epoch change. The fingerprint covers
 // workspace and team access. It does not authorize reuse of projected data.
 func (s *SQLiteStore) RefreshEventResetAccess(ctx context.Context, previous EventAccess) (EventAccess, error) {
-	if s.dialect != "sqlite" || !s.db.journalReady.Load() || previous.checkBinding(s) != nil || !previous.MatchesCredential(nil) {
+	if !s.RecordJournalReady() || previous.checkBinding(s) != nil || !previous.MatchesCredential(nil) {
 		return EventAccess{}, ErrAuthForbidden
 	}
 	current, err := s.ResolveEventAccess(ctx, previous.WorkspaceKey(), previous.PrincipalID, nil)

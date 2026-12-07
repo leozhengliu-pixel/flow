@@ -15,7 +15,7 @@ import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-noti
 const reconcileInterval = 60_000
 const manifestInterval = 24 * 60 * 60_000
 type ResumeReset = (viewerId: string, workspaceKey: string, reset?: {
-  status?: number; keepDatabase?: boolean; retainViewForBaseline?: string
+  status?: number; keepDatabase?: boolean; retainViewForBaseline?: string; verifiedWorkspaceId?: string
 }) => void
 export type LocalIssueCommit = { changes: LocalChange[] } | { issues: Issue[] }
 type ResumeCommit = (meta: LocalMeta, update: LocalIssueCommit) => void
@@ -360,9 +360,11 @@ class ShadowRun {
     let keep = false
     let status: number | undefined
     let retainViewForBaseline: string | undefined
+    let verifiedWorkspaceId: string | undefined
     let discardReason: LocalStoreEraseReason = 'authority-changed'
     try {
       const manifest = await readLocalIssueManifest(meta, false, signal)
+      verifiedWorkspaceId = manifest.workspaceId
       const retained = retainedLocalAuthority(meta.viewerId, meta.workspaceId, meta.workspaceKey)
       // A browser can close this connection while the database and outbox remain authorized.
       keep = retained?.authzEpoch === manifest.authzEpoch
@@ -381,7 +383,7 @@ class ShadowRun {
     measure('reset')
     if (!keep) void this.db?.discard(discardReason)
     this.stop(keep ? reason : discardReason)
-    this.onReset?.(this.viewerId, this.workspaceKey, { status, keepDatabase: keep, retainViewForBaseline })
+    this.onReset?.(this.viewerId, this.workspaceKey, { status, keepDatabase: keep, retainViewForBaseline, verifiedWorkspaceId })
   }
 
   private async drainIssues(db: LocalStoreDB, meta: LocalMeta) {

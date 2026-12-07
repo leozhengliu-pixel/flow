@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep the workspace Issues filter available while authorized issue records reload after a permission change.
+- Return a sync reset on MySQL when a concurrent document write advances the authorization epoch without changing workspace or team access.
 - Reuse written team settings records for catalog maintenance on PostgreSQL and MySQL.
 - Cover the runtime-only document subscriber lookup in the Bootstrap field guard.
 - Show the restored document version while the background refresh is still loading.
