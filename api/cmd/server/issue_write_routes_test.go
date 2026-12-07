@@ -98,15 +98,26 @@ func checkIssueWriteRoutes(t *testing.T, repo *store.SQLiteStore) {
 		Secret string        `json:"secret"`
 	}
 	key := func(name string, teams []string) created {
+		t.Helper()
 		input := map[string]any{"name": name + " " + idgen.New(""), "scopes": []string{"read", "write"}}
 		if teams != nil {
 			input["teamIds"] = teams
 		}
 		return authRequest[created](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", input, workspace, http.StatusCreated)
 	}
+	selected := key("selected", []string{public.ID})
+	// Create the private-team key while the owner has access, then remove
+	// the membership before checking the issue routes.
+	if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, private.ID, owner.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	excluded := key("excluded", []string{private.ID})
+	if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, private.ID, owner.ID, "member", false); err != nil {
+		t.Fatal(err)
+	}
 	principals = append(principals,
-		issueWritePrincipal{name: "selected-team-key", bearer: key("selected", []string{public.ID}).Secret},
-		issueWritePrincipal{name: "excluded-team-key", bearer: key("excluded", []string{private.ID}).Secret},
+		issueWritePrincipal{name: "selected-team-key", bearer: selected.Secret},
+		issueWritePrincipal{name: "excluded-team-key", bearer: excluded.Secret},
 	)
 	revoked := key("revoked", nil)
 	request, _ := http.NewRequest(http.MethodDelete, f.host.URL+"/api/api-keys/"+revoked.Key.ID, nil)
