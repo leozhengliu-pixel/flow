@@ -165,6 +165,7 @@ import type {
 import { deriveResourceCounts } from "@/lib/resource-counts";
 import { resolvedTeamSettings } from "@/lib/team-hierarchy";
 import { Sidebar, type PageId } from "@/components/layout/sidebar";
+import { SidebarShell } from '@/components/layout/sidebar-shell';
 import { SkipToContent } from "@/components/layout/skip-to-content";
 import { workspaceFeatureEnabled } from "@/components/layout/sidebar-customization-state";
 import { issueListContextPath, issueReturnPath } from '@/lib/issue-navigation-context';
@@ -384,7 +385,8 @@ import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMa
 import { clearLocalStores, clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
-import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, type LocalStartup } from '@/lib/local-store-resume'
+import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
+import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadLocalIssueVisit, type LocalIssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
@@ -541,7 +543,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (openLocalWorkspace && openLocalViewer) return keepLocalWorkspaceOpen(openLocalViewer, openLocalWorkspace);
   }, [openLocalWorkspace, openLocalViewer]);
   const localCheckpointRef = useRef<(ReturnType<typeof localStoreCursor> & { invalidated?: true }) | undefined>(localStoreCursor(localStartup?.checkpoint));
-  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline } = {}) => {
+  const workspaceIssuesRoute = useLatestRef(route.kind === 'workspace-issues');
+  const [issueRefresh, setIssueRefresh] = useState<{ locationKey: string; view: BootstrapData }>();
+  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline, verifiedWorkspaceId } = {}) => {
     const current = dataRef.current;
     if (current?.viewer.id !== viewerId || current.workspace.urlKey !== workspaceKey) return;
     if (status === 401) return; // The response layer has already ended the session.
@@ -556,6 +560,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       localCheckpointRef.current = { ...checkpoint, invalidated: true };
     } else {
       localCheckpointRef.current = undefined;
+      // Keep the route's controls mounted while the verified workspace rebuilds its rows.
+      setIssueRefresh(workspaceIssuesRoute.current && verifiedWorkspaceId === current.workspace.id ? {
+        locationKey: locationKey.current, view: workspaceIssuesRefreshView(current),
+      } : undefined);
       setData(null);
     }
     setBootstrapRetry(value => value + 1);
@@ -1292,6 +1300,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const restored = localStoreCursor(checkpoint);
         localCheckpointRef.current = restored;
         localStoreShadow.confirm(next);
+        setIssueRefresh(undefined);
         // Fresh data wins over a cached snapshot, wherever the user went meanwhile: none of the snapshot's issue
         // rows survive the merge (rows fetched from the server since do).
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
@@ -5566,6 +5575,51 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {node}
     </WorkspaceStoreProvider>
   );
+  const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(
+    <PeopleProvider users={snapshot?.users ?? []} viewerId={snapshot?.viewer.id} workspaceName={snapshot?.workspace.name} workspaceKey={snapshot?.workspace.urlKey} presence={snapshot && realtime.connected ? realtime.presence : undefined} members={snapshot?.members} teams={snapshot?.teams} teamMembers={snapshot?.teamMembers} projects={snapshot?.projects} documents={snapshot?.documents} teamSettings={snapshot?.teamSettings}>
+      <ActiveTeamProvider><div className="app"><SkipToContent />{children}</div></ActiveTeamProvider>
+    </PeopleProvider>
+  );
+  const workspaceMain = (issues: ReactNode, other?: ReactNode) => (
+    <Suspense fallback={<main className="main-panel" aria-busy="true"><SkeletonRows /></main>}>
+      {issues}
+      {other}
+    </Suspense>
+  );
+  const workspaceIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
+    if (route.kind !== 'workspace-issues') return null;
+    const refreshing = onOpenIssue === undefined;
+    const workspaceKey = snapshot.workspace.urlKey;
+    const search = new URLSearchParams(location.search);
+    return <IssueExplorerPage
+      key={`workspace-${workspaceKey}-${route.view}-${location.search}`}
+      data={snapshot}
+      refreshing={refreshing}
+      windowedList={localBaselineCursor !== undefined}
+      initialInsightFilters={readInsightDrillFilters(location.search)}
+      initialLabelId={search.get('label') ?? undefined}
+      initialStatusId={search.get('status') ?? undefined}
+      {...issueIdentifierScope(search.get('ids'))}
+      scope={{ kind: 'workspace' }}
+      view={route.view}
+      viewHref={view => workspaceIssuesPath(workspaceKey, view)}
+      savedViews={refreshing ? undefined : issueSavedViews.filter(view => view.scope !== 'team')}
+      savedViewHref={view => workspaceSavedViewPath(workspaceKey, savedViewPathId(view))}
+      onNavigateView={view => navigateTo(workspaceIssuesPath(workspaceKey, view))}
+      onNavigateSavedView={view => navigateTo(workspaceSavedViewPath(workspaceKey, savedViewPathId(view)))}
+      onCreateSavedView={refreshing ? undefined : addSavedView}
+      onUpdateSavedView={refreshing ? undefined : changeSavedView}
+      onDeleteSavedView={refreshing ? undefined : removeSavedView}
+      onOpenSidebar={refreshing ? undefined : () => setMobileSidebarOpen(true)}
+      onOpenIssue={onOpenIssue ?? (() => undefined)}
+      renderIssuePreview={refreshing ? undefined : renderIssuePreview}
+      onCreateIssue={refreshing ? undefined : openCreateIssue}
+      onUpdateIssue={updateIssueFromPage}
+      onUpdateIssues={updateIssuesFromPage}
+      onDeleteIssues={deleteIssuesFromPage}
+      onConvertIssue={convertIssue}
+    />;
+  };
   const toolbarAgentSession = floatingAgentOpen ? undefined : data?.agentSessions?.find(
     item => item.location === "toolbar" && !closedAgentSessionIds.has(item.id) && !item.loopIds?.length,
   );
@@ -5703,6 +5757,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   }
   if (data?.sync && data.sync.surface !== syncSurface) return withStore(error ? <ErrorState retry={load} /> : <AppStartup />);
+  if (!data && !error && route.kind === 'workspace-issues' && issueRefresh?.locationKey === location.key &&
+      issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
+      account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {
+    return withWorkspaceFrame(undefined, <>
+      <SidebarShell />
+      {workspaceMain(workspaceIssuePage(issueRefresh.view))}
+    </>);
+  }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
   if (!data)
     return withStore(
@@ -6196,8 +6258,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           view.scope === "team" && view.teamId === selectedSavedViewTeam.id,
       )
     : issueSavedViews.filter((view) => view.scope !== "team");
-  return withStore(
-    <PeopleProvider users={data.users} viewerId={data.viewer.id} workspaceName={data.workspace.name} workspaceKey={data.workspace.urlKey} presence={realtime.connected ? realtime.presence : undefined} members={data.members} teams={data.teams} teamMembers={data.teamMembers} projects={data.projects} documents={data.documents} teamSettings={data.teamSettings}><ActiveTeamProvider><div className="app"><SkipToContent />
+  return withWorkspaceFrame(data, <>
       <Sidebar
         onReload={(teamId) => refreshMembershipBehindWrite(data.workspace.urlKey, teamId)}
         account={account}
@@ -6231,14 +6292,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         <main className="main-panel">
           <ErrorState retry={load} />
         </main>
-      ) : (
-      <Suspense
-        fallback={
-          <main className="main-panel" aria-busy="true">
-            <SkeletonRows />
-          </main>
-        }
-      >
+      ) : workspaceMain(routeScopeValid && workspaceIssuePage(data, openIssue),
         <TeamPagesLayout
           data={data}
           teamKey={teamPagesTeamKey}
@@ -7169,57 +7223,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             />
           );
         })()}
-        {page === "workspace-issues" && route.kind === "workspace-issues" && (
-          <IssueExplorerPage
-            key={`workspace-${route.view}-${location.search}`}
-            data={data}
-            windowedList={localBaselineCursor !== undefined}
-            initialInsightFilters={readInsightDrillFilters(location.search)}
-            initialLabelId={
-              new URLSearchParams(location.search).get("label") ?? undefined
-            }
-            initialStatusId={
-              new URLSearchParams(location.search).get("status") ?? undefined
-            }
-            {...issueIdentifierScope(new URLSearchParams(location.search).get("ids"))}
-            scope={{ kind: "workspace" }}
-            view={route.view}
-            viewHref={(view) =>
-              workspaceIssuesPath(data.workspace.urlKey, view)
-            }
-            savedViews={issueSavedViews.filter((view) => view.scope !== "team")}
-            savedViewHref={(view) =>
-              workspaceSavedViewPath(
-                data.workspace.urlKey,
-                savedViewPathId(view),
-              )
-            }
-            onNavigateView={(view) =>
-              navigateTo(workspaceIssuesPath(data.workspace.urlKey, view))
-            }
-            onNavigateSavedView={(view) =>
-              navigateTo(
-                workspaceSavedViewPath(
-                  data.workspace.urlKey,
-                  savedViewPathId(view),
-                ),
-              )
-            }
-            onCreateSavedView={addSavedView}
-            onUpdateSavedView={changeSavedView}
-            onDeleteSavedView={removeSavedView}
-            onOpenSidebar={() => setMobileSidebarOpen(true)}
-            onOpenIssue={openIssue}
-            renderIssuePreview={renderIssuePreview}
-            onCreateIssue={(context) => {
-              openCreateIssue(context);
-            }}
-            onUpdateIssue={updateIssueFromPage}
-            onUpdateIssues={updateIssuesFromPage}
-            onDeleteIssues={deleteIssuesFromPage}
-            onConvertIssue={convertIssue}
-          />
-        )}
         {page === "team-issues" && (route.kind === "team-issues" || route.kind === "team-board") && (
           <IssueExplorerPage
             key={`${route.teamKey}-${route.kind === "team-board" ? "board" : route.view}`}
@@ -8076,9 +8079,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               description="This project view does not exist or is no longer available."
             />
           )}
-      </TeamPagesLayout>
-      </Suspense>
-      )}
+      </TeamPagesLayout>)}
       <Suspense fallback={null}>
         {selected.size > 0 && (
           <BulkActionBar
@@ -8381,7 +8382,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         sessions={data.agentSessions}
         toolbarSessionIds={[toolbarAgentSession?.id, floatingAgentSession?.id].filter((id): id is string => Boolean(id))}
       />
-    </div></ActiveTeamProvider></PeopleProvider>
+    </>
   );
 }
 

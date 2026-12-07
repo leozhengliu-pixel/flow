@@ -15,6 +15,7 @@ import { partialMenuHeight } from '@/lib/menu-height'
 import { useI18n } from '@/i18n/i18n'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useWorkspacePreferences } from '@/lib/runtime-preferences'
 import { workspaceAIAllowed } from '@/lib/workspace-ai'
 import { AgentBadge } from '@/components/agent/agent-badge'
@@ -48,6 +49,7 @@ export interface MyIssuesFilterMenuProps {
   trigger: ReactElement
   filters?: MyIssuesAppliedFilter[]
   options?: (filter: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  optionsPending?: boolean
   issueCountScope?: IssueFilterCountScope
   onOpenChange: (open: boolean) => void
   onToggle: (filter: MyIssuesFilterKey, option: MyIssuesFilterOption) => void
@@ -113,7 +115,7 @@ const countFromRecords = new Set<MyIssuesFilterKey>([
   'projectProperties', 'initiative', 'addedToCycle', 'releases', 'subscribers', 'externalSource', 'autoClosed', 'links', 'template',
 ])
 
-export function MyIssuesFilterMenu({ align = 'center', availableFields, layout = 'issues', filters = [], onAddGroup, onAdvanced, onOpenChange, onToggle, open, options: sourceOptions, issueCountScope, scope = 'issues', surface, trigger, variant = 'root' }: MyIssuesFilterMenuProps) {
+export function MyIssuesFilterMenu({ align = 'center', availableFields, layout = 'issues', filters = [], onAddGroup, onAdvanced, onOpenChange, onToggle, open, options: sourceOptions, optionsPending = false, issueCountScope, scope = 'issues', surface, trigger, variant = 'root' }: MyIssuesFilterMenuProps) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const desktop = useDesktopLayout()
@@ -150,7 +152,15 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const [menuOffset, setMenuOffset] = useState(3.5)
   const menuMaxHeight = useFilterMenuHeight(rootElement, desktop && open, query, menuOffset, variant === 'root' && layout === 'issues' ? setMenuOffset : undefined)
   const [aiPending, setAiPending] = useState(false)
+  const aiRequest = useRef<AbortController>(undefined)
   const [textCondition, setTextCondition] = useState<{ field: MyIssuesFilterKey; option: MyIssuesFilterOption }>()
+  useResetOnChange([optionsPending], () => {
+    if (!optionsPending) return
+    setActiveField(undefined)
+    setTextCondition(undefined)
+    setAiPending(false)
+  })
+  useLayoutEffect(() => () => aiRequest.current?.abort(), [optionsPending])
   // The advanced editor opens as the menu closes; handing focus back to the trigger would dismiss it.
   const keepFocus = useRef(false)
   const hiddenFields = ISSUE_FILTER_SCOPE_HIDDEN[scope]
@@ -163,7 +173,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const visibleGroups = (layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
     const field = item.id as MyIssuesFilterKey
     if (field === 'advanced' && (variant === 'advanced' || !onAdvanced)) return false
-    if (field === 'ai' && (variant === 'advanced' || !aiAllowed)) return false
+    if (field === 'ai' && (variant === 'advanced' || !aiAllowed || optionsPending)) return false
     if (desktop && layout === 'issues' && variant === 'root' && ['triageIntelligence', 'releases'].includes(field)) return false
     // Fields with nothing to pick from (no cycles, no customers, no external sources) are not offered in the compact desktop root.
     if (desktop && layout === 'issues' && variant === 'root' && options) {
@@ -197,15 +207,24 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const aiAvailable = variant === 'root' && visibleGroups.some(group => group.some(item => item.id === 'ai'))
   const runAIQuery = (text: string) => {
     const normalized = text.trim()
-    if (!normalized || aiPending) return
+    if (!normalized || aiPending || optionsPending) return
+    const controller = new AbortController()
+    aiRequest.current = controller
     setAiPending(true)
-    void resolveAIFilter(normalized, field => options?.(field)).then(async parsed => {
+    void resolveAIFilter(normalized, field => options?.(field), controller.signal).then(async parsed => {
+      if (controller.signal.aborted) return
       if (!parsed.length) { onToggle('ai', interpretAIQuery(normalized)); return }
       for (const [index, item] of parsed.entries()) {
         if (index) await new Promise(resolve => setTimeout(resolve, 16))
+        if (controller.signal.aborted) return
         onToggle(item.field, item.option)
       }
-    }).finally(() => { setAiPending(false); close(false) })
+    }).catch(error => {
+      if (!controller.signal.aborted) throw error
+    }).finally(() => {
+      if (aiRequest.current === controller) aiRequest.current = undefined
+      if (!controller.signal.aborted) { setAiPending(false); close(false) }
+    })
   }
   const choose = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     if (option.textConditionPrefix) {

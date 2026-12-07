@@ -270,7 +270,10 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await title.fill(name)
     const dialog = page.getByRole('dialog').filter({ has: title }).first()
     const submit = button(/^(Create issue|创建事项)$/, dialog)
-    createdIssue = await click('Submit issue', submit, gone(dialog), { write: post(/^\/api\/(issue-records|issues)$/) })
+    createdIssue = await click('Submit issue', submit, gone(dialog), {
+      write: post(/^\/api\/(issue-records|issues)$/),
+      frameFeedback: { hidden: `[role="dialog"]:has(${issueTitleSelector})` },
+    })
     assert.equal(createdIssue.title, name)
     assert.equal(createdIssue.team.id, team.id)
     await findOne(`/api/issue-records?teamId=${team.id}&limit=25&q=${encodeURIComponent(name)}`, issue => issue.title === name)
@@ -336,7 +339,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await open('Open issue detail', issuePath(), issueTitle(page))
     if (mobile) {
       const choice = option(/^(Team|团队)$/)
-      await click('Open issue options', button(/^(Issue options|事项选项)$/), visible(choice))
+      await click('Open issue options', button(/^(Issue options|事项选项)$/), visible(choice), {
+        frameFeedback: { selector: '.issue-options-popover [data-submenu="team"]', input: 'pointerdown' },
+      })
       await click('Open the Team picker', choice, visible(option(asText(seed.teamNames[1]))))
     } else {
       const teamPicker = page.getByRole('combobox', { name: /^(Change team|更改团队)$/ }).filter({ visible: true }).first()
@@ -453,7 +458,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const timeline = page.locator('.project-activity__update').filter({ hasText: body }).first()
     const path = `/api/projects/${p.id}/updates`
     const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), { write: post(path), feedback: visible(promisedNotice) })
-    await click('Open the update menu', button(/Open update menu|打开更新菜单/, timeline), visible(menu(/^(Edit|编辑)$/)))
+    await click('Open the update menu', button(/Open update menu|打开更新菜单/, timeline), visible(menu(/^(Edit|编辑)$/)), {
+      frameFeedback: { selector: '.project-detail-page__menu [role="menuitem"]:first-child', input: 'pointerdown' },
+    })
     const editField = field(/Edit project update|编辑项目更新/)
     await click('Edit the progress update', menu(/^(Edit|编辑)$/), visible(editField))
     const replacement = `${body} Follow-up saved.`

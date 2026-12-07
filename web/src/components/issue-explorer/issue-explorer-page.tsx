@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
@@ -47,6 +47,7 @@ import {
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
 import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
+import { SkeletonRows } from '@/components/state/state-view'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
 import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
 import { readScopedIssueRecords, useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
@@ -55,6 +56,7 @@ import { BacklogEmptyState } from './backlog-empty-state'
 
 export interface IssueExplorerPageProps {
   data: BootstrapData
+  refreshing?: boolean
   windowedList?: boolean
   initialLabelId?: string
   initialStatusId?: string
@@ -115,7 +117,7 @@ export interface IssueExplorerPageProps {
   insightsLabel?: string
 }
 
-export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourceHeader, scopeFilter, scopeConditions, defaultDisplayOverrides, data, windowedList, initialLabelId, initialStatusId, initialInsightFilters, scope, view, viewHref, savedView, duplicateFrom, creatingView = false, editingView = false, defaultSaveScope, savedViews = [], savedViewHref, onNavigateView, onNavigateSavedView, onCreateSavedView, onUpdateSavedView, onDeleteSavedView, onToggleSavedViewFavorite, onSetSavedViewSubscriptionEvents, onDuplicateSavedView, onCancelCreateSavedView, onBeginEditSavedView, onFinishEditSavedView, onNewViewResourceChange, onOpenIssue, renderIssuePreview, onOpenSidebar, onCreateIssue, onUpdateIssue, onUpdateIssues, onDeleteIssues, onConvertIssue, detailsPanel, detailsStorageKey, emptyState, className, insightsLabel }: IssueExplorerPageProps) {
+export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourceHeader, scopeFilter, scopeConditions, defaultDisplayOverrides, data, refreshing = false, windowedList, initialLabelId, initialStatusId, initialInsightFilters, scope, view, viewHref, savedView, duplicateFrom, creatingView = false, editingView = false, defaultSaveScope, savedViews = [], savedViewHref, onNavigateView, onNavigateSavedView, onCreateSavedView, onUpdateSavedView, onDeleteSavedView, onToggleSavedViewFavorite, onSetSavedViewSubscriptionEvents, onDuplicateSavedView, onCancelCreateSavedView, onBeginEditSavedView, onFinishEditSavedView, onNewViewResourceChange, onOpenIssue, renderIssuePreview, onOpenSidebar, onCreateIssue, onUpdateIssue, onUpdateIssues, onDeleteIssues, onConvertIssue, detailsPanel, detailsStorageKey, emptyState, className, insightsLabel }: IssueExplorerPageProps) {
   const storageScope = scope.kind === 'team' ? `team:${scope.team.id}` : 'workspace'
   const preferencesKey = `${data.workspace.urlKey}:issue-explorer:${preferenceScope ?? storageScope}:${boardRoute ? 'board' : view}`
   const sourceView = savedView ?? duplicateFrom
@@ -173,9 +175,34 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [baseTotal, setBaseTotal] = useState<number>()
   const { locale, t } = useI18n()
   const hydratedSavedViewId = useRef(savedView?.id)
-  const mutationSequence = useRef(new Map<string, number>())
+  const mutationSequence = useRef(new Map<string, symbol>())
   const mutationQueues = useRef(new Map<string, Promise<Issue>>())
   const retryUpdates = useRef(new Map<string, IssueUpdateInput>())
+  const refreshGeneration = useRef(0)
+  // These hold values from the old authorization scope. The toolbar owns its own open state.
+  useResetOnChange([refreshing], () => {
+    if (!refreshing) return
+    setPreviewIssueId(undefined)
+    setPagedPreview(undefined)
+    setPagedIssues([])
+    setPagedGroups([])
+    setPagedTotal(0)
+    setDrillRows(undefined)
+    setRowOverrides(new Map())
+    setMutationErrors(new Map())
+    setViewEditor(undefined)
+    setEditorDraft(undefined)
+    setPendingView(undefined)
+    setViewSaving(false)
+    setOpenAdvancedId(undefined)
+    setDraftInsights(undefined)
+  })
+  useLayoutEffect(() => {
+    if (!refreshing) return
+    refreshGeneration.current++
+    mutationSequence.current.clear()
+    retryUpdates.current.clear()
+  }, [refreshing])
   const savedViewFavorite = Boolean(savedView && (savedView.favorite || data.favorites.some(item => item.userId === data.viewer.id && item.resourceType === 'view' && item.resourceId === savedView.id)))
   const teamFavorite = Boolean(scope.kind === 'team' && data.favorites.some(item => item.userId === data.viewer.id && item.resourceType === 'team' && item.resourceId === scope.team.id))
   const savedViewSubscribed = Boolean(savedView && (savedView.subscribed || data.subscriptions.some(item => item.userId === data.viewer.id && item.resourceType === 'view' && item.resourceId === savedView.id && isActiveSubscription(item))))
@@ -375,7 +402,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     saveDefaultLabel: desktop && scope.kind === 'team' && !savedView ? 'Set default for everyone' : savedView ? 'Save as default for view' : 'Save as team default',
   }
   // ⌘K: the reference app's customer display commands (Grouping › Customer, View ordering › By customer count…).
-  useRegisterDisplayCommands(data.workspaceSettings.featureFlags['customer-requests'] !== false ? () => [
+  useRegisterDisplayCommands(!refreshing && data.workspaceSettings.featureFlags['customer-requests'] !== false ? () => [
     { id: 'display-grouping-customer', kind: 'grouping', path: ['Grouping', 'Customer'], value: 'customer', current: display.grouping === 'customer', run: () => changeDisplay({ ...display, grouping: 'customer', subGrouping: display.subGrouping === 'customer' ? 'none' : display.subGrouping }) },
     { id: 'display-subgrouping-customer', kind: 'subGrouping', path: ['Sub-grouping', 'Customer'], value: 'customer', current: display.subGrouping === 'customer', run: () => changeDisplay({ ...display, subGrouping: 'customer', grouping: display.grouping === 'customer' ? 'none' : display.grouping }) },
     { id: 'display-ordering-customer-count', kind: 'ordering', path: ['View ordering', orderingCommandLabel('Customer count')], value: 'customerCount', current: display.ordering === 'customerCount', run: () => changeDisplay({ ...display, ordering: 'customerCount', orderDirection: undefined }) },
@@ -385,7 +412,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const changeInsights = (open: boolean) => { setInsightsOpen(open); if (open) { setDetailsPreference({ key: detailsKey, open: false }); setPreviewIssueId(undefined) } }
   const openIssueFromExplorer = (row: MyIssuesRowData) => {
     const issue = issuesById.get(row.id)
-    if (!issue) { void fetchIssueRecord(row.id, undefined, data.workspace.urlKey).then(issue => onOpenIssue(issue, boundedIssueSequence(rows.map(row => row.id), issue.id))).catch(() => toast.error('Could not load issue')); return }
+    if (!issue) {
+      const generation = refreshGeneration.current
+      void fetchIssueRecord(row.id, undefined, data.workspace.urlKey).then(issue => {
+        if (generation === refreshGeneration.current) onOpenIssue(issue, boundedIssueSequence(rows.map(row => row.id), issue.id))
+      }).catch(() => toast.error('Could not load issue'))
+      return
+    }
     // A custom details panel (profile aside) is not an issue preview pane: rows open the issue.
     if (previewOnOpen) setPreviewIssueId(issue.id)
     // Like the reference app, the issue's `3 / 19` position (and J / K) spans the whole visible list, not just its group.
@@ -441,7 +474,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   }
 
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
-    const sequence = (mutationSequence.current.get(row.id) ?? 0) + 1
+    const sequence = Symbol()
     mutationSequence.current.set(row.id, sequence); retryUpdates.current.set(row.id, input)
     const snapshot = rowOverrides.get(row.id)
     setRowOverrides(current => new Map(current).set(row.id, optimisticExplorerRow(row, input, data)))
@@ -499,7 +532,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const previewTarget = initialSaveTarget ?? (scope.kind === 'team' ? { scope: 'team' as const, teamId: scope.team.id, label: scope.team.name, team: scope.team } : { scope: 'workspace' as const, label: data.workspace.name })
   const insightsView: SavedView = savedView ?? { id: creatingView ? '__new-view' : preferencesKey, name: scope.kind === 'team' ? scope.team.name : 'All issues', description: '', resource: 'issues', scope: previewTarget.scope, teamId: previewTarget.scope === 'team' ? previewTarget.teamId : '', ownerId: data.viewer.id, view, filters: effectiveFilters, display: displaySnapshot(display), insights: (draftInsights as unknown as Record<string, unknown> | undefined) ?? teamInsightDefault, createdAt: '', updatedAt: '' }
   const saveViewEditor = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
-    if (viewSaving) return
+    if (viewSaving || refreshing) return
+    const generation = refreshGeneration.current
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
@@ -512,6 +546,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const origin = window.location.pathname
         setPendingView({ name, ...visual })
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
+        if (generation !== refreshGeneration.current) return
         if (onNavigateSavedView && window.location.pathname === origin) {
           startTransition(() => {
             onNavigateSavedView(created)
@@ -526,9 +561,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       if (viewEditor === 'edit') onFinishEditSavedView?.()
     } catch {
       // The mutation handler reports the failure. Keep the editor and its draft available for retry.
-      setPendingView(undefined)
+      if (generation === refreshGeneration.current) setPendingView(undefined)
     } finally {
-      setViewSaving(false)
+      if (generation === refreshGeneration.current) setViewSaving(false)
     }
   }
   // Band: "Save to this view" merges the temporary filters into the view (nothing else changes).
@@ -558,6 +593,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const shortcutActions = useRef({ clearAllFilters, saveBandToView, createViewFromBand, openCreate: () => setViewEditor('create'), favorite: () => { if (savedView && onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) } })
   useInsertionEffect(() => { shortcutActions.current = { clearAllFilters, saveBandToView, createViewFromBand, openCreate: () => setViewEditor('create'), favorite: () => { if (savedView && onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) } } })
   useEffect(() => {
+    if (refreshing) return
     const onKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.metaKey || event.ctrlKey || event.defaultPrevented) return
       if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return
@@ -570,7 +606,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [bandActive, creatingView, extraFilters.length, savedView, viewEditor])
+  }, [bandActive, creatingView, extraFilters.length, refreshing, savedView, viewEditor])
   const editorMode = viewEditor === 'edit' && savedView ? 'edit' : viewEditor ? 'create' : undefined
   // Suggestions follow filter changes: a view being edited keeps its own icon / description until its filters change.
   const filtersChanged = editorMode !== 'edit' || !savedView || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(filtersFromSavedView(savedView)))
@@ -640,6 +676,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const rowActions = { data, issuesById, onUpdateIssue, onDeleteIssues, onOpenIssue: (issue: Issue) => onOpenIssue(issue), onCreateIssue, onConvertIssue }
   return <IssueRowActionsProvider value={rowActions}>
     <IssueExplorerSurface
+      refreshing={refreshing}
       onCreateIssue={onCreateIssue ? () => onCreateIssue(scope.kind === 'team' ? { teamId: scope.team.id } : undefined) : undefined}
       scopeName={scope.kind === 'team' ? scope.team.name : data.workspace.name}
       scopeTeam={scope.kind === 'team' ? scope.team : undefined}
@@ -655,21 +692,21 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       favorite={savedViewFavorite}
       savedViews={savedViews}
       savedViewHref={savedViewHref}
-      filters={filterTarget === 'extra' ? extraFilters : filters}
+      filters={refreshing ? [] : filterTarget === 'extra' ? extraFilters : filters}
       displayOptions={display}
       detailsOpen={detailsOpen}
       insightsOpen={insightsOpen}
       itemCount={visibleCount}
       filterOpenSignal={filterOpenSignal}
-      filterOptions={field => explorerFilterOptions(field, rowOptions)}
-      issueCountScope={{ data, query: { teamId: scopedDisplayQuery.teamId, includeSubTeams: scopedDisplayQuery.includeSubTeams, archived: scopedDisplayQuery.archived, filter: { and: [...(scopeConditions ?? []), ...(view === 'backlog' ? [{ field: 'status', values: ['backlog'] }] : view === 'active' ? [{ field: 'status', values: ['unstarted', 'started'] }] : [])] } } }}
+      filterOptions={refreshing ? undefined : field => explorerFilterOptions(field, rowOptions)}
+      issueCountScope={refreshing ? undefined : { data, query: { teamId: scopedDisplayQuery.teamId, includeSubTeams: scopedDisplayQuery.includeSubTeams, archived: scopedDisplayQuery.archived, filter: { and: [...(scopeConditions ?? []), ...(view === 'backlog' ? [{ field: 'status', values: ['backlog'] }] : view === 'active' ? [{ field: 'status', values: ['unstarted', 'started'] }] : [])] } } }}
       onFilterToggle={addFilter}
       onDisplayOptionsChange={changeDisplay}
       onDetailsOpenChange={changeDetails}
       onInsightsOpenChange={changeInsights}
       onNavigateView={onNavigateView}
       onNewViewResourceChange={onNewViewResourceChange}
-      onAddView={() => setViewEditor('create')}
+      onAddView={refreshing ? undefined : () => setViewEditor('create')}
       onSavedViewSelect={onNavigateSavedView}
       onToggleFavorite={() => { if (savedView && onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) }}
       viewActions={savedViewMenu}
@@ -684,13 +721,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       draftPlaceholder={suggestion.name}
       draftVisual={editorDraft?.visual}
       filterActive={bandActive && extraFilters.length > 0}
-      onAdvancedFilter={addAdvancedFilter}
-      filterBar={bandActive
+      onAdvancedFilter={refreshing ? undefined : addAdvancedFilter}
+      filterBar={refreshing ? undefined : bandActive
         ? extraFilters.length > 0 && <MyIssuesFilterBar {...filterBarProps('extra')} className={bandStyles.band} compact wrap commands={<SavedViewBandCommands canUpdate={Boolean(onUpdateSavedView)} onClear={() => setExtraFilters([])} onCreate={createViewFromBand} onUpdate={saveBandToView}/>}/>
         : (!editorMode || pendingView) && <MyIssuesFilterBar {...filterBarProps('base')} className={explorerStyles.filterBar}/>}
       footer={bandActive && hiddenByFilters > 0 && (!desktop || visibleCount > 0) && <HiddenByFiltersFooter hidden={hiddenByFilters} onClear={clearPersonalFilters}/>}
     >
-      <IssuesSplitLayout
+      {refreshing ? <SkeletonRows /> : <><IssuesSplitLayout
         detailsOpen={((detailsOpen && Boolean(previewIssue)) || split) && !insightsOpen}
         // The reference app: with no issue open, details sit beside the list — the view's
         // card stack on saved views, the shared summary card elsewhere (same
@@ -865,9 +902,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onDrillChange={setDrillRows}
         onOpenIssue={openIssueFromExplorer}
         view={insightsView}
-      />}
+      />}</>}
     </IssueExplorerSurface>
-    <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection()) }} onClear={selection.clearSelection}/>
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection()) }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }
 

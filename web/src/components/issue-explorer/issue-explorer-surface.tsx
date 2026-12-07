@@ -39,7 +39,7 @@ export type ViewEditorControls = { filterButton: ReactNode; displayButton: React
 
 export function IssueExplorerSurface({
   children, scopeName, scopeHref, scopeTeam, activeView, viewHref, filters, filterBar, footer, viewEditor, viewEditorMode, draftName, draftPlaceholder, draftVisual, viewActions, displayOptions, detailsOpen, itemCount = 0,
-  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, pendingView, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
+  creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, pendingView, refreshing = false, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
 }: {
   children: ReactNode
   scopeName: string
@@ -71,10 +71,11 @@ export function IssueExplorerSurface({
   favorite?: boolean
   savedView?: SavedView
   pendingView?: Pick<SavedView, 'name' | 'color' | 'icon'>
+  refreshing?: boolean
   savedViews?: SavedView[]
   savedViewHref?: (view: SavedView) => string
   filterOpenSignal?: number
-  filterOptions: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  filterOptions?: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
   issueCountScope?: React.ComponentProps<typeof MyIssuesFilterMenu>['issueCountScope']
   onFilterToggle: (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => void
   onDisplayOptionsChange: (options: MyIssuesDisplayOptions) => void
@@ -116,7 +117,7 @@ export function IssueExplorerSurface({
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   })
-  const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} issueCountScope={issueCountScope} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
+  const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} optionsPending={refreshing} issueCountScope={issueCountScope} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
   const displayMenu = <MyIssuesDisplayMenu {...displayMenuProps} phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={Boolean(insightsOpen)} onChange={value => onInsightsOpenChange?.(value)}/>} open={displayOpen} onOpenChange={changeDisplayOpen} options={displayOptions} onChange={onDisplayOptionsChange} />
   const editorControls: ViewEditorControls = {
     filterButton: <ScopedFlowTooltip label={t('Add Filter')} shortcut="F" disabled={filterOpen}><span className={styles.cardDisplay}>{filterMenu(<ToolbarButton label={t('Add filter')} className={styles.cardButton}><FilterIcon /></ToolbarButton>, 'end')}</span></ScopedFlowTooltip>,
@@ -261,7 +262,7 @@ export function IssueExplorerSurface({
             ) : (
               savedViews.map(renderSavedView)
             )}
-            <FlowTooltip label="Create new view"><button className={styles.addView} type="button" aria-label="Add new view" onClick={onAddView}><AddViewIcon /></button></FlowTooltip>
+            <FlowTooltip label="Create new view"><button className={styles.addView} type="button" aria-label="Add new view" onClick={onAddView} disabled={refreshing}><AddViewIcon /></button></FlowTooltip>
           </nav>
         )
       }
@@ -297,7 +298,7 @@ export function IssueExplorerSurface({
       {mode === 'edit' && <ContentViewSubheader borderless start={<span className={styles.viewCount}>{itemCount} {itemCount === 1 ? 'issue' : 'issues'}</span>} />}
       {renderedEditor && <div className={styles.createPanel} data-mode={mode} hidden={Boolean(pendingView)}>{renderedEditor}</div>}
       {filterBar}
-      <div className={styles.body} data-insights-open={insightsOpen} data-saved-panel-open={Boolean((savedView || mode === 'create') && (detailsOpen || insightsOpen))}>
+      <div className={styles.body} aria-busy={refreshing || undefined} data-insights-open={insightsOpen} data-saved-panel-open={Boolean((savedView || mode === 'create') && (detailsOpen || insightsOpen))}>
         {children}
       </div>
       {footer}

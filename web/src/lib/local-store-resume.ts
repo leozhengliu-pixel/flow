@@ -43,11 +43,20 @@ const directoryFields = [
   'issueTemplates', 'customEmojis', 'inboxUnreadCount', 'reviewCount',
 ] as const satisfies readonly (keyof BootstrapData)[]
 
-function listDirectory(data: BootstrapData) {
-  // Keep the shapes of empty collections that the existing list UI expects.
-  const directory = Object.fromEntries(Object.entries(data).map(([key, value]) => [key,
+function emptyCollections(data: BootstrapData) {
+  return Object.fromEntries(Object.entries(data).map(([key, value]) => [key,
     Array.isArray(value) ? [] : value && typeof value === 'object' ? {} : undefined,
   ])) as unknown as BootstrapData
+}
+
+export function workspaceIssuesRefreshView(data: BootstrapData): BootstrapData {
+  // The manifest confirmed membership, but the old issue and directory data may no longer be authorized.
+  return { ...emptyCollections(data), workspace: data.workspace, viewer: data.viewer, viewerRole: 'guest', issueCollectionPaged: false }
+}
+
+function listDirectory(data: BootstrapData) {
+  // Keep the shapes of empty collections that the existing list UI expects.
+  const directory = emptyCollections(data)
   Object.assign(directory, Object.fromEntries(directoryFields.map(key => [key, data[key]])))
   directory.documents = (data.documents ?? []).map(document => ({ ...document, content: '', contentState: undefined, contentData: undefined }))
   directory.issueCollectionPaged = false

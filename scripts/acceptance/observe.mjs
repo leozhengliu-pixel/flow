@@ -134,7 +134,7 @@ export function armVisibleFeedback(trigger, { selector, text, key, path, hidden,
     clickAt = Date.now()
     const observe = () => {
       if (!path || location.pathname === path) {
-        const shown = Array.from(document.querySelectorAll(selector)).some(element => {
+        const shown = selector && Array.from(document.querySelectorAll(selector)).some(element => {
           const content = element instanceof HTMLInputElement ? element.value : element.textContent
           return (!text || content?.includes(text)) && hasBox(element, true)
         })

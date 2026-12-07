@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -190,6 +191,55 @@ func TestSyncChangesAccessRaceWithAPIKeyUse(t *testing.T) {
 		repeat := authRequest[syncV2ChangesResponse](t, f.admin, http.MethodGet, f.host.URL+"/api/sync/changes?after="+cursor, nil, workspace, http.StatusOK)
 		if raced.Next != repeat.Next || raced.AuthzEpoch != repeat.AuthzEpoch || raced.HasMore != repeat.HasMore || !reflect.DeepEqual(syncAccessRaceShape(raced), syncAccessRaceShape(repeat)) {
 			t.Fatalf("raced page differs from a settled read:\nraced=%+v\nrepeat=%+v", raced, repeat)
+		}
+	})
+}
+
+func TestSyncChangesResetAfterDocumentScopeRace(t *testing.T) {
+	syncAccessRaceStores(t, func(t *testing.T, seed *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
+		f := reader(resourceAccessScaleFixture(t, seed))
+		repo := f.repository
+		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+		cursor := syncAccessRaceCursor(t, f)
+		access, err := repo.ResolveEventAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := (scalePrincipal{user: f.data.Viewer}).request(workspace)
+		r.Method = http.MethodGet
+		r.URL.Path = "/api/sync/changes"
+		r.Header.Set("X-Workspace-Key", workspace)
+		r.URL.RawQuery = "surface=local-store&after=" + cursor + "&authzEpoch=" + access.AuthzEpoch
+		reads := 0
+		journal := scaleJournalFunc(func(ctx context.Context, id, after string, limit, maxBytes int) (store.CommittedPage, error) {
+			page, err := repo.ReadCommittedChanges(ctx, id, after, limit, maxBytes)
+			reads++
+			if reads == 1 && err == nil {
+				if page.Head != cursor || len(page.Transactions) != 0 || page.AuthzEpoch != access.AuthzEpoch {
+					t.Fatalf("the poll must start at head %q and epoch %q: %+v", cursor, access.AuthzEpoch, page)
+				}
+				// Commit after the journal page was read and before its delivery check.
+				authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+					map[string]any{"title": "Document changing the authorization epoch", "teamIds": []string{f.data.Teams[0].ID}}, workspace, http.StatusCreated)
+			}
+			return page, err
+		})
+		w := httptest.NewRecorder()
+		(&server{store: repo, realtime: newRealtimeHub()}).syncChangesWithJournal(w, r, journal)
+		epoch, err := repo.AuthzEpoch(t.Context(), workspaceID)
+		if err != nil || epoch == access.AuthzEpoch {
+			t.Fatalf("document scope write did not advance epoch: %q -> %q (%v)", access.AuthzEpoch, epoch, err)
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("authorized session got %d after %d journal reads: %s", w.Code, reads, w.Body)
+		}
+		var result syncV2ChangesResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 2 || !result.ResyncRequired || result.Next != cursor || result.Head != syncAccessRaceCursor(t, f) ||
+			result.AuthzEpoch != epoch || result.HasMore || len(result.Transactions) != 0 {
+			t.Fatalf("expected an empty reset at the current epoch, got %+v after %d journal reads", result, reads)
 		}
 	})
 }
