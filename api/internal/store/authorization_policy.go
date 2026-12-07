@@ -46,6 +46,32 @@ func authorizationTeamPolicy(source domain.Bootstrap, ids []string) ([]domain.Te
 	return teams, settings
 }
 
+// PersonalAPIKeyTeamsVisible applies the key's team content policy to the
+// mutation actor. Scoped writers provide the actor's live team grants, and
+// the installed directory supplies the selected teams' ancestor policy.
+func (s *SQLiteStore) PersonalAPIKeyTeamsVisible(data *domain.Bootstrap, ids []string) bool {
+	if len(ids) == 0 {
+		return true
+	}
+	source := *data
+	if s.BoundedMetadataEnabled() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		source = s.workspaces[data.Workspace.URLKey]
+		if source.Workspace.ID != data.Workspace.ID {
+			return false
+		}
+	}
+	teams, settings := authorizationTeamPolicy(source, ids)
+	policy := domain.Bootstrap{Teams: teams, TeamSettings: settings, Viewer: data.Viewer, ViewerRole: data.ViewerRole}
+	for _, id := range data.ViewerTeamIDs {
+		policy.TeamMembers = append(policy.TeamMembers, domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"})
+	}
+	visible := visibleTeamSet(&policy, data.Viewer.ID, data.ViewerRole)
+	content := viewerTeamScope(policy, visible, data.Viewer.ID, data.ViewerRole).Content
+	return !slices.ContainsFunc(ids, func(id string) bool { return !content[id] })
+}
+
 // issueAuthorizationPersonKnown tests one assignee against the live member
 // directory and the guest's team scope. Former members still reach the write
 // so it can distinguish keeping an existing assignee from naming one anew.

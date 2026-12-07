@@ -423,6 +423,7 @@ dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
+dialect	./cmd/server	TestScaleAPIKeyCreateTeamBudget
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeReferencesAndCounts
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeWebhookReads
 dialect	./cmd/server	TestScaleActivateB1CredentialTelemetryWithUnreadyJournal

@@ -1,0 +1,13 @@
+{
+  "source": "store/authorization_policy.go",
+  "unmigrated": 0,
+  "consumers": {
+    "PersonalAPIKeyTeamsVisible": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Uses the installed team directory's ID index to select the requested teams and their ancestor policy. The scoped mutation provides the actor's live workspace role and team grants. No team collection hydration is needed.",
+      "accessors": ["workspaces"],
+      "callers": ["server/cold_dispatch_api_keys.go:createAPIKeyWithStore"]
+    }
+  }
+}

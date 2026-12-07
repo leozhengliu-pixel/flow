@@ -23,9 +23,9 @@
     "createAPIKeyWithStore": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Literal createAPIKey mutation with the repository explicit. Bounded mode uses MutateWorkspaceScopedWithAggregate for the apiKeys, workspaceSettings and teams fields, preserving the callback and aggregate publication without hydrating unrelated records. TestAPIKeyAndMCPSettingsRoutes compares the real route.",
+      "reason": "Bounded key creation appends the key with point inputs for the API key permission and the requested team IDs. The callback applies the actor's team visibility and keeps audit and aggregate publication in the append. TestScaleAPIKeyCreateTeamBudget covers page limits and refused selections.",
       "accessors": [
-        "MutateWorkspaceScopedWithAggregate"
+        "MutateWorkspaceAppendingWithAggregate"
       ],
       "temperature": "hot",
       "temperatureReason": "Scoped body of the bounded API-key settings POST route.",

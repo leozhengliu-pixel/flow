@@ -237,7 +237,7 @@ func (w *createResponseWriter) Write(p []byte) (int, error) {
 func (w *createResponseWriter) success() bool { return w.status >= 200 && w.status < 300 }
 
 func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
-	if !createStoreRefusal(err) {
+	if !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
 		return
 	}
 	for {

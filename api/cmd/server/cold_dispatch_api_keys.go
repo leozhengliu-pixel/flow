@@ -74,25 +74,41 @@ func (s *server) coldWorkspaceData(r *http.Request, repo *store.SQLiteStore) (do
 // secret generation.
 func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, repo *store.SQLiteStore, input apiKeyCreateInput, secret string, actor domain.User) {
 	var created domain.APIKey
+	respondError := func(err error) {
+		if errors.Is(err, store.ErrMetadataPageBudget) {
+			noteCreateReceiptRefusal(w, err)
+			setRetryAfter(w, busyDeadlineRetryAfter)
+			writeError(w, http.StatusServiceUnavailable, metadataWorkRefusedMessage)
+			return
+		}
+		respondMutation(w, err, http.StatusCreated, nil)
+	}
 	if repo.BoundedMetadataEnabled() {
 		exists, err := repo.APIKeyNameExists(r.Context(), workspaceKey(r), actor.ID, input.Name, "")
 		if err != nil {
-			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+			respondError(store.PreWriteDatabaseError(err))
 			return
 		}
 		if exists {
-			respondMutation(w, fmt.Errorf("%w: API key name already exists", errInvalid), http.StatusCreated, nil)
+			respondError(fmt.Errorf("%w: API key name already exists", errInvalid))
 			return
 		}
 	}
-	err := repo.MutateWorkspaceAppendingWithAggregate(r.Context(), workspaceKey(r), "api_key.created", input, store.MetadataAppendScope{
+	teamIDs := normalizedStrings(input.TeamIDs)
+	scope := store.MetadataAppendScope{
 		MetadataRecordScope: store.MetadataRecordScope{
-			Fields: []string{"teams"},
-			Read:   []store.RecordKey{{Kind: "workspaceSettings", ID: "apiKeyPermission"}},
+			Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "apiKeyPermission"}},
 		},
 		AppendKinds:  []string{"apiKeys"},
 		PrependKinds: []string{"apiKeys"},
-	}, func(data *domain.Bootstrap) (string, error) {
+	}
+	for _, id := range teamIDs {
+		// Invalid record IDs stay absent from the callback's team selection.
+		if len(id) <= 191 && !strings.ContainsRune(id, '\x00') {
+			scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id})
+		}
+	}
+	err := repo.MutateWorkspaceAppendingWithAggregate(r.Context(), workspaceKey(r), "api_key.created", input, scope, func(data *domain.Bootstrap) (string, error) {
 		if s.authDisabled {
 			data.ViewerRole = "admin"
 		}
@@ -113,11 +129,13 @@ func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 		if err := validateAPIKeyScopes(data, scopes); err != nil {
 			return "", err
 		}
-		teamIDs := normalizedStrings(input.TeamIDs)
 		for _, id := range teamIDs {
-			if !teamExists(data, id) {
+			if index := domain.TeamIndex(data, id); index < 0 || data.Teams[index].ArchivedAt != nil {
 				return "", fmt.Errorf("%w: unknown team", errInvalid)
 			}
+		}
+		if !s.authDisabled && !repo.PersonalAPIKeyTeamsVisible(data, teamIDs) {
+			return "", fmt.Errorf("%w: unknown team", errInvalid)
 		}
 		restriction := strings.ToLower(strings.TrimSpace(input.TeamRestriction))
 		if restriction == "" {
@@ -133,8 +151,9 @@ func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 		if restriction == "selected" && len(teamIDs) == 0 {
 			return "", fmt.Errorf("%w: selected team access requires at least one team", errInvalid)
 		}
-		if restriction == "all" {
-			teamIDs = nil
+		var selectedTeamIDs []string
+		if restriction == "selected" {
+			selectedTeamIDs = teamIDs
 		}
 		var expiresAt *time.Time
 		if input.ExpiresAt != nil {
@@ -144,7 +163,7 @@ func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 				return "", parseErr
 			}
 		}
-		created = domain.APIKey{ID: idgen.New("api_key_"), Name: input.Name, Prefix: secret[:min(len(secret), 17)], SecretHash: secretHash(secret), CreatorID: actor.ID, Scopes: scopes, TeamIDs: teamIDs, TeamRestriction: restriction, CreatedAt: time.Now().UTC(), ExpiresAt: expiresAt}
+		created = domain.APIKey{ID: idgen.New("api_key_"), Name: input.Name, Prefix: secret[:min(len(secret), 17)], SecretHash: secretHash(secret), CreatorID: actor.ID, Scopes: scopes, TeamIDs: selectedTeamIDs, TeamRestriction: restriction, CreatedAt: time.Now().UTC(), ExpiresAt: expiresAt}
 		if repo.BoundedMetadataEnabled() {
 			data.APIKeys = append(data.APIKeys, created)
 		} else {
@@ -154,7 +173,7 @@ func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 		return created.ID, nil
 	})
 	if err != nil {
-		respondMutation(w, err, http.StatusCreated, nil)
+		respondError(err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"key": publicAPIKey(created), "secret": secret})
