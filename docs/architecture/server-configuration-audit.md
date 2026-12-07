@@ -6,16 +6,7 @@ and the startup subcommands. It covers the keys accepted by the YAML parser
 and the computed environment name families. See the [deployment guide](../configuration.md)
 for supported values and precedence.
 
-## Kept, needs decision
-
-The cleanup found no earlier-phase switch that was both absent from the
-deployment guide and fixed to a single effective value across supported
-deployments. Defaults apply when an operator has supplied no value. Several
-tests and rollout runbooks select the earlier modes explicitly. Retiring a
-mode requires its own rollout decision and checks with bounded metadata on
-and off.
-
-## Earlier rollout controls
+## Remaining rollout controls
 
 | Controls | Reason to keep |
 | --- | --- |
@@ -23,7 +14,8 @@ and off.
 | COLD and SQLite snapshot settings, metadata budgets and observation intervals | These can affect admission, performance, or diagnostics even when routing and responses match the defaults. |
 
 Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL`,
-and `FLOW_METADATA_CATALOG` from deployment environments. Use the
+`FLOW_METADATA_CATALOG`, `FLOW_NARROW_MUTATION_INPUTS`, and any residual
+`FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments. Use the
 [upgrade procedure](../bounded-metadata-activation.md#backup-and-recovery)
 to check readiness against a restored backup.
 
@@ -89,7 +81,7 @@ Every listed setting remains available for a separate product decision.
 - `FLOW_BOUNDED_METADATA_STATS_INTERVAL`, `FLOW_COLD_DECODE_CACHE_BYTES`, `FLOW_COLD_DECODE_CACHE_IDLE`, `FLOW_COLD_PROJECTION_CONCURRENCY`, `FLOW_COLD_QUEUE_LIMIT`
 - `FLOW_COLD_QUEUE_TIMEOUT`, `FLOW_COLD_SLOTS`, `FLOW_COLD_VIEW_LANES`, `FLOW_DATABASE_URL_FILE`
 - `FLOW_METADATA_POLICY_BYTES`, `FLOW_METADATA_READ_CONCURRENCY`, `FLOW_METADATA_READ_QUEUE_LIMIT`, `FLOW_METADATA_READ_QUEUE_TIMEOUT`, `FLOW_METADATA_READ_WRITE_TIMEOUT`
-- `FLOW_METADATA_SOURCE_BYTES`, `FLOW_METADATA_WORK_BYTES`, `FLOW_NARROW_MUTATION_INPUTS`
+- `FLOW_METADATA_SOURCE_BYTES`, `FLOW_METADATA_WORK_BYTES`
 - `FLOW_REALTIME_BUDGET_BYTES`, `FLOW_RECORD_PEER_SYNC`
 - `FLOW_RECORD_SPOOL_MAX_BYTES`, `FLOW_REDIS_URL_FILE`, `FLOW_REDIS_USERNAME_FILE`, `FLOW_RESOURCE_READ_CONCURRENCY`, `FLOW_RESOURCE_READ_QUEUE_LIMIT`
 - `FLOW_RESOURCE_READ_QUEUE_TIMEOUT`

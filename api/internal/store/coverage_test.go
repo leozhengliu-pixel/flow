@@ -280,7 +280,7 @@ func TestScaleMCPToolInventory(t *testing.T) {
 
 // ActivityHistory* are transaction-scoped issue-edit inputs (a per-issue head
 // loader and the heads it read); like FormerMembers they are never resident.
-const scaleRuntimeMetadataFields = `NextIssueNumber ViewerTeamIDs TeamByID TeamByKey TeamChildren LabelIndex FormerMembers CollaborationUpdates ActivityHistoryLoader ActivityHistoryHeads ActivityHistoryError CollaborationWork`
+const scaleRuntimeMetadataFields = `NextIssueNumber ViewerTeamIDs TeamByID TeamByKey TeamChildren LabelIndex FormerMembers ActiveDocumentSubscribers CollaborationUpdates ActivityHistoryLoader ActivityHistoryHeads ActivityHistoryError CollaborationWork`
 
 func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 	for _, source := range []string{
