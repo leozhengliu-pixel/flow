@@ -12,6 +12,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/telemetry"
 )
 
 // createBoundedIssueRecords retains the creation callback and transaction,
@@ -74,6 +75,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
 	metadataWritten := false
+	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
 	apply := func(ctx context.Context, stopWorkRetry func()) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -107,7 +109,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer beforeImage.Release()
-		cloned, err := cloneMetadataLogicalSnapshot(ctx, beforeImage)
+		cloneTiming := telemetry.Begin(ctx, telemetry.MetadataSnapshotClone)
+		cloned, err := cloneMetadataLogicalSnapshotExcept(ctx, beforeImage, "projects")
+		cloneTiming.End()
 		if err != nil {
 			return err
 		}
@@ -346,6 +350,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		slices.Sort(fields)
 		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, fields)
+		persistCtx = withLegacyMetadataPointFields(persistCtx, pointProjects)
 		merged, err := s.persistLegacyMetadataImageWithProgress(persistCtx, tx, workspace, source, requested, progress)
 		if err != nil {
 			return err
@@ -368,9 +373,14 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.created", AggregateID: id, Payload: raw, CreatedAt: time.Now().UTC()}
 		realtime = enrichMetadataRealtimePayload(raw, created, event.Type)
 		previousEvent()
+		traceMark(ctx, "event-prepare")
 		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
 		if err != nil {
 			return err
+		}
+		projects, _, _ := metadataLogicalField("projects")
+		if prior := source.fields[projects].documentProjectIndex(); prior != nil {
+			_, _ = buildDocumentProjectIndex(ctx, candidate, prior, nil, true)
 		}
 		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, source.Stamp() == baseStamp, false)
 		if err != nil {
@@ -378,16 +388,19 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer publication.Close()
+		traceMark(ctx, "publication-prepare")
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
+		traceMark(ctx, "event-prepare")
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		traceMark(ctx, "commit")
 		if err := publication.Install(); err != nil {
 			return err
 		}
-		traceMark(ctx, "commit")
+		traceMark(ctx, "publication-install")
 		metadataWritten = tx.metadataWritten
 		return nil
 	}

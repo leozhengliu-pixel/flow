@@ -5,7 +5,9 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -16,6 +18,7 @@ import (
 type documentProjectIndex struct {
 	frame        metadataLogicalNode
 	present      bool
+	recordIDs    bool // Every row has a distinct, storable record key.
 	rows         []documentProjectRow
 	projects     map[string][]int
 	slugs        map[string][]int
@@ -111,7 +114,7 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	if count > documentProjectIndexLimit/256 {
 		return nil, nil
 	}
-	index := &documentProjectIndex{frame: frame, present: present}
+	index := &documentProjectIndex{frame: frame, present: present, recordIDs: true}
 	if err := index.reserve(256 + int64(count)*256); err != nil {
 		return nil, nil
 	}
@@ -177,6 +180,8 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 		if row.position >= index.nextPosition {
 			index.nextPosition = row.position + 1
 		}
+		index.recordIDs = index.recordIDs && len(index.projects[row.id]) == 0 &&
+			row.id != "" && len(row.id) <= 191 && utf8.ValidString(row.id) && !strings.ContainsRune(row.id, 0)
 		index.projects[row.id] = append(index.projects[row.id], ordinal)
 		if row.slug != "" && row.slug != row.id {
 			index.slugs[row.slug] = append(index.slugs[row.slug], ordinal)
@@ -323,6 +328,56 @@ func (i *documentProjectIndex) exactMatches(ref string) []int {
 	matches := slices.Concat(ids, slugs)
 	slices.Sort(matches)
 	return matches
+}
+
+// visitProjectIDs selects exact IDs in collection order, keeping duplicate
+// rows. A single ID can use the index without allocating a selection.
+func (n metadataLogicalNode) visitProjectIDs(ctx context.Context, ids map[string]bool, visit func(int, metadataLogicalNode) error) error {
+	if len(ids) == 0 {
+		return ctx.Err()
+	}
+	if index := n.documentProjectIndex(); index != nil {
+		if len(ids) == 1 {
+			for id := range ids {
+				for _, ordinal := range index.projects[id] {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := visit(ordinal, index.rows[ordinal].node); err != nil {
+						return err
+					}
+				}
+			}
+		} else {
+			for ordinal, row := range index.rows {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if ids[row.id] {
+					if err := visit(ordinal, row.node); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return ctx.Err()
+	}
+	return n.Children(ctx, func(ordinal reflect.Value, project metadataLogicalNode) error {
+		id, err := legacyMetadataRecordField(ctx, project, "ID")
+		if err != nil {
+			return err
+		}
+		for key := range ids {
+			match, err := id.StringEqual(ctx, key)
+			if err != nil {
+				return err
+			}
+			if match {
+				return visit(int(ordinal.Int()), project)
+			}
+		}
+		return nil
+	})
 }
 
 func (i *documentProjectIndex) selected(projects, documents []string) []int {

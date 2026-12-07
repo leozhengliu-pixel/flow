@@ -36,10 +36,19 @@ func (r *issueHotInputs) progressProjects(ctx context.Context, before, after []d
 		return nil, err
 	}
 	changes := issueProgressCandidates(before, after)
+	keys, err := r.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for key := range changes {
+		if err := r.addKey(ctx, keys, key); err != nil {
+			return nil, err
+		}
+	}
 	index, _, _ := metadataLogicalField("projects")
 	var projects []string
-	err := r.source.fields[index].Children(ctx, func(_ reflect.Value, project metadataLogicalNode) error {
-		id, err := issueHotField(ctx, project, "ID")
+	err = r.source.fields[index].visitProjectIDs(ctx, keys, func(_ int, project metadataLogicalNode) error {
+		id, err := legacyMetadataRecordField(ctx, project, "ID")
 		if err != nil {
 			return err
 		}

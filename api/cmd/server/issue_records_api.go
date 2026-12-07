@@ -299,6 +299,8 @@ func (s *server) issueRecordsBootstrapData(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
+	prepare := telemetry.Begin(r.Context(), telemetry.IssueCreatePrepare)
+	defer func() { prepare.End() }()
 	var input domain.IssueCreateInput
 	if !peekRequestJSON(r, &input) {
 		writeAuthorizationBodyError(w, r)
@@ -320,7 +322,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		defer release()
+		defer finishIssueCreateRead(r.Context(), release)
 	} else if !s.authDisabled {
 		// The authorization built this projection a moment ago, before any
 		// write (request_metadata.go); otherwise build it.
@@ -379,7 +381,14 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	prepare.End()
+	prepare = telemetry.Timing{}
 	s.createIssue(w, r.WithContext(store.WithIssueRecordMutations(r.Context())))
+}
+
+func finishIssueCreateRead(ctx context.Context, release func()) {
+	defer telemetry.Begin(ctx, telemetry.RequestCleanup).End()
+	release()
 }
 
 // searchIssueRecordIDs answers the list filters that match descriptions, which

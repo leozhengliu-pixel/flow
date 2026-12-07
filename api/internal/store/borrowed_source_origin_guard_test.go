@@ -113,7 +113,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "cd76dda786f01b19d06ce9399fd2ae9d9d0c9d9c4c1747298de21d2a9fbae3dc",
 		"../../cmd/server/advanced_features.go":  "e1c054ab8cd8f03dc81c785c91b879cf165fe07af1b177836df9a4f8add69f35",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "633b034e92863a01bb488dd7a55ccacd520efff5b91aba23f7346ee72823732d",
+		"../../cmd/server/main.go":               "d68deacc2a0f5688be9154fb7b2e618257607ce6544d002af45ed040bae4c45b",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -202,7 +202,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"public_directory_read.go": "d545d02e1262a0feeef36c67c8a1668bd08c0893db07bf38135fb35921d1c35a",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
-		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",
+		"triage_suggestion_read.go": "5e796932ebcaf73245506b336eb1f7451ef0a94d88f56435f07836f88b2a4bbe",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
 		"bounded_issue_lifecycle.go": "a61882da0ccd093f8e0ddc17ffc395bd845e1663a273bb28991385349d4a33b3",
 		// Attachment visibility binds its owned raw projection only inside its

@@ -19,6 +19,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 const createKeyLimit = 160
@@ -142,6 +143,7 @@ func receiptEntityID(body []byte) string {
 }
 
 func (s *server) finishCreateReceipt(ctx context.Context, key string, claim int64, body []byte) {
+	defer telemetry.Begin(ctx, telemetry.CreateReceiptFinish).End()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := s.store.FinishCreateReceipt(ctx, key, claim, body); err != nil {
@@ -303,7 +305,9 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 				return
 			}
 		}
+		claimTiming := telemetry.Begin(r.Context(), telemetry.CreateReceiptClaim)
 		claim, cached, err := s.store.ClaimCreateReceipt(r.Context(), workspace, key, time.Now())
+		claimTiming.End()
 		if err != nil || claim == 0 {
 			if err == nil && len(cached) > 0 {
 				if aead != nil {
@@ -315,6 +319,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 						writeError(w, http.StatusForbidden, "The create result is no longer accessible")
 						return
 					}
+					defer telemetry.Begin(r.Context(), telemetry.ResponseGenerate).End()
 					result.write(w)
 					return
 				}
@@ -334,6 +339,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 			}
 			return
 		}
+		responseTiming := telemetry.Begin(r.Context(), telemetry.ResponseGenerate)
 		header := make(http.Header)
 		for _, name := range []string{"Content-Type", "Cache-Control", "Location"} {
 			if values := w.Header().Values(name); len(values) > 0 {
@@ -345,7 +351,9 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 		if aead != nil {
 			body = aead.Seal(nil, nil, body, nil)
 		}
+		responseTiming.End()
 		s.finishCreateReceipt(r.Context(), key, claim, body)
+		defer telemetry.Begin(r.Context(), telemetry.ResponseGenerate).End()
 		result.write(w)
 	})
 }
