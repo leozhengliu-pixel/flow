@@ -242,6 +242,7 @@ export function ProjectsPage({
   const [directoryLoading, setDirectoryLoading] = useState(projects.length === 0)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
   const [directoryError, setDirectoryError] = useState<string | null>(null)
+  const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryCursor, setDirectoryCursor] = useState<string>()
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
   const directoryRequest = useRef<AbortController | null>(null)
@@ -268,7 +269,7 @@ export function ProjectsPage({
       setDirectoryLoading(true)
       setDirectoryError(null)
       try {
-        const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100 }, controller.signal)
+        const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100 }, controller.signal, workspaceKey)
         if (!cancelled) startTransition(() => { setPagedProjects(page.items); mergeDirectoryCustomers(page, true) })
         if (!cancelled) { setDirectoryCursor(page.nextCursor); setDirectoryHasMore(page.hasMore) }
       } catch (error) {
@@ -279,7 +280,7 @@ export function ProjectsPage({
     }
     const frame = requestAnimationFrame(() => { void load() })
     return () => { cancelled = true; cancelAnimationFrame(frame); controller.abort() }
-  }, [mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, projects.length, scopeTeamId, workspaceKey])
+  }, [directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, projects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (projectWindow.enabled) {
       if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -290,7 +291,7 @@ export function ProjectsPage({
     directoryRequest.current = controller
     setDirectoryLoadingMore(true)
     try {
-      const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: directoryCursor }, controller.signal)
+      const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: directoryCursor }, controller.signal, workspaceKey)
       startTransition(() => { setPagedProjects(current => [...current, ...page.items.filter(item => !current.some(existing => existing.id === item.id))]); mergeDirectoryCustomers(page, false) })
       setDirectoryCursor(page.nextCursor)
       setDirectoryHasMore(page.hasMore)
@@ -299,7 +300,7 @@ export function ProjectsPage({
     } finally {
       setDirectoryLoadingMore(false)
     }
-  }, [directoryCursor, directoryHasMore, directoryLoadingMore, mergeDirectoryCustomers, projectFilterQuery, projectWindow, scopeTeamId])
+  }, [directoryCursor, directoryHasMore, directoryLoadingMore, mergeDirectoryCustomers, projectFilterQuery, projectWindow, scopeTeamId, workspaceKey])
   const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects.length || projects.length === 0 ? pagedProjects : projects
   const projectDirectoryCustomers = projectWindow.enabled ? { summaries: projectWindow.page?.customerSummaries ?? {}, customers: projectWindow.page?.customers ?? [] } : directoryCustomers
   const currentProjectRelations = useMemo(() => projectWindow.enabled ? projectWindow.metadata?.projectRelations ?? [] : projectRelations, [projectWindow.enabled, projectWindow.metadata, projectRelations])
@@ -763,7 +764,7 @@ export function ProjectsPage({
           if (project && onUpdateProject) void onUpdateProject(project.id, { icon, color })
         }}
         onPropertyChange={updateProperty}
-        onRetry={onRetry}
+        onRetry={!error && !projectWindow.enabled && directoryError ? () => setDirectoryRetry(value => value + 1) : onRetry}
         onUpdateProject={onUpdateProject ? updateTimelineProject : undefined}
         onUpdateMilestone={onUpdateProjectMilestone ? updateTimelineMilestone : undefined}
         onCreateProjectDependency={onUpdateProject ? createProjectDependency : undefined}

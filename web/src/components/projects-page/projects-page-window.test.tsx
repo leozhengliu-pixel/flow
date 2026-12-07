@@ -6,6 +6,7 @@ import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
+import type { ProjectQueryPage } from '@/lib/api'
 import type { BootstrapData, SyncManifest } from '@/types/flow'
 import type { ProjectsDataViewProps } from './projects-data-view'
 import type { ProjectsPageSurface } from './projects-page-surface'
@@ -94,6 +95,32 @@ describe('ProjectsPage integration', () => {
     expect(document.querySelector('.scale-p19-project-pager')?.textContent).toContain('23210')
     act(() => captured.surface!.onFilterOpenChange!(true))
     expect(api.listProjectRecords.mock.calls.some(([query]) => query.limit === 1)).toBe(false)
+  })
+
+  it('retries a failed compatibility directory page in the same workspace', async () => {
+    const data = makeBootstrap({ projects: [] })
+    let resolvePage!: (page: ProjectQueryPage) => void
+    const pending = new Promise<ProjectQueryPage>(resolve => { resolvePage = resolve })
+    api.listProjectRecords.mockRejectedValueOnce(new ApiError('Directory unavailable', 503)).mockReturnValueOnce(pending)
+    render(page(data))
+    await waitFor(() => expect(captured.data!.error).toBe('Directory unavailable'))
+    expect(captured.data!.loading).toBe(false)
+
+    act(() => captured.data!.onRetry!())
+    await waitFor(() => expect(captured.data!.loading).toBe(true))
+    expect(captured.data!.error).toBeNull()
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+    expect(api.listProjectRecords.mock.calls[1][0]).toMatchObject({ limit: 100 })
+    expect(api.listProjectRecords.mock.calls[1][2]).toBe(data.workspace.urlKey)
+    await act(async () => resolvePage({ items: [project], hasMore: false, total: 1 }))
+    expect(ids()).toEqual([project.id])
+  })
+
+  it('switches a busy Projects query window to compatibility reads', async () => {
+    const { data, client } = scope()
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Workspace is busy', 503))
+    render(page(data))
+    await waitFor(() => expect(client.legacyRequired).toBe(true))
   })
 
   it('keeps the requested page when a sync refresh interrupts cursor recovery', async () => {

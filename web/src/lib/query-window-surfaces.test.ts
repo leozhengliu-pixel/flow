@@ -26,6 +26,43 @@ describe('surface gates and compatibility', () => {
     expect(api.fetchSyncManifest).toHaveBeenCalledWith('workspace', undefined, undefined, 'projects-page')
   })
 
+  it('uses the Projects compatibility bootstrap on the first 503', async () => {
+    const data = makeBootstrap({ projects: [] })
+    const legacy = vi.fn().mockResolvedValue(data)
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace is busy', 503))
+    await expect(fetchSurfaceBootstrap('workspace', 'projects-page', legacy)).resolves.toBe(data)
+    expect(api.fetchSyncManifest).toHaveBeenCalledTimes(1)
+    expect(legacy).toHaveBeenCalledTimes(1)
+    expect(api.fetchSyncChanges).not.toHaveBeenCalled()
+  })
+
+  it('propagates a compatibility failure without probing the Projects manifest again', async () => {
+    const refused = new ApiError('Compatibility bootstrap unavailable', 503)
+    const legacy = vi.fn().mockRejectedValue(refused)
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace is busy', 503))
+    await expect(fetchSurfaceBootstrap('workspace', 'projects-page', legacy)).rejects.toBe(refused)
+    expect(api.fetchSyncManifest).toHaveBeenCalledTimes(1)
+    expect(legacy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a compatibility request after the Projects navigation is cancelled', async () => {
+    const controller = new AbortController()
+    const legacy = vi.fn()
+    api.fetchSyncManifest.mockImplementation(async () => {
+      controller.abort()
+      throw new ApiError('Workspace is busy', 503)
+    })
+    await expect(fetchSurfaceBootstrap('workspace', 'projects-page', legacy, controller.signal)).rejects.toHaveProperty('name', 'AbortError')
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it('does not change Initiatives negotiation on 503', async () => {
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace is busy', 503))
+    const legacy = vi.fn()
+    await expect(fetchSurfaceBootstrap('workspace', 'initiatives-page', legacy)).rejects.toMatchObject({ status: 503 })
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
   it('requires the sync capability even when the bootstrap contains project rows', () => {
     expect(projectWindowsEnabled(makeBootstrap())).toBe(false)
     const data = makeBootstrap({ sync: { schema: 2, authzEpoch: 'epoch', head: '1', collections: {}, capabilities: [], revision: 0 } })
@@ -62,10 +99,10 @@ describe('surface gates and compatibility', () => {
     expect(api.fetchSyncChanges).not.toHaveBeenCalled()
   })
 
-  it.each(['projects', 'team-initiatives'])('never reads a compatibility catalog after access to %s is refused', async kind => {
+  it.each([['projects', 401], ['projects', 403], ['team-initiatives', 403]] as const)('skips compatibility when access to %s is refused with %s', async (kind, status) => {
     const legacy = vi.fn()
-    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace access revoked', 403))
-    await expect(fetchSurfaceBootstrap('workspace', queryWindowSyncSurface(kind), legacy)).rejects.toMatchObject({ status: 403 })
+    api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace access revoked', status))
+    await expect(fetchSurfaceBootstrap('workspace', queryWindowSyncSurface(kind), legacy)).rejects.toMatchObject({ status })
     expect(legacy).not.toHaveBeenCalled()
   })
 })

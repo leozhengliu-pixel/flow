@@ -440,13 +440,16 @@ export class SyncClient {
 
 /** Unconverted surfaces retain their complete legacy bootstrap. */
 export async function fetchSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
+  signal?.throwIfAborted()
   if (!surface) return legacy()
   let manifest: SyncManifest
   try { manifest = await fetchSyncManifest(workspaceKey, signal, quiet, surface === 'projects-page' || surface === 'initiatives-page' ? surface : undefined) }
   catch (error) {
-    if (error instanceof ApiError && [404, 405, 501].includes(error.status)) return legacy()
+    signal?.throwIfAborted()
+    if (error instanceof ApiError && ([404, 405, 501].includes(error.status) || surface === 'projects-page' && error.status === 503)) return legacy()
     throw error
   }
+  signal?.throwIfAborted()
   if (manifest.schema !== 2 || !manifest.capabilities?.includes('sync-v2')) return legacy()
   if (!queryWindowCoreSupported(manifest) && (surface === 'initiatives-page' && !initiativeCatalogSupported(manifest.core, manifest.collections) || surface === 'projects-page' && !queryCoreSupported(manifest.core, manifest.collections))) return legacy()
   const client = new SyncClient(manifest, workspaceKey)

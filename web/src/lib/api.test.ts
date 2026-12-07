@@ -6,6 +6,7 @@ import {
   deleteProject,
   fetchBootstrap,
   fetchInboxNotifications,
+  fetchSyncManifest,
   listIssueRecords,
   listIssues,
   listProjectRecords,
@@ -146,6 +147,16 @@ describe('API client contract', () => {
     expect(parsed.searchParams.get('cursor')).toBe('next')
     expect(JSON.parse(parsed.searchParams.get('filter')!)).toEqual(filter)
     expect(init.signal).toBe(controller.signal)
+  })
+
+  it('passes the first Projects manifest 503 to the surface negotiator even with Retry-After', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: 'Workspace is busy' }), {
+      status: 503, headers: { 'Retry-After': '1' },
+    }))
+    await expect(fetchSyncManifest('work', undefined, true, 'projects-page')).rejects.toMatchObject({ status: 503 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/sync/manifest?surface=projects-page')
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Workspace-Key')).toBe('work')
   })
 
   it('serializes cursor issue queries and structured filters', async () => {

@@ -3,17 +3,29 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
-// project and initiative queries computes global hierarchy and filter aggregates. Its complete summary
-// graph is request-owned, capped here and charged to the replica work pool;
-// this is not a constant-space page reader or the 2 MiB list-page target.
+// Project and initiative queries compute global hierarchy and filter aggregates.
+// Their complete summary graph is request-owned and charged to the replica work pool.
 const snapshotMaxWork = 128 << 20
+
+// Startup only needs the navigation core. Defer large directories to paged
+// reads rather than building their global query-window projection up front.
+const projectsManifestMaxWork = 16 << 20
+
+const (
+	snapshotFixedWork      = 2 << 20
+	snapshotHeaderBaseWork = 2048
+)
+
+var ErrScaleSnapshotLimit = fmt.Errorf("%w: scale snapshot ceiling", ErrMetadataWorkBudget)
 
 var snapshotFields = []string{
 	"workspace", "viewer", "viewerRole",
@@ -52,7 +64,7 @@ func (r *SnapshotRead) Close() {
 
 func (r *SnapshotRead) reserve(ctx context.Context, cost uint64) error {
 	if cost > snapshotMaxWork-r.work {
-		return ErrMetadataWorkBudget
+		return ErrScaleSnapshotLimit
 	}
 	if err := r.owner.reserve(ctx, cost); err != nil {
 		return err
@@ -64,6 +76,10 @@ func (r *SnapshotRead) reserve(ctx context.Context, cost uint64) error {
 // BeginSnapshotRead pairs summary inputs with versions from one SQL snapshot.
 // A stale installed generation takes snapshot recovery when policy is tracked.
 func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principal string, unfiltered bool) (*SnapshotRead, error) {
+	return s.beginSnapshotRead(ctx, workspace, principal, unfiltered, false)
+}
+
+func (s *SQLiteStore) beginSnapshotRead(ctx context.Context, workspace, principal string, unfiltered, projectsManifest bool) (*SnapshotRead, error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -77,7 +93,7 @@ func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principa
 		var read *SnapshotRead
 		if err == nil {
 			accessChangedReadHook(ctx, attempt)
-			read, err = s.snapshotAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch)
+			read, err = s.snapshotAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch, projectsManifest)
 		}
 		_ = tx.Rollback()
 		if errors.Is(err, ErrResourceAccessChanged) {
@@ -90,7 +106,7 @@ func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principa
 	}
 }
 
-func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string) (_ *SnapshotRead, err error) {
+func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string, projectsManifest bool) (_ *SnapshotRead, err error) {
 	r := &SnapshotRead{owner: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
@@ -99,7 +115,7 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	}()
 	// Covers fixed projection state and the logical iterator's one bounded
 	// map-key scratch value before the selected graph preflight.
-	if err = r.reserve(ctx, 2<<20); err != nil {
+	if err = r.reserve(ctx, snapshotFixedWork); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
@@ -133,15 +149,22 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 			return nil, err
 		}
 	}
-	projected, err := r.projectedWork(ctx)
-	if err != nil {
-		return nil, err
-	}
 	// The native readers admit the decoded graph. Reserve one more allowance
 	// for normalization and projection, including the viewer's snapshot copy.
 	// Sync response encoding is admitted by the server's JSON writer.
-	if projected > (snapshotMaxWork-r.work)/2 {
-		return nil, ErrMetadataWorkBudget
+	limit := uint64(snapshotMaxWork)
+	if projectsManifest {
+		limit = projectsManifestMaxWork
+	}
+	preflight := telemetry.Begin(ctx, telemetry.ScaleSnapshotPreflight)
+	projected, err := r.projectedWork(ctx, (limit-r.work)/2, projectsManifest)
+	if errors.Is(err, ErrScaleSnapshotLimit) {
+		preflight.EndKind("snapshot_ceiling")
+	} else {
+		preflight.End()
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err = r.owner.reserve(ctx, projected); err != nil {
 		return nil, err
@@ -167,13 +190,18 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 		}
 	}
 	r.Snapshot.Revision = strconv.FormatInt(stamp.revision, 10)
-	r.Snapshot.Versions = map[string]map[string]string{"projects": {}, "initiatives": {}}
-	if s.db.journalReady.Load() {
+	journalReady := s.db.journalReady.Load()
+	if journalReady {
 		if err = checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 			return nil, err
 		}
-		if err = r.versions(ctx, tx, workspace); err != nil {
-			return nil, err
+	}
+	if !projectsManifest {
+		r.Snapshot.Versions = map[string]map[string]string{"projects": {}, "initiatives": {}}
+		if journalReady {
+			if err = r.versions(ctx, tx, workspace); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err = ctx.Err(); err != nil {
@@ -183,11 +211,11 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 }
 
 func snapshotHeaderWork(ctx context.Context, node metadataLogicalNode, fields []string) (uint64, error) {
-	cost := uint64(2048)
+	cost := uint64(snapshotHeaderBaseWork)
 	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		if slices.Contains(fields, key.String()) {
 			if child.cost > (snapshotMaxWork-cost)/8 {
-				return ErrMetadataWorkBudget
+				return ErrScaleSnapshotLimit
 			}
 			cost += child.cost * 8
 		}
@@ -209,14 +237,14 @@ func (r *SnapshotRead) firstUpdate(ctx context.Context, updates metadataLogicalN
 	return err
 }
 
-func (r *SnapshotRead) projectedWork(ctx context.Context) (uint64, error) {
+func (r *SnapshotRead) projectedWork(ctx context.Context, limit uint64, projectsManifest bool) (uint64, error) {
 	cost := uint64(4096)
 	add := func(part uint64, err error) error {
 		if err != nil {
 			return err
 		}
-		if part > snapshotMaxWork-cost {
-			return ErrMetadataWorkBudget
+		if part > limit-cost {
+			return ErrScaleSnapshotLimit
 		}
 		cost += part
 		return nil
@@ -227,6 +255,17 @@ func (r *SnapshotRead) projectedWork(ctx context.Context) (uint64, error) {
 		var err error
 		switch name {
 		case "projects", "initiatives", "documents":
+			if projectsManifest && name == "projects" && !node.generic && !node.blocked {
+				// The native collection header gives a lower bound without
+				// walking every project and milestone header.
+				count, _, err := metadataLogicalCollectionSize(ctx, node)
+				if err != nil {
+					return 0, err
+				}
+				if uint64(count) > (limit-cost)/snapshotHeaderBaseWork {
+					return 0, ErrScaleSnapshotLimit
+				}
+			}
 			err = r.owner.nativeArray(ctx, node, func(_ int, item metadataLogicalNode) error {
 				fields := projectDirectoryListFields
 				if name == "initiatives" {
@@ -264,7 +303,7 @@ func (r *SnapshotRead) projectedWork(ctx context.Context) (uint64, error) {
 			})
 		default:
 			if node.cost > (snapshotMaxWork-(128<<10))/8 {
-				return 0, ErrMetadataWorkBudget
+				return 0, ErrScaleSnapshotLimit
 			}
 			err = add(node.cost*8+128<<10, nil)
 		}
@@ -361,7 +400,7 @@ func (r *SnapshotRead) versions(ctx context.Context, tx *sqlTx, workspace string
 	// LENGTH can count characters on external databases; four bytes per
 	// character plus map/number/encoding overhead bounds the transfer.
 	if count < 0 || keyBytes < 0 || count > snapshotMaxWork/512 || keyBytes > snapshotMaxWork/64 {
-		return ErrMetadataWorkBudget
+		return ErrScaleSnapshotLimit
 	}
 	if err := r.reserve(ctx, uint64(count)*512+uint64(keyBytes)*64+4096); err != nil {
 		return err

@@ -437,7 +437,7 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	}
 	wrong := stamp
 	wrong.revision++
-	read, err := view.snapshotAt(t.Context(), workspace, "", true, tx, wrong, "")
+	read, err := view.snapshotAt(t.Context(), workspace, "", true, tx, wrong, "", false)
 	_ = tx.Rollback()
 	if read != nil || !errors.Is(err, ErrResourceAccessChanged) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("uncertified generation escaped or leaked", err)
@@ -506,7 +506,7 @@ func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 	budget.limit = 1
 	read, err := view.BeginSnapshotRead(t.Context(), workspace, "", true)
 	budget.limit = limit
-	if read != nil || !errors.Is(err, ErrMetadataWorkBudget) || view.MetadataWorkUsedForTesting() != 0 {
+	if read != nil || !errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrScaleSnapshotLimit) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("unadmitted summary escaped or leaked", err)
 	}
 	ctx, cancel = context.WithCancel(t.Context())
@@ -532,7 +532,7 @@ func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 			rowsRead = true
 		}
 	})
-	if err := probe.versions(observed, tx, workspace); !errors.Is(err, ErrMetadataWorkBudget) || rowsRead {
+	if err := probe.versions(observed, tx, workspace); !errors.Is(err, ErrScaleSnapshotLimit) || rowsRead {
 		t.Fatal("version rows crossed refused count/key preflight", rowsRead, err)
 	}
 	probe.Close()
@@ -547,7 +547,7 @@ func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err = view.BeginSnapshotRead(t.Context(), workspace, "", true)
-	if read != nil || !errors.Is(err, ErrMetadataWorkBudget) || view.MetadataWorkUsedForTesting() != 0 {
+	if read != nil || !errors.Is(err, ErrScaleSnapshotLimit) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("oversized complete auxiliary graph escaped fixed ceiling or leaked", err)
 	}
 	if view.WorkspaceMetadataDecodes() != 0 {

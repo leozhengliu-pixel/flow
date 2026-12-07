@@ -199,6 +199,10 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
 	if release != nil {
 		defer release()
 	}
+	if isRetryableBusy(err) {
+		writeSyncError(w, err)
+		return
+	}
 	if err != nil || len(raw)+1 > budget {
 		writeError(w, http.StatusServiceUnavailable, "Sync response exceeds the page budget")
 		return
@@ -213,7 +217,12 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
 
 func syncReadLogger(w http.ResponseWriter) *slog.Logger {
 	if r := apiErrorRequest(w); r != nil {
-		return requestLoggerFrom(r.Context()).With("route", r.URL.Path)
+		logger := requestLoggerFrom(r.Context()).With("route", r.URL.Path)
+		switch r.URL.Query().Get("surface") {
+		case "projects-page", "initiatives-page", "resource-window", "local-store":
+			logger = logger.With("surface", r.URL.Query().Get("surface"))
+		}
+		return logger
 	}
 	return slog.Default()
 }
@@ -239,7 +248,14 @@ func writeSyncError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "Sync cursor changed; reload the manifest")
 	case isRetryableBusy(err):
 		retryAfter, _ := retryableBusy(err)
-		syncReadLogger(w).Warn("sync records busy", "cause", requestErrorCode(err))
+		logger := syncReadLogger(w)
+		switch {
+		case errors.Is(err, store.ErrScaleSnapshotLimit):
+			logger = logger.With("budget_scope", "snapshot_ceiling")
+		case errors.Is(err, store.ErrMetadataWorkBudget):
+			logger = logger.With("budget_scope", "process_admission")
+		}
+		logger.Warn("sync records busy", "cause", requestErrorCode(err))
 		(&metadataReadGate{}).busy(w, retryAfter)
 	default:
 		syncReadLogger(w).Warn("sync records unavailable", "cause", requestErrorCode(err))

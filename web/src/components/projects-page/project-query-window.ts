@@ -121,7 +121,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     } catch (error) {
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
       if (error instanceof SyncResetRequired) { client?.requestReset(true); return }
-      if (error instanceof ApiError && [400, 404, 405, 409, 501].includes(error.status)) { client?.requestReset(true); return }
+      if (error instanceof ApiError && [400, 404, 405, 409, 501, 503].includes(error.status)) { client?.requestReset(true); return }
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }

@@ -19,11 +19,21 @@ type ScaleSnapshot struct {
 // ReadScaleSnapshot pairs summary inputs with record versions at one SQL
 // revision. Delivery must validate the caller's access after using the data.
 func (s *SQLiteStore) ReadScaleSnapshot(ctx context.Context, workspace, principal string, unfiltered bool) (ScaleSnapshot, error) {
+	return s.readScaleSnapshot(ctx, workspace, principal, unfiltered, false)
+}
+
+// ReadProjectsManifestSnapshot puts a smaller ceiling on optional startup
+// metadata and leaves per-record versions to the query endpoint.
+func (s *SQLiteStore) ReadProjectsManifestSnapshot(ctx context.Context, workspace, principal string, unfiltered bool) (ScaleSnapshot, error) {
+	return s.readScaleSnapshot(ctx, workspace, principal, unfiltered, true)
+}
+
+func (s *SQLiteStore) readScaleSnapshot(ctx context.Context, workspace, principal string, unfiltered, projectsManifest bool) (ScaleSnapshot, error) {
 	if s.BoundedMetadataEnabled() {
 		if !metadataOutputOwnerPresent(ctx) {
 			return ScaleSnapshot{}, ErrBoundedMetadataCoverage
 		}
-		read, err := s.BeginSnapshotRead(ctx, workspace, principal, unfiltered)
+		read, err := s.beginSnapshotRead(ctx, workspace, principal, unfiltered, projectsManifest)
 		if err != nil {
 			return ScaleSnapshot{}, err
 		}
@@ -44,7 +54,7 @@ func (s *SQLiteStore) ReadScaleSnapshot(ctx context.Context, workspace, principa
 			return ScaleSnapshot{}, err
 		}
 		accessChangedReadHook(ctx, attempt)
-		data, err := s.scaleMetadataAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch)
+		data, err := s.scaleMetadataAt(ctx, workspace, principal, unfiltered, tx, stamp, epoch, projectsManifest)
 		if errors.Is(err, ErrResourceAccessChanged) {
 			_ = tx.Rollback()
 			if err := s.accessChangedReread(ctx, workspace, attempt); err != nil {
@@ -56,11 +66,18 @@ func (s *SQLiteStore) ReadScaleSnapshot(ctx context.Context, workspace, principa
 			_ = tx.Rollback()
 			return ScaleSnapshot{}, err
 		}
-		result := ScaleSnapshot{Data: data, Revision: strconv.FormatInt(stamp.revision, 10), Versions: map[string]map[string]string{"projects": {}, "initiatives": {}}}
+		result := ScaleSnapshot{Data: data, Revision: strconv.FormatInt(stamp.revision, 10)}
+		if !projectsManifest {
+			result.Versions = map[string]map[string]string{"projects": {}, "initiatives": {}}
+		}
 		if s.db.journalReady.Load() {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				_ = tx.Rollback()
 				return ScaleSnapshot{}, err
+			}
+			if projectsManifest {
+				_ = tx.Rollback()
+				return result, ctx.Err()
 			}
 			rows, err := tx.QueryContext(ctx, `SELECT field,record_key,version FROM record_versions WHERE workspace_key=? AND deleted=0 AND field IN ('projects','initiatives')`, workspace)
 			if err != nil {
@@ -97,13 +114,18 @@ func (s *SQLiteStore) ScaleMetadata(ctx context.Context, workspace, principal st
 	return snapshot.Data, err
 }
 
-func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string) (domain.Bootstrap, error) {
+func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string, projectsManifest bool) (domain.Bootstrap, error) {
 	s.mu.RLock()
 	source, ok := s.workspaces[workspace]
 	known, exact := s.copyRevisionLocked(workspace)
 	current := ok && exact && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision
 	var data domain.Bootstrap
+	const projectsLimit = (projectsManifestMaxWork - snapshotFixedWork) / 2 / snapshotHeaderBaseWork
 	if current {
+		if projectsManifest && len(source.Projects) > projectsLimit {
+			s.mu.RUnlock()
+			return data, ErrScaleSnapshotLimit
+		}
 		data = scaleSnapshotInputs(source)
 	}
 	s.mu.RUnlock()
@@ -114,6 +136,9 @@ func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal 
 		recovered, err := s.legacyProjectMetadataAt(ctx, tx, workspace)
 		if err != nil {
 			return domain.Bootstrap{}, err
+		}
+		if projectsManifest && len(recovered.Projects) > projectsLimit {
+			return data, ErrScaleSnapshotLimit
 		}
 		normalizeStoredMetadata(&recovered)
 		data = scaleSnapshotInputs(recovered)

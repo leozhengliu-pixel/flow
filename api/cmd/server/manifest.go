@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+const projectsManifestTimeout = 2 * time.Second
 
 func (s *server) queryWindowUnavailable() string {
 	if _, ready := s.syncV2Journal(); !ready {
@@ -20,7 +24,15 @@ func (s *server) queryWindowUnavailable() string {
 }
 
 func (s *server) manifestScaleManifest(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("surface") != "projects-page" && r.URL.Query().Get("surface") != "initiatives-page" {
+	switch r.URL.Query().Get("surface") {
+	case "projects-page":
+		// A stale installed generation can require SQL recovery. Bound that
+		// work and leave startup to the compatibility reads if it runs long.
+		ctx, cancel := context.WithTimeout(r.Context(), projectsManifestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
+	case "initiatives-page":
+	default:
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
 	}

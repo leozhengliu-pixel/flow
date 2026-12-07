@@ -463,7 +463,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, []);
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
     [baseData, setData] = useState<BootstrapData | null>(localStartup?.data ?? null),
-    [error, setError] = useState(false);
+    [bootstrapError, setError] = useState<boolean | { projectRequestKey: string }>(false);
+  const error = bootstrapError === true;
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
   const [pendingEdits, setPendingEdits] = useState<LocalOutboxView>();
   const pendingScope = pendingEdits?.scope;
@@ -879,6 +880,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
+  const projectRequestKey = projectListProjection && account && requestedWorkspaceKey
+    ? syncBootstrapRequestKey(bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection), useSyncSurface)
+    : undefined;
   const localIssueRoute = localStoreRoute(route);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
@@ -1377,7 +1381,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }
         bootstrapFailures.current = { key: '', count: 0 };
         dropInvalidatedBaseline();
-        setError(true);
+        setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
       });
     return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
   }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
@@ -5825,6 +5829,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       </Suspense>
     );
   }
+  if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={() => {
+      setError(false);
+      setBootstrapRetry(value => value + 1);
+    }} />);
+  }
+  if (projectRequestKey && !error && loadedBootstrapRequestKey.current !== projectRequestKey) return withStore(<AppStartup />);
   if (data?.sync && data.sync.surface !== syncSurface) return withStore(error ? <ErrorState retry={load} /> : <AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&

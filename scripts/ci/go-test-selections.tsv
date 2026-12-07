@@ -682,6 +682,7 @@ dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
 dialect	./cmd/server	TestScaleProjectUpdateDifferential
+dialect	./cmd/server	TestScaleProjectsManifestBudget
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
 dialect	./cmd/server	TestScalePublicDirectoryDevelopmentBeyondRecordBatch
 dialect	./cmd/server	TestScalePublicDirectoryDifferential

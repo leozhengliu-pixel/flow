@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open Projects through the paged directory when its startup manifest exceeds the snapshot budget or returns 503.
 - Save fresh issue edits through the server while the browser replaces an expired local authorization.
 - Keep Board layout responsive on populated views and start loading an issue's details as soon as its row is selected.
 - Keep Display and the workspace switcher open while team Issues reloads its authorized records.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -8,13 +9,24 @@ import (
 )
 
 func (s *server) queryWindowMetadataScaleMetadata(w http.ResponseWriter, r *http.Request, manifest bool) (store.ScaleSnapshot, bool) {
+	projectsManifest := manifest && r.URL.Query().Get("surface") == "projects-page"
 	if !acquireProjection(r) {
-		writeProjectionRefusal(w, r)
+		if !writeProjectionRefusal(w, r) && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+			writeSyncError(w, context.DeadlineExceeded)
+		}
 		return store.ScaleSnapshot{}, false
 	}
-	snapshot, err := s.store.ReadScaleSnapshot(r.Context(), workspaceKey(r), authUser(r).ID, s.authDisabled)
+	var snapshot store.ScaleSnapshot
+	var err error
+	if projectsManifest {
+		snapshot, err = s.store.ReadProjectsManifestSnapshot(r.Context(), workspaceKey(r), authUser(r).ID, s.authDisabled)
+	} else {
+		snapshot, err = s.store.ReadScaleSnapshot(r.Context(), workspaceKey(r), authUser(r).ID, s.authDisabled)
+	}
 	if err != nil {
-		if errors.Is(err, store.ErrRecordJournalCoverage) {
+		if projectsManifest && errors.Is(err, store.ErrScaleSnapshotLimit) {
+			s.writeSyncFallbackManifest(w, r, "snapshot_ceiling")
+		} else if errors.Is(err, store.ErrRecordJournalCoverage) {
 			if manifest {
 				s.writeSyncFallbackManifest(w, r, "journal_coverage")
 			} else {

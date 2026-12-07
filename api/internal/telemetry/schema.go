@@ -122,6 +122,7 @@ const (
 	CommitJournal
 	CommitSQL
 	CommitEvents
+	ScaleSnapshotPreflight
 	stageCount
 )
 
@@ -149,6 +150,7 @@ var stageNames = [stageCount]string{
 	"bootstrap.snapshot.retry", "bootstrap.snapshot.recover", "bootstrap.snapshot.refresh",
 	"document.policy.snapshot.refresh", "document.policy.snapshot.recover",
 	"db.commit.journal", "db.commit.sql", "db.commit.events",
+	"sync.snapshot.preflight",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.
