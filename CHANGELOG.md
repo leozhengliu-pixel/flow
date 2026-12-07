@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Open large project directories in List, Board, and Timeline using ordered pages after a bounded startup read.
 - Reuse paged issue bootstrap images across concurrent writes to unrelated fields, and deliver the first JSON page while the rest of the response encodes (#309).
+- Restore the issue title editor when its view resumes after a background refresh.
 - Show when a team move is in progress and confirm it after the server saves the issue.
 - Save authorized issue edits when a new document is created in the background.
 - Discard an incomplete local issue baseline when its checkpoint changes during paging.
