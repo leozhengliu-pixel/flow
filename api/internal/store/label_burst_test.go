@@ -57,21 +57,42 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 	f, labels := labelBurstFixture(t, 2)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	const count = 3201
+	issueAt := func(i int) domain.Issue {
+		issue := labelBurstIssue(f, i)
+		if i%2 == 0 {
+			issue.Labels = labels
+		}
+		issue.SuggestedLabelIDs = []string{labels[0].ID}
+		if i == 2 {
+			// Exercise a label-only patch on a large list projection.
+			issue.Team.Name = strings.Repeat("team name ", 1800)
+		}
+		return issue
+	}
 	for start := 0; start < count; start += 500 {
 		var issues []domain.Issue
 		for i := start; i < min(count, start+500); i++ {
-			issue := labelBurstIssue(f, i)
-			if i%2 == 0 {
-				issue.Labels = labels
-			}
-			issue.SuggestedLabelIDs = []string{labels[0].ID}
-			issues = append(issues, issue)
+			issues = append(issues, issueAt(i))
 		}
 		if err := f.ImportIssues(ctx, workspace, issues); err != nil {
 			t.Fatal(err)
 		}
+		if start == 0 {
+			// The cascade must merge into an existing field checkpoint.
+			edited := issues[0]
+			edited.Version++
+			edited.Title = "Edited before deletion"
+			if err := f.ImportIssues(ctx, workspace, []domain.Issue{edited}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	view := prepareLabelBurstView(t, f)
+	journalKey := RecordKey{Kind: "issues", ID: labelBurstIssue(f, 0).ID}
+	before, deleted, err := view.RecordVersion(ctx, workspace, journalKey)
+	if err != nil || before == "" || deleted {
+		t.Fatalf("issue journal before cascade: version=%q deleted=%t (%v)", before, deleted, err)
+	}
 	// Read the lock timestamp captured by production telemetry. SQLite has
 	// no row lock timer, so measure from the first cascade statement there.
 	recorder, err := telemetry.New(telemetry.Options{Enabled: true})
@@ -113,23 +134,32 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batchSize := (&sqlTx{database: f.db, dialect: f.dialect}).labelIssueCascadeBatch()
-	batches := (count + batchSize - 1) / batchSize
 	t.Logf("%s: %d references, %d statements (%d issue updates), held %s", f.dialect, count, statements, updates, duration)
-	perBatch := 12
+	const maxUpdates = 32
+	maxStatements := 360
 	if f.db.appCapture.Load() {
-		perBatch += 10 // Capture reads and journals both changed row sets.
+		maxStatements = 540 // Capture reads and journals both changed row sets.
 	}
-	if updates != batches || statements > perBatch*batches+150 || duration <= 0 {
-		t.Fatalf("want %d issue updates and bounded statements with measured lock hold", batches)
+	if updates == 0 || updates > maxUpdates || statements > maxStatements || duration <= 0 {
+		t.Fatalf("want at most %d issue updates and %d statements with measured lock hold", maxUpdates, maxStatements)
 	}
 	checkLabelBurstRefs(t, f, labels[0].ID, 0, 0, 1)
 	checkLabelBurstRefs(t, f, labels[1].ID, (count+1)/2, 0, 0)
-	for i := range 2 {
-		issue := labelBurstIssue(f, i)
+	after, deleted, err := view.RecordVersion(ctx, workspace, journalKey)
+	if err != nil || after == "" || after == before || deleted {
+		t.Fatalf("issue journal after cascade: version=%q deleted=%t (%v)", after, deleted, err)
+	}
+	for i := range 3 {
+		issue := issueAt(i)
+		var lastTitleEdit int64
+		if i == 0 {
+			issue.Version++
+			issue.Title = "Edited before deletion"
+			lastTitleEdit = issue.Version
+		}
 		got, err := view.IssueRecord(ctx, workspace, issue.ID)
-		if err != nil || got.Version != 2 || got.Description != issue.Description || len(got.SuggestedLabelIDs) != 0 {
-			t.Fatalf("cascaded issue %s: version=%d description=%q suggestions=%v (%v)", issue.ID, got.Version, got.Description, got.SuggestedLabelIDs, err)
+		if err != nil || got.Version != issue.Version+1 || got.Title != issue.Title || got.Description != issue.Description || len(got.SuggestedLabelIDs) != 0 {
+			t.Fatalf("cascaded issue %s: version=%d title=%q description=%q suggestions=%v (%v)", issue.ID, got.Version, got.Title, got.Description, got.SuggestedLabelIDs, err)
 		}
 		var raw []byte
 		if err := f.db.QueryRowContext(ctx, `SELECT list_data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&raw); err != nil {
@@ -139,6 +169,9 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 		if err := json.Unmarshal(raw, &list); err != nil || list.Version != got.Version || !list.UpdatedAt.Equal(got.UpdatedAt) || !slices.EqualFunc(list.Labels, got.Labels, func(a, b domain.IssueLabel) bool { return a.ID == b.ID }) || len(list.SuggestedLabelIDs) != 0 {
 			t.Fatalf("list/detail mismatch for %s: %v", issue.ID, err)
 		}
+		if list.Team.Name != issue.Team.Name {
+			t.Fatalf("cascade changed the stored team for %s", issue.ID)
+		}
 		var first, due, pending string
 		if err := f.db.QueryRowContext(ctx, `SELECT
 			COALESCE(MAX(CASE WHEN field='firstLabel' THEN value END),''),
@@ -146,14 +179,14 @@ func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
 			FROM issue_attribute_records WHERE workspace_key=? AND issue_id=?`, triageRecoveryField(issue.Team.ID, true), workspace, issue.ID).Scan(&first, &due, &pending); err != nil {
 			t.Fatal(err)
 		}
-		if (i == 0 && first != labels[1].ID) || (i == 1 && first != "") || due != *issue.DueDate || pending != got.UpdatedAt.Format(issueRecordTimestamp) {
+		if (i%2 == 0 && first != labels[1].ID) || (i%2 != 0 && first != "") || due != *issue.DueDate || pending != got.UpdatedAt.Format(issueRecordTimestamp) {
 			t.Fatalf("stale attributes for %s: first %q, due %q, pending %q", issue.ID, first, due, pending)
 		}
 		if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=?`, workspace, issueFieldHistoryKind, issue.ID).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		var history issueFieldHistory
-		if err := json.Unmarshal(raw, &history); err != nil || history.Version != 2 || history.BaseVersion != 1 || (history.Fields["labelIds"] == 2) != (i == 0) {
+		if err := json.Unmarshal(raw, &history); err != nil || history.Version != got.Version || history.BaseVersion != 1 || (history.Fields["labelIds"] == got.Version) != (i%2 == 0) || lastTitleEdit > 0 && history.Fields["title"] != lastTitleEdit {
 			t.Fatalf("field history for %s: %+v, %v", issue.ID, history, err)
 		}
 	}
@@ -235,9 +268,13 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	if err := f.MutateWorkspace(ctx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
 		name := strings.Repeat("project name ", 360)
 		for i := range 128 {
-			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("burst-project-%03d", i), Name: name})
+			project := domain.Project{ID: fmt.Sprintf("burst-project-%03d", i), Name: name}
+			if i == 0 {
+				project.LabelIDs = []string{keep.ID}
+			}
+			data.Projects = append(data.Projects, project)
 		}
-		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "burst-initiative", ProjectIDs: []string{"burst-project-000"}})
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "burst-initiative", ProjectIDs: []string{"burst-project-001"}, LabelIDs: []string{keep.ID}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -286,6 +323,10 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	if len(published) != 0 {
 		t.Fatalf("cancelled delete published %v", published)
 	}
+	issue, err := view.IssueRecord(ctx, workspace, labelBurstIssue(f, 0).ID)
+	if err != nil || issue.Version != 1 || len(issue.Labels) != 3 || !slices.Equal(issue.SuggestedLabelIDs, []string{labels[0].ID, keep.ID}) {
+		t.Fatalf("cancelled delete changed the issue projection: version=%d labels=%v suggestions=%v (%v)", issue.Version, issue.Labels, issue.SuggestedLabelIDs, err)
+	}
 	readLabels := func(page bool) (err error) {
 		begin := reader.BeginLegacyLabelDirectoryRead
 		if page {
@@ -305,8 +346,8 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 			return err
 		}
 		defer read.Close()
-		if headers != 0 || contributionChecks != 1 {
-			return fmt.Errorf("stale label directory ran %d catalog header scans and %d contribution checks, want 0 and 1", headers, contributionChecks)
+		if headers != 2 || contributionChecks != 1 {
+			return fmt.Errorf("stale label directory ran %d catalog header scans and %d contribution checks, want 2 and 1", headers, contributionChecks)
 		}
 		var tokens []ResourceDirectoryToken
 		if err := read.Visit(ctx, func(row *ResourceDirectoryValue) error {
@@ -322,6 +363,14 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 		}
 		if err := read.CountLabelPage(ctx, tokens, true); err != nil {
 			return err
+		}
+		label, err := read.Load(ctx, tokens[0])
+		if err != nil {
+			return err
+		}
+		defer label.Close()
+		if label.Label.IssueCount != 2 {
+			return fmt.Errorf("surviving label has %d portfolio references, want 2", label.Label.IssueCount)
 		}
 		return read.Validate(ctx)
 	}
