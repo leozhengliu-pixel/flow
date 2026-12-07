@@ -492,7 +492,7 @@ func (g *legacyProgressGroup) rebuildSQL(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	for start := 0; start < len(ids); start += 500 {
-		clause, args := bindList("resource_id", ids[start:min(start+500, len(ids))])
+		clause, args := bindList("a.resource_id", ids[start:min(start+500, len(ids))])
 		if err := g.progress.admitActivities(ctx, tx, workspace, clause, args); err != nil {
 			return false, err
 		}

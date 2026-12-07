@@ -85,18 +85,24 @@ func projectProgressIssues(ctx context.Context, reader progressReader, workspace
 	return issues, nil
 }
 
-// progressActivities loads the state and estimate transitions of the given
-// issues, which is all historicalIssueState/Estimate replay.
+// Both record timestamps are stored in UTC. A progress point can include an
+// issue starting on its creation day, and replay only rewinds later days.
+const progressActivityRows = `FROM workspace_content_records a
+	JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.resource_id
+	WHERE a.workspace_key=? AND a.kind='activity' AND SUBSTR(a.created_at,1,10)>SUBSTR(i.created_at,1,10) AND `
+
+// progressActivities loads the state and estimate transitions that can affect
+// historical progress points for the given issues.
 func progressActivities(ctx context.Context, reader progressReader, workspace string, ids []string) (map[string][]domain.ActivityEvent, error) {
 	result := map[string][]domain.ActivityEvent{}
 	for start := 0; start < len(ids); start += 500 {
-		clause, args := bindList("resource_id", ids[start:min(start+500, len(ids))])
+		clause, args := bindList("a.resource_id", ids[start:min(start+500, len(ids))])
 		if work := issueProgressWorkFrom(ctx); work != nil {
 			if err := work.admitActivities(ctx, reader, workspace, clause, args); err != nil {
 				return nil, err
 			}
 		}
-		rows, err := reader.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND `+clause+` ORDER BY created_at,id`, append([]any{workspace}, args...)...)
+		rows, err := reader.QueryContext(ctx, `SELECT a.resource_id,a.data `+progressActivityRows+clause+` ORDER BY a.created_at,a.id`, append([]any{workspace}, args...)...)
 		if err != nil {
 			return nil, err
 		}

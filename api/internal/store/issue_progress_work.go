@@ -130,9 +130,8 @@ func (w *issueProgressWork) admitIssues(ctx context.Context, reader progressRead
 }
 
 func (w *issueProgressWork) admitActivities(ctx context.Context, reader progressReader, workspace, clause string, args []any) error {
-	return w.admitRows(ctx, reader,
-		`FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND `+clause,
-		append([]any{workspace}, args...), "resource_id", "data")
+	return w.admitRows(ctx, reader, progressActivityRows+clause,
+		append([]any{workspace}, args...), "a.resource_id", "a.data")
 }
 
 // Progress resolves state IDs globally, with the last duplicate winning. The

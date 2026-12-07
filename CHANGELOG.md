@@ -83,6 +83,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Refresh open documents after edits, sharing changes, and account settings updates while keeping the editor and popovers mounted. Confirm workspace access before sending writes from a cached Documents page.
 - Recheck API keys when document authorization races with a metadata write so usage updates no longer interrupt document sharing and MCP saves.
 - Rebuild project progress history when older issues enter or leave a project so trashing and restoring it preserves its history.
+- Keep issue edits from failing on malformed activity that is too old to affect project progress.
 - Check that Projects and Initiatives use compatibility reads when the sync manifest advertises no query windows.
 - Load sidebar triage counts in one grouped request so they do not delay issue, document, project, or chat writes in large workspaces.
 - Start attachment uploads before rendering the pending file card so editor work does not hold up the request.

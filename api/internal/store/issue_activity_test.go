@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,11 +15,19 @@ import (
 )
 
 func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
-	repo, err := OpenSQLiteTestFixture(t.TempDir() + "/history-scope.db")
+	driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
+	config := DatabaseConfig{Driver: "sqlite", Path: t.TempDir() + "/history-scope.db", FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 1}
+	if driver != "" && url != "" {
+		config.Driver, config.URL, config.MaxOpenConns = driver, url, 4
+		if driver == "sqlite" {
+			config.Path = url
+		}
+	}
+	repo, err := OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 	workspace, target := peerWorkspace(t, repo)
 	child := createPeerIssue(t, repo, workspace, "history_scope_child_"+raceStamp(), target)
 	parentID := target.ID
@@ -28,21 +37,25 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Backdate the target (past the creator grace window) before the probe.
-	// Moving the project's earliest issue to the previous UTC day rebuilds
-	// its progress history from every member's activity, so doing it inside
-	// the probed edit read the malformed head between 00:00 and 01:00 UTC.
+	yesterday := utcDay(child.CreatedAt).AddDate(0, 0, -1)
+	// Set the target's creation day before probing the lazy history reads.
 	if _, err := repo.UpdateIssueRecord(t.Context(), workspace, target.ID, nil, IssueMutationScope{IncludeFamily: true}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
-		issue.CreatedAt = time.Now().UTC().Add(-time.Hour)
+		issue.CreatedAt = yesterday
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// An invalid, untouched head makes an accidental family/workspace scan
-	// fail loudly. The target's lazy head lookup must never inspect it.
-	if _, err := repo.db.ExecContext(t.Context(), `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,owner_id,parent_id,status,next_attempt_at,record_version) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, workspace, "activity", child.ID, "malformed-history", time.Now().UTC().Format(time.RFC3339Nano), []byte("{"), "", "", "", "", 1); err != nil {
+	// fail loudly. Put it at the end of the creation second, on the same UTC day.
+	malformedAt := child.CreatedAt.Truncate(time.Second).Add(time.Second - time.Nanosecond)
+	if _, err := repo.db.ExecContext(t.Context(), `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,owner_id,parent_id,status,next_attempt_at,record_version) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, workspace, "activity", child.ID, "malformed-history", malformedAt.UTC().Format(issueRecordTimestamp), []byte("{"), "", "", "", "", 1); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if _, err := repo.db.ExecContext(context.Background(), `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=? AND id=?`, workspace, child.ID, "malformed-history"); err != nil {
+			t.Error(err)
+		}
+	})
 	heads := 0
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 		if strings.Contains(query, "workspace_content_records") && strings.Contains(query, "ORDER BY created_at DESC,id DESC LIMIT 1") {
@@ -74,6 +87,7 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	heads = 0
+	// Backdating the cascade crosses a UTC day and forces a progress rebuild.
 	_, err = repo.UpdateIssueRecord(ctx, workspace, target.ID, nil, IssueMutationScope{IncludeFamily: true}, func(data *domain.Bootstrap, issue *domain.Issue) error {
 		for i := range data.Issues {
 			item := &data.Issues[i]
@@ -81,7 +95,7 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 				continue
 			}
 			before := item.Title
-			item.Title, item.CreatedAt = "Cascaded title", time.Now().UTC().Add(-time.Hour)
+			item.Title, item.CreatedAt = "Cascaded title", yesterday
 			RecordIssueActivity(data, item.ID, domain.ActivityEvent{ID: "cascade-" + item.ID, Type: "issue.updated", CreatedAt: time.Now().UTC(), Actor: data.Viewer, Metadata: domain.ActivityMetadata{"titleBefore": before, "title": item.Title}})
 		}
 		return nil
@@ -91,7 +105,7 @@ func TestIssueMutationLoadsHistoryOnlyForTouchedIssues(t *testing.T) {
 	}
 	_, err = repo.UpdateIssueRecord(t.Context(), workspace, child.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: new("Must roll back")}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
 		before := issue.Title
-		issue.Title, issue.CreatedAt = "Must roll back", time.Now().UTC().Add(-time.Hour)
+		issue.Title, issue.CreatedAt = "Must roll back", yesterday
 		RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: "failed-head-read", Type: "issue.updated", CreatedAt: time.Now().UTC(), Actor: data.Viewer, Metadata: domain.ActivityMetadata{"titleBefore": before, "title": issue.Title}})
 		return nil
 	})
