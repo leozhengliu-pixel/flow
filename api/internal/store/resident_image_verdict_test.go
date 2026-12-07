@@ -191,6 +191,75 @@ func TestResidentImageOversizeVerdict(t *testing.T) {
 	}
 }
 
+func TestScaleResidentBootstrapPublishesAcrossOmittedRevision(t *testing.T) {
+	f, view, workspace := residentVerdictFixture(t, false)
+	const budget = 32 << 20
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(budget))
+	ctx := t.Context()
+	r := view.metadataResidency
+	source := coldDecodeInstalled(t, view, workspace)
+	defer source.Release()
+	request := residentImageRequest{source: source, scope: residentImageAuthenticatedBootstrap}
+	image, err := buildColdDecodedImage(ctx, source, nil, request.buildFields(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The new generation installs after the build has pinned its input and
+	// before the image can publish. Project updates are outside this route.
+	residentVerdictWrite(t, view, workspace, residentVerdictUpdates)
+	current := coldDecodeInstalled(t, view, workspace)
+	defer current.Release()
+	if current == source {
+		t.Fatal("omitted write did not install a new source")
+	}
+	r.storeColdImage(ctx, workspace, image, request.matchFields(), budget)
+	before := ResidentImageStatsForTesting()
+	decoded := ColdDecodeCacheStatsForTesting()
+	got := residentVerdictBootstrap(ctx, view, workspace, f.data.Viewer.ID)
+	if delta := residentVerdictDelta(before); !got.resident || got.err != nil || got.sample.Lookup != "hit" || delta["builds"] != 0 {
+		t.Fatalf("unrelated commit rebuilt the bootstrap: %v %v %+v", got.err, delta, got.sample)
+	}
+	if after := ColdDecodeCacheStatsForTesting(); after["fieldDecodes"] != decoded["fieldDecodes"] {
+		t.Fatal("a cache hit decoded fields again")
+	}
+
+	// A read that pinned the older source can adopt the snapshot's source
+	// without repeating the SQL snapshot or its authority queries.
+	snapshotQueries := func(pinned *metadataLogicalSource) int {
+		t.Helper()
+		if err := pinned.Retain(); err != nil {
+			t.Fatal(err)
+		}
+		read := &IssueBootstrapRead{owner: &ResourceRead{store: view, source: pinned}, principal: f.data.Viewer.ID}
+		defer read.Close()
+		var queries int
+		observed := WithSQLStatementObserver(WithResidentBootstrap(ctx), func(string) { queries++ })
+		tx, err := read.beginPolicySnapshot(observed, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if !read.Resident() || read.owner.source != current || read.epoch == "" {
+			t.Fatal("resident read did not use the authorized snapshot's generation")
+		}
+		return queries
+	}
+	if fresh, raced := snapshotQueries(current), snapshotQueries(source); fresh == 0 || raced != fresh {
+		t.Fatalf("snapshot SQL statements: current=%d, unrelated write=%d", fresh, raced)
+	}
+
+	// A change to the projected data still prevents obsolete publication.
+	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {
+		data.Projects[0].Description = "changed project body"
+	})
+	r.forgetColdImage(workspace)
+	r.storeColdImage(ctx, workspace, image, request.matchFields(), budget)
+	if r.cachedResidentImage(workspace) != nil {
+		t.Fatal("a changed projected field allowed a stale image to publish")
+	}
+}
+
 // Parallel bootstraps of one generation share one build. A reader whose
 // wait for an in-flight build ends (its deadline, its wait bound) reads the
 // bounded projection at once; a cancelled reader returns promptly.

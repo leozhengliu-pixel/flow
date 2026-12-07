@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -201,6 +202,61 @@ func TestScaleDetachedPagedBootstrapReleasesProducer(t *testing.T) {
 	if w.bytes == 0 || s.realtime.budget.used.Load() != 0 {
 		t.Fatal("paged bootstrap did not release its transport lease")
 	}
+}
+
+func TestScaleIssueBootstrapFirstPageDetachesRemainder(t *testing.T) {
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "bootstrap-first-page-test")
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, mode := range []string{"unsigned", "signed"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &server{fileSigningAllowAll: true, realtime: &realtimeHub{budget: &realtimeBudget{limit: 2 << 20}}}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "https://flow.test/api/issue-records/bootstrap", nil)
+			r.Header.Set("Accept-Encoding", "gzip")
+			if mode == "signed" {
+				r.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
+			}
+			value := struct {
+				URL  string `json:"url"`
+				Body string `json:"body"`
+			}{"/uploads/first.png", strings.Repeat("chunk ", 32<<10)}
+			var page []byte
+			handler := compressAPIResponses(s.signedFileURLs(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				streamIssueBootstrapFirstPage(out)
+				writeStreamedJSON(r.Context(), out, http.StatusOK, value)
+				if !w.Flushed {
+					t.Fatal("producer finished without flushing the first JSON page")
+				}
+				var err error
+				page, err = readBootstrapTestGzip(w.Body.Bytes())
+				if len(page) != 64<<10 || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("decoded before releasing producer: %d bytes, %v", len(page), err)
+				}
+				if signed := bytes.Contains(page, []byte("/api/files/signed/")); signed != (mode == "signed") {
+					t.Fatalf("first page signed=%v, mode=%s", signed, mode)
+				}
+			})))
+			handler.ServeHTTP(w, r)
+			full, err := readBootstrapTestGzip(w.Body.Bytes())
+			if err != nil || w.Code != http.StatusOK || len(full) <= len(page) || !bytes.HasPrefix(full, page) {
+				t.Fatalf("full response status=%d bytes=%d first=%d err=%v", w.Code, len(full), len(page), err)
+			}
+			var got struct{ URL, Body string }
+			if err := json.Unmarshal(full, &got); err != nil || got.Body != value.Body || s.realtime.budget.used.Load() != 0 {
+				t.Fatalf("invalid JSON, changed payload, or leaked lease: %v", err)
+			}
+		})
+	}
+}
+
+func readBootstrapTestGzip(data []byte) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
 }
 
 func TestScaleDownloadCancellationAndPanicRelease(t *testing.T) {
