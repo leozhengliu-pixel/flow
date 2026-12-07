@@ -64,28 +64,29 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
     onBlur,
   })
 
+  // A hidden React tree can resume effects before useEditor publishes its replacement.
   useEffect(() => {
-    if (!editor || editor.getText() === value || editor.isFocused) return
+    if (!editor || editor.isDestroyed || editor.getText() === value || editor.isFocused) return
     editor.commands.setContent(titleDocument(value), { emitUpdate: false })
   }, [editor, value])
 
   useEffect(() => {
-    if (!editor || !autoFocus || readOnly) return
-    const frame = requestAnimationFrame(() => editor.commands.focus('end'))
+    if (!editor || editor.isDestroyed || !autoFocus || readOnly) return
+    const frame = requestAnimationFrame(() => { if (!editor.isDestroyed) editor.commands.focus('end') })
     return () => cancelAnimationFrame(frame)
   }, [autoFocus, editor, readOnly])
   useEffect(() => {
-    if (!editor) return
+    if (!editor || editor.isDestroyed) return
     editor.setEditable(!readOnly, false)
     editor.view.dom.setAttribute('aria-readonly', String(readOnly))
   }, [editor, readOnly])
   useEffect(() => {
-    if (!editor) return
+    if (!editor || editor.isDestroyed) return
     editor.view.dom.setAttribute('aria-label', titleLabel)
     if (editor.isEmpty) editor.view.dom.setAttribute('data-placeholder', titleLabel)
   }, [editor, titleLabel])
   useEffect(() => {
-    editorRef?.(editor)
+    editorRef?.(editor?.isDestroyed ? null : editor)
     return () => editorRef?.(null)
   }, [editor, editorRef])
 
