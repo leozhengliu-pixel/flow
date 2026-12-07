@@ -185,7 +185,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
-		"resource_directory_read.go": "186c14d5deec2119e9be6a85d8f0c596a90d3fa96959a3baaf55ce475b448f7a",
+		"resource_directory_read.go": "0740de63b6b93de9d781962a4225524c9223f501147303bfbada1dcef4f4e06b",
 		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
 		"resource_read.go":           "9ec0c4b99f9551ef84734b8180739816a949ec4e02d93cb1db49e1db75c8fadb",
 		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",

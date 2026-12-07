@@ -165,7 +165,7 @@ func (r *ResourceDirectoryRead) CountLabelPage(ctx context.Context, tokens []Res
 			labels[label.ID] = true
 		}
 	}
-	if len(labels) == 0 {
+	if len(labels) == 0 || r.noPortfolioLabelLinks {
 		return ctx.Err()
 	}
 	var initiativeIndex *labelCountIndex

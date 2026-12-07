@@ -37,21 +37,22 @@ const (
 // Data contains policy fields only. Name/Title carry internal occurrence tags;
 // Visit and Load always restore the source's real names before returning values.
 type ResourceDirectoryRead struct {
-	Data              domain.Bootstrap
-	owner             *ResourceRead
-	nodes             map[string][]metadataLogicalNode
-	indices           map[string]map[int]int
-	kind              string
-	workspace         string
-	stamp             copyStamp
-	epoch             string
-	borrowed          bool
-	labelPage         bool
-	labelIssueAccess  *IssueRecordAccess
-	labelContentTeams map[string]bool
-	principal         bool
-	trusted           bool
-	key               *domain.APIKey
+	Data                  domain.Bootstrap
+	owner                 *ResourceRead
+	nodes                 map[string][]metadataLogicalNode
+	indices               map[string]map[int]int
+	kind                  string
+	workspace             string
+	stamp                 copyStamp
+	epoch                 string
+	borrowed              bool
+	labelPage             bool
+	noPortfolioLabelLinks bool // The snapshot's complete catalog has no project or initiative label links.
+	labelIssueAccess      *IssueRecordAccess
+	labelContentTeams     map[string]bool
+	principal             bool
+	trusted               bool
+	key                   *domain.APIKey
 	// labelKeys holds, per label ordinal, the selection fields the label
 	// policy does not carry. The policy pass reads them from the same header,
 	// so the label directory selects candidates without a second traversal.
@@ -407,7 +408,7 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	}
 	kinds := []string{"projects", "initiatives", "labels", "labelGroups", "documents"}
 	linkedProjects := map[string]bool{}
-	if r.labelPage {
+	if r.labelPage || r.noPortfolioLabelLinks {
 		kinds = []string{"labels", "labelGroups"}
 	} else if r.kind == "labels" {
 		kinds = []string{"initiatives", "projects", "labels", "labelGroups"}

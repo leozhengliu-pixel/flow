@@ -106,6 +106,7 @@ database.go:rewriteSQL
 issue_index_delta.go:syncIssueIndexRows
 issue_records.go:replaceIssueRecords
 label_issue_cascade.go:dropIssueLabelBatch
+label_issue_cascade.go:writeIssueLabelPatches
 issue_scope_mutation.go:mutateIssueScope
 metadata_catalog_backfill.go:BackfillMetadataCatalog
 oauth_token_exchange.go:ExchangeOAuthGrant

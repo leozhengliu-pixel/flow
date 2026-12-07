@@ -48,7 +48,8 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 	if source.Stamp().workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	if source.Stamp() == r.stamp && !source.behind.Load() || r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp) {
+	current := source.Stamp() == r.stamp && !source.behind.Load() || r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp)
+	if current && r.labelPage {
 		return nil
 	}
 	// Projects and initiatives are used only for their team visibility and
@@ -82,8 +83,15 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 					return err
 				}
 				if !linked {
+					r.noPortfolioLabelLinks = true
+					if current {
+						return nil
+					}
 					return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectoryCoreFields, true, nil)
 				}
+			}
+			if current {
+				return nil
 			}
 			builder, err := newMetadataLogicalBuilder(r.owner.store.metadataLogicalScratchContext(ctx, r.workspace))
 			if err != nil {
@@ -101,6 +109,9 @@ func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx
 				return err
 			}
 		}
+	}
+	if current {
+		return nil
 	}
 	return r.owner.readDirectorySource(ctx, tx, r.workspace, labelDirectorySnapshotFields, true, shared)
 }

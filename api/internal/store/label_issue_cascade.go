@@ -11,10 +11,10 @@ import (
 )
 
 func (tx *sqlTx) labelIssueCascadeBatch() int {
-	if tx.dialect == "mysql" && !tx.captureApplication() {
-		// The trigger path can update a larger batch without allocating
-		// capture preimages or constructing per-row capture statements.
-		return 512
+	if tx.dialect == "mysql" {
+		// Keep the number of equality ranges below MySQL's default index
+		// dive limit. Larger lists can be costed as a whole-workspace scan.
+		return 192
 	}
 	return contentRecordWriteBatchSize
 }
@@ -252,7 +252,13 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		updateArgs = slices.Concat(updateArgs, args, args)
 	}
 	updateArgs = append(append(updateArgs, now.Format(issueRecordTimestamp), workspace), idArgs...)
-	result, err := tx.ExecContext(ctx, `UPDATE issue_records SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
+	table := "issue_records"
+	if tx.dialect == "mysql" {
+		// The chosen rows are already locked by primary key. A workspace
+		// index scan here can touch and wait on unrelated issues.
+		table += " AS issue_records FORCE INDEX (PRIMARY)"
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE `+table+` SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
 		version=CASE WHEN version=0 THEN 2 ELSE version+1 END,updated_at=? WHERE workspace_key=? AND `+where, updateArgs...)
 	if err != nil {
 		return err
