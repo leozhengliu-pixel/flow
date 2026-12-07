@@ -2913,7 +2913,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       pending && (pending.latest.version ?? 0) >= (stored.version ?? 0)
         ? pending.latest
         : stored;
-    const optimistic = applyOptimisticIssue(current, input, data);
+    // A move has to return the new identifier before we replace the issue.
+    const optimistic = input.teamId === undefined ? applyOptimisticIssue(current, input, data) : current;
     const burst = pending ?? { pending: 0, latest: optimistic, settled: current };
     burst.pending += 1;
     burst.latest = optimistic;
@@ -2925,7 +2926,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         issueEditBursts.current.delete(issue.id);
       return true;
     };
-    replaceIssue(optimistic);
+    if (optimistic !== current) replaceIssue(optimistic);
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: current.version }, data?.workspace.urlKey);
       burst.settled = updated;

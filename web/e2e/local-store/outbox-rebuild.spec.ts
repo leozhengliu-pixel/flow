@@ -1,6 +1,8 @@
 import { expect, type Response } from '@playwright/test'
 import { acceptanceCrop, setAcceptanceAppearance, withinBudget } from '../acceptance-fixture'
 import { readLocalRow, test } from './fixture'
+import { localStoreOwnerName } from '../../src/lib/local-store-notice'
+import type { BootstrapData, Issue, Team } from '../../src/types/flow'
 
 test.use({ workspaceNamePrefix: 'Outbox rebuild' })
 
@@ -48,6 +50,95 @@ test('saves a queued label after a document is created under the same grant', as
   expect(await saved.json()).toMatchObject({ labels: [{ id: labelId }], version: version + 1 })
   await expect.poll(() => readLocalRow(page, mutation, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: true } })
   await expect(option).toHaveAttribute('aria-checked', 'true')
+})
+
+test('shows team move progress and confirms the new identifier in a second tab', async ({ context, page, request, workspaceKey }) => {
+  if (process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1') {
+    await context.addCookies((await request.storageState()).cookies)
+  }
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  expect((await request.patch('/api/account/settings', { headers, data: { language: 'en-US', pulseSchedule: 'never', timezone: 'UTC' } })).ok()).toBe(true)
+  const { workspace, viewer, teams: [team] } = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+  const destination = await request.post(`/api/workspaces/${workspaceKey}/teams`, {
+    headers, data: { name: 'International Platform Operations', key: 'OPS' },
+  })
+  expect(destination.status()).toBe(201)
+  const target = await destination.json() as Team
+  const created = await request.post('/api/issue-records', { headers, data: { teamId: team.id, title: 'Move issue from a second tab' } })
+  expect(created.status()).toBe(201)
+  const issue = await created.json() as Issue
+  const list = `/${workspaceKey}/team/${team.key.toLowerCase()}/all`
+  await page.goto(list)
+  await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toMatchObject({ resume: { schema: 2 } })
+  const lock = localStoreOwnerName({ viewerId: viewer.id, workspaceId: workspace.id, workspaceKey })
+  // Hold the owner lock while the other tab starts so the move cannot depend on an outbox receipt.
+  await page.goto('/favicon.svg')
+  await page.evaluate(name => new Promise<void>((resolve, reject) => {
+    void navigator.locks.request(name, { signal: AbortSignal.timeout(5000) }, () => {
+      resolve()
+      return new Promise(() => {})
+    }).catch(reject)
+  }), lock)
+
+  const second = await context.newPage()
+  await second.setViewportSize({ width: 1440, height: 900 })
+  await setAcceptanceAppearance(second, { locale: 'en-US', colorScheme: 'light' })
+  await second.goto(list)
+  await expect.poll(() => second.evaluate(async name => (await navigator.locks.query()).pending?.some(lock => lock.name === name), lock)).toBe(true)
+  await second.getByText(issue.title, { exact: true }).click()
+  const trigger = second.locator('.issue-properties').getByRole('combobox', { name: 'Change team', exact: true })
+  await acceptanceCrop(trigger, 'desktop-team-resting')
+  await trigger.hover()
+  await acceptanceCrop(trigger, 'desktop-team-hover')
+  await second.keyboard.press('Tab')
+  await trigger.focus()
+  await expect(trigger).toBeFocused()
+  await acceptanceCrop(trigger, 'desktop-team-focus')
+  await trigger.click()
+  const picker = second.getByRole('dialog', { name: 'Change Team', exact: true })
+  const option = picker.getByRole('option', { name: `${target.name} ${target.key}`, exact: true })
+  await expect(picker.getByRole('option', { name: `${team.name} ${team.key}` })).toHaveAttribute('aria-checked', 'true')
+  await acceptanceCrop(picker, 'desktop-team-open')
+  await expect(second).toHaveURL(new RegExp(`/issue/${issue.identifier}(?:/|$)`))
+  const beforeMove = second.url()
+  const path = `/api/issue-records/${issue.id}`
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const sent = second.waitForRequest(req => req.method() === 'PATCH' && new URL(req.url()).pathname === path)
+  const saved = second.waitForResponse(response => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path)
+  await second.route(url => url.pathname === path, async route => {
+    if (route.request().method() === 'PATCH') await held
+    await route.continue()
+  })
+  try {
+    await withinBudget(second, 'Show the desktop team move in progress', option, 'click', () => option.click(), {
+      selector: '[data-flow-toast][data-kind="loading"] .flow-toast__title', text: `Moving to ${target.name}`,
+    })
+    const move = await sent
+    expect(move.postDataJSON()).toMatchObject({ teamId: target.id, expectedVersion: issue.version })
+    expect(move.headers()['x-flow-local-mutation']).toBeUndefined()
+    await expect(trigger).toBeDisabled()
+    await expect(second).toHaveURL(beforeMove)
+    await expect(second.getByText(`Moved to ${target.name}`, { exact: true })).toHaveCount(0)
+    await acceptanceCrop(second.locator('[data-flow-toast][data-kind="loading"]'), 'desktop-team-pending')
+    await acceptanceCrop(trigger, 'desktop-team-disabled')
+  } finally { release() }
+  const response = await saved
+  expect(response.status()).toBe(200)
+  const moved = await response.json() as Issue
+  expect(moved).toMatchObject({ team: { id: target.id }, version: issue.version + 1 })
+  expect(moved.identifier).toMatch(/^OPS-\d+$/)
+  await expect(second.getByText(`Moved to ${target.name}`, { exact: true })).toBeVisible()
+  await expect(second).toHaveURL(new RegExp(`/issue/${moved.identifier}(?:/|$)`))
+  await expect(trigger).toBeEnabled()
+  await expect(trigger).toHaveText(target.name)
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await setAcceptanceAppearance(page, { locale: 'en-US', colorScheme: 'light' })
+  await page.goto(`/${workspaceKey}/issue/${moved.identifier}`)
+  const reopened = page.locator('.issue-properties').getByRole('combobox', { name: 'Change team', exact: true })
+  await expect(reopened).toHaveText(target.name)
+  await acceptanceCrop(reopened, 'desktop-team-selected')
 })
 
 test('saves a label while the authorized issue baseline is unavailable', async ({ context, page, request, workspaceKey }) => {
