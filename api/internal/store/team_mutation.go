@@ -1157,6 +1157,11 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 			}
 		}
 	}
+	if event != nil && event.Type == "team.settings_updated" && tx.dialect != "sqlite" && tx.database.journalReady.Load() {
+		// These are the patch's final canonical record writes. Give the journal
+		// their stored bytes so it can project the catalog without rereading them.
+		tx.journalCatalogInputs = make(map[recordJournalDirty]recordJournalCatalogInput, len(rows))
+	}
 	if err := writeMetadataRecordChanges(ctx, tx, workspaceKey, newIssueReferences(domain.Bootstrap{Users: next.Users}), rows); err != nil {
 		return 0, err
 	}
@@ -1309,13 +1314,17 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 
 func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string, upserts []metadataRecordChange) error {
 	bases := map[string]int{}
+	orderQuery := `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
+	if tx.journalCatalogInputs != nil {
+		orderQuery += ` FOR UPDATE`
+	}
 	for i, change := range upserts {
 		var existing sql.NullInt64
 		var err error
 		if order, known := tx.recordJournalOrder(workspace, change.field, change.key); known {
 			existing = sql.NullInt64{Int64: order, Valid: true}
 		} else {
-			err = tx.QueryRowContext(ctx, `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, change.field, change.key).Scan(&existing)
+			err = tx.QueryRowContext(ctx, orderQuery, workspace, change.field, change.key).Scan(&existing)
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -1351,6 +1360,13 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		upserts[i].raw = stored
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`, workspace, change.field, change.key, order, stored); err != nil {
 			return err
+		}
+		if tx.journalCatalogInputs != nil && tx.journalToken != "" {
+			dirty := recordJournalDirty{workspace: workspace, field: change.field, id: change.key, source: "workspace_metadata_records"}
+			if tx.dialect == "postgres" {
+				dirty.workspace, dirty.id = StripNUL(dirty.workspace), StripNUL(dirty.id)
+			}
+			tx.journalCatalogInputs[dirty] = recordJournalCatalogInput{raw: stored, order: existing}
 		}
 		if err := syncMetadataSearchDocument(ctx, tx, workspace, change.field, change.key, []byte(change.raw)); err != nil {
 			return err

@@ -20,6 +20,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Integration delivery retries use the selected record writer. Run `server metadata-prepare` after restoring a backup and before restarting delivery workers.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Reuse written team settings records for catalog maintenance on PostgreSQL and MySQL.
+- Cover the runtime-only document subscriber lookup in the Bootstrap field guard.
 - Show the restored document version while the background refresh is still loading.
 - Show a document template once in every open tab when it is applied, using the saved collaboration state.
 - Preserve the admitted bearer identity for MCP team settings writes and recheck project and initiative reads when unrelated metadata changes.

@@ -24,21 +24,22 @@ func TestProjectionScalarAdmission(t *testing.T) {
 	const want = (1+2+0+2)*32 + 4096
 	read := &DocumentRead{owner: &ResourceRead{store: view}}
 	defer read.Close()
-	var observed string
+	var queries []string
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-		if strings.Contains(query, "SELECT COUNT(*),COALESCE(SUM(") {
-			observed = query
-		}
+		queries = append(queries, query)
 	})
 	if err := read.documentProjectionRows(ctx, columns, from, args...); err != nil {
 		t.Fatal("integer/negative/null/UTF-8 scalar projection failed", err)
 	}
-	if observed == "" || view.MetadataWorkUsedForTesting() != want {
-		t.Fatal("scalar preflight did not retain exact textual-byte admission", observed, view.MetadataWorkUsedForTesting(), want)
+	if len(queries) != 1 {
+		t.Fatalf("scalar preflight ran %d SQL statements, want 1", len(queries))
 	}
-	if view.dialect == "postgres" && (!strings.Contains(observed, "OCTET_LENGTH(CAST(u.active AS TEXT))") ||
-		!strings.Contains(observed, "OCTET_LENGTH(CAST(-7 AS TEXT))")) {
-		t.Fatal("PostgreSQL projection counted numeric scalars without text conversion", observed)
+	if got := view.MetadataWorkUsedForTesting(); got != want {
+		t.Fatalf("scalar preflight retained %d bytes, want %d", got, want)
+	}
+	if view.dialect == "postgres" && (!strings.Contains(queries[0], "OCTET_LENGTH(CAST(u.active AS TEXT))") ||
+		!strings.Contains(queries[0], "OCTET_LENGTH(CAST(-7 AS TEXT))")) {
+		t.Fatal("PostgreSQL projection counted numeric scalars without text conversion", queries[0])
 	}
 	read.Close()
 	if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {

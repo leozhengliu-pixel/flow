@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -129,9 +130,42 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					if settings.Description != description {
 						t.Fatal("team patch was not published")
 					}
+					assertTeamPatchCatalog(t, db, teamID)
 				})
 			}
 		})
+	}
+}
+
+func assertTeamPatchCatalog(t *testing.T, db *scaleDatabase, teamID string) {
+	t.Helper()
+	rows := db.query(t, `SELECT r.field,r.record_key,r.collection_order,r.data,c.collection_order,c.body_bytes,c.version
+		FROM workspace_metadata_records r JOIN metadata_catalog c
+		ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
+		WHERE r.workspace_key=? AND r.field IN ('teams','teamSettings')`, db.key)
+	defer rows.Close()
+	var fields []string
+	for rows.Next() {
+		var field, id, version string
+		var order, catalogOrder, bodyBytes int64
+		var raw []byte
+		if err := rows.Scan(&field, &id, &order, &raw, &catalogOrder, &bodyBytes, &version); err != nil {
+			t.Fatal(err)
+		}
+		if id != teamID {
+			continue
+		}
+		if digest := fmt.Sprintf("%x", sha256.Sum256(raw)); order != catalogOrder || int64(len(raw)) != bodyBytes || digest != version {
+			t.Errorf("catalog %s order/bytes/hash = %d/%d/%s, want %d/%d/%s", field, catalogOrder, bodyBytes, version, order, len(raw), digest)
+		}
+		fields = append(fields, field)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(fields)
+	if !slices.Equal(fields, []string{"teamSettings", "teams"}) {
+		t.Fatalf("catalog fields for %s: %v", teamID, fields)
 	}
 }
 

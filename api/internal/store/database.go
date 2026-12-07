@@ -178,6 +178,7 @@ type sqlTx struct {
 	journalFinal         bool
 	journalCounts        map[string]bool
 	journalOrder         recordJournalOrder
+	journalCatalogInputs map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps map[string]*metadataCommitStamp
 	writeLockAcquired    time.Time
 	commitStarted        bool
