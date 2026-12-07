@@ -10,7 +10,7 @@ The response remains a JSON array. `GET /api/reviews?limit=50` starts a list and
 
 ## Seeded MySQL measurements
 
-MySQL 8.4, with bounded metadata enabled. Each run seeded 6,000 reviews, 12,000 issues, and 6,000 unrelated documents. A signed-in workspace member made five successive `GET /api/reviews?limit=50` requests. A quarter of linked issues belonged to a private team. The baseline used the handler and authorization code from `088e1bbef` through a Go overlay. Both runs used the same fixture and SQL observer.
+MySQL 8.4, with bounded metadata enabled. Each run seeded 6,000 reviews, 12,000 issues, and 6,000 unrelated documents. A signed-in workspace member made five successive `GET /api/reviews?limit=50` requests. A quarter of linked issues belonged to a private team. The baseline used the handler and authorization code from `088e1bbef` through a Go overlay. Both runs used the same fixture and SQL observer. The after measurements cover the first page of an individual request.
 
 | Median across five requests | Before | After |
 |---|---:|---:|
@@ -36,8 +36,8 @@ Heavy commands ran through `~/.flow-local/heavy.sh` with `GOFLAGS=-p=2`. The SQL
 
 | Check | Exit code |
 |---|---:|
-| SQLite static selector in `./cmd/server`, three invocations | `0`, `0`, `0` |
-| SQLite static selector in `./internal/store` and `./internal/telemetry` | `0`, `0` |
+| SQLite static selector in `./cmd/server`, three invocations | `0`, `0`, `0` (the `TestScaleP21` split had no matches) |
+| SQLite static selector in `./internal/store` and `./internal/telemetry` | `0`, `0` (the telemetry selector had no matches) |
 | Focused telemetry tests in `./internal/telemetry` | `0` |
 | `go vet ./...` | `0` |
 | MySQL `go test -overlay=<before-or-after>.json ./cmd/server -run '^TestReviewList312Measurement$' -count=1 -v` | `0` before, `0` after |
@@ -69,7 +69,9 @@ PostgreSQL's cycle and scoped-read fixtures hit the same limit with smaller buff
 
 ## Browser verification
 
-In each language, Chromium used Sync now on `/<workspace>/reviews` and received two one-row pages from the scratch API with the same `X-Workspace-Key`. The probe set the page limit to one and supplied a fake import result. It checked hover, keyboard focus, the disabled busy state, and both rows after the refresh. The existing layout exposes Sync now at desktop widths. The Chinese probe resized the refreshed list to 390 × 844.
+On desktop, open `/<workspace>/reviews` as a workspace admin and click **Sync now**. In each language, Chromium used that action and received two one-row pages from the scratch API with the same `X-Workspace-Key`. The probe set the page limit to one and supplied a fake import result. It checked hover, keyboard focus, the disabled busy state, and both rows after the refresh. The Chinese probe resized the refreshed list to 390 × 844.
 
 - English light desktop at 1440 × 900 shows both review titles and the sync confirmation. [Screenshot](/tmp/codex-reviews-list-312/shots/reviews-en-US.png)
 - Chinese dark at 390 × 844 shows both rows, a clipped long title, and the translated sync confirmation. [Screenshot](/tmp/codex-reviews-list-312/shots/reviews-zh-CN.png)
+
+Both disposable database containers were removed. Production-image verification is pending with the lead.
