@@ -2870,6 +2870,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         void acknowledged.catch(() => undefined);
         return applyOptimisticIssue(stored, input, data);
       }
+      if (!stillInWorkspace()) throw new ApiError('Sync authorization changed', 403);
     }
     const pending = issueEditBursts.current.get(issue.id);
     const current =
@@ -2890,10 +2891,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     replaceIssue(optimistic);
     try {
-      const updated = await updateIssue(issue.id, {
-        ...input,
-        expectedVersion: current.version,
-      });
+      const updated = await updateIssue(issue.id, { ...input, expectedVersion: current.version }, data?.workspace.urlKey);
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
       return updated;

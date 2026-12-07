@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test'
+import { expect, type Response } from '@playwright/test'
+import { acceptanceCrop, setAcceptanceAppearance, withinBudget } from '../acceptance-fixture'
 import { readLocalRow, test } from './fixture'
 
 test.use({ workspaceNamePrefix: 'Outbox rebuild' })
@@ -62,4 +63,83 @@ test('saves a label while the authorized issue baseline is unavailable', async (
   const issue = await request.get(path, { headers })
   expect(issue.ok()).toBe(true)
   expect(await issue.json()).toMatchObject({ version: version + 1, labels: [{ id: labelId }] })
+})
+
+test.describe('phone issue properties', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('saves an assignee when the retained authorization is invalidated at the tap', async ({ context, page, request, workspaceKey }) => {
+    if (process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1') {
+      await context.addCookies((await request.storageState()).cookies)
+    }
+    const headers = { 'X-Workspace-Key': workspaceKey }
+    await setAcceptanceAppearance(page, { locale: 'zh-CN', colorScheme: 'light' }, workspaceKey)
+    expect((await request.patch('/api/account/settings', { headers, data: { pulseSchedule: 'never', timezone: 'UTC' } })).ok()).toBe(true)
+    const { workspace, viewer, teams: [team], states } = await (await request.get('/api/bootstrap', { headers })).json()
+    const state = states.find((state: { type: string; teamId?: string }) => state.type === 'unstarted' && !state.teamId)
+    const title = 'Issue open during an authorization refresh'
+    const created = await request.post('/api/issue-records', { headers, data: { teamId: team.id, stateId: state.id, title } })
+    expect(created.status()).toBe(201)
+    const { id, version } = await created.json()
+    const path = `/api/issue-records/${id}`
+    const isEdit = (response: Response) => new URL(response.url()).pathname === path && response.request().method() === 'PATCH'
+    const writes: Array<string | undefined> = []
+    const errors: string[] = []
+    page.on('request', req => {
+      if (new URL(req.url()).pathname === path && req.method() === 'PATCH') writes.push(req.headers()['x-flow-local-mutation'])
+    })
+    page.on('pageerror', error => errors.push(error.message))
+
+    await page.goto(`/${workspaceKey}/team/${team.key.toLowerCase()}/all`)
+    await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toMatchObject({ resume: { schema: 2 } })
+    await page.getByText(title, { exact: true }).tap()
+    const properties = page.locator('.issue-mobile-properties')
+    await properties.locator('[data-property="status"]').tap()
+    const [status] = await Promise.all([
+      page.waitForResponse(isEdit),
+      page.getByRole('option', { name: /^(Done|\u5df2\u5b8c\u6210|\u5b8c\u6210)(?:\s|$)/ }).tap(),
+    ])
+    expect(status.status()).toBe(200)
+    expect(await status.json()).toMatchObject({ version: version + 1, state: { type: 'completed' } })
+    const mutationId = status.request().headers()['x-flow-local-mutation']
+    expect(mutationId).toMatch(/^[0-9a-f-]{36}$/)
+    await expect.poll(() => readLocalRow(page, mutationId, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: true } })
+
+    const assigneeSelector = '.issue-mobile-assignee [data-property="assignee"]'
+    const assignee = properties.locator(assigneeSelector)
+    await assignee.tap()
+    const option = page.getByRole('option').filter({ hasText: viewer.displayName })
+    await expect(option).toHaveAttribute('aria-checked', 'false')
+    await acceptanceCrop(option, 'phone-assignee-before-authorization-refresh')
+    // Apply the deletion marker before React handles the tap, while the issue
+    // detail still has the retained outbox in its render-time scope.
+    await option.evaluate((element, key) => {
+      const retained = localStorage.getItem(key)
+      if (!retained) throw new Error('Expected a retained local store')
+      element.addEventListener('click', () => {
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(retained), deleting: true }))
+        performance.mark('fixture:outbox-retired')
+      }, { capture: true, once: true })
+    }, `flow:local-store:flow-ls:${encodeURIComponent(viewer.id)}:${encodeURIComponent(workspace.id)}`)
+
+    const releaseWrite = Promise.withResolvers<void>()
+    await page.route(url => url.pathname === path, async route => {
+      if (route.request().method() === 'PATCH') await releaseWrite.promise
+      await route.continue()
+    })
+    const pending = page.waitForResponse(isEdit)
+    void pending.catch(() => undefined)
+    try {
+      await withinBudget(page, 'Assign during authorization refresh', option, 'click', () => option.tap(), { selector: assigneeSelector, text: viewer.displayName })
+    } finally { releaseWrite.resolve() }
+    const saved = await pending
+    expect(await page.evaluate(() => performance.getEntriesByName('fixture:outbox-retired').length)).toBe(1)
+    expect(saved.status()).toBe(200)
+    expect(saved.request().headers()['x-workspace-key']).toBe(workspaceKey)
+    expect(saved.request().postDataJSON()).toMatchObject({ assigneeId: viewer.id, expectedVersion: version + 1 })
+    expect(writes).toEqual([mutationId, undefined])
+    expect(errors).toEqual([])
+    expect(await (await request.get(path, { headers })).json()).toMatchObject({ version: version + 2, assignee: { id: viewer.id } })
+    await acceptanceCrop(assignee, 'phone-assignee-saved-during-authorization-refresh')
+  })
 })

@@ -2934,11 +2934,15 @@ export function createRecurringIssue(teamId: string, input: RecurringIssueCreate
 export function updateIssue(
   issueId: string,
   input: IssueUpdateInput,
+  workspaceKey?: string,
 ): Promise<Issue> {
   const path = `/api/issue-records/${issueId}`;
   // Writes of one issue run in order, each sending the version the one
   // before it returned (see issue-mutation-queue).
-  return queueIssueUpdate(issueId, path, input, (body) => request(path, jsonRequest("PATCH", body)));
+  return queueIssueUpdate(issueId, path, input, (body) => {
+    const init = jsonRequest("PATCH", body);
+    return request(path, workspaceKey ? { ...init, headers: { ...init.headers, "X-Workspace-Key": workspaceKey } } : init);
+  });
 }
 export function shareIssue(issueId: string): Promise<{ issue: Issue; token: string; url: string }> {
   return request(`/api/issues/${issueId}/share`, jsonRequest("POST", {}));

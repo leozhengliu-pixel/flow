@@ -17,7 +17,7 @@ type EditConfirmation = { issue: Issue } | { rebaseVersion?: number }
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
   if (input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
-  return tab ? tab.enqueue(issueId, input) : Promise.reject(new ApiError('Could not update issue', 503))
+  return tab ? tab.enqueue(issueId, input) : Promise.resolve(undefined)
 }
 
 export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError) => void, showPending: (view?: LocalOutboxView) => void) {
@@ -49,13 +49,16 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   const path = (id: string) => `/api/issue-records/${encodeURIComponent(id)}`
   const headers = () => ({ 'X-Workspace-Key': workspaceKey, [LOCAL_STORE_HEADER]: viewerId })
   const authorized = async (signal: AbortSignal) => {
-    if (!valid()) throw new ApiError('Sync authorization changed', 403)
+    if (!valid()) return false
     const manifest = await readLocalIssueManifest(scope, false, signal).catch(async error => {
       if (!signal.aborted && valid() && error instanceof ApiError && error.status === 404) await clearLocalStores('access-revoked', viewerId, workspaceKey)
       throw error
     })
-    if (valid() && manifest.authzEpoch !== initial?.authzEpoch) await clearLocalStores('authority-changed', viewerId, workspaceKey)
-    if (!valid()) throw new ApiError('Sync authorization changed', 403)
+    if (!valid()) return false
+    if (manifest.authzEpoch !== initial?.authzEpoch) {
+      await clearLocalStores('authority-changed', viewerId, workspaceKey)
+      return false
+    }
     eligible = manifest.outbox
     return eligible
   }
@@ -200,6 +203,12 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     async enqueue(issueId: string, input: IssueUpdateInput) {
       if (!(eligible ?? await eligibility())) return undefined
       const db = await open()
+      // A retired outbox can decline a fresh edit before staging it. The
+      // caller then uses the regular version-checked issue update.
+      if (!valid()) {
+        db?.close()
+        return undefined
+      }
       if (!db) throw new ApiError('Could not update issue', 503)
       const bytes = JSON.stringify(input).length * 2 + 256
       const edit = { issueId, input, id: crypto.randomUUID(), editor: realtimeClientId(), createdAt: Date.now(), bytes }
