@@ -21,6 +21,8 @@ type metadataInlineRootPage struct {
 	data   []byte
 }
 
+const integrationInlineRootSQLPageBytes = 1 << 20
+
 // Root scanning rereads short keys after skipping each value. Keep two fixed
 // pages so those lookups do not add one SQL statement per metadata property.
 type metadataInlineRootReader struct {
@@ -186,6 +188,17 @@ func (s *SQLiteStore) scanMetadataInlineRoot(ctx context.Context, tx *sqlTx, wor
 	event := integrationDeliveryStreamEvent(ctx)
 	if (event == "integration_delivery.claimed" || event == "integration_delivery.retry") && size > metadataRecordChunkBytes {
 		pageBytes = int(min(int64(MetadataRecordPageMaxBytes), size))
+		if tx.dialect == "sqlite" && size > MetadataRecordPageMaxBytes {
+			owned, err := integrationDeliveryPagesOwned(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			if owned {
+				// SQLite loads the entire BLOB for each SUBSTR. Coalesce the
+				// integration root copy without enlarging the parser pages.
+				pageBytes = int(min(int64(integrationInlineRootSQLPageBytes), size))
+			}
+		}
 	}
 	// Larger SQL reads keep their driver/Scan copies and copy buffer owned;
 	// the two file-backed parser pages remain the ordinary fixed size.

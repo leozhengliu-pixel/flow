@@ -171,8 +171,20 @@ func (r *metadataSnapshotReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 	if pageBytes == 0 {
 		pageBytes = metadataRecordChunkBytes
 	}
-	if pageBytes < 0 || pageBytes > MetadataRecordPageMaxBytes {
+	if pageBytes < 0 || pageBytes > integrationInlineRootSQLPageBytes {
 		return 0, ErrMetadataPageBudget
+	}
+	if pageBytes > MetadataRecordPageMaxBytes {
+		if r.key != (RecordKey{}) || r.snapshot.tx.dialect != "sqlite" {
+			return 0, ErrMetadataPageBudget
+		}
+		owned, err := integrationDeliveryPagesOwned(r.ctx, r.snapshot.tx)
+		if err != nil {
+			return 0, err
+		}
+		if !owned {
+			return 0, ErrMetadataPageBudget
+		}
 	}
 	if offset < 0 {
 		return 0, ErrMetadataRecordQuery
