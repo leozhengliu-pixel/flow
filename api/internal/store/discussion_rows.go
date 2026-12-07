@@ -310,6 +310,26 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	issue = strings.Clone(issue)
 	result := map[string][]domain.Comment{}
 	r.discussion.comments = append(r.discussion.comments, result)
+	if issueCommentCreation(ctx) != nil {
+		if key := CommentCreationKey(ctx); key != "" {
+			existing, err := r.discussionComment(ctx, issue, key)
+			if err != nil {
+				return nil, err
+			}
+			if existing != nil {
+				comments := []domain.Comment{*existing}
+				result[issue] = comments
+				r.discussion.commentSlices = append(r.discussion.commentSlices, comments)
+				return result, nil
+			}
+		}
+		comments, err := loadCommentCreationThread(ctx, r.tx, r.workspace, issue, commentID, r.owner)
+		if len(comments) > 0 {
+			result[issue] = comments
+			r.discussion.commentSlices = append(r.discussion.commentSlices, comments)
+		}
+		return result, err
+	}
 	if commentID == "" {
 		return result, nil
 	}
@@ -368,7 +388,7 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	return result, nil
 }
 
-func (r *issueMutationRows) activeDiscussionNotifications(ctx context.Context, issue string) (map[string][]domain.Notification, error) {
+func (r *issueMutationRows) activeDiscussionNotifications(ctx context.Context, issue string, recipients map[string]bool) (map[string][]domain.Notification, error) {
 	if r == nil {
 		return nil, errMetadataLogicalClosed
 	}
@@ -388,9 +408,11 @@ func (r *issueMutationRows) activeDiscussionNotifications(ctx context.Context, i
 	s := r.owner.store
 	where := "workspace_key=? AND kind='notification' AND resource_id=? AND status='unread' AND " + s.timestampTextKey(s.jsonText("data", "updatedAt")) + ">=?"
 	cutoff := formatStoredTime(time.Now().Add(-6 * time.Hour))
-	err := discussionSelectedRows(ctx, r, "notification", where, []any{r.workspace, issue, cutoff}, " ORDER BY created_at,id", 0, func(notification domain.Notification) error {
-		result[issue] = append(result[issue], notification)
-		return nil
+	err := visitDiscussionAudience(where, []any{r.workspace, issue, cutoff}, recipients, func(filter string, args []any) error {
+		return discussionSelectedRows(ctx, r, "notification", filter, args, " ORDER BY created_at,id", 0, func(notification domain.Notification) error {
+			result[issue] = append(result[issue], notification)
+			return nil
+		})
 	})
 	return result, err
 }

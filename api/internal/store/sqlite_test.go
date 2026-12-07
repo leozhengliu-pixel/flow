@@ -252,10 +252,10 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// The 34 core schema entries include public team routing for webhooks (44).
+	// The 35 core schema entries include the issue comment thread lookup (48).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
-	want := 58
+	want := 59
 	if recordJournalMode("sqlite") != "off" {
 		want += 3 // Content-key and authorization policy migrations run with journal triggers.
 	}

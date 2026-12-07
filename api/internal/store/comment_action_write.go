@@ -466,7 +466,7 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 			return err
 		}
 		data.Activities = map[string][]domain.ActivityEvent{}
-		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0])
+		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], nil)
 		if err != nil {
 			return err
 		}

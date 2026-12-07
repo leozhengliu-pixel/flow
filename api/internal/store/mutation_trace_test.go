@@ -18,6 +18,9 @@ func TestSlowMutationTraceLogsStages(t *testing.T) {
 	traceStart(ctx, "full")
 	traceLocked(ctx)
 	traceMark(ctx, "clone")
+	traceLoadMark(ctx, "issue")
+	traceLoadMark(ctx, "discussion")
+	traceMark(ctx, "load")
 	traceUnlocked(ctx)
 	trace.report("acme", "team.archived", nil)
 	if buffer.Len() != 0 {
@@ -26,7 +29,7 @@ func TestSlowMutationTraceLogsStages(t *testing.T) {
 	trace.start = trace.start.Add(-2 * slowMutationThreshold())
 	trace.report("acme", "team.archived", nil)
 	line := buffer.String()
-	for _, want := range []string{"slow workspace mutation", "event=team.archived", "workspace=acme", "path=full", "lock_wait=", "clone="} {
+	for _, want := range []string{"slow workspace mutation", "event=team.archived", "workspace=acme", "path=full", "lock_wait=", "clone=", "load=", "load_detail=", "issue=", "discussion="} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("log line %q misses %q", line, want)
 		}

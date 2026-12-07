@@ -2548,7 +2548,7 @@ func mentionedUserIDs(data *domain.Bootstrap, issue domain.Issue, activity domai
 	collectMentionIDs(structured, &result)
 	lower := strings.ToLower(text)
 	for _, user := range data.Users {
-		if strings.Contains(lower, "@"+strings.ToLower(user.Email)) || strings.Contains(lower, "@"+strings.ToLower(user.Name)) || strings.Contains(lower, "@"+strings.ToLower(strings.ReplaceAll(user.DisplayName, " ", ""))) {
+		if domain.UserMatchesTextMention(lower, user) {
 			result = appendUnique(result, user.ID)
 		}
 	}

@@ -1938,10 +1938,16 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 			current.Issues = issues
 		}
+		if eventType == "comment.created" {
+			traceLoadMark(ctx, "issue_records")
+		}
 		if !metadataOnly {
 			if err := s.hydrateContentRecordsWithBase(ctx, workspaceKey, &current, base); err != nil {
 				return err
 			}
+		}
+		if eventType == "comment.created" {
+			traceLoadMark(ctx, "content_records")
 		}
 		traceMark(ctx, "load")
 		// Freshly loaded collections are owned by this transaction. Rollback

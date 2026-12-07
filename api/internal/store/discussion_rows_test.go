@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,6 +15,26 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
+
+func TestScaleIssueCommentSubscriptionLookup(t *testing.T) {
+	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "subscriptions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx := t.Context()
+	workspace := repo.Bootstrap().Workspace.URLKey
+	var id, parent, unused int
+	var plan string
+	query := commentSubscriptionLookupSQL + sqliteCommentSubscriptionKey + `=?`
+	err = repo.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, "target-comment").Scan(&id, &parent, &unused, &plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "issue_comment_subscription_idx (workspace_key=? AND <expr>=?)") {
+		t.Fatalf("thread lookup does not seek by workspace and comment: %s", plan)
+	}
+}
 
 func TestDiscussionRows(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
@@ -229,9 +250,9 @@ func TestDiscussionRows(t *testing.T) {
 			return read.loadDiscussionComment(ctx, issue, target)
 		case "notifications":
 			if read == nil {
-				return f.activeDiscussionNotifications(ctx, tx, workspace, issue)
+				return f.activeDiscussionNotifications(ctx, tx, workspace, issue, nil)
 			}
-			return read.activeDiscussionNotifications(ctx, issue)
+			return read.activeDiscussionNotifications(ctx, issue, nil)
 		default:
 			if read == nil {
 				return issueNotificationDeliveries(ctx, tx, workspace, notifications)
@@ -350,7 +371,7 @@ func TestDiscussionRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		notifications, err := read.activeDiscussionNotifications(t.Context(), issue)
+		notifications, err := read.activeDiscussionNotifications(t.Context(), issue, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
