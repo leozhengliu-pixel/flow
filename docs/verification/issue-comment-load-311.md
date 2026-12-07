@@ -2,7 +2,7 @@
 
 `TestScaleIssueCommentCreationLoad` starts with a single root comment and one issue subscriber. It repeats the request after seeding 1,200 unrelated issues, 4,800 unrelated comments with roughly 2 KiB bodies, and 4,800 unrelated thread subscriptions. The record route uses session authentication and the issue record alias. The compatibility case invokes the handler with an admitted actor and sees the earlier reply in the target thread. A third case exercises the scoped writer with bounded metadata disabled.
 
-The SQLite baseline uses `088e1bbef` with the timing probes and fixture. The reported request time covers the in-process HTTP handler. The mutation trace reports load, callback, persistence, and publication separately. Stage totals are rounded down to milliseconds in the trace. The test gates SQL statement counts between the small and large fixtures. `TestScaleIssueCommentSubscriptionLookup` also verifies SQLite seeks to the thread subscription by workspace and comment.
+The SQLite baseline uses `088e1bbef` with the timing probes and fixture. The reported request time covers the in-process HTTP handler. The mutation trace reports load, callback, persistence, and publication separately. Stage totals are rounded down to milliseconds in the trace. The test gates SQL statement counts between the small and large fixtures. `TestScaleIssueCommentSubscriptionLookup` seeds 2,048 subscriptions and checks that the database seeks to the target thread. `TestDiscussionRows` runs the same plan check in the MySQL and PostgreSQL suites.
 
 ## Seeded SQLite baseline
 
@@ -32,7 +32,7 @@ The record route already entered the scoped discussion writer on the baseline. I
 | Display references | 0.060 ms | 0.035 ms | 0.036 ms |
 | Callback materialization | 0.101 ms | 0.094 ms | — |
 
-The compatibility case with bounded metadata disabled measures the scoped mutation and the handler's existing post-response comment action check. That check can use a workspace read when the handler has no authorization projection. The regression checks SQL statements observed on the request context and the SQLite subscription lookup plan. Plain-text mentions can inspect user headers to preserve name and email matching. Historically inline subscriptions use a filtered fallback.
+The compatibility case with bounded metadata disabled measures the scoped mutation and the handler's existing post-response comment action check. That check can use a workspace read when the handler has no authorization projection. The regression checks SQL statements observed on the request context and uses query plans to check the subscription seek. Plain-text mentions can inspect user headers to preserve name and email matching. Historically inline subscriptions use a filtered fallback.
 
 ## Verification commands
 
@@ -74,10 +74,11 @@ The additional SQLite notification and receipt check exited 0 with 6.6% server p
 "$heavy" go test -p 1 ./cmd/server -run '^Test(FormerMembersAreNotNewlyMentioned|FormerMembersAreNotNewlyAssignedOrNotified|NotificationRoutingMentionsAggregationAndPreferences|NotificationMentionCollectorsIgnoreResourceMentions|ThreadReplyFanOut|MCPWriteReceiptsAfterCommit)$' -count=1 -timeout=10m -covermode=atomic
 ```
 
-The SQLite thread subscription query-plan test exited 0.
+The SQLite thread subscription query-plan test exited 0. The recheck with the seeded plan test also exited 0, with 3.4% server coverage and 9.3% store coverage.
 
 ```bash
 "$heavy" go test -p 1 ./internal/store -run '^TestScaleIssueCommentSubscriptionLookup$' -count=1 -timeout=5m -v
+"$heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL go test -p 1 ./cmd/server ./internal/store -run '^Test(ScaleIssueCommentCreationLoad|ScaleIssueCommentSubscriptionLookup|DiscussionRows|SchemaMigrationsAreVersionedAndIdempotent|NativeDiscussionWriteGolden|DiscussionRoutesGolden|SlowMutationTraceLogsStages|SlowMutationRequestTraceNestsWrites)$' -count=1 -timeout=12m -covermode=atomic -coverprofile="$scratch/sqlite-plan-recheck.out"
 ```
 
 The comment, discussion, and related `TestScale*` cases exited 0 in server and store. Domain has no `TestScale*` cases.
@@ -100,13 +101,25 @@ The dialect shard partition check exited 0. The new server regression belongs to
 
 ## Docker verification
 
-The MySQL start attempt returned exit 75 because `flow-codex-reviews-list-312-postgres` occupied the shared database slot. PostgreSQL startup and both dialect test runs remain pending until that slot is released.
+An initial MySQL launch returned exit 75 while another task held the shared database slot. The next launch and the focused server test command exited 0. Another task started a second container during that run. The runner stopped after the server tests and removed its MySQL container with exit 0. The remaining checks hold the shared lock from startup through cleanup.
 
-The dialect checks use MySQL 8.4 and PostgreSQL 17 containers with loopback-only ports and a 1,500 MiB memory limit. Run the commands from `api/` with `FLOW_TEST_DATABASE_DRIVER` set to `mysql` or `postgres` and `FLOW_TEST_DATABASE_URL` set to the corresponding disposable database.
+That first MySQL run used an expression index. On the authenticated route the thread subscription stage took 0.660 ms in the small fixture and 15.213 ms in the large fixture. Both requests executed 82 SQL statements. The plan regression exited 1 against that implementation. MySQL chose `PRIMARY`, used `workspace_key` and `field` as key parts, and estimated examining 1,052 rows. Migration 48 uses a generated `BINARY(32)` column on MySQL so the lookup can seek on its computed comment key.
+
+The focused MySQL store command on the updated migration exited 0. Its seeded `TestDiscussionRows/subscription-lookup` check verified the result and the three-part `issue_comment_subscription_idx` seek. Container cleanup exited 0. A PostgreSQL launch attempt returned exit 75 while the shared database slot was occupied.
+
+| Database | Focused store | Focused server | Server dialect shard 4/12 | Store dialect shard 4/4 |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL | 0 | Queued | Queued | Queued |
+| PostgreSQL | Queued | Queued | Queued | Queued |
+
+The dialect checks use MySQL 8.4 and PostgreSQL 17 containers with loopback-only ports and a 1,500 MiB memory limit. Run the commands from `api/` with `FLOW_TEST_DATABASE_DRIVER` set to `mysql` or `postgres` and `FLOW_TEST_DATABASE_URL` set to the corresponding disposable database. The MySQL overlay substitutes the writer file from `43c023e39` while keeping the plan assertion.
 
 ```bash
+"$heavy" go test -overlay="$scratch/mysql-plan-before.overlay.json" -p 1 ./internal/store -run '^TestScaleIssueCommentSubscriptionLookup$' -count=1 -timeout=5m -v
 "$heavy" env FLOW_SLOW_MUTATION_MS=1 go test -p 1 ./cmd/server -run '^Test(ScaleIssueCommentCreationLoad|NativeDiscussionWriteGolden|DiscussionRoutesGolden|PublicCommentsHTTPDifferential|ThreadSubscriptionRoutesDifferential|ContentStateRouteDifferential|HTTPCreateRetryAfterCommit|ScaleRecipientPermissionDifferential)$' -count=1 -timeout=18m -v
 "$heavy" go test -p 1 ./internal/store -run '^Test(DiscussionRows|DiscussionWriterGolden|DiscussionOrdinalScopeGolden|DiscussionMetadataAtomicPublication|OrdinaryDiscussionWriterGolden|ScaleCommitBeforeNotificationRecovery)$' -count=1 -timeout=12m
 pattern=$("$heavy" env GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE="$FLOW_TEST_DATABASE_DRIVER" ../scripts/ci/go-test-shard.sh run ./cmd/server 4 12)
-"$heavy" env -u FLOW_SLOW_MUTATION_MS go test -json -p 1 ./cmd/server -run "$pattern" -count=1 -timeout=26m -covermode=atomic -coverprofile="$scratch/$FLOW_TEST_DATABASE_DRIVER-shard.out"
+"$heavy" env -u FLOW_SLOW_MUTATION_MS timeout --kill-after=10s 26m go test -json -p 1 ./cmd/server -run "$pattern" -count=1 -timeout=25m -covermode=atomic -coverprofile="$scratch/$FLOW_TEST_DATABASE_DRIVER-shard.out"
+pattern=$("$heavy" env GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE="$FLOW_TEST_DATABASE_DRIVER" ../scripts/ci/go-test-shard.sh run ./internal/store 4 4)
+"$heavy" env -u FLOW_SLOW_MUTATION_MS timeout --kill-after=10s 26m go test -json -p 1 ./internal/store -run "$pattern" -count=1 -timeout=25m -covermode=atomic -coverprofile="$scratch/$FLOW_TEST_DATABASE_DRIVER-store-shard.out"
 ```
