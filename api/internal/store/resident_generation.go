@@ -82,6 +82,17 @@ func (r residentImageRequest) buildFields() []string {
 	return nil
 }
 
+func (r residentImageRequest) matchFields() []string {
+	switch r.scope {
+	case residentImageBootstrap:
+		return residentBootstrapFields
+	case residentImageAuthenticatedBootstrap:
+		return residentAuthenticatedBootstrapFields
+	default:
+		return nil
+	}
+}
+
 type residentImageScope uint8
 
 const (
@@ -558,7 +569,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		return
 	}
 	residentImageBuilt.Add(1)
-	r.storeColdImage(workspace, image, budget)
+	r.storeColdImage(ctx, workspace, image, request.matchFields(), budget)
 	b.clearVerdict(key)
 	out.image, out.bytes = image, image.bytes
 }
@@ -624,7 +635,7 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 		r.residentBuilds.recordVerdict(key, budget, image.bytes, observe.fields)
 		return image, false, ctx.Err()
 	}
-	r.storeColdImage(workspace, image, budget)
+	r.storeColdImage(ctx, workspace, image, nil, budget)
 	r.residentBuilds.clearVerdict(key)
 	return image, true, ctx.Err()
 }
@@ -634,14 +645,7 @@ func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace 
 	if image == nil {
 		return nil, nil
 	}
-	var fields []string
-	switch request.scope {
-	case residentImageBootstrap:
-		fields = residentBootstrapFields
-	case residentImageAuthenticatedBootstrap:
-		fields = residentAuthenticatedBootstrapFields
-	}
-	current, err := coldImageCurrent(ctx, image, request.source, fields)
+	current, err := coldImageCurrent(ctx, image, request.source, request.matchFields())
 	if err != nil || !current {
 		return nil, err
 	}

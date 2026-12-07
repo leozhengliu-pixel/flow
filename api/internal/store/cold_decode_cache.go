@@ -511,13 +511,22 @@ func coldOrdinalBytes(value reflect.Value) int64 {
 	return int64(decodedMapBytes(value.Len(), reflect.TypeFor[string]().Size()+reflect.TypeFor[[]int]().Size())) + int64(value.Len())*32 + 128
 }
 
-// storeColdImage keeps image as workspace's cached image when it is the
-// installed generation, then trims the cache to budget.
-func (r *metadataResidency) storeColdImage(workspace string, image *coldDecodedImage, budget int64) {
+// A projected image can survive an install during its build. Publish it only
+// if the new source still has the same projected frame origins.
+func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string, image *coldDecodedImage, fields []string, budget int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.logical[workspace] != image.source || image.bytes > budget {
+	installed := r.logical[workspace]
+	if installed == nil || image.bytes > budget {
 		return
+	}
+	if installed != image.source {
+		if fields == nil || installed.behind.Load() || installed.Stamp().workspaceID != image.source.Stamp().workspaceID {
+			return
+		}
+		if matches, err := coldImageCurrent(ctx, image, installed, fields); err != nil || !matches {
+			return
+		}
 	}
 	cache := &r.coldImages
 	cache.mu.Lock()

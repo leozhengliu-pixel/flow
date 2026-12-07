@@ -182,9 +182,19 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			return nil, accessChangedDuringRead(err)
 		}
 		if adopted = r.owner.adoptDirectorySnapshotSource(ctx, workspace, stamp); adopted {
-			// Match the snapshot before building or borrowing its image. An
-			// image build may wait for work admission, so do it after release.
 			if !resident {
+				return tx, nil
+			}
+			// An unrelated commit can install a new source while we wait for
+			// the image. Reuse it under this snapshot if its frames still match.
+			matches, err := coldImageCurrent(ctx, image, r.owner.source, residentAuthenticatedBootstrapFields)
+			if err != nil {
+				return nil, err
+			}
+			if matches {
+				if err := r.useResidentImage(ctx, image); err != nil {
+					return nil, err
+				}
 				return tx, nil
 			}
 		}
@@ -195,6 +205,7 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			}
 			return tx, nil
 		}
+		// A new image can wait for work admission, so release the snapshot first.
 		if err := tx.Rollback(); err != nil {
 			return nil, err
 		}

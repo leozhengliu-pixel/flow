@@ -45,8 +45,25 @@ type legacyResponseSpool struct {
 	bodyStarted    bool
 	// early sends the status and headers as soon as the producer writes them
 	// while the body is still spooled; headerSent records that they went out.
-	early      bool
-	headerSent bool
+	early          bool
+	headerSent     bool
+	firstPageBytes int
+}
+
+// Called by the bounded paged bootstrap after its read and output admission.
+// Send one page while the producer is active, then detach the remaining body.
+func streamIssueBootstrapFirstPage(w http.ResponseWriter) {
+	for w != nil {
+		if spool, ok := w.(*legacyResponseSpool); ok {
+			spool.firstPageBytes = 64 << 10
+			return
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = unwrapper.Unwrap()
+	}
 }
 
 // sendHeader sends the response status once.
@@ -126,13 +143,41 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 	}
-	if w.passthrough {
-		n, err := w.ResponseWriter.Write(p)
-		if err == nil && n != len(p) {
-			err = io.ErrShortWrite
+	if w.firstPageBytes > 0 && w.status == http.StatusOK && len(p) != 0 && (w.signing == nil || w.signing.encoded) {
+		w.sendHeader()
+		size := min(len(p), w.firstPageBytes)
+		n, err := w.writeDirect(p[:size])
+		if err != nil {
+			return n, err
 		}
-		w.err = err
-		return n, err
+		w.firstPageBytes -= n
+		if w.firstPageBytes == 0 {
+			if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				w.err = err
+				return n, err
+			}
+		}
+		if n == len(p) {
+			return n, nil
+		}
+		rest, err := w.writeBody(p[n:])
+		return n + rest, err
+	}
+	return w.writeBody(p)
+}
+
+func (w *legacyResponseSpool) writeDirect(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+func (w *legacyResponseSpool) writeBody(p []byte) (int, error) {
+	if w.passthrough {
+		return w.writeDirect(p)
 	}
 	if w.file != nil {
 		n, err := w.file.Write(p)
@@ -148,16 +193,12 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		removeLegacySpool(w.file)
 		w.file = nil
 		w.passthrough = true
-		written, err := w.ResponseWriter.Write(p[n:])
-		if err == nil && written != len(p)-n {
-			err = io.ErrShortWrite
-		}
-		w.err = err
+		written, err := w.writeDirect(p[n:])
 		return n + written, err
 	}
 	w.passthrough = true
 	w.sendHeader()
-	return w.ResponseWriter.Write(p)
+	return w.writeDirect(p)
 }
 func (w *legacyResponseSpool) Flush() {
 	if w.status == 0 {
@@ -302,7 +343,7 @@ func (s *server) signedFileURLsStream(w http.ResponseWriter, r *http.Request, ne
 			return
 		}
 	}
-	if err := sendLegacySpool(r.Context(), w, spool.status, file); err != nil {
+	if err := spool.send(r.Context()); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
