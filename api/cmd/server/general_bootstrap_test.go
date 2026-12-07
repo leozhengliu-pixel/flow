@@ -388,7 +388,7 @@ func TestGeneralBootstrapHTTP(t *testing.T) {
 			if test.signed && (bytes.Contains(bounded.body, []byte("/uploads/")) || !bytes.Contains(bounded.body, []byte("/api/files/"))) {
 				t.Fatal("bootstrap signatures or nested signed references differ")
 			}
-			if test.signed && test.spool < 1024*1024 && (oldTrace.direct == 0 || boundedTrace.direct == 0) {
+			if test.signed && test.spool < 1024*1024 && (oldTrace.directBytes == 0 || boundedTrace.directBytes == 0) {
 				t.Fatal("bootstrap response did not exercise direct spool fallback")
 			}
 			if test.key == nil && test.user.ID == f.data.Viewer.ID {
