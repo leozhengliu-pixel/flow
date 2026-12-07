@@ -20,11 +20,16 @@ test('saves a label while the authorized issue baseline is unavailable', async (
   const label = await request.post('/api/labels', { headers, data: { name, color: '#676f88' } })
   expect(label.status()).toBe(201)
   const { id: labelId } = await label.json()
+  const comment = 'Activity visible during the baseline refresh'
+  expect((await request.post(`/api/issues/${id}/comments`, { headers, data: { body: comment } })).status()).toBe(201)
 
   await page.goto(`/${workspaceKey}/team/${team.key.toLowerCase()}/all`)
   await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toMatchObject({ resume: { schema: 2 } })
   await page.getByText(title, { exact: true }).first().click()
-  await page.getByRole('button', { name: 'Add labels', exact: true }).click()
+  await expect(page.getByText(comment, { exact: true })).toBeVisible()
+  const trigger = page.getByRole('button', { name: 'Add labels', exact: true })
+  await trigger.click()
+  const originalTrigger = await trigger.elementHandle()
   const option = page.getByRole('option', { name, exact: true })
   await expect(option).toHaveAttribute('aria-checked', 'false')
 
@@ -49,17 +54,37 @@ test('saves a label while the authorized issue baseline is unavailable', async (
   }), `flow-ls:${encodeURIComponent(viewer.id)}:${encodeURIComponent(workspace.id)}`)
 
   const path = `/api/issue-records/${id}`
-  const [saved] = await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'PATCH'),
-    option.click(),
-  ])
-  await expect(page.locator('html')).toHaveAttribute('data-fixture-read-model-reset', 'done')
-  expect(saved.status()).toBe(200)
-  expect(await saved.json()).toMatchObject({ version: version + 1 })
-  const mutationId = saved.request().headers()['x-flow-local-mutation']
-  expect(mutationId).toMatch(/^[0-9a-f-]{36}$/)
-  await expect.poll(() => readLocalRow(page, mutationId, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: true } })
+  const release = Promise.withResolvers<void>()
+  let refreshing = false
+  await page.route('**/api/issue-records/bootstrap', async route => {
+    if (route.request().headers()['x-flow-projection'] === 'issue-detail') {
+      refreshing = true
+      await release.promise
+    }
+    await route.continue()
+  })
+  const newLabel = 'Label added during refresh'
+  try {
+    const [saved] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'PATCH'),
+      option.click(),
+    ])
+    await expect(page.locator('html')).toHaveAttribute('data-fixture-read-model-reset', 'done')
+    expect(saved.status()).toBe(200)
+    expect(await saved.json()).toMatchObject({ version: version + 1 })
+    const mutationId = saved.request().headers()['x-flow-local-mutation']
+    expect(mutationId).toMatch(/^[0-9a-f-]{36}$/)
+    await expect.poll(() => readLocalRow(page, mutationId, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: true } })
+    await expect.poll(() => refreshing).toBe(true)
+    expect(await originalTrigger.evaluate(button => button.isConnected)).toBe(true)
+    await expect(option).toHaveAttribute('aria-checked', 'true')
+    await acceptanceCrop(page.locator('.property-command-labels'), 'labels-during-baseline-refresh')
+    expect((await request.post('/api/labels', { headers, data: { name: newLabel, color: '#676f88' } })).status()).toBe(201)
+  } finally { release.resolve() }
+  await expect(page.getByRole('option', { name: newLabel, exact: true })).toBeVisible()
   await expect(option).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByText(comment, { exact: true })).toBeVisible()
+  expect(await originalTrigger.evaluate(button => button.isConnected)).toBe(true)
   const issue = await request.get(path, { headers })
   expect(issue.ok()).toBe(true)
   expect(await issue.json()).toMatchObject({ version: version + 1, labels: [{ id: labelId }] })
@@ -140,6 +165,9 @@ test.describe('phone issue properties', () => {
     expect(writes).toEqual([mutationId, undefined])
     expect(errors).toEqual([])
     expect(await (await request.get(path, { headers })).json()).toMatchObject({ version: version + 2, assignee: { id: viewer.id } })
-    await acceptanceCrop(assignee, 'phone-assignee-saved-during-authorization-refresh')
+    // Verify the saved value on a fresh page after retiring the local authorization.
+    await page.reload()
+    await expect(assignee).toContainText(viewer.displayName)
+    await acceptanceCrop(assignee, 'phone-assignee-after-authorization-refresh')
   })
 })

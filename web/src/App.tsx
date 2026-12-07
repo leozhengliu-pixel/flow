@@ -543,10 +543,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     if (openLocalWorkspace && openLocalViewer) return keepLocalWorkspaceOpen(openLocalViewer, openLocalWorkspace);
   }, [openLocalWorkspace, openLocalViewer]);
-  const localCheckpointRef = useRef<(ReturnType<typeof localStoreCursor> & { invalidated?: true }) | undefined>(localStoreCursor(localStartup?.checkpoint));
+  const localCheckpointRef = useRef<(ReturnType<typeof localStoreCursor> & { invalidated?: true; refreshDetail?: boolean }) | undefined>(localStoreCursor(localStartup?.checkpoint));
+  const openIssueDetailId = useRef<string | undefined>(undefined);
   const issuesRoute = useLatestRef(route.kind === 'workspace-issues' || route.kind === 'team-issues' || route.kind === 'team-board' ? route : undefined);
   const [issueRefresh, setIssueRefresh] = useState<{ locationKey: string; view: BootstrapData; preferenceScope?: string }>();
-  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline, verifiedWorkspaceId } = {}) => {
+  const [localStoreShadow] = useState(() => createLocalStoreShadow((viewerId, workspaceKey, { status, keepDatabase, retainViewForBaseline, sameAuthorityBaseline, verifiedWorkspaceId } = {}) => {
     const current = dataRef.current;
     if (current?.viewer.id !== viewerId || current.workspace.urlKey !== workspaceKey) return;
     if (status === 401) return; // The response layer has already ended the session.
@@ -556,9 +557,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     initialIssueRef.current = null;
     setInitialIssue(null);
     const checkpoint = localCheckpointRef.current;
-    if (checkpoint && checkpoint.baseline === retainViewForBaseline) {
+    const refreshDetail = Boolean(openIssueDetailId.current && checkpoint?.baseline === sameAuthorityBaseline && verifiedWorkspaceId === current.workspace.id);
+    if (checkpoint && (refreshDetail || checkpoint.baseline === retainViewForBaseline)) {
       // Keep the mounted view until the authorized replacement is ready.
-      localCheckpointRef.current = { ...checkpoint, invalidated: true };
+      localCheckpointRef.current = { ...checkpoint, invalidated: true, refreshDetail };
     } else {
       localCheckpointRef.current = undefined;
       // Keep the route's controls mounted while the verified workspace rebuilds its rows.
@@ -878,6 +880,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [requestedWorkspaceKey, localStartup]);
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
+  const detailRefreshIdentifier = localCheckpointRef.current?.refreshDetail && localCheckpointRef.current.workspaceKey === requestedWorkspaceKey
+    ? openIssueIdentifier.current : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
   const projectRequestKey = projectListProjection && account && requestedWorkspaceKey
@@ -1241,6 +1245,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
     const invalidatedBaseline = checkpoint?.invalidated && checkpoint.workspaceKey === requestedWorkspaceKey && checkpoint.viewerId === account.viewer.id ? checkpoint : undefined;
+    const refreshIdentifier = invalidatedBaseline?.refreshDetail ? detailRefreshIdentifier : undefined;
+    const refreshIssueId = refreshIdentifier ? openIssueDetailId.current : undefined;
+    // Navigating between issues can keep the same projection but needs a new record read.
+    const inFlightKey = refreshIdentifier ? `${requestKey}:${refreshIdentifier}` : requestKey;
     if (bootstrapProjection === 'issue-detail' && checkpoint?.viewerId === account.viewer.id &&
         checkpoint.workspaceKey === requestedWorkspaceKey && dataRef.current?.workspace.id === requestedWorkspace.id &&
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return;
@@ -1288,20 +1296,36 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           .catch(() => undefined);
       }
     }
+    const load = async (signal: AbortSignal) => {
+      const next = await fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal);
+      if (!refreshIdentifier || next.workspace.id !== requestedWorkspace.id || next.viewer.id !== account.viewer.id) return next;
+      // A detail bootstrap only includes directory data. Recheck the open issue
+      // before replacing the view so its picker stays mounted through the refresh.
+      try {
+        const issue = await fetchIssueRecord(refreshIssueId ?? refreshIdentifier, signal, requestedWorkspaceKey);
+        return { ...next, issues: [issue, ...next.issues.filter(row => row.id !== issue.id)] };
+      } catch (error) {
+        if (error instanceof ApiError && [403, 404].includes(error.status)) {
+          return { ...next, issues: next.issues.filter(issue => issue.id !== refreshIssueId && issue.identifier !== refreshIdentifier) };
+        }
+        throw error;
+      }
+    };
     // Cache hydration can make this workspace look loaded; share the in-flight request.
-    if (bootstrapRequest.current?.key !== requestKey || bootstrapRequest.current.controller.signal.aborted) {
+    if (bootstrapRequest.current?.key !== inFlightKey || bootstrapRequest.current.controller.signal.aborted) {
       bootstrapRequest.current?.controller.abort();
       bootstrapRequest.current?.release();
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
-      bootstrapRequest.current = { ...createBootstrapRequest(requestKey, signal => fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal)), projectUpdatesBefore };
+      bootstrapRequest.current = { ...createBootstrapRequest(inFlightKey, load), projectUpdatesBefore };
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
     void request.promise.then(clear, clear);
-    settleBootstrapRequest(request, signal => fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal))
+    settleBootstrapRequest(request, load)
       .then(next => {
         if (cancelled) return;
         if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
+        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
         bootstrapFailures.current = { key: '', count: 0 };
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
         loadedBootstrapRequestKey.current=requestKey;
@@ -1315,7 +1339,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
           const base = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
-          const merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
+          let merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
+          // Keep a newer edit only if the replacement just authorized that issue.
+          if (refreshIssueId && base?.viewer.id === next.viewer.id && base.workspace.id === next.workspace.id) {
+            const refreshed = next.issues.find(issue => issue.id === refreshIssueId);
+            const latest = refreshed && base.issues.find(issue => issue.id === refreshed.id && !issue.isSummary && issue.version > refreshed.version);
+            if (latest) merged = { ...merged, issues: merged.issues.map(issue => issue.id === latest.id ? latest : issue) };
+          }
           const preview = invalidatedBaseline ? null : initialIssueRef.current;
           const withPreview=!next.sync && !restored && preview?.viewerId===account.viewer.id && preview?.key.startsWith(`${requestedWorkspaceKey}:`) && !preview.issue.isSummary
             ? {...merged,issues:mergeIssueRecords(merged.issues,[preview.issue])}
@@ -1326,7 +1356,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (replacesSnapshot) confirmSnapshot(requestedWorkspaceKey);
       })
       .catch((error) => {
-        if (cancelled) return;
+        if (cancelled || refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) return;
         const dropInvalidatedBaseline = () => {
           if (!invalidatedBaseline || localCheckpointRef.current !== invalidatedBaseline) return;
           localCheckpointRef.current = undefined;
@@ -1384,7 +1414,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
       });
     return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
-  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -1688,6 +1718,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         ) ||
         null
       : null;
+  openIssueDetailId.current = route.kind === 'issue' && route.workspaceSlug === data?.workspace.urlKey && selectedIssue && !selectedIssue.isSummary ? selectedIssue.id : undefined;
   const [issueContextLoading, setIssueContextLoading] = useState(false);
   const [initialIssue, setInitialIssue] = useState<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [detailAccessPending,setDetailAccessPending]=useState('');
@@ -1759,12 +1790,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const activeIssueHistory = useRef({ issueId: historyIssueId, location, navigationKey: historyNavigationKey });
   activeIssueHistory.current = { issueId: historyIssueId, location, navigationKey: historyNavigationKey };
   const historyUnverified = Boolean(historyLocation && (verifiedHistory?.location !== historyLocation || verifiedHistory.key !== historyNavigationKey));
+  const useRetainedHistory = Boolean(historyNavigationKey && (historyUnverified || !historyLoaded));
   const useNetworkHistory = Boolean(!historyLocalWorkspaceId && !historyIssueSummary && !historyLoaded &&
     (data?.issueCollectionPaged || localCheckpointRef.current));
   const relatedIssueKey=JSON.stringify([selectedIssue?.parentId,...(selectedIssue?.subIssueIds ?? [])].filter(Boolean));
   useEffect(() => {
     if (!historyViewerId || !historyWorkspaceKey || !historyIssueId || historyWorkspaceKey !== detailWorkspaceKey || detailAccessPending === detailWorkspaceKey ||
-        (!historyNavigationKey && !useNetworkHistory)) return;
+        (!useRetainedHistory && !useNetworkHistory)) return;
     const id=historyIssueId, workspace=historyWorkspaceKey, viewerId=historyViewerId, key=`${workspace}:${id}`;
     const scope = historyLocalWorkspaceId ? { workspaceId: historyLocalWorkspaceId, workspaceKey: workspace, viewerId } : undefined;
     const controller=new AbortController();
@@ -1785,7 +1817,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setIssueHistoryState({key,loading:false,error:false});
     }).catch(()=>{if(!signal.aborted && sequence===historyRefreshSequence.current)setIssueHistoryState({key,loading:false,error:true});});
     return()=>controller.abort();
-  },[historyWorkspaceKey,historyViewerId,historyIssueId,historyNavigationKey,historyLocation,historyLocalWorkspaceId,useNetworkHistory,detailAccessPending,detailWorkspaceKey,detailSyncVersion,syncClient]);
+  },[historyWorkspaceKey,historyViewerId,historyIssueId,historyNavigationKey,historyLocation,historyLocalWorkspaceId,useRetainedHistory,useNetworkHistory,detailAccessPending,detailWorkspaceKey,detailSyncVersion,syncClient]);
   useEffect(()=>{
     if(!data?.issueCollectionPaged || !historyIssueId || historyIssueSummary || relatedIssueKey==='[]')return;
     const controller=new AbortController(), workspace=data.workspace.urlKey, viewerId=data.viewer.id;

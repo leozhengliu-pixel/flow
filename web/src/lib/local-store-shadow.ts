@@ -15,7 +15,7 @@ import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-noti
 const reconcileInterval = 60_000
 const manifestInterval = 24 * 60 * 60_000
 type ResumeReset = (viewerId: string, workspaceKey: string, reset?: {
-  status?: number; keepDatabase?: boolean; retainViewForBaseline?: string; verifiedWorkspaceId?: string
+  status?: number; keepDatabase?: boolean; retainViewForBaseline?: string; sameAuthorityBaseline?: string; verifiedWorkspaceId?: string
 }) => void
 export type LocalIssueCommit = { changes: LocalChange[] } | { issues: Issue[] }
 type ResumeCommit = (meta: LocalMeta, update: LocalIssueCommit) => void
@@ -360,6 +360,7 @@ class ShadowRun {
     let keep = false
     let status: number | undefined
     let retainViewForBaseline: string | undefined
+    let sameAuthorityBaseline: string | undefined
     let verifiedWorkspaceId: string | undefined
     let discardReason: LocalStoreEraseReason = 'authority-changed'
     try {
@@ -370,6 +371,7 @@ class ShadowRun {
       keep = retained?.authzEpoch === manifest.authzEpoch
       if (keep && this.db?.valid && manifest.authzEpoch === meta.authzEpoch) {
         const invalidated = await this.db.invalidateReadModel(meta, reason)
+        if (this.db.valid) sameAuthorityBaseline = meta.baseline
         if (invalidated && favorites?.head === manifest.head && favorites.revision === manifest.revision) {
           retainViewForBaseline = meta.baseline
         }
@@ -383,7 +385,7 @@ class ShadowRun {
     measure('reset')
     if (!keep) void this.db?.discard(discardReason)
     this.stop(keep ? reason : discardReason)
-    this.onReset?.(this.viewerId, this.workspaceKey, { status, keepDatabase: keep, retainViewForBaseline, verifiedWorkspaceId })
+    this.onReset?.(this.viewerId, this.workspaceKey, { status, keepDatabase: keep, retainViewForBaseline, sameAuthorityBaseline, verifiedWorkspaceId })
   }
 
   private async drainIssues(db: LocalStoreDB, meta: LocalMeta) {

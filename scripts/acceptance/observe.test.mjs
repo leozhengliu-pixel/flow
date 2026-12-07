@@ -108,6 +108,20 @@ test('keyboard feedback waits for the requested key and destination', async () =
   assert.equal(await observation.result, 180)
 })
 
+test('search feedback measures the exact result from Enter', async () => {
+  const browser = frameFixture()
+  const result = '.workspace-search-results strong'
+  const observation = browser.arm({ selector: result, text: /^Fixture guide$/, key: 'Enter' })
+  browser.paint(225)
+  assert.equal(observation.clickAt, undefined)
+  browser.send('keydown', 'Enter')
+  browser.show(result, 'Fixture guide (old)')
+  browser.paint(300)
+  browser.show(result, 'Fixture guide')
+  browser.paint(360)
+  assert.equal(await observation.result, 135)
+})
+
 test('frame feedback still measures a slow action when neither signal appears early', async () => {
   const browser = frameFixture()
   browser.show('#dialog')

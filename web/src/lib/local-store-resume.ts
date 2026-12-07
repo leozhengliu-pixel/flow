@@ -175,9 +175,14 @@ async function loadDirectory(scope: Scope, signal?: AbortSignal) {
 
 async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal) {
   const manifest = await readLocalIssueManifest(scope, true, signal)
+  signal?.throwIfAborted()
   // The local workspace view materializes every issue. Keep that startup
   // optimization for small collections and use server paging above its limit.
   if (manifest.issueCount! > LOCAL_STARTUP_ISSUE_LIMIT) return undefined
+  // Retire the old grant before loading the directory. Its bootstrap also
+  // checks authority and would otherwise advance this seed's generation.
+  const current = await retainLocalStoreAuthority(manifest, scope.workspaceKey, started)
+  if (current === undefined) return undefined
   const { directory, authority } = await loadDirectory(scope, signal)
   signal?.throwIfAborted()
   if (authority.authzEpoch !== manifest.authzEpoch || authority.head !== manifest.head) {
@@ -189,8 +194,7 @@ async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal
   const settings = await saveBrowserTimeZone(scope.workspaceKey, scope.viewerId, directory.userSettings[scope.viewerId]?.timezone)?.catch(() => undefined)
   if (settings) throw new LocalStoreRefreshRequired('checkpoint-changed', 'Browser timezone saved during bootstrap')
   signal?.throwIfAborted()
-  const current = await retainLocalStoreAuthority(manifest, scope.workspaceKey, started)
-  if (current === undefined) return undefined
+  if (current !== localStoreGeneration()) return undefined
   // allow-post-write-read: a saved timezone restarts bootstrap before reaching these baseline reads
   const issues = await loadIssues(scope, manifest, signal)
   // allow-post-write-read: only needed to verify the checkpoint of the baseline just loaded

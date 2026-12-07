@@ -25,13 +25,14 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
   const create = async (title: string, client = request) => {
     const response = await client.post('/api/issue-records', { headers, data: { title, teamId: team.id } })
     expect(response.status()).toBe(201)
-    return await response.json() as { id: string; title: string }
+    return await response.json() as { id: string; title: string; version: number }
   }
   const issue = await create('Issue before access changed', context.request)
   const keep = await create('Permitted public issue')
   const path = `/api/issue-records/${issue.id}`
   const list = `/${workspaceKey}/team/${team.key.toLowerCase()}/all`
   let pendingId = ''
+  let attempts = 0
   let canReplay = false
   const epochs: string[] = []
   const epoch = (value: string | null | undefined) => {
@@ -40,6 +41,7 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
     return epochs.indexOf(value)
   }
   await interruptIssueWrites(context, path, (_, id) => {
+    attempts++
     if (id) pendingId = id
     return canReplay ? 'send' : 'disconnect'
   })
@@ -80,9 +82,12 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
     console.log({ activity, marks, saveState, local })
     throw error
   }
-  await expect.poll(() => readLocalRow(page, pendingId, '_outbox', workspace.id)).toMatchObject({ input: { title: queuedTitle } })
+  const input = { title: queuedTitle, expectedVersion: issue.version }
+  const queuedId = pendingId
+  await expect.poll(() => readLocalRow(page, queuedId, '_outbox', workspace.id)).toMatchObject({ input })
   const before = await readLocalRow(page, 'workspace', '_meta', workspace.id) as unknown as { authzEpoch: string; head: string; resume: { revision: string } }
   await page.close()
+  const attemptsAtClose = attempts
 
   expect((await request.patch(`/api/issues/${issue.id}`, { headers, data: { teamId: privateTeamId } })).ok()).toBe(true)
   const manifest = await context.request.get('/api/sync/manifest', {
@@ -91,9 +96,14 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
   })
   expect(manifest.ok()).toBe(true)
   const authority = await manifest.json()
-  expect(authority.authzEpoch).toBe(before.authzEpoch)
+  expect(authority.authzEpoch).not.toBe(before.authzEpoch)
   expect(BigInt(authority.head)).toBeGreaterThan(BigInt(before.head))
   expect(authority.revision).not.toBe(before.resume.revision)
+  // An in-flight request from the retired outbox must still be refused by the server.
+  const refused = await context.request.patch(path, { headers: {
+    ...headers, 'X-Flow-Local-Store': member.id, 'X-Flow-Local-Mutation': queuedId, 'X-Flow-Local-Authz-Epoch': before.authzEpoch,
+  }, data: input })
+  expect(refused.status()).toBe(403)
   let rebuildStatus: number | undefined
   const reopened = await context.newPage()
   await reopened.exposeFunction('reportFixtureRebuild', (status: number) => { rebuildStatus = status })
@@ -114,29 +124,12 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
     }
   }, before.resume.revision)
   canReplay = true
-  const replay = reopened.waitForResponse(
-    response => response.url().endsWith(path) && response.request().method() === 'PATCH', { timeout: 15_000 },
-  ).catch(error => ({ error }))
   await reopened.goto(list, { waitUntil: 'commit' })
   await expect(reopened.getByText(keep.title, { exact: true })).toBeVisible()
-  const response = await replay
-  if ('error' in response) {
-    const state = await reopened.evaluate(async () => ({
-      marks: performance.getEntriesByType('mark').map(entry => entry.name),
-      owner: (await navigator.locks.query()).held?.some(lock => lock.name.startsWith('flow-sync:')),
-    }))
-    const checkpoint = await readLocalRow(reopened, 'workspace', '_meta', workspace.id) as { authzEpoch?: string } | undefined
-    const queued = await readLocalRow(reopened, pendingId, '_outbox', workspace.id)
-    console.log({ activity: activity.slice(-45), ...state, beforeEpoch: epoch(before.authzEpoch), currentEpoch: epoch(checkpoint?.authzEpoch),
-      hasEdit: Boolean(queued), settled: queued && 'outcome' in queued })
-    throw response.error
-  }
-  const status = response.status()
-  expect([403, 404]).toContain(status)
-  expect(rebuildStatus).toBe(409)
-  await expect.poll(() => readLocalRow(reopened, pendingId, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: false, status } })
-  expect(await readLocalRow(reopened, pendingId, '_outbox', workspace.id)).not.toHaveProperty('input.title')
-  expect(await readLocalRow(reopened, 'workspace', '_meta', workspace.id)).toMatchObject({ authzEpoch: before.authzEpoch })
+  await expect.poll(() => rebuildStatus).toBe(409)
+  await expect.poll(() => readLocalRow(reopened, 'workspace', '_meta', workspace.id)).toMatchObject({ authzEpoch: authority.authzEpoch, resume: { schema: 2 } })
+  expect(await readLocalRow(reopened, queuedId, '_outbox', workspace.id)).toBeUndefined()
+  expect(attempts).toBe(attemptsAtClose)
   expect(await readLocalRow(reopened, issue.id, 'issue', workspace.id)).toBeUndefined()
   await expect(reopened.getByText(issue.title, { exact: true })).toHaveCount(0)
   await expect(reopened.getByText(queuedTitle, { exact: true })).toHaveCount(0)

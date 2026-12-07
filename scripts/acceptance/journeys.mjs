@@ -412,9 +412,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
   await run('search-and-my-issues', async () => {
     const search = page.locator('.workspace-search-page input, input[aria-label*="Search issues"], input[placeholder*="搜索"]').filter({ visible: true }).first()
     await open('Open workspace search', `${root}/search`, search)
-    const hit = page.getByText(seed.documentTitle, { exact: true }).filter({ visible: true }).first()
+    const resultTitle = '.workspace-search-results [data-result-index] .workspace-search-result-copy strong'
+    const exactTitle = new RegExp(`^${asText(seed.documentTitle).source}$`)
+    const hit = page.locator(resultTitle).filter({ hasText: exactTitle, visible: true }).first()
     await search.fill(seed.documentTitle)
-    await act('Press Enter to search for a seeded document', () => search.press('Enter'), visible(hit))
+    await act('Press Enter to search for a seeded document', () => search.press('Enter'), visible(hit), {
+      frameFeedback: { key: 'Enter', selector: resultTitle, text: exactTitle },
+    })
     await click('Open matching document', hit, visible(editor(page)), documentCanvasFeedback(page, seed.documentTitle))
     await open('Open My issues', `${root}/my-issues/assigned`, page.locator('[data-my-issues-surface]').first())
   })

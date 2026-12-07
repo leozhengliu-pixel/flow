@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep an open issue's label picker mounted while its authorized local records rebuild.
+- Rebuild the browser's local issue store after an authorization change and discard edits queued under the previous grant.
 - Create team-restricted personal API keys in workspaces with large team directories. Return a retryable `503` when the selection exceeds the metadata page budget (#313).
 - Open Projects through the paged directory when its startup manifest exceeds the snapshot budget or returns 503.
 - Save fresh issue edits through the server while the browser replaces an expired local authorization.
