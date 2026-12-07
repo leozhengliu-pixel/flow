@@ -6,11 +6,11 @@ formats, public routes and wire negotiation also appear where they constrain a
 deletion. Trace those callers before deleting any code shared with bounded
 production traffic.
 
-The indexes preserve the baseline for the retirement work. See
+The settings table and indexes preserve the baseline for the retirement work. See
 [Bounded Metadata](bounded-metadata.md) for current startup, preparation and
 recovery procedures.
 
-## Settings
+## Baseline Settings
 
 SQLite, MySQL and PostgreSQL all default to the new residency, hydration, journal
 and server Sync V2 settings. Several optional adapters and browser capabilities
