@@ -55,17 +55,43 @@ func TestScaleGuestGrantAndRevocation(t *testing.T) {
 func TestScaleQueuedKeyRechecksCurrentScope(t *testing.T) {
 	repo, actor, ctx := costScaleFixture(t)
 	s := &server{store: repo}
-	key := domain.APIKey{ID: "p18-retained-key", SecretHash: secretHash(idgen.New("p18-token-")), CreatorID: actor.User.ID, Scopes: []string{"read"}}
+	key := domain.APIKey{ID: "p18-retained-key", SecretHash: secretHash(idgen.New("p18-token-")), CreatorID: actor.User.ID, Scopes: []string{"read", "write"}}
+	var teamID string
 	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), actor.WorkspaceKey, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
+		teamID = data.Teams[0].ID
 		data.APIKeys = append(data.APIKeys, key)
-		data.Projects = append(data.Projects, domain.Project{ID: "p18-key-project", TeamIDs: []string{data.Teams[0].ID}})
+		data.Projects = append(data.Projects, domain.Project{ID: "p18-key-project", Name: "P18 key project", TeamIDs: []string{teamID}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	actor.APIKey = key
-	if _, err := s.callFlowTool(ctx, actor, "list_projects", nil); err != nil {
+	ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: actor.User.ID, apiKey: &key})
+	listProjects := func(want int) {
+		t.Helper()
+		page, err := s.callFlowTool(ctx, actor, "list_projects", map[string]any{"query": "P18 key project"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(page.(map[string]any)["items"].([]domain.Project)); got != want {
+			t.Fatalf("retained credential returned %d projects, want %d", got, want)
+		}
+	}
+	listProjects(1)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), actor.WorkspaceKey, "api_key.updated", key.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.APIKeys {
+			if data.APIKeys[i].ID == key.ID {
+				data.APIKeys[i].TeamRestriction, data.APIKeys[i].TeamIDs = "selected", []string{teamID}
+				data.APIKeys[i].Scopes = []string{"write"}
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
+	}
+	listProjects(1)
+	if _, err := s.callFlowTool(ctx, actor, "save_agent_skill", map[string]any{"team": teamID, "name": "Retained key skill", "instructions": "Summarize the project."}); err != nil {
+		t.Fatalf("retained credential could not write to its remaining team: %v", err)
 	}
 	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), actor.WorkspaceKey, "api_key.updated", key.ID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.APIKeys {
@@ -77,10 +103,7 @@ func TestScaleQueuedKeyRechecksCurrentScope(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := s.callFlowTool(ctx, actor, "list_projects", nil)
-	if err != nil || len(page.(map[string]any)["items"].([]domain.Project)) != 0 {
-		t.Fatalf("retained credential widened the current scope: %v", err)
-	}
+	listProjects(0)
 	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), actor.WorkspaceKey, "api_key.revoked", key.ID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.APIKeys {
 			if data.APIKeys[i].ID == key.ID {

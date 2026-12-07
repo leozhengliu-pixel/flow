@@ -74,14 +74,13 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		var err error
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {
 			authentication, authErr := s.recheckAdmittedAPIKey(ctx, actor.WorkspaceKey, authenticatedCredential{userID: actor.User.ID, apiKey: &actor.APIKey})
-			if authErr != nil {
+			if authErr != nil || known && !mcpToolAllowed(tool, authentication.Key, false, args) {
 				return nil, fmt.Errorf("credential access was revoked")
 			}
 			authentication.User.Via = actor.User.Via
 			actor.User, actor.APIKey = authentication.User, authentication.Key
-			if known && !mcpToolAllowed(tool, actor.APIKey, false, args) {
-				return nil, fmt.Errorf("this API key's scopes do not allow this action")
-			}
+			// Routed handlers must recheck the same policy the tool uses.
+			ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: actor.User.ID, apiKey: &authentication.Key})
 		}
 		actor, err = s.internalToolActor(ctx, actor)
 		if err != nil {

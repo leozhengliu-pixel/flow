@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Show the restored document version while the background refresh is still loading.
 - Show a document template once in every open tab when it is applied, using the saved collaboration state.
 - Preserve the admitted bearer identity for MCP team settings writes and recheck project and initiative reads when unrelated metadata changes.
+- Apply the current API key scope to queued MCP calls and reject calls when the key loses the required access.
 - Save issue edits while the browser rebuilds an authorized local issue cache.
 - Save requested document subscribers using active workspace membership and return a `400` that names IDs that cannot be added.
 - Keep browser sync manifests available to workspace members when a concurrent permission change advances the journal epoch.
