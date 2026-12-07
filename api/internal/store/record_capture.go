@@ -194,11 +194,12 @@ type captureMember struct{ workspaceID, workspaceKey, user string }
 
 // captureEffects collects the journal inputs one statement produces.
 type captureEffects struct {
-	versions [][4]any
-	dirty    [][4]string
-	epochs   map[string]bool
-	events   [][2]string
-	caches   map[[2]string]bool
+	versions        [][4]any
+	dirty           [][4]string
+	epochs          map[string]bool
+	events          [][2]string
+	caches          map[[2]string]bool
+	documentInserts [][2]string
 	// lookup caches for the statement.
 	workspaceIDs  map[string]string
 	workspaceKeys map[string]string
@@ -643,6 +644,10 @@ func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row ca
 	case "workspace_metadata_records":
 		if old == nil {
 			if row.policy != "" {
+				if row.field == "documents" {
+					effects.documentInserts = append(effects.documentInserts, [2]string{row.workspace, row.key})
+					break
+				}
 				return tx.capturePolicyEpoch(ctx, row.workspace, effects)
 			}
 			break
@@ -916,6 +921,27 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 		}
 		if err := tx.captureExec(ctx, "INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES "+strings.TrimSuffix(strings.Repeat("(?,?,?,1,?),", len(part)), ",")+
 			" ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)", args...); err != nil {
+			return err
+		}
+	}
+	// Match the trigger's first-version check after applying the version writes.
+	for start := 0; start < len(effects.documentInserts); start += captureKeyBatchSize {
+		part := effects.documentInserts[start:min(start+captureKeyBatchSize, len(effects.documentInserts))]
+		args := make([]any, 0, len(part)*2)
+		for _, key := range part {
+			args = append(args, key[0], key[1])
+		}
+		query := `SELECT DISTINCT w.workspace_id FROM record_versions v JOIN workspace_states w ON w.workspace_key=v.workspace_key
+			WHERE v.field='documents' AND (v.workspace_key,v.record_key) IN (` + strings.TrimSuffix(strings.Repeat("(?,?),", len(part)), ",") +
+			`) AND (v.version<>1 OR NOT (` + journalNoInlineDocumentsSQL("mysql", "w.data") + `))`
+		if err := tx.captureQuery(ctx, query, args, func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			effects.epochs[id] = true
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

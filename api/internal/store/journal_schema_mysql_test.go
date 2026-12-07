@@ -250,7 +250,7 @@ func TestMySQLJournalTriggerMigrationGuard(t *testing.T) {
 		fmt.Fprintln(hash, spec.name, spec.table, spec.event, recordJournalTriggerTiming(spec), mysqlRecordJournalTriggerBody(spec))
 	}
 	latest := recordJournalTriggerMigrations[len(recordJournalTriggerMigrations)-1].version
-	const reviewed = "47:a725c274982c73ff40192143faa53f135760cb19dccb8a8e8c02525d645b7d8b"
+	const reviewed = "48:3a4749b131b78db6c7ec72d44de23151c05ee2af9202da18e991ea635e05a280"
 	if got := fmt.Sprintf("%d:%x", latest, hash.Sum(nil)); got != reviewed {
 		t.Fatalf("MySQL trigger definitions changed: %s. Register a trigger-body migration and update the reviewed digest.", got)
 	}

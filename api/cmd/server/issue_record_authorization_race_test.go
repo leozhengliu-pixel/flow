@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/publicapi"
 	"flow/api/internal/store"
 )
 
@@ -57,6 +58,11 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 		{name: "revoked", method: http.MethodPost, tail: "/comments", body: `{"body":"comment"}`, revoke: true, want: http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			var document domain.Document
+			if !test.revoke {
+				document = authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+					map[string]string{"title": "Policy race " + test.name}, workspace, http.StatusCreated)
+			}
 			policyChecks := 0
 			pointChecks := 0
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
@@ -83,12 +89,10 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 					}
 					return
 				}
-				id := "policy-race-" + test.name
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "documents"), workspace, "document.created", id, nil, func(data *domain.Bootstrap) error {
-					data.Documents = append(data.Documents, domain.Document{ID: id, Title: id})
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+				access := authRequest[publicapi.DocumentAccess](t, f.admin, http.MethodPatch, f.host.URL+"/api/documents/"+document.ID+"/access",
+					map[string]string{"level": "restricted"}, workspace, http.StatusOK)
+				if access.Level != "restricted" {
+					t.Fatalf("document access = %q, want restricted", access.Level)
 				}
 			})
 			ctx = context.WithValue(ctx, authUserContextKey{}, member)

@@ -4,6 +4,52 @@ import { readLocalRow, test } from './fixture'
 
 test.use({ workspaceNamePrefix: 'Outbox rebuild' })
 
+test('saves a queued label after a document is created under the same grant', async ({ context, page, request, workspaceKey }) => {
+  if (process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1') {
+    await context.addCookies((await request.storageState()).cookies)
+  }
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  expect((await request.patch('/api/account/settings', { headers, data: { language: 'en-US', pulseSchedule: 'never', timezone: 'UTC' } })).ok()).toBe(true)
+  const { workspace, teams: [team] } = await (await request.get('/api/bootstrap', { headers })).json()
+  const title = 'Issue edited during document creation'
+  const issue = await request.post('/api/issue-records', { headers, data: { teamId: team.id, title } })
+  expect(issue.status()).toBe(201)
+  const { id, version } = await issue.json()
+  const name = 'Label saved with the outstanding grant'
+  const label = await request.post('/api/labels', { headers, data: { name, color: '#676f88' } })
+  expect(label.status()).toBe(201)
+  const { id: labelId } = await label.json()
+
+  await page.goto(`/${workspaceKey}/team/${team.key.toLowerCase()}/all`)
+  await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toMatchObject({ resume: { schema: 2 } })
+  await page.getByText(title, { exact: true }).first().click()
+  await page.getByRole('button', { name: 'Add labels', exact: true }).click()
+  const option = page.getByRole('option', { name, exact: true })
+  const path = `/api/issue-records/${id}`
+  let documentStatus: number | undefined
+  await page.route(url => url.pathname === path, async route => {
+    try {
+      if (route.request().method() === 'PATCH' && documentStatus === undefined) {
+        // The outbox has sent its epoch. Commit the document before that PATCH reaches the server.
+        const document = await request.post('/api/documents', { headers, data: { title: 'Created during label save', teamIds: [team.id] } })
+        documentStatus = document.status()
+      }
+    } finally { await route.continue() }
+  })
+  const [saved] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'PATCH'),
+    option.click(),
+  ])
+  expect(documentStatus).toBe(201)
+  expect(saved.request().headers()['x-flow-local-authz-epoch']).toMatch(/:\d+$/)
+  expect(saved.status()).toBe(200)
+  const mutation = saved.request().headers()['x-flow-local-mutation']
+  expect(mutation).toMatch(/^[0-9a-f-]{36}$/)
+  expect(await saved.json()).toMatchObject({ labels: [{ id: labelId }], version: version + 1 })
+  await expect.poll(() => readLocalRow(page, mutation, '_outbox', workspace.id)).toMatchObject({ outcome: { ok: true } })
+  await expect(option).toHaveAttribute('aria-checked', 'true')
+})
+
 test('saves a label while the authorized issue baseline is unavailable', async ({ context, page, request, workspaceKey }) => {
   if (process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1') {
     await context.addCookies((await request.storageState()).cookies)
