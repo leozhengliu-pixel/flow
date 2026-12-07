@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reuse written team settings records for catalog maintenance on PostgreSQL and MySQL.
 - Cover the runtime-only document subscriber lookup in the Bootstrap field guard.
 - Show the restored document version while the background refresh is still loading.
 - Show a document template once in every open tab when it is applied, using the saved collaboration state.

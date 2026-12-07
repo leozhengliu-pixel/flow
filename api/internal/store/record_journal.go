@@ -258,6 +258,11 @@ func (tx *sqlTx) Rollback() error {
 
 type recordJournalDirty struct{ workspace, field, id, source string }
 
+type recordJournalCatalogInput struct {
+	raw   []byte
+	order sql.NullInt64
+}
+
 type pendingRecordJournal struct {
 	workspace string
 	change    CommittedChange
@@ -741,21 +746,33 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`, tx.journalToken, dirty.workspace, dirty.field); err != nil {
 		return err
 	}
+	input, written := tx.journalCatalogInputs[dirty]
 	var oldOmitted int
-	newOmitted := 0
-	if deleted {
+	if deleted || written {
 		err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+	}
+	if deleted {
 		for _, table := range []string{"metadata_catalog_relations", "metadata_catalog"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id); err != nil {
 				return err
 			}
 		}
+		return tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, -oldOmitted)
+	}
+	var size, order int64
+	var sample []byte
+	if written {
+		sample, size, order = input.raw, int64(len(input.raw)), input.order.Int64
+		if !input.order.Valid {
+			// An upsert of an initially missing row can preserve a peer's order.
+			if err := tx.QueryRowContext(ctx, `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&order); err != nil {
+				return err
+			}
+		}
 	} else {
-		var size, order int64
-		var sample []byte
 		data := "r.data"
 		if tx.dialect == "sqlite" {
 			data = "CAST(r.data AS BLOB)"
@@ -769,38 +786,39 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 			WHERE r.workspace_key=? AND r.field=? AND r.record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&size, &order, &sample, &oldOmitted); err != nil {
 			return err
 		}
-		key := RecordKey{dirty.field, dirty.id}
-		reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: dirty.workspace, key: key, size: size}
-		if int64(len(sample)) == size {
-			reader.readAhead = sample
-		}
-		var row metadataCatalogRow
-		prefix := bytes.TrimSpace(sample[:min(len(sample), 64)])
-		if len(prefix) > 0 && prefix[0] == '{' {
-			var err error
-			reader.pageBytes, err = integrationDeliveryCanonicalPageBytes(ctx, tx)
-			if err != nil {
-				return err
-			}
-			row, err = projectCatalogRecord(ctx, reader)
-			if err != nil {
-				return err
-			}
-		} else {
-			hash := sha256.New()
-			if _, err := io.Copy(hash, reader); err != nil {
-				return err
-			}
-			summary, _ := json.Marshal(map[string]string{"id": dirty.id})
-			row = metadataCatalogRow{key: key, bodyBytes: size, version: hex.EncodeToString(hash.Sum(nil)), summary: summary, omitted: true}
-		}
-		row.order = order
-		if row.omitted {
-			newOmitted = 1
-		}
-		if err := writeMetadataCatalogRow(ctx, tx, dirty.workspace, row); err != nil {
+	}
+	key := RecordKey{dirty.field, dirty.id}
+	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: dirty.workspace, key: key, size: size}
+	if int64(len(sample)) == size {
+		reader.readAhead = sample
+	}
+	var row metadataCatalogRow
+	prefix := bytes.TrimSpace(sample[:min(len(sample), 64)])
+	if len(prefix) > 0 && prefix[0] == '{' {
+		var err error
+		reader.pageBytes, err = integrationDeliveryCanonicalPageBytes(ctx, tx)
+		if err != nil {
 			return err
 		}
+		row, err = projectCatalogRecord(ctx, reader)
+		if err != nil {
+			return err
+		}
+	} else {
+		hash := sha256.New()
+		if _, err := io.Copy(hash, reader); err != nil {
+			return err
+		}
+		summary, _ := json.Marshal(map[string]string{"id": dirty.id})
+		row = metadataCatalogRow{key: key, bodyBytes: size, version: hex.EncodeToString(hash.Sum(nil)), summary: summary, omitted: true}
+	}
+	row.order = order
+	newOmitted := 0
+	if row.omitted {
+		newOmitted = 1
+	}
+	if err := writeMetadataCatalogRow(ctx, tx, dirty.workspace, row); err != nil {
+		return err
 	}
 	return tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, newOmitted-oldOmitted)
 }
