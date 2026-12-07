@@ -99,18 +99,14 @@ func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, worksp
 	applied, hints := s.jsonText(payload, "labels"), s.jsonText(payload, "suggestedLabelIds")
 	triaged, generated := s.jsonText(payload, "triagedAt"), s.jsonText(payload, "suggestionsGeneratedAt")
 	if tx.dialect == "mysql" {
-		// Parse the projection once and lock only the matching issue rows.
-		table += ` FORCE INDEX (PRIMARY) JOIN JSON_TABLE(CONVERT(` + payload + ` USING utf8mb4), '$' COLUMNS (
-			labels JSON PATH '$.labels', hints JSON PATH '$.suggestedLabelIds',
-			triaged_at JSON PATH '$.triagedAt', suggestions_at JSON PATH '$.suggestionsGeneratedAt')) AS label_fields ON TRUE`
-		applied, hints, triaged, generated = "label_fields.labels", "label_fields.hints", "label_fields.triaged_at", "label_fields.suggestions_at"
+		table += " FORCE INDEX (PRIMARY)"
 	}
 	columns := "id,version," + applied + "," + hints + `,
 		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + triaged + ` IS NULL AND ` +
 		generated + ` IS NULL THEN team_id ELSE '' END`
 	rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
-		return err
+		return fmt.Errorf("lock issue label projections: %w", err)
 	}
 	defer rows.Close()
 	now := time.Now().UTC()
