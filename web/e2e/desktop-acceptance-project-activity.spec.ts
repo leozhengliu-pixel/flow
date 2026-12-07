@@ -1,4 +1,4 @@
-import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
+import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, withinBudget, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
 import { test } from './workspace-fixture'
 import { expect } from '@playwright/test'
 import type { Project } from '../src/types/flow'
@@ -49,8 +49,14 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await setAcceptanceAppearance(page, profile, workspaceKey)
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
+    let releasePost!: () => void
+    const postHeld = new Promise<void>(resolve => { releasePost = resolve })
     let snapshotCaptured = false
     await page.route(url => url.pathname === updates, async route => {
+      if (route.request().method() === 'POST') {
+        await postHeld
+        return route.continue()
+      }
       if (route.request().method() !== 'GET' || snapshotCaptured) return route.continue()
       const stale = await route.fetch()
       snapshotCaptured = true
@@ -68,7 +74,11 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       const body = 'Delivered the first milestone.'
       await page.locator('.project-activity__editor .ProseMirror').fill(body)
       const posted = page.waitForResponse(response => new URL(response.url()).pathname === updates && response.request().method() === 'POST')
-      await page.getByRole('button', { name: /^(Post update|发布更新)$/ }).click()
+      const submit = page.getByRole('button', { name: /^(Post update|发布更新)$/ })
+      await withinBudget(page, 'Show project update posting', submit, 'click', () => submit.click(), {
+        selector: '.project-activity__composer .is-submit:disabled', text: profile.locale === 'zh-CN' ? '正在发布…' : 'Posting…',
+      })
+      releasePost()
       expect((await posted).status()).toBe(201)
       const entry = page.locator('.project-activity__update').filter({ hasText: body })
       await entry.getByRole('button', { name: /Open update menu|打开更新菜单/ }).click()
@@ -91,6 +101,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await page.reload()
       await expect(page.locator('.project-activity__update').filter({ hasText: revised })).toBeVisible()
     } finally {
+      releasePost()
       release()
     }
   })
