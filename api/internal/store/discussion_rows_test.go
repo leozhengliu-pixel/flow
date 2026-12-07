@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,22 +16,94 @@ import (
 )
 
 func TestScaleIssueCommentSubscriptionLookup(t *testing.T) {
-	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "subscriptions.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
+	checkIssueCommentSubscriptionPlan(t, journalScaleDatabase(t))
+}
+
+func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
+	t.Helper()
 	ctx := t.Context()
-	workspace := repo.Bootstrap().Workspace.URLKey
-	var id, parent, unused int
-	var plan string
-	query := commentSubscriptionLookupSQL + sqliteCommentSubscriptionKey + `=?`
-	err = repo.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, "target-comment").Scan(&id, &parent, &unused, &plan)
-	if err != nil {
+	workspace := f.data.Workspace.URLKey
+	const target = "target-comment"
+	const batchSize = 64
+	const row = "(?,'threadSubscriptions',?,?,?)"
+	insert := `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES ` +
+		strings.Repeat(row+",", batchSize-1) + row
+	for first := 0; first < 2048; first += batchSize {
+		args := make([]any, 0, 4*batchSize)
+		for i := first; i < first+batchSize; i++ {
+			id := fmt.Sprintf("subscription-%d", i)
+			comment := fmt.Sprintf("comment-%d", i)
+			if i == 0 {
+				comment = target
+			}
+			body := fmt.Sprintf(`{"id":%q,"issueId":"issue","commentId":%q,"userId":"subscriber"}`, id, comment)
+			args = append(args, workspace, id, i, []byte(body))
+		}
+		if _, err := f.db.ExecContext(ctx, insert, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyze := `ANALYZE workspace_metadata_records`
+	if f.dialect == "mysql" {
+		analyze = `ANALYZE TABLE workspace_metadata_records`
+	}
+	if _, err := f.db.ExecContext(ctx, analyze); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plan, "issue_comment_subscription_idx (workspace_key=? AND <expr>=?)") {
+	predicate, key := f.commentSubscriptionKey(target)
+	query := commentSubscriptionLookupSQL + predicate + `=?`
+	var subscription []byte
+	if err := f.db.QueryRowContext(ctx, query, workspace, key).Scan(&subscription); err != nil {
+		t.Fatal(err)
+	}
+	var item domain.ThreadSubscription
+	if err := json.Unmarshal(subscription, &item); err != nil || item.CommentID != target {
+		t.Fatalf("lookup returned comment %q: %v", item.CommentID, err)
+	}
+	const index = "issue_comment_subscription_idx"
+	switch f.dialect {
+	case "mysql":
+		var raw []byte
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN FORMAT=JSON `+query, workspace, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			QueryBlock struct {
+				Table struct {
+					Key          string   `json:"key"`
+					UsedKeyParts []string `json:"used_key_parts"`
+				} `json:"table"`
+			} `json:"query_block"`
+		}
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			t.Fatal(err)
+		}
+		table := plan.QueryBlock.Table
+		if table.Key != index || len(table.UsedKeyParts) != 3 {
+			t.Fatalf("thread lookup does not seek by workspace, field and comment: %s", raw)
+		}
+	case "postgres":
+		var plan string
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+query, workspace, key).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, `"Index Name": "`+index+`"`) {
+			for line := range strings.SplitSeq(plan, "\n") {
+				if strings.Contains(line, `"Index Cond":`) && strings.Contains(line, target) {
+					return
+				}
+			}
+		}
 		t.Fatalf("thread lookup does not seek by workspace and comment: %s", plan)
+	default:
+		var id, parent, unused int
+		var plan string
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, key).Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, index+" (workspace_key=? AND <expr>=?)") {
+			t.Fatalf("thread lookup does not seek by workspace and comment: %s", plan)
+		}
 	}
 }
 
@@ -449,6 +520,11 @@ func TestDiscussionRows(t *testing.T) {
 				}
 				usable(t, tx)
 			}
+		})
+	}
+	if f.dialect != "sqlite" {
+		t.Run("subscription-lookup", func(t *testing.T) {
+			checkIssueCommentSubscriptionPlan(t, f)
 		})
 	}
 }
