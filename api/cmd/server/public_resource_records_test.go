@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -266,8 +267,25 @@ func TestScalePublicResourceRecordNULIdentityDifferential(t *testing.T) {
 				return w
 			}
 			want, got := serve(repo), serve(f.probe)
-			if want.Code != http.StatusOK || got.Code != want.Code || got.Body.String() != want.Body.String() || f.probe.MetadataWorkUsedForTesting() != 0 {
-				t.Fatalf("NUL identity output differs: kind=%s legacy=%d bounded=%d\n%s\n%s", kind, want.Code, got.Code, want.Body.String(), got.Body.String())
+			if kind == "projects" {
+				// The compatibility route also uses the project reader. Check
+				// it against the original projection independently.
+				access, err := repo.ResolveAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, allowed, err := repo.ResourceReadMetadata(t.Context(), access, kind, ref)
+				if err != nil || !allowed || len(data.Projects) != 1 {
+					t.Fatalf("legacy projection did not resolve the NUL identity: %v", err)
+				}
+				oracle := httptest.NewRecorder()
+				writeProjectDetail(oracle, data.Projects[0])
+				if want.Code != oracle.Code || !reflect.DeepEqual(want.Header(), oracle.Header()) || want.Body.String() != oracle.Body.String() {
+					t.Fatalf("NUL identity compatibility route: got %d %v %s, want %d %v %s", want.Code, want.Header(), want.Body, oracle.Code, oracle.Header(), oracle.Body)
+				}
+			}
+			if want.Code != http.StatusOK || got.Code != want.Code || !reflect.DeepEqual(got.Header(), want.Header()) || got.Body.String() != want.Body.String() || f.probe.MetadataWorkUsedForTesting() != 0 {
+				t.Fatalf("NUL identity output differs: kind=%s legacy=%d %v bounded=%d %v\n%s\n%s", kind, want.Code, want.Header(), got.Code, got.Header(), want.Body.String(), got.Body.String())
 			}
 			t.Logf("native NUL identity: kind=%s legacy=%d bounded=%d", kind, want.Code, got.Code)
 		}

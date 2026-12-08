@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Preserve legacy team identities in project details.
 - Scope journal version batching to issue label cascades.
 - Declare a safe media type for untyped streamed responses and derive reply subscription lookup keys in MySQL with the existing index format.
 - Reduce project detail latency on PostgreSQL when the installed authorization snapshot is stale.
