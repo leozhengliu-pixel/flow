@@ -658,6 +658,9 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"

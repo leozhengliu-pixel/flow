@@ -221,24 +221,9 @@ func newWorkspaceScenario(t *testing.T, config store.DatabaseConfig, name string
 	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDumpDatabase(t, config), labels: run.names.labels}, restarted
 }
 
-func newWorkspaceDatabases(t *testing.T) (store.DatabaseConfig, store.DatabaseConfig) {
-	t.Helper()
-	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "mysql" {
-		create := func() store.DatabaseConfig {
-			config := rtConfig("")
-			config.Driver, config.URL = "mysql", scratchWorkspaceMySQLURL(t, "differential")
-			rtSeedDatabase(t, config)
-			return config
-		}
-		return create(), create()
-	}
-	seed, clone := rtDatabases(t)
-	rtSeedDatabase(t, seed)
-	return clone(t, "off"), clone(t, "on")
-}
-
 func TestCreatedWorkspaceMatchesLegacy(t *testing.T) {
-	legacyDB, boundedDB := newWorkspaceDatabases(t)
+	clone := rtDatabases(t)
+	legacyDB, boundedDB := clone(t, "off"), clone(t, "on")
 	legacy, legacyRestarted := newWorkspaceScenario(t, legacyDB, "off", false)
 	bounded, boundedRestarted := newWorkspaceScenario(t, boundedDB, "on", true)
 	rtCompare(t, legacy, bounded)

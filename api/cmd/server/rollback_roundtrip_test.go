@@ -125,10 +125,19 @@ func rtCopy(t *testing.T, from, to string) {
 	}
 }
 
-// Each scenario starts with the exact same fixture, including its generated IDs.
-func rtDatabases(t *testing.T) (store.DatabaseConfig, func(*testing.T, string) store.DatabaseConfig) {
+// SQLite and PostgreSQL clone the seed, including generated IDs. MySQL seeds
+// the same fixture in each scratch schema and the comparisons mask those IDs.
+func rtDatabases(t *testing.T) func(*testing.T, string) store.DatabaseConfig {
 	t.Helper()
 	switch os.Getenv("FLOW_TEST_DATABASE_DRIVER") {
+	case "mysql":
+		return func(t *testing.T, _ string) store.DatabaseConfig {
+			t.Helper()
+			config := rtConfig("")
+			config.Driver, config.URL = "mysql", scratchWorkspaceMySQLURL(t, "differential")
+			rtSeedDatabase(t, config)
+			return config
+		}
 	case "postgres", "postgresql":
 		base := os.Getenv("FLOW_TEST_DATABASE_URL")
 		parsed, err := url.Parse(base)
@@ -161,12 +170,13 @@ func rtDatabases(t *testing.T) (store.DatabaseConfig, func(*testing.T, string) s
 			return config
 		}
 		seed := idgen.New("flow_rollback_")
-		return create(t, seed, ""), func(t *testing.T, _ string) store.DatabaseConfig {
+		rtSeedDatabase(t, create(t, seed, ""))
+		return func(t *testing.T, _ string) store.DatabaseConfig {
 			return create(t, idgen.New("flow_rollback_"), seed)
 		}
 	default:
-		path := filepath.Join(t.TempDir(), "seed.db")
-		return rtConfig(path), func(t *testing.T, name string) store.DatabaseConfig {
+		path := rtSeed(t)
+		return func(t *testing.T, name string) store.DatabaseConfig {
 			t.Helper()
 			copyPath := filepath.Join(t.TempDir(), name+".db")
 			rtCopy(t, path, copyPath)
@@ -583,8 +593,14 @@ func rtWrites(r *rtRun) {
 	r.name("apiKeyTop", rtID(key))
 	status, _ := r.do(http.DefaultClient, secret, "GET", "/api/issue-records?limit=5", nil)
 	r.log = append(r.log, fmt.Sprintf("apikey-use GET issue-records -> %d", status))
+	if status != http.StatusOK {
+		r.failed = append(r.failed, fmt.Sprintf("apikey-use GET issue-records status %d want 200", status))
+	}
 	status, _ = r.do(http.DefaultClient, secret, "POST", "/api/issue-records/"+rtID(issue)+"/comments", map[string]any{"body": "via api key"})
 	r.log = append(r.log, fmt.Sprintf("apikey-use POST comment -> %d", status))
+	if status != http.StatusCreated {
+		r.failed = append(r.failed, fmt.Sprintf("apikey-use POST comment status %d want 201", status))
+	}
 
 	// OAuth application install and use of its token.
 	app := r.write("oauth-create", admin, "POST", "/api/oauth-applications", map[string]any{"name": "RT agent", "scopes": []string{"read", "write", "app:assignable", "app:mentionable"}, "redirectUris": []string{"https://rt.example.test/callback"}}, 201)
@@ -594,6 +610,11 @@ func rtWrites(r *rtRun) {
 	if tok := rtString(dev, "access_token"); tok != "" {
 		status, _ := r.do(http.DefaultClient, tok, "POST", "/api/issue-records/"+rtID(issue)+"/comments", map[string]any{"body": "from the app"})
 		r.log = append(r.log, fmt.Sprintf("oauth-use POST comment -> %d", status))
+		if status != http.StatusCreated {
+			r.failed = append(r.failed, fmt.Sprintf("oauth-use POST comment status %d want 201", status))
+		}
+	} else {
+		r.failed = append(r.failed, "oauth-install: no access token in the response")
 	}
 	r.write("oauth-update", admin, "PATCH", "/api/oauth-applications/"+rtID(app), map[string]any{"name": "RT agent renamed"}, 200)
 
@@ -882,6 +903,9 @@ func rtScenario(t *testing.T, config store.DatabaseConfig, name string, writeBou
 	st := rtOpenDatabase(t, config, writeBounded)
 	run := &rtRun{t: t, st: st, labels: map[string]string{}}
 	rtWrites(run)
+	if len(run.failed) != 0 {
+		t.Errorf("%s: unexpected request results:\n%s", name, strings.Join(run.failed, "\n"))
+	}
 	st.close()
 	rtComplete(t, config)
 	st = rtOpenDatabase(t, config, readBounded)
@@ -990,8 +1014,7 @@ func rtLines(a, b, fa, fb []string) string {
 }
 
 func TestScaleRollbackRoundTrip(t *testing.T) {
-	seed, clone := rtDatabases(t)
-	rtSeedDatabase(t, seed)
+	clone := rtDatabases(t)
 	reference := rtScenario(t, clone(t, "reference-off-off"), "reference-off-off", false, false)
 	t.Logf("reference transcript: %d requests, %d unexpected: %v", len(reference.log), len(reference.failed), reference.failed)
 
