@@ -133,6 +133,7 @@ func TestScaleMySQLOAuthCredentialIndex(t *testing.T) {
 		t.Skip("requires MySQL")
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Run("startup-upgrade-from-49", testMySQLOAuthClientIndexStartupUpgrade)
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	client := idgen.New("credential-client-")
@@ -207,6 +208,60 @@ func TestScaleMySQLOAuthCredentialIndex(t *testing.T) {
 	insertSearchMetadata(t, f.SQLiteStore, workspace, "oauthApplications", client+"-malformed", json.RawMessage(`{"clientId":1}`))
 	if _, err := f.oauthCredentialPolicy(t.Context(), workspace, client); err == nil {
 		t.Fatal("live credential policy ignored a malformed client identity")
+	}
+}
+
+func testMySQLOAuthClientIndexStartupUpgrade(t *testing.T) {
+	config := preparationDatabase(t)
+	config.FixtureProfile = "test"
+	config.FixturePassword = "test-password"
+	old := openPreparationDatabase(t, config)
+	defer old.Close()
+	ctx := t.Context()
+	if _, err := old.db.ExecContext(ctx, `ALTER TABLE workspace_metadata_records DROP INDEX `+mysqlOAuthClientIndexName+`, DROP COLUMN oauth_client_digest`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, mysqlOAuthClientIndexVersion); err != nil {
+		t.Fatal(err)
+	}
+	// Model an upgrade from the journal and comment subscription migrations.
+	type migration struct {
+		version int
+		name    string
+	}
+	previous := []migration{
+		{48, "keep authorization current on first document insert"},
+		{49, "issue comment thread lookup"},
+	}
+	for _, migration := range previous {
+		if _, err := old.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT(version) DO NOTHING`,
+			migration.version, migration.name, formatStoredTime(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspace := old.Bootstrap().Workspace.URLKey
+	app := domain.OAuthApplication{ID: "existing-app", ClientID: "existing-client", Scopes: []string{"read"}}
+	insertSearchMetadata(t, old, workspace, "oauthApplications", app.ID, app)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expected := append(previous, migration{50, "live OAuth client lookup index"})
+	for _, phase := range []string{"upgrade", "reopen"} {
+		t.Run(phase, func(t *testing.T) {
+			repo := openPreparationDatabase(t, config)
+			defer repo.Close()
+			ctx := t.Context()
+			for _, migration := range expected {
+				var name string
+				if err := repo.db.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version=?`, migration.version).Scan(&name); err != nil || name != migration.name {
+					t.Fatalf("migration %d = %q, want %q: %v", migration.version, name, migration.name, err)
+				}
+			}
+			policy, err := repo.oauthCredentialPolicy(ctx, workspace, app.ClientID)
+			if err != nil || len(policy.OAuthApplications) != 1 || policy.OAuthApplications[0].ID != app.ID || !slices.Equal(policy.OAuthApplications[0].Scopes, app.Scopes) {
+				t.Fatalf("index lookup missed the existing application policy: %v", err)
+			}
+		})
 	}
 }
 
