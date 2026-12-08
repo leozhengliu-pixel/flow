@@ -106,7 +106,7 @@ Regression tests check wide and legacy projections, surviving array order, exist
 
 ## Part 3: Commit the tombstone before the cascade
 
-Migration `50` adds workspace-scoped issue label tombstones. A delete commits the directory change, tombstone, domain event, and durable job together. The request also cleans up related metadata records. The SQL observer regression checks that the request never reads or writes the issue rows or their applied and suggested label indexes.
+Migration `51` adds workspace-scoped issue label tombstones and the `issue_first_live_label` view on SQLite, MySQL, and PostgreSQL. Migration `48` belongs to the journal trigger, `49` to comment subscriptions, and `50` to the MySQL OAuth client index. A delete commits the directory change, tombstone, domain event, and durable job together. The request also cleans up related metadata records. The SQL observer regression checks that the request never reads or writes the issue rows or their applied and suggested label indexes.
 
 Issue readers project live labels from the tombstones. Indexed label predicates exclude deleted IDs. Grouping by the first label uses the original array order when the first entry is deleted. Bootstrap, sync, write receipts, search, triage, shared issues, and webhook delivery apply the same visibility rule. REST checks cover both label directories and the legacy and point issue responses with the cascade still pending. The MCP contract checks that issue detail omits the deleted label and preserves a surviving label. The web client removes deleted IDs from issue details and paged lists and guards those views against stale responses. Journal invalidation signals the visibility change at deletion. The worker later publishes issue deltas with the updated versions and timestamps.
 
@@ -144,9 +144,9 @@ gzip -dk /tmp/codex-294-p3/flow-api-linux.gz /tmp/codex-294-p3/legacy-acceptance
 
 ### Rollout Limits
 
-Readers need migration `50` and the new projection code to hide references that are still stored. A replica running Part 2 can expose an old label until cleanup finishes. The MySQL replay used upgraded readers and a single cascade worker. Physical drain time depends on write load and the number of references. Issue versions and timestamps advance when each batch commits. Open clients apply the deletion when their realtime update arrives or they refresh.
+Readers need migration `51` and the new projection code to hide references that are still stored. A replica running Part 2 can expose an old label until cleanup finishes. The MySQL replay used upgraded readers and a single cascade worker. Physical drain time depends on write load and the number of references. Issue versions and timestamps advance when each batch commits. Open clients apply the deletion when their realtime update arrives or they refresh.
 
-### Local Verification
+### Original Part 3 Verification
 
 All commands below ran through `~/.flow-local/heavy.sh`. The Go runners ran from `api/`. The web checks ran from `web/` with Node 24.7.0.
 
@@ -184,3 +184,84 @@ The Playwright spec creates its own workspace and opens the issue, team list, an
 | 1440 x 900, dark, zh-CN | [Pending dialog](/tmp/codex-294-p3/shots/1440-dark-zh-CN-pending.png) · [Surviving two-character chip](/tmp/codex-294-p3/shots/1440-dark-zh-CN-detail-after.png) · [Team list row](/tmp/codex-294-p3/shots/1440-dark-zh-CN-list-after.png) |
 | 375 x 812, light, zh-CN | [Pending dialog with wrapped label name](/tmp/codex-294-p3/shots/375-light-zh-CN-pending.png) · [Picker with the surviving label selected](/tmp/codex-294-p3/shots/375-light-zh-CN-detail-after.png) |
 | 390 x 844, dark, en-US | [Pending dialog with wrapped label name](/tmp/codex-294-p3/shots/390-dark-en-US-pending.png) · [Picker with QA selected](/tmp/codex-294-p3/shots/390-dark-en-US-detail-after.png) |
+
+### Merge Train Verification
+
+The six Part 3 commits were rebased onto `8a8fbd018` with rerere enabled. The original Part 2 tip `57fca0cd9` matched `685558454` in `rb/label-294` by `git range-diff`. The latency and drain measurements above come from the original Part 3 replay.
+
+`TestIssueLabelTombstoneMigrationUpgradeFrom50` starts with a labeled issue and a database missing the migration 51 objects and marker. MySQL keeps its real version 50 OAuth index and marker. SQLite and PostgreSQL use a version 50 marker to model the occupied migration number. The test checks both migration records, both preexisting label references, and the first-live-label view before and after inserting a tombstone. Reopening retains the migration records and the working view.
+
+These commands ran from `api/` through `~/.flow-local/heavy.sh`.
+
+| Command | Exit |
+|---|---:|
+| `env GOMAXPROCS=2 go build -p 1 ./...` | 0 |
+| `env GOMAXPROCS=2 go vet ./...` | 0 |
+| SQLite static-guard command below | 0 |
+| SQLite focused label command below | 0 |
+| `bash /tmp/codex-294-p3/verify-upgrade-review.sh mysql` | 0 |
+| `bash /tmp/codex-294-p3/verify-upgrade-review.sh postgres` | 0 after an initial exit 75 while the shared database slot was occupied |
+
+```sh
+~/.flow-local/heavy.sh env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+  GOMAXPROCS=2 TMPDIR=/tmp/codex-294-p3 go test -p 1 -count=1 -timeout 12m \
+  ./cmd/server ./internal/store \
+  -run 'Guard|Inventory|Reviewed|Invariant|Boundar|Callers|ColdContext|ResidentImageReaders|BorrowedSourceOrigin|WriterCoverage|Sweep'
+
+~/.flow-local/heavy.sh env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+  GOMAXPROCS=2 TMPDIR=/tmp/codex-294-p3 go test -p 1 -count=1 -timeout 8m \
+  ./internal/store ./cmd/server \
+  -run '^Test(LabelDeletion|UnusedProjectLabelDeletion|IssueLabelTombstoneMigrationUpgradeFrom50|SchemaMigrationsAreVersionedAndIdempotent|IssueAttributeFieldWidthMigration|IssueFieldCAS|LabelGroupingIsMultiMembership|IssueGroupPagingAndNotLabelFilters|IssueQueryLabelsIncludeAllAndNestedTrees|LabelDrivenQuery|LabelRoutes|DeletingLabelGroup|DeleteTeamLabelGroup|MCPSaveAndDeleteLabels|LegacyIssueReadAndLabelAuthorization|IssueRecordLabelGroups|LabelWorkflowReferencesDelete|WebhookDeliveryHidesTombstonedIssueLabels|LabelAndStateUpdatedEventsCarryEntity|BoundedSQLiteIssueAuthorizationPolicyRace)'
+```
+
+The database runner executed `go test -p 1 -count=1 -timeout 5m -v ./internal/store -run '^TestIssueLabelTombstoneMigrationUpgradeFrom50$'` under the shared lock. It started `mysql:8.4` and `postgres:17-alpine` one at a time with `--memory 1500m`. Both `docker rm -f -v` commands exited `0`. [Database runner](/tmp/codex-294-p3/verify-upgrade-review.sh) · [MySQL log](/tmp/codex-294-p3/mysql-upgrade-review.log) · [PostgreSQL log](/tmp/codex-294-p3/postgres-upgrade-review.log)
+
+### Train 2 Restack
+
+Git replayed all eight commits cleanly from `7099066d2` onto `d198fb0dc` (`origin/train/1208-1044`, PR #322) with rerere enabled. In `label_issue_cascade.go`, both `UPDATE` literals include `SET data=` and the `DELETE` literals include their targets and `WHERE`. Cascades with issue patches use journal batching. Ordinary transactions scan dirty entries by token and read their versions by key. The changelog matches the previous restack, including the entries from both sides. Recomputing the 101 guard hashes from source matched every pin.
+
+The train's migration inventory lists `mysqlOAuthClientIndexVersion = 50`. Version 51 is free for the tombstones migration and its 50-to-51 upgrade test. The first MySQL run passed the writer-literal audit and burst test and failed restricted startup with MySQL error 1142 on `CREATE VIEW`. The first rebased commit grants schema-scoped `CREATE VIEW` to the two CI fixtures and documents the migration grant. The fixtures still cover users without trigger authority, with binary logging on and `log_bin_trust_function_creators=0`.
+
+| Previous train | Rebuilt train | Change |
+|---|---|---|
+| `2212d838b` | `cfc6dafae` | Durable cleanup queue and MySQL fixture grants |
+| `13378bf35` | `bf79b12b5` | Remove deleted labels from open views |
+| `e72a7dbae` | `19b34f985` | Preserve directory counts during cleanup |
+| `b9a6c73e7` | `ff4a14252` | Retry issue writes during concurrent deletion |
+| `e979bfa85` | `3c5d65be3` | Cover pending deletion through REST and MCP |
+| `35e76bd5a` | `1e7acc14a` | Consolidate burst verification |
+| `37f8ac36b` | `ddc14b963` | Verify migration 50 to 51 |
+| `05f578fc8` | This report commit | Record merge train verification |
+
+| Command | Exit |
+|---|---:|
+| `git fetch origin` | 0 |
+| `git rebase --onto d198fb0dc 7099066d2` | 0 |
+| `GIT_SEQUENCE_EDITOR=true git rebase -i --autosquash d198fb0dc` | 0 |
+| SQLite focused tests and full static-guard selector, first separate runs | 0 each |
+| SQLite combined check below | 1 with missing shared Go cache archives for `cmd/server`, then 0 with the task-local cache |
+| `go vet -p 1 ./...` | 0 |
+| `go build -p 1 ./...` | 0 |
+| MySQL `go test` for capture and burst below | 1 on restricted startup, then 0 with the fixture grants |
+| MySQL `go test` for restricted server upgrade below | 0 |
+| MySQL `docker run`, readiness, and `flow_capture` setup | 0 on both runs |
+| `docker rm -f -v flow-codex-label294p3-restack-mysql` | 0 on both runs |
+
+The Go checks ran from `api/` through `~/.flow-local/heavy.sh` with `GOMAXPROCS=2` and `TMPDIR=/tmp/codex-label294p3-restack`. The final SQLite check, vet, and build used `GOCACHE=/tmp/codex-label294p3-restack/go-build`.
+
+```sh
+guards='Guard|Inventory|Reviewed|Invariant|Boundar|Callers|ColdContext|ResidentImageReaders|BorrowedSourceOrigin|WriterCoverage|Sweep'
+focused='^Test(RecordCaptureAnalysesEveryWriterLiteral$|EveryMetadataWriteStatementMovesTheMetadataRevision$|LabelDeletion|UnusedProjectLabelDeletion|LabelRoutes|DeletingLabelGroup|DeleteTeamLabelGroup|MCPSaveAndDeleteLabels|IssueRecordLabelGroups|WebhookDeliveryHidesTombstonedIssueLabels|BoundedSQLiteIssueAuthorizationPolicyRace|IssueLabelTombstoneMigrationUpgradeFrom50$|SchemaMigrationsAreVersionedAndIdempotent$|DocumentDetailAndTeamSettingsSQLBudget$)'
+~/.flow-local/heavy.sh env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+  GOMAXPROCS=2 TMPDIR=/tmp/codex-label294p3-restack GOCACHE=/tmp/codex-label294p3-restack/go-build \
+  go test -p 1 -count=1 -timeout 12m ./internal/store ./cmd/server -run "$guards|$focused"
+```
+
+The MySQL runner used one `mysql:8.4` container with `--memory 2g`, the CI `flow_capture` schema grant, and the admin URL for fixtures that create restricted users. It ran the following under the lock with the restricted service still active for both checks. [Runner](/tmp/codex-label294p3-restack/mysql-capture-check.sh) · [First capture run](/tmp/codex-label294p3-restack/mysql-capture-initial.log.gz) · [Capture rerun](/tmp/codex-label294p3-restack/mysql-capture.log.gz) · [Server upgrade](/tmp/codex-label294p3-restack/mysql-server-upgrade.log.gz)
+
+```sh
+go test -p 1 -count=1 -timeout 20m -v ./internal/store \
+  -run '^TestRecordCapture|^TestLabelDeletionBurstAndCancelledCommit$'
+go test -p 1 -count=1 -timeout 20m -v -tags integration ./cmd/server \
+  -run '^TestDefaultMetadataUpgradeWithRestrictedMySQL$'
+```
