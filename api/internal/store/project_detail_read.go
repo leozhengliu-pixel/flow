@@ -1,0 +1,335 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"flow/api/internal/domain"
+)
+
+// PrepareProjectRead selects the project and its policy in one SQL snapshot.
+// The caller validates the returned access again before delivering the detail.
+func (s *SQLiteStore) PrepareProjectRead(ctx context.Context, workspace, principal string, key *domain.APIKey, ref string) (*ResourceRead, AccessContext, error) {
+	return s.prepareProjectRead(ctx, workspace, principal, key, ref, false)
+}
+
+func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, principal string, key *domain.APIKey, ref string, point bool) (*ResourceRead, AccessContext, error) {
+	ref = strings.TrimSpace(ref)
+	if workspace == "" || principal == "" || ref == "" {
+		return nil, AccessContext{}, ErrAuthForbidden
+	}
+	read, policy, err := s.readProjectSnapshot(ctx, workspace, principal, key, ref, point)
+	if err != nil {
+		return nil, AccessContext{}, err
+	}
+	access := AccessContext{WorkspaceID: policy.stamp.workspaceID, PrincipalID: principal, AuthzEpoch: policy.epoch, policy: policy}
+	if !read.Allowed {
+		if err := s.ValidateAccess(ctx, access); err != nil {
+			read.Close()
+			return nil, AccessContext{}, err
+		}
+	}
+	return read, access, nil
+}
+
+func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, principal string, key *domain.APIKey, ref string, point bool) (_ *ResourceRead, _ *resourceAccessPolicy, err error) {
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	read := &ResourceRead{store: s}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	if err := read.reserve(ctx, 2<<20); err != nil {
+		return nil, nil, err
+	}
+	var tx *sqlTx
+	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+		if snapshot.workspace != workspace || snapshot.reader == nil {
+			return nil, nil, ErrResourceAccessChanged
+		}
+		tx = snapshot.reader
+	} else {
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, nil, err
+		}
+		defer tx.Rollback()
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+	}
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rootID string
+	if err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspace.id")+" FROM workspace_states WHERE workspace_key=?", workspace).Scan(&rootID); err != nil {
+		return nil, nil, err
+	}
+	if rootID == "" || rootID != stamp.workspaceID {
+		return nil, nil, ErrAuthForbidden
+	}
+	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return nil, nil, err
+		}
+	}
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: stamp.workspaceID, URLKey: workspace}}
+	data.Viewer, data.ViewerRole, _, err = s.readResourcePrincipal(read.metadataOutputContext(ctx), stamp.workspaceID, principal, false,
+		func(bytes uint64) error { return read.reserve(ctx, bytes) })
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := append(slices.Clone(resourceReadCanonicalFields), "teams", "teamSettings")
+	inline, err := s.inlineMetadataFields(ctx, tx, workspace, fields...)
+	if err != nil {
+		return nil, nil, err
+	}
+	policy := &resourceAccessPolicy{
+		store: s, workspace: workspace, principal: principal, stamp: stamp, epoch: epoch,
+		key: resourceAccessCredential(key), metadata: data, projectRef: ref,
+	}
+	teams := projectDetailTeamPolicy{owner: read, principal: data, inline: inline, point: point && epoch != "", rows: map[string]projectDetailTeamRow{}}
+	contents := map[string]bool{}
+	var policyErr error
+	policy.pointContent = func(id string) bool {
+		if value, found := contents[id]; found {
+			return value
+		}
+		if policyErr != nil {
+			return false
+		}
+		teamPolicy, loadErr := teams.load(ctx, id)
+		if loadErr != nil {
+			policyErr = loadErr
+			return false
+		}
+		visible := visibleTeamSet(&teamPolicy, data.Viewer.ID, data.ViewerRole)
+		allowed := viewerTeamScope(teamPolicy, visible, data.Viewer.ID, data.ViewerRole).Content[id]
+		contents[id] = allowed
+		return allowed
+	}
+	// Legacy inline records have no unique SQL key. Use the ordered logical
+	// reader for those records with the same scoped team policy.
+	if slices.ContainsFunc(inline, func(field string) bool { return slices.Contains(resourceReadCanonicalFields, field) }) {
+		fields := append(slices.Clone(resourceReadCanonicalFields), "workspace", "viewer", "states")
+		if sourceErr := read.readDirectorySource(ctx, tx, workspace, fields, true, nil); sourceErr != nil {
+			return nil, nil, sourceErr
+		}
+		source, sourceErr := read.installed(ctx, policy, "projects", ref)
+		if sourceErr != nil {
+			return nil, nil, sourceErr
+		}
+		if policyErr == nil {
+			read.Data, read.Allowed, err = resourceReadMetadata(policy, source, "projects", ref)
+		}
+	} else if readErr := read.readProjectRecords(ctx, tx, policy, ref); readErr != nil {
+		return nil, nil, readErr
+	}
+	if policyErr != nil {
+		return nil, nil, policyErr
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	policyForDocument := func(document domain.Document) (domain.Bootstrap, error) {
+		return teams.load(ctx, documentPolicyTeamIDs(document)...)
+	}
+	if err := read.filterRestrictedDocumentLinks(ctx, policy, &read.Data, policyForDocument); err != nil {
+		return nil, nil, err
+	}
+	// The handoff retains only the proof. The policy closures belong to this
+	// snapshot and cannot query after its transaction has ended.
+	policy.pointContent = nil
+	policy.metadata = domain.Bootstrap{Workspace: data.Workspace}
+	if epoch == "" {
+		raw, err := json.Marshal(struct {
+			Role    string
+			Teams   map[string]projectDetailTeamRow
+			Allowed bool
+			Detail  []domain.Project
+		}{data.ViewerRole, teams.rows, read.Allowed, read.Data.Projects})
+		if err != nil {
+			return nil, nil, err
+		}
+		policy.epoch = "compat:" + metadataFingerprint(raw)
+	}
+	return read, policy, ctx.Err()
+}
+
+func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceAccessPolicy) error {
+	if !strings.HasPrefix(policy.epoch, "compat:") {
+		return policy.validatePointRead(ctx)
+	}
+	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+		if s.db.Stats().MaxOpenConnections == 1 {
+			return ErrRecordJournalUnavailable
+		}
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
+	}
+	read, current, err := s.readProjectSnapshot(ctx, policy.workspace, policy.principal, policy.key, policy.projectRef, false)
+	if err != nil {
+		return err
+	}
+	read.Close()
+	if current.stamp != policy.stamp || current.epoch != policy.epoch {
+		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	}
+	return nil
+}
+
+func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy *resourceAccessPolicy, ref string) error {
+	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "")
+	if err != nil {
+		return err
+	}
+	index, allowed := selectResourceProject(policy, candidates, ref)
+	r.Allowed = allowed
+	if index < 0 {
+		return nil
+	}
+	project, err := r.projectDetailRecord(ctx, policy.workspace, keys[index])
+	if err != nil {
+		return err
+	}
+	if candidate := candidates[index]; project.ID != candidate.ID || !slices.Equal(project.TeamIDs, candidate.TeamIDs) {
+		return ErrMetadataRecordQuery
+	}
+	source := domain.Bootstrap{Projects: []domain.Project{project}}
+	if err := r.compatibility(ctx, policy, &source); err != nil {
+		return err
+	}
+	if err := r.references(ctx, policy, &source); err != nil {
+		return err
+	}
+	r.Data.Projects = []domain.Project{projectDetailProjection(policy, source, source.Projects[0])}
+	return nil
+}
+
+func (r *ResourceRead) projectDetailRecord(ctx context.Context, workspace, key string) (domain.Project, error) {
+	s := r.store
+	var project domain.Project
+	body := projectRecordWithoutProgressSQL(s.dialect)
+	where := " FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND " + s.metadataRecordKeyEquals("record_key", "?")
+	var size int64
+	if err := s.db.QueryRowContext(ctx, "SELECT "+r.byteLength(body)+where, workspace, key).Scan(&size); err != nil {
+		return project, err
+	}
+	if size < 0 || size > int64(metadataWorkBytes())/16 {
+		return project, ErrMetadataWorkBudget
+	}
+	// The SQL and decoder copies of the body are temporary. The separate
+	// structural charge stays with the owned project through encoding.
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, int(size)*4+4096)
+	if err != nil {
+		return project, err
+	}
+	defer release()
+	var raw []byte
+	if err := s.db.QueryRowContext(ctx, "SELECT "+body+where, workspace, key).Scan(&raw); err != nil {
+		return project, err
+	}
+	work, err := metadataAggregatePayloadJSONWork(ctx, raw)
+	if err != nil {
+		return project, err
+	}
+	if err := r.reserve(ctx, work); err != nil {
+		return project, err
+	}
+	err = json.Unmarshal(raw, &project)
+	return project, err
+}
+
+func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspace, ref string, journal bool) ([]string, []domain.Project, error) {
+	s := r.store
+	from := " FROM workspace_metadata_records"
+	where := "workspace_key=? AND field='projects'"
+	args := []any{workspace}
+	if journal && tx.journalToken == "" && (!s.db.appCapture.Load() || s.db.captureTriggers.Load()) {
+		var phase, omissions int
+		err := tx.QueryRowContext(ctx, `SELECT phase,omissions FROM metadata_catalog_collections
+			WHERE workspace_key=? AND field='projects'`, workspace).Scan(&phase, &omissions)
+		missing := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !missing {
+			return nil, nil, err
+		}
+		// A shadow backfill writes a checkpoint with its first rows. Without
+		// one, existing summaries came from journal writes or repair.
+		if missing || phase == 2 {
+			err = checkRecordJournalCoverage(ctx, tx, workspace)
+			if err == nil {
+				// Seek matching aliases. Canonical rows verify matches and
+				// determine precedence using their collection order.
+				where += ` AND record_key IN (
+					SELECT record_key FROM metadata_catalog_relations
+					WHERE workspace_key=? AND field='projects' AND (
+						(relation IN ('id','slugId','previousSlugIds') AND value_hash=?) OR
+						(relation='slugSuffix' AND value_hash=?))`
+				args = append(args, workspace, metadataFingerprint([]byte(ref)), metadataFingerprint([]byte(domain.SlugSuffix(ref))))
+				if missing || omissions != 0 {
+					where += ` UNION SELECT p.record_key FROM workspace_metadata_records p
+						WHERE p.workspace_key=? AND p.field='projects' AND NOT EXISTS (
+							SELECT 1 FROM metadata_catalog c WHERE c.workspace_key=? AND c.field='projects'
+							AND c.record_key=p.record_key AND c.omitted=0)`
+					args = append(args, workspace, workspace)
+				}
+				where += ")"
+			} else if !errors.Is(err, ErrRecordJournalCoverage) {
+				return nil, nil, err
+			}
+		}
+	}
+	header := s.projectDetailHeader("id", "slugId", "previousSlugIds")
+	release, err := r.transientRows(ctx, []string{"record_key", header}, where, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+header+from+" WHERE "+where+" ORDER BY collection_order,record_key", args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	var projects []domain.Project
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, nil, err
+		}
+		var item domain.Project
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, nil, err
+		}
+		if domain.MatchSlugRef(ref, item.ID, item.SlugID, item.PreviousSlugIDs) == domain.SlugNoMatch {
+			continue
+		}
+		if err := r.reserve(ctx, uint64(len(key)+len(raw))*32+4096); err != nil {
+			return nil, nil, err
+		}
+		keys, projects = append(keys, key), append(projects, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows.Close()
+	teams := s.projectDetailHeader("teamIds")
+	for i, key := range keys {
+		where := "workspace_key=? AND field='projects' AND " + s.metadataRecordKeyEquals("record_key", "?")
+		if err := r.preflight(ctx, []string{teams}, where, workspace, key); err != nil {
+			return nil, nil, err
+		}
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, "SELECT "+teams+from+" WHERE "+where, workspace, key).Scan(&raw); err != nil {
+			return nil, nil, err
+		}
+		if err := json.Unmarshal(raw, &projects[i]); err != nil {
+			return nil, nil, err
+		}
+	}
+	return keys, projects, nil
+}

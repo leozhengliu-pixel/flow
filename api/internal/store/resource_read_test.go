@@ -147,7 +147,7 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("point-recovery-")
-	id, slug, alias := prefix+"project", prefix+"current", prefix+"previous"
+	id, slug, alias := prefix+"project", prefix+"current-0123456789ab", prefix+"previous"
 	dependency, collision, docID := prefix+"dependency", prefix+"collision", prefix+"restricted-document"
 	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects,
@@ -170,15 +170,30 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
+	for {
+		progress, err := f.BackfillMetadataCatalog(t.Context(), workspace, "projects")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress.Complete {
+			break
+		}
+	}
 	key := &domain.APIKey{ID: prefix + "key", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team}}
-	read := func(ref, wantID string) string {
+	read := func(ref, wantID string, wantIndex bool) string {
 		t.Helper()
-		ctx := t.Context()
+		var indexed bool
+		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+			indexed = indexed || strings.Contains(query, "FROM metadata_catalog_relations")
+		})
 		result, access, err := view.PreparePointProjectRead(ctx, workspace, user, key, ref)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer result.Close()
+		if indexed != wantIndex {
+			t.Fatalf("indexed project lookup=%t, want %t", indexed, wantIndex)
+		}
 		if err := view.ValidateAccess(ctx, access); err != nil {
 			t.Fatal(err)
 		}
@@ -195,11 +210,11 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 		}
 		return string(raw)
 	}
-	refs := []string{id, slug, alias, collision}
-	want := []string{id, id, id, dependency}
+	refs := []string{id, slug, alias, collision, "stale-prefix-0123456789ab"}
+	want := []string{id, id, id, dependency, id}
 	before := map[string]string{}
 	for index, ref := range refs {
-		before[ref] = read(ref, want[index])
+		before[ref] = read(ref, want[index], false)
 	}
 	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery_drift", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
@@ -208,10 +223,23 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, ref := range refs {
-		if after := read(ref, want[index]); after != before[ref] {
+		if after := read(ref, want[index], true); after != before[ref] {
 			t.Fatalf("snapshot recovery changed the project returned for %s", ref)
 		}
 	}
+	// A writer outside the journal transaction can leave an outdated alias
+	// entry even after backfill. Until repair, resolve the canonical aliases.
+	newAlias := prefix + "unrepaired-alias"
+	raw, err := json.Marshal(domain.Project{ID: collision, PreviousSlugIDs: []string{newAlias}, TeamIDs: []string{team}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB.ExecContext(t.Context(), rewriteSQL(
+		"UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?",
+		f.dialect), textArgs(f.dialect, []any{raw, workspace, collision})...); err != nil {
+		t.Fatal(err)
+	}
+	read(newAlias, collision, false)
 	if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
 		t.Fatal("project recovery retained work or decoded the workspace")
 	}
@@ -587,5 +615,56 @@ func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
 	after, _ := json.Marshal(read.Data)
 	if read.Allowed != allowed || string(before) != string(after) || len(read.Data.Projects[0].Initiatives) != 1 {
 		t.Fatal("streamed reference representative changed duplicate-ID visibility", string(before), string(after))
+	}
+}
+
+func TestScaleProjectDetailJournalOff(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace, workspaceID, viewer := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer.ID
+	id, team, parent := idgen.New("legacy-detail-"), idgen.New("legacy-team-"), idgen.New("legacy-parent-")
+	if err := f.MutateWorkspace(ctx, workspace, "test.project_legacy_policy", id, nil, func(data *domain.Bootstrap) error {
+		// Older imports with duplicate keys keep the team array inline.
+		data.Teams = append(data.Teams, domain.Team{ID: parent}, domain.Team{ID: team}, domain.Team{ID: parent, Private: true})
+		data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, Access: "public"}
+		data.TeamSettings[team] = domain.TeamSettings{TeamID: team, Access: "public", ParentTeamID: parent}
+		data.Projects = append(data.Projects, domain.Project{ID: id, TeamIDs: []string{team}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, workspace, "teams"); err != nil || !inline {
+		t.Fatal("fixture does not have inline team policy", err)
+	}
+	if err := f.SetTeamMembership(ctx, workspaceID, team, viewer, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	read, access, err := f.PrepareProjectRead(ctx, workspace, viewer, nil, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if !read.Allowed || !strings.HasPrefix(access.AuthzEpoch, "compat:") {
+		t.Fatal("compatibility read refused a private team member")
+	}
+	if err := f.ValidateAccess(ctx, access); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id IN (?,?) AND user_id=?", workspaceID, team, parent, viewer); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ValidateAccess(ctx, access); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatal("compatibility delivery accepted removed team membership", err)
+	}
+	retry, _, err := f.PrepareProjectRead(ctx, workspace, viewer, nil, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Close()
+	if retry.Allowed || len(retry.Data.Projects) != 0 {
+		t.Fatal("compatibility read still admitted the former member")
 	}
 }

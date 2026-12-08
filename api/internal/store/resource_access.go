@@ -34,6 +34,7 @@ type resourceAccessPolicy struct {
 	settingsTeams               map[string]bool
 	key                         *domain.APIKey
 	pointContent                func(string) bool
+	projectRef                  string
 }
 
 // ResolveAccess reads policy and a ready journal's authoritative epoch in one
@@ -137,10 +138,19 @@ func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal st
 // One statement observes the principal, workspace role and explicit team
 // grants together. Close its rows before decorating an application user.
 func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, principal string, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
-	err = visitPresenceRows(ctx, s.db, telemetry.PresenceMembership, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,t.team_id,t.role
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
-		WHERE m.workspace_id=? AND m.user_id=? ORDER BY t.team_id`, []any{workspaceID, principal}, func(rows *sql.Rows) error {
+	return s.readResourcePrincipal(ctx, workspaceID, principal, true, reserve...)
+}
+
+func (s *SQLiteStore) readResourcePrincipal(ctx context.Context, workspaceID, principal string, allTeams bool, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
+	teamColumns, teamsJoin, order := ",NULL,NULL", "", ""
+	if allTeams {
+		teamColumns = ",t.team_id,t.role"
+		teamsJoin = " LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id"
+		order = " ORDER BY t.team_id"
+	}
+	err = visitPresenceRows(ctx, s.db, telemetry.PresenceMembership, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status`+teamColumns+`
+		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id`+teamsJoin+`
+		WHERE m.workspace_id=? AND m.user_id=?`+order, []any{workspaceID, principal}, func(rows *sql.Rows) error {
 		for rows.Next() {
 			var email, verified, deleted, teamID, teamRole sql.NullString
 			var active int
@@ -235,6 +245,9 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 		return err
 	}
 	p := access.policy
+	if p.projectRef != "" {
+		return s.validateProjectRead(ctx, p)
+	}
 	if p.pointContent != nil {
 		return p.validatePointRead(ctx)
 	}
@@ -432,59 +445,68 @@ func (s *SQLiteStore) ResourceReadMetadata(ctx context.Context, access AccessCon
 	return data, allowed, err
 }
 
+func selectResourceProject(p *resourceAccessPolicy, projects []domain.Project, ref string) (int, bool) {
+	index := resourceSlugIndex(projects, ref, domain.ProjectSlugKey, p.projectVisible)
+	if index < 0 || !p.projectAllowed(projects[index]) {
+		return -1, false
+	}
+	if p.selected() {
+		index = resourceSlugIndex(projects, ref, domain.ProjectSlugKey, func(project domain.Project) bool {
+			return p.projectVisible(project) && slices.ContainsFunc(project.TeamIDs, p.teamAllowed)
+		})
+	}
+	return index, true
+}
+
+func projectDetailProjection(p *resourceAccessPolicy, source domain.Bootstrap, item domain.Project) domain.Project {
+	project := cloneSnapshotValue(reflect.ValueOf(item)).Interface().(domain.Project)
+	project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamContent(id) })
+	project.DependencyIDs = slices.DeleteFunc(project.DependencyIDs, func(id string) bool { return !p.projectByID(source, id, true) })
+	if p.selected() || p.key != nil && p.key.Actor == "app" {
+		project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {
+			return !slices.ContainsFunc(source.Initiatives, func(item domain.Initiative) bool {
+				return item.ID == id && p.initiativeReadable(source, item)
+			})
+		})
+	}
+	if p.key != nil && p.key.Actor == "app" && !resourceKeyHasScope(*p.key, "customer:read") && !resourceKeyHasScope(*p.key, "customer:write") {
+		project.Customers = slices.DeleteFunc(project.Customers, func(string) bool { return true })
+	}
+	// PagedWorkspaceMetadata deliberately contains no issues, so its
+	// final refreshResourceCounts sets this count to zero as well.
+	project.IssueCount = 0
+	if p.selected() {
+		if slices.ContainsFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) }) {
+			RedactProjectProgress(&project)
+		}
+		project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) })
+		project.LabelIDs = slices.DeleteFunc(project.LabelIDs, func(id string) bool { return !p.labelAllowed(source, id) })
+		for i := range project.Resources {
+			project.Resources[i].PinnedTeamIDs = slices.DeleteFunc(project.Resources[i].PinnedTeamIDs, func(id string) bool { return !p.teamAllowed(id) })
+		}
+		for _, user := range []*domain.User{project.Creator, project.Lead} {
+			if user != nil {
+				RedactUserTeams(user, p.teamAllowed)
+			}
+		}
+		for i := range project.Comments {
+			RedactUserTeams(&project.Comments[i].User, p.teamAllowed)
+		}
+		for i := range project.DescriptionRevisions {
+			RedactUserTeams(&project.DescriptionRevisions[i].Author, p.teamAllowed)
+		}
+	}
+	return project
+}
+
 func resourceReadMetadata(p *resourceAccessPolicy, source domain.Bootstrap, kind, ref string) (data domain.Bootstrap, allowed bool, err error) {
 	switch kind {
 	case "projects":
-		index := resourceSlugIndex(source.Projects, ref, domain.ProjectSlugKey, p.projectVisible)
-		if index < 0 || !p.projectAllowed(source.Projects[index]) {
-			return data, false, nil
+		index, allowed := selectResourceProject(p, source.Projects, ref)
+		if index >= 0 {
+			data.Projects = []domain.Project{projectDetailProjection(p, source, source.Projects[index])}
 		}
-		if p.selected() {
-			index = resourceSlugIndex(source.Projects, ref, domain.ProjectSlugKey, func(project domain.Project) bool {
-				return p.projectVisible(project) && slices.ContainsFunc(project.TeamIDs, p.teamAllowed)
-			})
-			if index < 0 {
-				return data, true, nil
-			}
-		}
-		project := cloneSnapshotValue(reflect.ValueOf(source.Projects[index])).Interface().(domain.Project)
-		project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamContent(id) })
-		project.DependencyIDs = slices.DeleteFunc(project.DependencyIDs, func(id string) bool { return !p.projectByID(source, id, true) })
-		if p.selected() || p.key != nil && p.key.Actor == "app" {
-			project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {
-				return !slices.ContainsFunc(source.Initiatives, func(item domain.Initiative) bool {
-					return item.ID == id && p.initiativeReadable(source, item)
-				})
-			})
-		}
-		if p.key != nil && p.key.Actor == "app" && !resourceKeyHasScope(*p.key, "customer:read") && !resourceKeyHasScope(*p.key, "customer:write") {
-			project.Customers = slices.DeleteFunc(project.Customers, func(string) bool { return true })
-		}
-		// PagedWorkspaceMetadata deliberately contains no issues, so its
-		// final refreshResourceCounts sets this count to zero as well.
-		project.IssueCount = 0
-		if p.selected() {
-			if slices.ContainsFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) }) {
-				RedactProjectProgress(&project)
-			}
-			project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) })
-			project.LabelIDs = slices.DeleteFunc(project.LabelIDs, func(id string) bool { return !p.labelAllowed(source, id) })
-			for i := range project.Resources {
-				project.Resources[i].PinnedTeamIDs = slices.DeleteFunc(project.Resources[i].PinnedTeamIDs, func(id string) bool { return !p.teamAllowed(id) })
-			}
-			for _, user := range []*domain.User{project.Creator, project.Lead} {
-				if user != nil {
-					RedactUserTeams(user, p.teamAllowed)
-				}
-			}
-			for i := range project.Comments {
-				RedactUserTeams(&project.Comments[i].User, p.teamAllowed)
-			}
-			for i := range project.DescriptionRevisions {
-				RedactUserTeams(&project.DescriptionRevisions[i].Author, p.teamAllowed)
-			}
-		}
-		data.Projects = []domain.Project{project}
+		return data, allowed, nil
 	case "initiatives":
 		index := resourceSlugIndex(source.Initiatives, ref, domain.InitiativeSlugKey, func(item domain.Initiative) bool { return p.initiativeVisible(source, item) })
 		if index < 0 {

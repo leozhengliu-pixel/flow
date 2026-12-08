@@ -12,14 +12,18 @@ import (
 
 // DocumentPolicy supplies only the teams the document's grants may name.
 func (r *PointAuthorization) DocumentPolicy(document domain.Document) domain.Bootstrap {
+	teams, settings := authorizationTeamPolicy(r.source, documentPolicyTeamIDs(document))
+	return domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role, Teams: teams, TeamSettings: settings, TeamMembers: r.members}
+}
+
+func documentPolicyTeamIDs(document domain.Document) []string {
 	ids := append(slices.Clone(document.TeamIDs), document.InheritedTeamIDs...)
 	for _, grant := range document.Permissions {
 		if grant.SubjectType == "team" {
 			ids = append(ids, grant.SubjectID)
 		}
 	}
-	teams, settings := authorizationTeamPolicy(r.source, ids)
-	return domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role, Teams: teams, TeamSettings: settings, TeamMembers: r.members}
+	return ids
 }
 
 func (r *PointAuthorization) PresenceDocument(ctx context.Context, ref string) (document domain.Document, found bool, err error) {

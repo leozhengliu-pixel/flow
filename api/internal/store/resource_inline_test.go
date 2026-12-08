@@ -167,6 +167,21 @@ func TestResourceReadInlineCollections(t *testing.T) {
 						t.Fatalf("state=%s user=%s key=%d %s/%s allowed=%v/%v\nbounded=%s\nliteral=%s", state, user.Name, keyIndex, item.kind, item.ref, read.Allowed, expected.allowed, body, expected.body)
 					}
 					read.Close()
+					if state == "canonical" && item.kind == "projects" {
+						detail, access, err := view.PreparePointProjectRead(t.Context(), workspace, user.ID, key, item.ref)
+						if err != nil {
+							t.Fatal(err)
+						}
+						raw, err := json.Marshal(detail.Data)
+						allowed := detail.Allowed
+						detail.Close()
+						if err != nil || allowed != expected.allowed || string(raw) != expected.body {
+							t.Fatalf("scoped inline detail changed the result for %s", item.ref)
+						}
+						if err := view.ValidateAccess(t.Context(), access); err != nil {
+							t.Fatal(err)
+						}
+					}
 					point, err := view.BeginResourceAuthorizationRead(t.Context(), access, item.kind, item.ref)
 					if err != nil {
 						t.Fatalf("state=%s user=%s key=%d %s/%s authorization: %v", state, user.Name, keyIndex, item.kind, item.ref, err)
