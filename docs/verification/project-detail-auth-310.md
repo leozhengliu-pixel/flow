@@ -475,3 +475,108 @@ The PostgreSQL server run measured stale HTTP p50 / p95 of 155.838 / 194.700
 ms for sessions and 174.817 / 185.764 ms for bearer requests. The 150 ms p95
 target applies to the capped MySQL fixture. Production timing remains
 unmeasured.
+
+## PostgreSQL catalog coverage follow-up
+
+The paired runs used the unchanged `TestScaleProjectDetailRequestWork`
+benchmark at `eea979c95` and `d8eaa2e2d`. Each run
+used a fresh scratch database with 1,000 unrelated projects, 400 teams,
+and 400 OAuth applications. It recorded 25 serial stale requests per
+credential and nine samples for each warm path and forced bearer fallback.
+The remote host had two CPUs. PostgreSQL 17.12 ran in `postgres:17-alpine`
+with `jit=off`. MySQL 8.4.13 ran in `mysql:8.4` with a 256 MiB InnoDB buffer
+pool. Both containers had a 1,500 MiB memory and swap limit.
+
+### Query diagnosis
+
+The baseline SQL span was 171.6–172.8 ms at p50 across credentials. In a
+separate diagnostic run, `pg_stat_statements` attributed 4,098.820 ms of
+server execution across 25 stale session requests to two statements. The
+size preflight and ordered alias-header read each ran the same candidate
+lookup, averaging 82 ms each. The eight inline-field checks together
+averaged 1.509 ms per request. A loopback `SELECT 1` averaged 0.061 ms and a
+read-only repeatable-read begin plus rollback averaged 0.115 ms.
+
+In `EXPLAIN (ANALYZE, BUFFERS)`, PostgreSQL estimated one canonical project
+row and found 1,001. The catalog anti-join used the workspace and field
+prefix of its index, examined an average of 501 catalog rows per project,
+and removed 500,500 rows with the join filter. The lookups hit shared
+buffers with zero physical reads. The existing catalog primary key covers
+workspace, field, and record key. MySQL used that key for one catalog
+lookup per project, with 16.0 ms for the preflight and 15.6 ms for the
+header read in `EXPLAIN ANALYZE`. PostgreSQL repeated the same anti-join
+under forced generic and custom prepared plans, with execution times of
+104.0–105.4 ms and planning below 0.4 ms.
+
+PostgreSQL now uses `EXCEPT` to subtract the keys of non-omitted catalog
+rows from the canonical project keys when a checkpoint is missing or
+reports omissions. It unions the uncovered keys with the catalog alias
+matches. The snapshot still verifies the alias against canonical records
+in collection order and reads the selected project's policy in the same
+repeatable-read transaction. The handler still checks live credentials
+and access before delivery. The query uses existing indexes and requires
+no schema migration. `TestScaleProjectDetailCatalogGaps` verifies that a
+missing or omitted catalog row preserves the earlier canonical slug match.
+
+The new plan uses `HashSetOp Except` and visits each key set once per
+statement. Generic and custom prepared plans took 2.7–2.9 ms. Execution
+times below come from `EXPLAIN (ANALYZE, BUFFERS)` and exclude planning.
+The means come from 25 stale session requests in `pg_stat_statements`.
+
+| PostgreSQL snapshot query | Server mean, ms | Explain execution, ms | Shared buffer hits |
+| --- | ---: | ---: | ---: |
+| Candidate size preflight | 81.969 → 2.005 | 106.935 → 3.766 | 76,994 → 853 |
+| Ordered alias headers | 81.984 → 1.897 | 104.985 → 2.719 | 77,000 → 859 |
+
+### Paired benchmark timings
+
+Cells show p50 / p95 in milliseconds, before → after.
+
+| HTTP request | PostgreSQL | MySQL | SQLite |
+| --- | ---: | ---: | ---: |
+| Stale session | 172.840 / 177.370 → 11.282 / 12.337 | 30.821 / 47.468 → 30.740 / 32.201 | 7.600 / 9.379 → 7.577 / 8.014 |
+| Stale bearer | 191.580 / 196.186 → 31.764 / 33.195 | 31.818 / 33.067 → 32.479 / 33.339 | 25.759 / 27.005 → 26.008 / 27.246 |
+| Warm session | 1.816 / 3.306 → 1.720 / 3.170 | 2.002 / 2.673 → 2.022 / 2.541 | 0.465 / 0.817 → 0.421 / 0.817 |
+| Warm bearer | 20.833 / 23.846 → 20.885 / 22.874 | 3.470 / 3.583 → 3.559 / 3.726 | 18.218 / 19.504 → 17.768 / 19.361 |
+| Forced bearer fallback | 192.036 / 199.416 → 31.765 / 35.160 | 31.442 / 32.255 → 32.223 / 33.223 | 24.929 / 27.130 → 26.088 / 26.776 |
+
+| PostgreSQL stale request span | Session | Bearer |
+| --- | ---: | ---: |
+| Session admission | 0.202 / 0.289 → 0.168 / 0.223 |   |
+| Bearer admission |   | 8.675 / 12.995 → 8.074 / 12.584 |
+| Authorization | 172.080 / 176.601 → 10.704 / 11.692 | 171.824 / 174.271 → 11.323 / 14.384 |
+| Point policy | 171.442 / 175.966 → 10.177 / 11.021 | 171.335 / 173.925 → 11.041 / 11.679 |
+| Point read | 171.443 / 175.968 → 10.177 / 11.022 | 171.341 / 173.926 → 11.042 / 11.680 |
+| Live credential | 0.223 / 0.252 → 0.155 / 0.176 | 8.792 / 9.010 → 8.619 / 13.121 |
+| Live access | 0.231 / 0.256 → 0.195 / 0.216 | 0.350 / 0.380 → 0.301 / 1.569 |
+| SQL statements | 171.636 / 176.168 → 10.449 / 11.433 | 172.768 / 175.056 → 12.306 / 15.110 |
+
+Stale requests issued 32 session statements and 35 bearer statements in both
+PostgreSQL runs. Statement time overlaps the authorization spans. The repeat
+on a second fresh PostgreSQL database measured p95 of 12.448 ms for sessions
+and 34.122 ms for bearer requests.
+
+### PostgreSQL follow-up verification
+
+Commands ran from `api/` through `~/.flow-local/heavy.sh` using the selectors
+above. The store selectors also included `TestScaleProjectDetailCatalogGaps`.
+The benchmark used `-run '^TestScaleProjectDetailRequestWork$' -count=1 -v
+-timeout=8m` in `./cmd/server` with scratch DSNs on loopback. SQLite used the
+same selector with both database environment variables unset. PostgreSQL ran
+with `pg_stat_statements` only during the separate diagnostic runs.
+
+| Check | Exit |
+| --- | ---: |
+| PostgreSQL, MySQL, and SQLite paired benchmarks | 0 each |
+| PostgreSQL repeat benchmark and PostgreSQL and MySQL plan diagnostics | 0 each |
+| Server authorization and detail tests on PostgreSQL, MySQL, and SQLite | 0 each |
+| Store recovery, authorization, and catalog gap tests on PostgreSQL, MySQL, and SQLite | 0 each |
+| MySQL store differential, size, and OAuth index tests on separate retry databases | 0 each |
+| SQLite static guards | 0 |
+| SQLite race run for the store detail and source-origin tests | 0 |
+| `go vet ./...` | 0 |
+| CI dialect selection checks for server and store | 0 each |
+
+The first broader MySQL store batch hit the container memory cap. The
+differential, size checks, and OAuth index test passed in separate runs at
+the same cap. The measurements apply to the capped local benchmark fixture.
