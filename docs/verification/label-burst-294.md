@@ -305,3 +305,47 @@ The runner ran from `api/` with `GOMAXPROCS=2` and `TMPDIR=/tmp/codex-label294p3
 | `gofmt -l` on changed Go files and `git diff --check` | 0, no output |
 
 The full static-guard suite checked the three source pins updated by this change. The 543.56 ms burst p95 comes from the Part 3 replay above. The privilege follow-up passed `TestLabelDeletionBurstAndCancelledCommit` on MySQL and SQLite. [MySQL restricted upgrade](/tmp/codex-label294p3-privilege/mysql-restricted-upgrade.log) · [MySQL capture and grouping](/tmp/codex-label294p3-privilege/mysql-capture-and-grouping.log) · [PostgreSQL log](/tmp/codex-label294p3-privilege/postgres-grouping-and-tombstones.log) · [SQLite store log](/tmp/codex-label294p3-privilege/sqlite-store.log) · [SQLite server log](/tmp/codex-label294p3-privilege/sqlite-server.log.gz)
+
+### MySQL Application Capture Budget
+
+The team-settings PATCH budget overage reproduces on train base `d198fb0dc`. Each PATCH trace on branch `5e9956cb3` matches the corresponding train trace in statement text and order in both capture modes. The existing `TestDocumentDetailAndTeamSettingsSQLBudget` assertions measured these counts.
+
+| Fixture | Budget | Application, train | Application, branch | Triggers, train | Triggers, branch |
+|---|---:|---:|---:|---:|---:|
+| Small, legacy | 61 | 66 | 66 | 55 | 55 |
+| Small, bounded | 85 | 88 | 88 | 79 | 79 |
+| Enlarged, legacy | 61 | 63 | 63 | 54 | 54 |
+| Enlarged, bounded | 85 | 88 | 88 | 79 | 79 |
+
+Application capture reads metadata row keys and SHA-256 hashes of the row data and policy fields. It records versions, dirty rows, and an event pending marker in SQL from the application. The diff against trigger mode is identical on both trees.
+
+| Observed statement | Application minus triggers in every case | Additional difference in small, legacy |
+|---|---:|---:|
+| Point `SELECT` of keys and hashes from `workspace_metadata_records` | +2 | 0 |
+| Same `SELECT` with `FOR UPDATE` | +4 | 0 |
+| `INSERT INTO record_versions ... ON DUPLICATE KEY UPDATE` | +2 | 0 |
+| `INSERT INTO record_journal_dirty ... ON DUPLICATE KEY UPDATE` | +2 | 0 |
+| `INSERT INTO record_journal_event_pending ... ON DUPLICATE KEY UPDATE` | +1 | 0 |
+| `SELECT workspace_id FROM workspace_states WHERE workspace_key=?` | 0 | +1 |
+| `INSERT INTO workspace_authz_epochs ... ON DUPLICATE KEY UPDATE epoch=epoch+1` | 0 | +1 |
+| `DELETE FROM record_journal_active WHERE tx_id=?` | -1 | 0 |
+| `SET @flow_record_tx=''` | -1 | 0 |
+| Net | +9 | +2 |
+
+The runner used a detached worktree at `/tmp/codex-label294p3-budget/train` and one `mysql:8.4` container with a 2 GiB limit. Each invocation began with a fresh `flow_capture` schema under the same schema-scoped MySQL account. MySQL 8.4.13 had `log_bin=1` throughout. The runner set `log_bin_trust_function_creators=0` for application capture and `1` for trigger capture. A test-only Go overlay recorded the effective capture mode and SQL from the budget test's existing statement observer. [Runner](/tmp/codex-label294p3-budget/run.sh) · [Statement diff](/tmp/codex-label294p3-budget/statement-diff.txt.gz)
+
+From each tree's `api/` directory, `~/.flow-local/heavy.sh` ran the following with `GOMAXPROCS=2`.
+
+```sh
+go test -p 1 -count=1 -timeout 6m -v -vet=off -overlay "$overlay" \
+  ./cmd/server -run '^TestDocumentDetailAndTeamSettingsSQLBudget$'
+```
+
+| Command or runner step | Train exit | Branch exit |
+|---|---:|---:|
+| Budget selector, application capture | 1 | 1 |
+| Budget selector, triggers | 0 | 0 |
+
+`git worktree add --detach`, `docker run`, readiness, and `SET GLOBAL log_bin_trust_function_creators=1` exited `0` on the completed run. `node /tmp/codex-label294p3-budget/compare.mjs`, `docker rm -f -v flow-codex-label294p3-budget-mysql`, and `git worktree remove /tmp/codex-label294p3-budget/train` also exited `0`.
+
+Two preliminary wrapper runs exited `1`. The first captured the train's failing counts before the overlay path was corrected to use `/private/tmp`. The second hit a missing shared Go cache archive before the test started. The completed run began with a fresh cache. [Train application log](/tmp/codex-label294p3-budget/train-application.log.gz) · [Branch application log](/tmp/codex-label294p3-budget/branch-application.log.gz) · [Train triggers log](/tmp/codex-label294p3-budget/train-triggers.log.gz) · [Branch triggers log](/tmp/codex-label294p3-budget/branch-triggers.log.gz)
