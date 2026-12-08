@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,8 +31,9 @@ func TestSharedCacheDifferential(t *testing.T) {
 }
 
 type sharedCacheReplica struct {
-	url   string
-	store *store.SQLiteStore
+	url    string
+	store  *store.SQLiteStore
+	server *server
 }
 
 func sharedCacheReplicas(t *testing.T, flag string, opTimeout time.Duration) (*miniredis.Miniredis, []sharedCacheReplica, string) {
@@ -78,7 +80,7 @@ func sharedCacheReplicas(t *testing.T, flag string, opTimeout time.Duration) (*m
 			_ = coordinator.Close()
 			_ = repository.Close()
 		})
-		replicas[index] = sharedCacheReplica{url: httpServer.URL, store: repository}
+		replicas[index] = sharedCacheReplica{url: httpServer.URL, store: repository, server: instance}
 	}
 	t.Setenv("FLOW_BOUNDED_METADATA", flag)
 	return redisServer, replicas, path
@@ -344,6 +346,65 @@ func testSharedCacheDifferential(t *testing.T, flag string) {
 				t.Fatalf("revoked key reached %s on replica %d with status %d", path, index, status)
 			}
 		}
+	}
+}
+
+func TestBoundedIssuePatchAfterPeerAPIKeyUse(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	_, replicas, _ := sharedCacheReplicas(t, "on", time.Second)
+	peer, target := replicas[0], replicas[1]
+	const workspace = "test-workspace"
+	ctx := t.Context()
+	admin := peerAdmin(t, target.url)
+	policy, ok := target.store.IssueAccessMetadata(ctx, workspace)
+	if !ok || len(policy.Teams) == 0 {
+		t.Fatal("missing workspace team")
+	}
+	issue := authRequest[domain.Issue](t, admin, http.MethodPost, target.url+"/api/issue-records",
+		map[string]string{"title": "Before peer key use", "teamId": policy.Teams[0].ID}, workspace, http.StatusCreated)
+	key := authRequest[struct{ Key domain.APIKey }](t, admin, http.MethodPost, target.url+"/api/api-keys",
+		map[string]any{"name": "Peer key", "scopes": []string{"read"}}, workspace, http.StatusCreated)
+	before, err := target.store.WorkspacePeerState(ctx, workspace)
+	if err != nil || !before.Current {
+		t.Fatalf("before key use: %+v, err=%v", before, err)
+	}
+	shared, err := target.server.sharedWorkspaceVersion(ctx, workspace)
+	if err != nil || shared == 0 || target.server.workspaceVersions.current(workspace) != shared {
+		t.Fatalf("target has not acknowledged Redis version %d: %v", shared, err)
+	}
+	version := func() int64 {
+		t.Helper()
+		raw, deleted, err := target.store.RecordVersion(ctx, workspace, store.RecordKey{Kind: "issues", ID: issue.ID})
+		n, parseErr := strconv.ParseInt(raw, 10, 64)
+		if err != nil || deleted || parseErr != nil {
+			t.Fatalf("issue version %q, deleted=%t: %v, %v", raw, deleted, err, parseErr)
+		}
+		return n
+	}
+	initial := version()
+	// Commit the same last-use write the peer queues after a bearer request.
+	if err := peer.store.RecordAPIKeyUse(ctx, workspace, key.Key.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.store.DrainCredentialActivity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := target.store.WorkspacePeerState(ctx, workspace)
+	if err != nil || after.Current || after.InstalledRevision != before.InstalledRevision ||
+		after.MetadataRevision != before.MetadataRevision+1 || after.AuthzEpoch != before.AuthzEpoch {
+		t.Fatalf("peer key use: before=%+v after=%+v err=%v", before, after, err)
+	}
+	if got, err := target.server.sharedWorkspaceVersion(ctx, workspace); err != nil || got != shared {
+		t.Fatalf("peer key use moved Redis version %d to %d: %v", shared, got, err)
+	}
+	if used := target.store.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("target has %d bytes of work in flight", used)
+	}
+	const title = "After peer key use"
+	updated := authRequest[domain.Issue](t, admin, http.MethodPatch, target.url+"/api/issue-records/"+issue.ID,
+		map[string]string{"title": title}, workspace, http.StatusOK)
+	if got := version(); updated.Title != title || got != initial+1 {
+		t.Fatalf("patch saved title %q and version %d, want %q and %d", updated.Title, got, title, initial+1)
 	}
 }
 

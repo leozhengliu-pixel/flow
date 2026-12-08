@@ -122,9 +122,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/comment_action_writes.go": "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
 		"../../cmd/server/general_bootstrap.go":     "fd409e5e3f598a173f14c29baed0f50da317b7be123325f6b15f7e87c38b979c",
 		// First-page delivery begins after the owned read validates its authority.
-		"../../cmd/server/issue_bootstrap_stream.go":          "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
-		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
-		"../../cmd/server/issue_record_authorization_read.go": "7261b8e7d02dce399dd09cf24bd5447b5cc405acd638c742ed1ee8d5b862cb89",
+		"../../cmd/server/issue_bootstrap_stream.go": "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
+		"../../cmd/server/issue_create_targets.go":   "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
+		// A point PATCH refreshes from the outer context after the failed read closes.
+		"../../cmd/server/issue_record_authorization_read.go": "37ff1db6674cfd1a7fd31b519bab1094a97dc361d0b839b37ee90154037e1998",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "bed55bf025020a84d0d99e9bbc567b3dc479e82b0077b3ba697814e3a936f607",
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
