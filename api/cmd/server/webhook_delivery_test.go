@@ -391,6 +391,56 @@ func TestWebhookRetriesAfterOneMinuteOneHourAndSixHours(t *testing.T) {
 	}
 }
 
+func TestWebhookDeliveryHidesTombstonedIssueLabels(t *testing.T) {
+	enableConnectorSecrets(t)
+	s, handler, seed, _ := webhookTestServer(t)
+	receiver := newWebhookReceiver(t, http.StatusInternalServerError)
+	const workspace = "?workspace=test-workspace"
+	createLabel := func(name string) string {
+		return requestJSON[domain.IssueLabel](t, handler, http.MethodPost, "/api/labels"+workspace, map[string]string{"name": name}, http.StatusCreated).ID
+	}
+	drop, keep := createLabel("Remove this label"), createLabel("Keep this label")
+	issue := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues"+workspace, map[string]any{
+		"title": "Issue with both labels", "teamId": seed.Teams[0].ID, "labelIds": []string{drop, keep},
+	}, http.StatusCreated)
+	hook := requestJSON[domain.Webhook](t, handler, http.MethodPost, "/api/webhooks"+workspace, map[string]any{
+		"name": "Retry after deletion", "url": receiver.server.URL, "resourceTypes": []string{"issues"},
+	}, http.StatusCreated)
+	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+issue.ID+workspace, map[string]any{
+		"title": "Updated title", "labelIds": []string{drop},
+	}, http.StatusOK)
+	first, _ := receiver.waitFor(t, func(envelope map[string]any, _ http.Header) bool { return envelope["action"] == "update" })
+	for _, key := range []string{"data", "updatedFrom"} {
+		raw, _ := json.Marshal(first[key])
+		if !strings.Contains(string(raw), drop) {
+			t.Fatalf("first send has no label in %s: %s", key, raw)
+		}
+	}
+	delivery := waitForDelivery(t, s, seed.Workspace.URLKey, hook.ID, func(delivery domain.WebhookDelivery) bool {
+		return delivery.Status == domain.WebhookDeliveryRetrying
+	})
+	requestJSON[any](t, handler, http.MethodDelete, "/api/labels/"+drop+workspace, nil, http.StatusNoContent)
+	detailPath := "/api/webhooks/" + hook.ID + "/deliveries/" + delivery.ID
+	detail := requestJSON[domain.WebhookDelivery](t, handler, http.MethodGet, detailPath+workspace, nil, http.StatusOK)
+	assertVisible := func(label string, payload []byte) {
+		t.Helper()
+		if strings.Contains(string(payload), drop) || !strings.Contains(string(payload), keep) {
+			t.Fatalf("%s returned stale labels or dropped the surviving prior value: %s", label, payload)
+		}
+	}
+	assertVisible("delivery detail", detail.Payload)
+	receiver.setStatus(http.StatusOK)
+	s.processDueWebhookDeliveries(t.Context(), *delivery.NextAttemptAt)
+	_, retry := receiver.waitFor(t, func(_ map[string]any, header http.Header) bool { return header.Get("Flow-Attempt") == "2" })
+	assertVisible("retry", retry.body)
+	redelivered := requestJSON[domain.WebhookDelivery](t, handler, http.MethodPost, detailPath+"/redeliver"+workspace, nil, http.StatusOK)
+	if redelivered.Status != domain.WebhookDeliverySucceeded {
+		t.Fatalf("redelivery: %#v", redelivered)
+	}
+	_, redelivery := receiver.waitFor(t, func(_ map[string]any, header http.Header) bool { return header.Get("Flow-Delivery") == redelivered.ID })
+	assertVisible("redelivery", redelivery.body)
+}
+
 func TestWebhookAutoDisablesAfterSustainedFailuresAndNotifies(t *testing.T) {
 	enableConnectorSecrets(t)
 	s, handler, seed, _ := webhookTestServer(t)

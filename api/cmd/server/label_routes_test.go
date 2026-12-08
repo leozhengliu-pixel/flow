@@ -426,7 +426,13 @@ func TestLabelRoutes(t *testing.T) {
 		return do("team-labels "+user.Name+" "+team, http.MethodGet, "/api/teams/"+team+"/labels", nil, user)
 	}
 	lists := []step{list(owner, ""), list(member, ""), list(inside, ""), teamList(owner, f.public), teamList(admin, f.private), teamList(member, f.public)}
-	seed := f.labelRoutesLabels
+	seed := func(t *testing.T) {
+		// Each arm reinstalls the same fixture IDs. Clear prior test arms'
+		// tombstones and jobs along with the test's other derived records.
+		f.exec(t, `DELETE FROM post_commit_jobs WHERE workspace_key=? AND kind='cascade_issue_labels'`, workspace)
+		f.exec(t, `DELETE FROM issue_label_tombstones WHERE workspace_key=?`, workspace)
+		f.labelRoutesLabels(t)
+	}
 	cases := []struct {
 		name  string
 		setup func(*testing.T)

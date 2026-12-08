@@ -1361,6 +1361,11 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`, workspace, change.field, change.key, order, stored); err != nil {
 			return err
 		}
+		if change.field == "labels" {
+			if err := rejectDeletedIssueLabelIDs(ctx, tx, workspace, []string{change.key}); err != nil {
+				return err
+			}
+		}
 		if tx.journalCatalogInputs != nil && tx.journalToken != "" {
 			dirty := recordJournalDirty{workspace: workspace, field: change.field, id: change.key, source: "workspace_metadata_records"}
 			if tx.dialect == "postgres" {

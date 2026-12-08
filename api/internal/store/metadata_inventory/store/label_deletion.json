@@ -5,7 +5,7 @@
     "MutateLabelDeletion": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Legacy and bounded writers share a transaction for the selected label or group, metadata records that reference it, and batches of issues selected by applied and suggested label indexes. Issue statements patch the two projections and maintain field history and label indexes. Metadata uses the callback on a one-record projection. The bounded writer installs a logical source patched with the metadata changes under the commit stamp protocol. Both writers publish the committed event to the webhook and realtime sinks. TestLabelRoutes compares workspace, team and group deletions across legacy and bounded stores.",
+      "reason": "Legacy and bounded writers commit the selected label or group removal, metadata cleanup, tombstones, and durable cascade together. Metadata uses the callback on a one-record projection. The bounded writer installs a logical source patched with the metadata changes under the commit stamp protocol. Both writers publish the committed event to the webhook and realtime sinks. The post-commit worker patches issue projections, field history and label indexes in bounded transactions. TestLabelRoutes compares workspace, team and group deletions across legacy and bounded stores.",
       "accessors": [
         "Bootstrap"
       ],

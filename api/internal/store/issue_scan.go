@@ -53,6 +53,10 @@ func walkIssueRecords(ctx context.Context, reader metadataReader, q IssueRecordQ
 		return err
 	}
 	prefix, prefixArgs := issueAccessCTE(q)
+	deleted, err := readIssueLabelTombstones(ctx, reader, q.Workspace, nil, nil, "")
+	if err != nil {
+		return err
+	}
 	rows, err := reader.QueryContext(ctx, prefix+"SELECT i.data FROM issue_records i WHERE "+where+" ORDER BY i.collection_order,i.id", append(prefixArgs, args...)...)
 	if err != nil {
 		return err
@@ -71,7 +75,7 @@ func walkIssueRecords(ctx context.Context, reader metadataReader, q IssueRecordQ
 			return err
 		}
 		normalizeIssueRecord(&issue)
-		if err := visit(issue); err != nil {
+		if err := visit(hideDeletedIssueLabels(issue, deleted)); err != nil {
 			return err
 		}
 	}

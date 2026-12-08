@@ -439,10 +439,10 @@ func (s *SQLiteStore) nestedIssueMovesSQL(query IssueRecordQuery) (string, []any
 			limit, limitArgs = " AND "+clause, values
 		}
 		member := func(sign, issue string) string {
-			return "SELECT " + sign + ",l.label_id,COUNT(DISTINCT t.id) FROM nest_tree t JOIN issue_label_records l ON l.workspace_key=? AND l.issue_id=" + issue + limit + " WHERE t.depth>0 GROUP BY l.label_id"
+			return "SELECT " + sign + ",l.label_id,COUNT(DISTINCT t.id) FROM nest_tree t JOIN issue_label_records l ON l.workspace_key=? AND l.issue_id=" + issue + limit + " WHERE t.depth>0 AND " + liveIssueLabelIndexRow + " GROUP BY l.label_id"
 		}
 		none := func(sign, issue string) string {
-			return "SELECT " + sign + ",'',COUNT(*) FROM nest_tree t WHERE t.depth>0 AND NOT EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND l.issue_id=" + issue + limit + ")"
+			return "SELECT " + sign + ",'',COUNT(*) FROM nest_tree t WHERE t.depth>0 AND NOT EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND l.issue_id=" + issue + limit + " AND " + liveIssueLabelIndexRow + ")"
 		}
 		statement = member("1", "t.root_key") + " UNION ALL " + member("-1", "t.id") + " UNION ALL " + none("1", "t.root_key") + " UNION ALL " + none("-1", "t.id")
 		for range 4 {
@@ -452,7 +452,7 @@ func (s *SQLiteStore) nestedIssueMovesSQL(query IssueRecordQuery) (string, []any
 	case attribute != "":
 		// The field comes from the fixed allowlist, never from input SQL.
 		value := func(alias, issue string) string {
-			return "LEFT JOIN issue_attribute_records " + alias + " ON " + alias + ".workspace_key=? AND " + alias + ".issue_id=" + issue + " AND " + alias + ".field='" + attribute + "'"
+			return "LEFT JOIN " + issueAttributeTable(attribute) + " " + alias + " ON " + alias + ".workspace_key=? AND " + alias + ".issue_id=" + issue + " AND " + alias + ".field='" + attribute + "'"
 		}
 		statement = "SELECT COALESCE(gt.value,''),COALESCE(gs.value,''),COUNT(*) FROM nest_tree t " + value("gt", "t.root_key") + " " + value("gs", "t.id") + " WHERE t.depth>0 AND COALESCE(gt.value,'')<>COALESCE(gs.value,'') GROUP BY COALESCE(gt.value,''),COALESCE(gs.value,'')"
 		args = append(args, query.Workspace, query.Workspace)

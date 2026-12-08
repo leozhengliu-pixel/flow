@@ -4,22 +4,114 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
-func (tx *sqlTx) labelIssueCascadeBatch() int {
-	if tx.dialect == "mysql" {
-		// Keep the number of equality ranges below MySQL's default index
-		// dive limit. Larger lists can be costed as a whole-workspace scan.
-		return 192
+const issueLabelCascadeBatchSize = 32
+const issueLabelCascadePause = 25 * time.Millisecond
+
+// RunIssueLabelCascadeBatch consumes at most one page of a claimed job. The
+// reference indexes are its checkpoint. Releasing the lease and updating the
+// projections, indexes, history and journal commit together.
+func (s *SQLiteStore) RunIssueLabelCascadeBatch(ctx context.Context, job PostCommitJob) error {
+	if job.Kind != PostCommitCascadeIssueLabels || job.Token == "" || len(job.IDs) == 0 {
+		return errors.New("invalid issue label cascade job")
 	}
-	return contentRecordWriteBatchSize
+	ctx = withBackgroundWriteYield(WithColdWork(ctx, "issue label cascade"))
+	var event domain.DomainEvent
+	apply := func() error {
+		event = domain.DomainEvent{}
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer s.writeMu.Unlock()
+		noteBackgroundWriteLocked(ctx)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		lock := ""
+		if s.dialect != "sqlite" {
+			lock = " FOR UPDATE"
+		}
+		var claimed int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE id=? AND workspace_key=? AND claim_token=?`+lock,
+			job.ID, job.Workspace, job.Token).Scan(&claimed); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPostCommitLeaseLost
+			}
+			return err
+		}
+		batch, deleted, fields, err := readIssueLabelCascadeBatch(ctx, tx, job.Workspace, job.IDs, issueLabelCascadeBatchSize)
+		if err != nil {
+			return err
+		}
+		if len(batch) != 0 {
+			changed, err := s.dropIssueLabelBatch(ctx, tx, job.Workspace, batch, deleted, job.IDs, fields, s.BoundedMetadataEnabled())
+			if err != nil {
+				return err
+			}
+			if len(changed) != 0 {
+				payload, err := json.Marshal(map[string]any{"issueIds": changed, "labelCascade": true})
+				if err != nil {
+					return err
+				}
+				event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.batch_updated", Payload: payload, CreatedAt: time.Now().UTC()}
+				if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, Payload: event.Payload,
+					CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceKey: job.Workspace}); err != nil {
+					return err
+				}
+			}
+		}
+		if len(batch) < issueLabelCascadeBatchSize {
+			if err := finishIssueLabelCascade(ctx, tx, job); err != nil {
+				return err
+			}
+		} else {
+			result, err := tx.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token='',attempts=0,due_at=?
+				WHERE id=? AND workspace_key=? AND claim_token=?`, time.Now().Add(issueLabelCascadePause).UnixMilli(), job.ID, job.Workspace, job.Token)
+			if err := confirmPostCommitClaim(result, err); err != nil {
+				return err
+			}
+		}
+		if err := s.yieldToInteractiveWrites(ctx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	err := apply()
+	for errors.Is(err, errBackgroundWriteYield) {
+		err = apply()
+	}
+	if err == nil && event.ID != "" {
+		s.invalidateHotCache(ctx, job.Workspace, event.Type, "")
+		if sink := s.realtime(); sink != nil {
+			sink(job.Workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, Payload: event.Payload, CreatedAt: event.CreatedAt})
+		}
+	}
+	return err
 }
 
-func (s *SQLiteStore) dropIssueLabelReferences(ctx context.Context, tx *sqlTx, workspace string, ids []string, admit bool) error {
+func finishIssueLabelCascade(ctx context.Context, tx *sqlTx, job PostCommitJob) error {
+	if job.Subject == "" {
+		return deletePostCommitJob(ctx, tx, job)
+	}
+	// Reuse the row for the optional suggestion prune. A crash after the
+	// last issue page cannot lose that work or repeat the issue cascade.
+	result, err := tx.ExecContext(ctx, `UPDATE post_commit_jobs SET kind=?,claim_token='',attempts=0,due_at=?
+		WHERE id=? AND workspace_key=? AND claim_token=?`, PostCommitPrune, time.Now().UnixMilli(), job.ID, job.Workspace, job.Token)
+	return confirmPostCommitClaim(result, err)
+}
+
+func readIssueLabelCascadeBatch(ctx context.Context, tx *sqlTx, workspace string, ids []string, limit int) ([]string, map[string]bool, []string, error) {
 	deleted := make(map[string]bool, len(ids))
 	fields := make([]string, len(ids))
 	for i, id := range ids {
@@ -33,30 +125,16 @@ func (s *SQLiteStore) dropIssueLabelReferences(ctx context.Context, tx *sqlTx, w
 		appliedTable += " FORCE INDEX (issue_labels_label_idx)"
 		suggestedTable += " FORCE INDEX (issue_attributes_value_idx)"
 	}
-	appliedQuery := `SELECT DISTINCT issue_id FROM ` + appliedTable + ` WHERE workspace_key=? AND issue_id>? AND ` + applied + ` ORDER BY issue_id LIMIT ?`
-	suggestedQuery := `SELECT DISTINCT issue_id FROM ` + suggestedTable + ` WHERE workspace_key=? AND issue_id>? AND value='true' AND ` + suggested + ` ORDER BY issue_id LIMIT ?`
+	appliedQuery := `SELECT DISTINCT issue_id FROM ` + appliedTable + ` WHERE workspace_key=? AND ` + applied + ` ORDER BY issue_id LIMIT ?`
+	suggestedQuery := `SELECT DISTINCT issue_id FROM ` + suggestedTable + ` WHERE workspace_key=? AND value='true' AND ` + suggested + ` ORDER BY issue_id LIMIT ?`
 	// A key outside the first page of either input cannot be in the first
 	// page of their union. Avoid sorting all remaining matches on every page.
 	query := `SELECT issue_id FROM (` + appliedQuery + `) applied
 		UNION SELECT issue_id FROM (` + suggestedQuery + `) suggested ORDER BY issue_id LIMIT ?`
-	limit := tx.labelIssueCascadeBatch()
-	last := ""
-	for {
-		args := append([]any{workspace, last}, appliedArgs...)
-		args = append(append(args, limit, workspace, last), suggestedArgs...)
-		batch, err := labelReferenceIDs(ctx, tx, query, append(args, limit, limit)...)
-		if err != nil || len(batch) == 0 {
-			return err
-		}
-		tx.batchIssueJournal = true
-		if err := s.dropIssueLabelBatch(ctx, tx, workspace, batch, deleted, ids, fields, admit); err != nil {
-			return err
-		}
-		if len(batch) < limit {
-			return nil
-		}
-		last = batch[len(batch)-1]
-	}
+	args := append([]any{workspace}, appliedArgs...)
+	args = append(append(args, limit, workspace), suggestedArgs...)
+	batch, err := labelReferenceIDs(ctx, tx, query, append(args, limit, limit)...)
+	return batch, deleted, fields, err
 }
 
 func labelReferenceIDs(ctx context.Context, tx *sqlTx, query string, args ...any) ([]string, error) {
@@ -87,15 +165,15 @@ type issueLabelPatch struct {
 	pendingTeam        string
 }
 
-func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, labels, suggested []string, admit bool) error {
+func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, labels, suggested []string, admit bool) ([]string, error) {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
 	patches, now, err := s.readIssueLabelPatches(ctx, tx, workspace, batch, deleted, owner, admit)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := writeIssueLabelPatches(ctx, tx, workspace, patches, now); err != nil {
-		return err
+		return nil, err
 	}
 	where, args := bindList("issue_id", batch)
 	for _, index := range []struct {
@@ -108,10 +186,17 @@ func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, worksp
 		refs, refArgs := bindList(index.key, index.ids)
 		if _, err := tx.ExecContext(ctx, index.query+where+` AND `+refs,
 			append(append([]any{workspace}, args...), refArgs...)...); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return writeIssueLabelAttributes(ctx, tx, workspace, patches, now)
+	if err := writeIssueLabelAttributes(ctx, tx, workspace, patches, now); err != nil {
+		return nil, err
+	}
+	changed := make([]string, len(patches))
+	for i, patch := range patches {
+		changed[i] = patch.id
+	}
+	return changed, nil
 }
 
 func (s *SQLiteStore) readIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, batch []string, deleted map[string]bool, owner *ResourceRead, admit bool) ([]issueLabelPatch, time.Time, error) {
@@ -299,6 +384,7 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 	if len(patches) == 0 {
 		return nil
 	}
+	tx.batchIssueJournal = true
 	ids := make([]string, 0, len(patches))
 	byPatch := make(map[string][]string)
 	labelsOnly := tx.dialect == "mysql" && !slices.ContainsFunc(patches, func(p issueLabelPatch) bool {

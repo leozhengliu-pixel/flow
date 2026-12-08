@@ -265,13 +265,26 @@ func (s *SQLiteStore) resolveIssueCandidateReferencesInSnapshot(ctx context.Cont
 				return err
 			}
 		}
-		for _, label := range issue.Labels {
-			if err := add(label.ID); err != nil {
-				return err
-			}
+		if err := issueLabelIDs(issue, add); err != nil {
+			return err
 		}
 	}
 	refs := newIssueReferences(domain.Bootstrap{})
+	if tx == nil && len(ids) > 0 {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+	}
+	if len(ids) > 0 {
+		var err error
+		refs.deletedLabels, err = readIssueLabelTombstones(ctx, tx, workspace, ids, held, "")
+		if err != nil {
+			return err
+		}
+	}
 	for start := 0; start < len(ids); start += 250 {
 		if err := s.issueCandidateReferenceBatch(ctx, tx, workspace, held, &refs, ids[start:min(start+250, len(ids))]); err != nil {
 			return err
@@ -291,14 +304,6 @@ type issueCandidateReferenceRow struct {
 }
 
 func (s *SQLiteStore) issueCandidateReferenceBatch(ctx context.Context, tx *sqlTx, workspace string, held *ResourceRead, refs *issueReferences, ids []string) error {
-	if tx == nil {
-		var err error
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-	}
 	wire := &ResourceRead{store: s}
 	defer wire.Close()
 	length := wire.byteLength

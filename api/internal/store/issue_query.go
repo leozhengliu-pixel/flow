@@ -665,6 +665,10 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 		var clause string
 		var values []any
 		relationTable := map[string]string{"labels": "issue_label_records", "subscribers": "issue_subscriber_records", "myActivity": "issue_actor_records"}[node.Field]
+		relation := "SELECT 1 FROM " + relationTable + " l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id"
+		if node.Field == "labels" {
+			relation = "SELECT 1 FROM " + liveIssueLabelRelation
+		}
 		switch op {
 		case "is", "in", "isnot", "notin":
 			clause, values = bindList("i."+column, node.Values)
@@ -675,7 +679,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 			}
 			if node.Field == "labels" {
 				clause, values = bindList("l.label_id", node.Values)
-				clause = "EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + clause + ")"
+				clause = "EXISTS (" + relation + " AND " + clause + ")"
 			}
 			if node.Field == "subscribers" || node.Field == "myActivity" {
 				table := "issue_subscriber_records"
@@ -686,7 +690,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 				clause = "EXISTS (SELECT 1 FROM " + table + " l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + clause + ")"
 			}
 			if relationTable != "" && slices.Contains(node.Values, "") {
-				clause = "(" + clause + " OR NOT EXISTS (SELECT 1 FROM " + relationTable + " l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id))"
+				clause = "(" + clause + " OR NOT EXISTS (" + relation + "))"
 			}
 			if op == "isnot" || op == "notin" {
 				clause = "NOT (" + clause + ")"
@@ -703,10 +707,10 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 			parts := make([]string, 0, len(node.Values))
 			for _, value := range node.Values {
 				if value == "" {
-					parts = append(parts, "NOT EXISTS (SELECT 1 FROM "+relationTable+" l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id)")
+					parts = append(parts, "NOT EXISTS ("+relation+")")
 					continue
 				}
-				parts = append(parts, "EXISTS (SELECT 1 FROM "+relationTable+" l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id AND "+valueColumn+"=?)")
+				parts = append(parts, "EXISTS ("+relation+" AND "+valueColumn+"=?)")
 				values = append(values, value)
 			}
 			clause = "(" + strings.Join(parts, " AND ") + ")"
@@ -715,11 +719,8 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 			}
 		case "isempty", "isnotempty":
 			clause = "i." + column + "=''"
-			if node.Field == "labels" {
-				clause = "NOT EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id)"
-			}
 			if relationTable != "" {
-				clause = "NOT EXISTS (SELECT 1 FROM " + relationTable + " l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id)"
+				clause = "NOT EXISTS (" + relation + ")"
 			}
 			if op == "isnotempty" {
 				clause = "NOT (" + clause + ")"
@@ -1074,7 +1075,7 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 		return "issue_records i", nil, IssueFilter{}, false
 	}
 	clause, labelArgs := bindList("l.label_id", labelIDs)
-	subquery := "SELECT DISTINCT l.issue_id FROM issue_label_records l WHERE l.workspace_key=? AND " + clause
+	subquery := "SELECT DISTINCT l.issue_id FROM issue_label_records l WHERE l.workspace_key=? AND " + clause + " AND " + liveIssueLabelIndexRow
 	values := append([]any{query.Workspace}, labelArgs...)
 	values = append(values, query.Workspace)
 	join := " JOIN "
@@ -1091,10 +1092,10 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 }
 
 func (s *SQLiteStore) issueLabelIssueCount(ctx context.Context, workspace string, labelIDs []string) (int, error) {
-	clause, args := bindList("label_id", labelIDs)
+	clause, args := bindList("l.label_id", labelIDs)
 	// Stop counting at the threshold: a broad label must not pay for a full
 	// count just to learn it is broad.
-	statement := "SELECT COUNT(*) FROM (SELECT 1 FROM issue_label_records WHERE workspace_key=? AND " + clause + " LIMIT ?) capped"
+	statement := "SELECT COUNT(*) FROM (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND " + clause + " AND " + liveIssueLabelIndexRow + " LIMIT ?) capped"
 	args = append([]any{workspace}, args...)
 	args = append(args, labelDrivenMaxIssues+1)
 	var count int
@@ -1580,7 +1581,7 @@ func (s *SQLiteStore) flatIssueGroupsBySQL(ctx context.Context, query IssueRecor
 	from := "issue_records i"
 	if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
 		// The field comes from the fixed allowlist above, never from input SQL.
-		from += " LEFT JOIN issue_attribute_records g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
+		from += " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 		column = "COALESCE(g.value,'')"
 	} else if err != nil {
 		return nil, err

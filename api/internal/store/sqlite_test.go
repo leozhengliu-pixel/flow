@@ -252,10 +252,11 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// The 35 core schema entries include the issue comment thread lookup (49).
+	// The 36 core schema entries include the issue comment thread lookup (49)
+	// and issue label tombstones (51).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
-	want := 59
+	want := 60
 	if recordJournalMode("sqlite") != "off" {
 		want += 3 // Content-key and authorization policy migrations run with journal triggers.
 	}
@@ -284,6 +285,9 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	}
 	if applied, err := reopened.migrationApplied(t.Context(), mysqlOAuthClientIndexVersion); err != nil || applied {
 		t.Fatalf("MySQL OAuth client index migration on SQLite: applied=%t, err=%v", applied, err)
+	}
+	if applied, err := reopened.migrationApplied(t.Context(), issueLabelTombstoneSchemaVersion); err != nil || !applied {
+		t.Fatalf("issue label tombstone migration on SQLite: applied=%t, err=%v", applied, err)
 	}
 	for _, legacy := range []struct {
 		name, migration string

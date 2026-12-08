@@ -528,6 +528,13 @@ func writeMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, ke
 	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET collection_order=excluded.collection_order,data=excluded.data`, workspace, key.field, key.key, value.order, stored); err != nil {
 		return err
 	}
+	if key.field == "labels" {
+		// Check under the directory row lock. An older replica cannot
+		// reinsert a label after its deletion transaction commits.
+		if err := rejectDeletedIssueLabelIDs(ctx, tx, workspace, []string{key.key}); err != nil {
+			return err
+		}
+	}
 	if key.field == "apiKeys" {
 		if err := upsertAPIKeyLookup(ctx, tx, workspace, key.key, apiKeyLookupHashFromRecord(value.data)); err != nil {
 			return err

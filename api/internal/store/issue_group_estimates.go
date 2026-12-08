@@ -149,7 +149,7 @@ func (s *SQLiteStore) issueGroupEstimateStatement(query IssueRecordQuery) (strin
 		if len(query.GroupLabelIDs) > MaxIssueGroupLabels {
 			return "", nil, ErrIssueQuery
 		}
-		join := " JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id"
+		join := " JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + liveIssueLabelIndexRow
 		var joinArgs []any
 		if len(query.GroupLabelIDs) > 0 {
 			clause, values := bindList("l.label_id", query.GroupLabelIDs)
@@ -171,7 +171,7 @@ func (s *SQLiteStore) issueGroupEstimateStatement(query IssueRecordQuery) (strin
 		joins := ""
 		if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
 			// The field comes from the fixed allowlist, never from input SQL.
-			joins = " LEFT JOIN issue_attribute_records g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
+			joins = " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 			column = "COALESCE(g.value,'')"
 		} else if err != nil {
 			return "", nil, err

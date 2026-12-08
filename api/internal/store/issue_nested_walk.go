@@ -95,7 +95,7 @@ func (s *SQLiteStore) nestedIssueGroupsByWalk(ctx context.Context, query IssueRe
 	if query.GroupBy == "labels" {
 		// Label groups are multi-membership: a top-level row counts with its
 		// tree in each of its labels' groups, else in "No label".
-		join, joinArgs := "JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id", []any(nil)
+		join, joinArgs := "JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id AND "+liveIssueLabelIndexRow, []any(nil)
 		if len(query.GroupLabelIDs) > 0 {
 			clause, values := bindList("l.label_id", query.GroupLabelIDs)
 			join, joinArgs = join+" AND "+clause, values
@@ -111,6 +111,7 @@ func (s *SQLiteStore) nestedIssueGroupsByWalk(ctx context.Context, query IssueRe
 		}
 		return append(groups, empty...), nil
 	}
-	from += " LEFT JOIN issue_attribute_records g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + issueGroupAttribute(query.GroupBy) + "'"
+	attribute := issueGroupAttribute(query.GroupBy)
+	from += " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 	return count("SELECT COALESCE(g.value,''),COUNT(*) FROM " + from + " GROUP BY COALESCE(g.value,'') ORDER BY COALESCE(g.value,'')")
 }

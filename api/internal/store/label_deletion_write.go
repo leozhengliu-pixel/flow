@@ -10,7 +10,7 @@ import (
 )
 
 // mutateBoundedLabelDeletion is MutateLabelDeletion for a bounded store: the
-// label cascade patches the installed source with exactly the records it
+// deletion patches the installed source with exactly the records it
 // changed in SQL and publishes the committed event to both sinks.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
 	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
@@ -26,8 +26,7 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		}()
 		if !group && a.tx.dialect != "sqlite" {
 			// The label row is already locked. Fence the metadata scan from
-			// its own start so unrelated writes during issue cleanup do not
-			// force the entire cascade to run again.
+			// its own start, after waiting for the preceding label delete.
 			beforeMetadata = func() error {
 				if err := s.db.labelDeleteMetadata.Acquire(ctx, 1); err != nil {
 					return err
@@ -56,22 +55,14 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 				return nil
 			}
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, a.tx, a.workspace, id, group, mutate, a.owner, beforeMetadata)
+		event, changes, job, err := s.labelDeletionWrite(ctx, a.tx, a.workspace, eventType, id, group, mutate, a.owner, beforeMetadata)
 		if err != nil {
 			return err
 		}
-		work := uint64(256)
-		for _, deleted := range ids {
-			work += 8*uint64(len(deleted)) + 32
-		}
-		if err := a.owner.reserve(ctx, work); err != nil {
+		if err := a.owner.reserve(ctx, 4*uint64(len(event.Payload))+256); err != nil {
 			return err
 		}
-		event, err := labelDeletionEvent(eventType, id, ids)
-		if err != nil {
-			return err
-		}
-		if err := insertLabelDeletionEvent(ctx, a.tx, event, a.workspace, a.base.workspaceID); err != nil {
+		if err := insertLabelDeletionEvent(ctx, a.tx, event, a.workspace, a.base.workspaceID, job); err != nil {
 			return err
 		}
 		candidate, err := labelDeletionCandidate(ctx, a.source, changes)
@@ -87,6 +78,7 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 }
 
 func (s *SQLiteStore) publishLabelDeletion(ctx context.Context, workspace string, event domain.DomainEvent) {
+	s.invalidateHotCache(ctx, workspace, event.Type, event.AggregateID)
 	if sink := s.webhook(); sink != nil {
 		sink(workspace, event)
 	}
@@ -96,12 +88,41 @@ func (s *SQLiteStore) publishLabelDeletion(ctx context.Context, workspace string
 	}
 }
 
-func labelDeletionEvent(eventType, id string, ids []string) (domain.DomainEvent, error) {
-	payload, err := json.Marshal(map[string]any{"labelIds": ids})
+func labelDeletionEvent(eventType, id string, ids []string, base domain.Bootstrap) (domain.DomainEvent, error) {
+	scopes := make(map[string]string, len(ids))
+	for _, label := range base.Labels {
+		scopes[label.ID] = label.Scope
+	}
+	scope := scopes[id]
+	if len(base.LabelGroups) != 0 {
+		scope = base.LabelGroups[0].Scope
+	}
+	// Replay can authorize the ids after the directory rows are gone.
+	payload, err := json.Marshal(map[string]any{"labelIds": ids, "deletedScope": scope, "deletedLabelScopes": scopes})
 	return domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: id, Payload: payload, CreatedAt: time.Now().UTC()}, err
 }
 
-func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.DomainEvent, workspace, workspaceID string) error {
+func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.DomainEvent, workspace, workspaceID string, cascade *PostCommitJob) error {
+	if cascade != nil {
+		tx.labelDeletionWorkspace = workspace
+		// Stage the cascade after the metadata callbacks. Defer their
+		// suggestion prune until the cascade has recorded issue history.
+		previous, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan)
+		var plan *PostCommitPlan
+		ctx, plan = WithPostCommitPlan(ctx, event.Type)
+		if previous != nil && previous.event == event.Type {
+			for _, job := range previous.jobs {
+				if job.Kind == PostCommitPrune && job.Subject == "label" {
+					cascade.Subject, cascade.Before = job.Subject, job.Before
+					continue
+				}
+				plan.Add(job)
+			}
+		}
+		// Leave room for other deletes in the same burst to acknowledge.
+		cascade.AvailableAt = event.CreatedAt.Add(2 * time.Second)
+		plan.Add(*cascade)
+	}
 	_, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID,
 		Payload: event.Payload, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceKey: workspace, WorkspaceID: workspaceID})
 	return err

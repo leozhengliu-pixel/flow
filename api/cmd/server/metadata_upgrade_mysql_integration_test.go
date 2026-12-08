@@ -83,7 +83,8 @@ func TestDefaultMetadataUpgradeWithRestrictedMySQL(t *testing.T) {
 			account := "'" + name + "'@'%'"
 			exec("create restricted account", "CREATE USER "+account+" IDENTIFIED BY '"+password+"'")
 			cleanup("drop restricted account", "DROP USER "+account)
-			grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES"
+			// Include the view DDL used by the schema migrations.
+			grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES, CREATE VIEW"
 			if test.trigger {
 				grants += ", TRIGGER"
 			}

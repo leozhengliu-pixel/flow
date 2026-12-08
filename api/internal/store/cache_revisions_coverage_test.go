@@ -173,9 +173,10 @@ var nonMetadataTableBuilders = map[string]bool{
 	"renameChatPayloadWorkspace": true,
 	"renameChatWorkspace":        true,
 	"deleteChatWorkspace":        true,
-	"syncIssueIndexRows":         true,
 	"ExchangeOAuthGrant":         true,
 	"deleteRowsByIDs":            true,
+	// Its callers supply only issue index tables.
+	"issue_index_delta.go:syncIssueIndexRowsGuarded": true,
 	// The workspace purge deletes the rows of a workspace that already left
 	// the catalog, its cache revisions included, and drops its metadata cache.
 	"deleteWorkspaceRows": true,

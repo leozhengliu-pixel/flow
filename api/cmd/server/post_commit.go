@@ -19,6 +19,7 @@ const (
 	postCommitPoll    = 250 * time.Millisecond
 	postCommitTimeout = 3 * time.Minute
 	postCommitLease   = postCommitTimeout + 30*time.Second
+	labelCascadePace  = 75 * time.Millisecond
 )
 
 func (s *server) postCommitTriageEditDelay() time.Duration {
@@ -166,7 +167,13 @@ func (s *server) runPostCommitWork(ctx context.Context, run func(context.Context
 			status = s.reschedulePostCommitJob(ctx, job, err)
 		}
 		s.telemetry.RecordPostCommit(job.Kind, status)
-		timer.Reset(0)
+		delay := time.Duration(0)
+		if job.Kind == store.PostCommitCascadeIssueLabels {
+			// A burst can have many independently runnable jobs. Leave time
+			// for other work even when the next job is already due.
+			delay = labelCascadePace
+		}
+		timer.Reset(delay)
 	}
 }
 
@@ -192,6 +199,8 @@ func (s *server) reschedulePostCommitJob(ctx context.Context, job store.PostComm
 
 func (s *server) runPostCommitJob(ctx context.Context, job store.PostCommitJob) error {
 	switch job.Kind {
+	case store.PostCommitCascadeIssueLabels:
+		return s.store.RunIssueLabelCascadeBatch(ctx, job)
 	case store.PostCommitCompact, store.PostCommitDiscard:
 		return s.store.FinishCollaborationJob(ctx, job)
 	case store.PostCommitTriage:

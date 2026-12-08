@@ -12,15 +12,19 @@ import (
 // Display metadata has one owner. Refresh it on reads instead of rewriting
 // every referencing issue when a member, team, status or label is renamed.
 type issueReferences struct {
-	teams    map[string]domain.Team
-	states   map[string]domain.WorkflowState
-	users    map[string]domain.User
-	labels   map[string]domain.IssueLabel
-	projects map[string]domain.ProjectSummary
+	teams         map[string]domain.Team
+	states        map[string]domain.WorkflowState
+	users         map[string]domain.User
+	labels        map[string]domain.IssueLabel
+	projects      map[string]domain.ProjectSummary
+	deletedLabels map[string]bool
 }
 
 func newIssueReferences(data domain.Bootstrap) issueReferences {
-	r := issueReferences{map[string]domain.Team{}, map[string]domain.WorkflowState{}, map[string]domain.User{}, map[string]domain.IssueLabel{}, map[string]domain.ProjectSummary{}}
+	r := issueReferences{
+		teams: map[string]domain.Team{}, states: map[string]domain.WorkflowState{}, users: map[string]domain.User{},
+		labels: map[string]domain.IssueLabel{}, projects: map[string]domain.ProjectSummary{},
+	}
 	for _, v := range data.Teams {
 		r.teams[v.ID] = v
 	}
@@ -64,6 +68,7 @@ func (r issueReferences) resolve(issue domain.Issue) domain.Issue {
 			issue.Project = &v
 		}
 	}
+	issue = hideDeletedIssueLabels(issue, r.deletedLabels)
 	issue.Labels = slices.Clone(issue.Labels)
 	for i, v := range issue.Labels {
 		if current, ok := r.labels[v.ID]; ok {
@@ -239,6 +244,9 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 	}
 	refs, err := s.readIssueReferences(ctx, workspace, ids)
 	if err != nil {
+		return err
+	}
+	if err := s.HideDeletedIssueLabels(ctx, workspace, issues); err != nil {
 		return err
 	}
 	for i, issue := range issues {

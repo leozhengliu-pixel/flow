@@ -276,7 +276,7 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 	}
 	write := store.ContextWithIssueSuggestionWrite(store.WithIssueRecordMutations(owned, scopeIDs...), store.IssueSuggestionWrite{Teams: moveTeams})
 	err = s.store.MutateWorkspace(write, workspaceKey(r), eventType, suggestionID, nil, issueSuggestionStateMutation(issueID, suggestionID, accept, &updated))
-	respondMutation(w, err, http.StatusOK, updated)
+	s.respondIssueSuggestionMutation(w, r, updated, err)
 }
 
 // generateTriageIntelligenceForIssuesBounded is generateTriageIntelligenceForIssues

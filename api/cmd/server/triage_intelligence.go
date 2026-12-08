@@ -1293,6 +1293,9 @@ func (s *server) listIssueSuggestions(w http.ResponseWriter, r *http.Request) {
 			if item.SuggestedProjectID != "" && !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == item.SuggestedProjectID }) {
 				return true
 			}
+			if item.SuggestedLabelID != "" && !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == item.SuggestedLabelID }) {
+				return true
+			}
 			if item.SuggestedTeamID != "" && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == item.SuggestedTeamID }) {
 				return true
 			}
@@ -1340,6 +1343,9 @@ func (s *server) refreshIssueSuggestions(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	_, updated, err := s.runTriageIntelligence(r.Context(), actor, id, triageRunOptions{useAI: true, bumpVersion: true, eventType: "issue.suggestions_refreshed"})
+	if err == nil {
+		updated, err = s.store.LiveIssueLabelSuggestions(r.Context(), actor.WorkspaceKey, updated)
+	}
 	if updated == nil {
 		updated = []domain.IssueSuggestion{}
 	}
@@ -1429,6 +1435,17 @@ func (s *server) updateIssueSuggestionState(w http.ResponseWriter, r *http.Reque
 		scope = append(scope, targetID)
 	}
 	err := s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, scope...), workspaceKey(r), eventType, suggestionID, nil, issueSuggestionStateMutation(issueID, suggestionID, accept, &updated))
+	s.respondIssueSuggestionMutation(w, r, updated, err)
+}
+
+func (s *server) respondIssueSuggestionMutation(w http.ResponseWriter, r *http.Request, updated domain.IssueSuggestion, err error) {
+	if err == nil && updated.SuggestedLabelID != "" {
+		items, readErr := s.store.LiveIssueLabelSuggestions(r.Context(), workspaceKey(r), []domain.IssueSuggestion{updated})
+		err = readErr
+		if err == nil && len(items) == 0 {
+			err = errNotFound
+		}
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -1453,6 +1470,9 @@ func issueSuggestionStateMutation(issueID, suggestionID string, accept bool, upd
 		}
 		now := time.Now().UTC()
 		suggestion := &data.IssueSuggestions[index]
+		if id := suggestion.SuggestedLabelID; id != "" && labelByID(data, id) == nil {
+			return errNotFound
+		}
 		if accept {
 			if err := applyIssueSuggestion(data, issue, suggestion, now); err != nil {
 				return err

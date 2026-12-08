@@ -598,6 +598,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	if err != nil {
 		return err
 	}
+	if tx.labelDeletionWorkspace != "" {
+		change := &get(tx.labelDeletionWorkspace).change
+		change.Invalidations = append(change.Invalidations, "issues")
+	}
 	workspaces := make([]string, 0, len(pending))
 	for workspace := range pending {
 		workspaces = append(workspaces, workspace)

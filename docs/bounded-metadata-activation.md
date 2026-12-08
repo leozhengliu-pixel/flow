@@ -24,6 +24,8 @@ from before the upgrade.
   collation and binlog durability settings. Check `max_allowed_packet`
   against the largest metadata statements in the rehearsal. Allow room for
   redo, binlogs and temporary data.
+- MySQL migration 51 needs `CREATE VIEW` and `DROP` on the Flow schema to
+  install `issue_first_live_label`.
 - On PostgreSQL, grant the migration role the DDL permissions for the
   application schema and journal trigger functions. Install `pg_trgm`
   ahead of startup where the role cannot create it. Keep production

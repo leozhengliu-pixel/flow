@@ -32,7 +32,7 @@ func (s *SQLiteStore) QueryIssueRecordSummary(ctx context.Context, query IssueRe
 	}{
 		{"assignees", "i.assignee_id", "", result.Assignees},
 		{"milestones", "COALESCE(a.value,'')", " LEFT JOIN issue_attribute_records a ON a.workspace_key=i.workspace_key AND a.issue_id=i.id AND a.field='projectMilestoneId'", result.Milestones},
-		{"labels", "l.label_id", " JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id", result.Labels},
+		{"labels", "l.label_id", " JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + liveIssueLabelIndexRow, result.Labels},
 	} {
 		rows, err := s.db.QueryContext(ctx, prefix+"SELECT "+dimension.column+",i.state_type,COUNT(*) FROM issue_records i"+dimension.join+" WHERE "+where+" GROUP BY "+dimension.column+",i.state_type", append(prefixArgs, args...)...)
 		if err != nil {

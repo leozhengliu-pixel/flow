@@ -5269,8 +5269,18 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if errors.Is(err, errConflict) {
-		writeVersionConflict(w, current)
+		items := []domain.Issue{current}
+		if err := s.store.HideDeletedIssueLabels(ctx, workspace, items); err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+			return
+		}
+		writeVersionConflict(w, items[0])
 		return
+	}
+	if err == nil {
+		items := []domain.Issue{updated}
+		err = s.store.HideDeletedIssueLabels(ctx, workspace, items)
+		updated = items[0]
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 	if err == nil {
@@ -5436,6 +5446,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		if len(updated) > 0 {
 			updated[0].AffectedIssues = affected
 		}
+	}
+	if err == nil {
+		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 	if err == nil {

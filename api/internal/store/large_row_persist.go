@@ -106,8 +106,13 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 			return err
 		}
 		p.tx.metadataWritten = true
-		_, err = p.tx.ExecContext(ctx, metadataSQLStageLegacyRowSQL, p.workspace, name, row.id, order, stored)
-		return err
+		if _, err = p.tx.ExecContext(ctx, metadataSQLStageLegacyRowSQL, p.workspace, name, row.id, order, stored); err != nil {
+			return err
+		}
+		if name == "labels" {
+			return rejectDeletedIssueLabelIDs(ctx, p.tx, p.workspace, []string{row.id})
+		}
+		return nil
 	}); err != nil {
 		return true, err
 	}

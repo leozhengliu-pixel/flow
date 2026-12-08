@@ -637,6 +637,10 @@ func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
+	if err := s.projectWebhookDeliveryLabels(r.Context(), &delivery); err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
 	writeJSON(w, http.StatusOK, delivery)
 }
 

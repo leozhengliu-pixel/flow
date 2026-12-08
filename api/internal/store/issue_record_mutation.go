@@ -536,7 +536,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				output.Close()
 			}
 		}()
-		payload, before, err := issueUpdateEventFields(ctx, output, original, result, scope.Payload, webhookEnabled)
+		receipts := []domain.Issue{result, original}
+		if err := projectLiveIssueLabels(ctx, tx, workspace, receipts, output); err != nil {
+			return err
+		}
+		result = receipts[0]
+		payload, before, err := issueUpdateEventFields(ctx, output, receipts[1], result, scope.Payload, webhookEnabled)
 		if err != nil {
 			return err
 		}
@@ -584,8 +589,18 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, apply)
 	}, refresh)
+	projectReceipt := func(receiptErr error) (domain.Issue, error) {
+		items := []domain.Issue{result}
+		if projectErr := s.HideDeletedIssueLabels(ctx, workspace, items); projectErr != nil {
+			return domain.Issue{}, projectErr
+		}
+		return items[0], receiptErr
+	}
 	if errors.Is(err, ErrNoMutation) {
-		return result, nil
+		return projectReceipt(nil)
+	}
+	if errors.Is(err, ErrIssueVersion) {
+		return projectReceipt(err)
 	}
 	if MetadataWorkContended(err) {
 		return domain.Issue{}, err
@@ -604,7 +619,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		actor, _ := actorFromContext(ctx)
 		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: id, Payload: realtime, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), CreatedAt: event.CreatedAt})
 	}
-	return result, nil
+	return projectReceipt(nil)
 }
 
 func issueUpdateEventFields(ctx context.Context, owner *ResourceRead, original, updated domain.Issue, input any, previous bool) (payload, before []byte, err error) {

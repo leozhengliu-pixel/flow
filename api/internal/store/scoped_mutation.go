@@ -627,7 +627,7 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	}
 	if err := chunks(scope.LabelIssues, func(values []string) error {
 		clause, args := bindList("label_id", values)
-		return collect(&filtered, `SELECT issue_id FROM issue_label_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
+		return collect(&filtered, `SELECT l.issue_id FROM issue_label_records l WHERE l.workspace_key=? AND `+clause+` AND `+liveIssueLabelIndexRow, append([]any{workspace}, args...)...)
 	}); err != nil {
 		return nil, nil, err
 	}

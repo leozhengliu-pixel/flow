@@ -109,7 +109,7 @@ chat_workspace_lifecycle.go:deleteChatWorkspace
 chat_workspace_lifecycle.go:renameChatPayloadWorkspace
 chat_workspace_lifecycle.go:renameChatWorkspace
 database.go:rewriteSQL
-issue_index_delta.go:syncIssueIndexRows
+issue_index_delta.go:syncIssueIndexRowsGuarded
 issue_records.go:replaceIssueRecords
 issue_scope_mutation.go:mutateIssueScope
 metadata_catalog_backfill.go:BackfillMetadataCatalog

@@ -619,7 +619,7 @@ func (s *SQLiteStore) readIssueForest(ctx context.Context, p *issueForestPlan) (
 	}
 	if len(p.labels) > 0 || p.anyLabel {
 		labels, labelArgs := issueForestBits(issueForestLabelTerms(p.labels))
-		statement := "SELECT l.issue_id," + labels + " FROM issue_label_records l WHERE l.workspace_key=?"
+		statement := "SELECT l.issue_id," + labels + " FROM issue_label_records l WHERE l.workspace_key=? AND " + liveIssueLabelIndexRow
 		args := append(labelArgs, q.Workspace)
 		if !p.anyLabel {
 			clause, values := bindList("l.label_id", p.labels)
@@ -638,10 +638,12 @@ func (s *SQLiteStore) readIssueForest(ctx context.Context, p *issueForestPlan) (
 		// Through the value index, which holds only this field's rows (the
 		// primary key leads with the issue: every attribute of the workspace).
 		attributes := map[string]string{"sqlite": "issue_attribute_records g INDEXED BY issue_attributes_value_idx", "mysql": "issue_attribute_records g FORCE INDEX (issue_attributes_value_idx)"}[s.dialect]
-		if attributes == "" {
+		if p.attribute == "firstLabel" {
+			attributes = "issue_first_live_label g"
+		} else if attributes == "" {
 			attributes = "issue_attribute_records g"
 		}
-		if err := each("SELECT g.issue_id,g.value FROM "+attributes+" WHERE g.workspace_key=? AND g.field=?", []any{q.Workspace, p.attribute}, func(row *issueForestRow, value string) {
+		if err := each("SELECT g.issue_id,COALESCE(g.value,'') FROM "+attributes+" WHERE g.workspace_key=? AND g.field=?", []any{q.Workspace, p.attribute}, func(row *issueForestRow, value string) {
 			row.key = shared(value)
 		}); err != nil {
 			return nil, nil, false, err
@@ -772,7 +774,7 @@ func (s *SQLiteStore) orderedIssueGroups(ctx context.Context, p *issueForestPlan
 		args = append(args, values...)
 	case p.attribute != "":
 		clause, values := bindList("g.value", values)
-		statement = "SELECT g.value FROM issue_attribute_records g WHERE g.workspace_key=? AND g.field=? AND " + clause + " GROUP BY g.workspace_key,g.field,g.value ORDER BY g.value"
+		statement = "SELECT g.value FROM " + issueAttributeTable(p.attribute) + " g WHERE g.workspace_key=? AND g.field=? AND " + clause + " GROUP BY g.workspace_key,g.field,g.value ORDER BY g.value"
 		args = append(append(args, p.attribute), values...)
 	case p.columnGroup != "":
 		column, _ := issueGroupColumn(p.columnGroup)

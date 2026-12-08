@@ -96,6 +96,20 @@ func TestPagedBatchEventCapsProjection(t *testing.T) {
 	if payload["issues"] != nil || len(payload["issueIds"].([]any)) != len(ids) {
 		t.Fatalf("large batch should list ids only: %v", payload)
 	}
+
+	raw, _ = json.Marshal(map[string]any{"issueIds": []string{ids[0], "missing_issue"}, "labelCascade": true})
+	event, visible, err = s.pagedRealtimeEvent(r, domain.RealtimeEvent{Type: "issue.batch_updated", Payload: raw})
+	if err != nil || !visible {
+		t.Fatalf("cascade visible=%v err=%v", visible, err)
+	}
+	var cascade struct {
+		IssueIDs        []string          `json:"issueIds"`
+		RemovedIssueIDs []string          `json:"removedIssueIds"`
+		Issues          []json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(event.Payload, &cascade); err != nil || !slices.Equal(cascade.IssueIDs, ids[:1]) || len(cascade.RemovedIssueIDs) != 0 || len(cascade.Issues) != 0 {
+		t.Fatalf("cascade payload = %s, err = %v", event.Payload, err)
+	}
 }
 
 // A deleted issue's ids reach only viewers who could read it: the rows are

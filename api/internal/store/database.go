@@ -87,7 +87,6 @@ type sqlDatabase struct {
 	labelDeleteOnce           sync.Once
 	labelDeleteSlots          *semaphore.Weighted
 	labelDeleteLimit          int64
-	labelCascadeSlots         *semaphore.Weighted
 	labelDeleteMetadata       *semaphore.Weighted
 	// notified receives the notifications a committed transaction created
 	// (or brought back as unread news), for the notification.created
@@ -184,18 +183,19 @@ type sqlTx struct {
 	utf8Repair bool
 	// audit: the mutation whose staged audit entries this transaction
 	// inserts when it commits (audit_events.go).
-	audit                *auditCollector
-	journalToken         string
-	batchIssueJournal    bool
-	journalRepair        bool
-	journalBudget        *recordJournalBudgetState
-	journalFinal         bool
-	journalCounts        map[string]bool
-	journalOrder         recordJournalOrder
-	journalCatalogInputs map[recordJournalDirty]recordJournalCatalogInput
-	metadataCommitStamps map[string]*metadataCommitStamp
-	writeLockAcquired    time.Time
-	commitStarted        bool
+	audit                  *auditCollector
+	journalToken           string
+	batchIssueJournal      bool
+	journalRepair          bool
+	journalBudget          *recordJournalBudgetState
+	journalFinal           bool
+	journalCounts          map[string]bool
+	labelDeletionWorkspace string
+	journalOrder           recordJournalOrder
+	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
+	metadataCommitStamps   map[string]*metadataCommitStamp
+	writeLockAcquired      time.Time
+	commitStarted          bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage

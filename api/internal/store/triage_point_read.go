@@ -98,5 +98,8 @@ func (r *PointAuthorization) ActiveTriageSuggestions(ctx context.Context, issueI
 		}
 		return err
 	})
-	return suggestions, err
+	if err != nil {
+		return nil, err
+	}
+	return filterDeletedLabelSuggestions(ctx, r.owner.store.db, r.Workspace.URLKey, suggestions, r.owner)
 }

@@ -522,6 +522,9 @@ func projectPolicyRecord(viewer *realtimeViewer, rule realtimeRule, record realt
 	if rule.visible == nil {
 		return realtimeSignal(rule, event, realtimeRecord{}), true
 	}
+	if projected, ok := projectLabelDeletion(viewer); ok {
+		return projected, true
+	}
 	if !found {
 		return anonymousRealtimeEvent(event), true
 	}
@@ -532,4 +535,34 @@ func projectPolicyRecord(viewer *realtimeViewer, rule realtimeRule, record realt
 		return anonymousRealtimeEvent(event), true
 	}
 	return event, false
+}
+
+func projectLabelDeletion(viewer *realtimeViewer) (domain.RealtimeEvent, bool) {
+	event := viewer.event
+	switch event.Type {
+	case "label.deleted", "issue_label.deleted", "label_group.deleted":
+	default:
+		return event, false
+	}
+	var input struct {
+		Scope  *string           `json:"deletedScope"`
+		IDs    []string          `json:"labelIds"`
+		Scopes map[string]string `json:"deletedLabelScopes"`
+	}
+	if json.Unmarshal(event.Payload, &input) != nil || input.Scope == nil {
+		return event, false // Historical events have no deletion-time scope.
+	}
+	ids := []string{}
+	for _, id := range input.IDs {
+		if scope, ok := input.Scopes[id]; ok && realtimeLabelVisible(viewer, realtimeRecord{Scope: scope}) {
+			ids = append(ids, id)
+		}
+	}
+	if !realtimeLabelVisible(viewer, realtimeRecord{Scope: *input.Scope}) {
+		event = anonymousRealtimeEvent(event)
+		if len(ids) == 0 {
+			return event, true
+		}
+	}
+	return bareRealtimeEvent(event, map[string]any{"labelIds": ids, "deleted": true}), true
 }

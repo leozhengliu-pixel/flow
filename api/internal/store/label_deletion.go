@@ -10,28 +10,21 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/sync/semaphore"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/idgen"
 )
 
-// MutateLabelDeletion applies the existing label cascade to bounded projections.
-// In particular, deleting an unused project label never reads issue bodies,
-// discussion records, or serializes the workspace snapshot.
+// MutateLabelDeletion removes a label or group from the directory and queues
+// issue cleanup. Other metadata references are removed in the request.
 func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
-	// Keep the queue outside the connection pool. Single-label MySQL
-	// cascades can work on disjoint issue rows in parallel. Group deletes
-	// and the legacy workspace writer retain exclusive admission.
+	// Keep the queue outside the connection pool. Group deletes and the
+	// legacy workspace writer retain exclusive admission.
 	s.db.labelDeleteOnce.Do(func() {
 		limit := 1
 		if s.dialect == "mysql" {
 			limit = max(1, min(4, s.db.Stats().MaxOpenConnections/4))
-			if limit > 1 {
-				s.db.labelCascadeSlots = semaphore.NewWeighted(int64(limit / 2))
-			}
 		}
 		s.db.labelDeleteLimit = int64(limit)
 		s.db.labelDeleteSlots = semaphore.NewWeighted(int64(limit))
@@ -40,27 +33,6 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 	weight := s.db.labelDeleteLimit
 	if s.metadataResidency != nil && !group {
 		weight = 1
-		if workspace != "" && s.db.labelCascadeSlots != nil {
-			// Keep a slot available for deletes that have no issue work.
-			// This is only a scheduling hint; the transaction rechecks both indexes.
-			if err := s.db.labelDeleteSlots.Acquire(ctx, 1); err != nil {
-				return err
-			}
-			var referenced bool
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_label_records
-				WHERE workspace_key=? AND label_id=?) OR EXISTS(SELECT 1 FROM issue_attribute_records
-				WHERE workspace_key=? AND field=? AND value='true')`, workspace, id, workspace, indexKey("suggestedLabel:"+id)).Scan(&referenced)
-			s.db.labelDeleteSlots.Release(1)
-			if err != nil {
-				return err
-			}
-			if referenced {
-				if err := s.db.labelCascadeSlots.Acquire(ctx, 1); err != nil {
-					return err
-				}
-				defer s.db.labelCascadeSlots.Release(1)
-			}
-		}
 	}
 	if err := s.db.labelDeleteSlots.Acquire(ctx, weight); err != nil {
 		return err
@@ -89,17 +61,13 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		if !ok {
 			return sql.ErrNoRows
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil, nil)
+		var changes map[string]map[string]json.RawMessage
+		var job *PostCommitJob
+		event, changes, job, err = s.labelDeletionWrite(ctx, tx, workspace, eventType, id, group, mutate, nil, nil)
 		if err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		payload, err := json.Marshal(map[string]any{"labelIds": ids})
-		if err != nil {
-			return err
-		}
-		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: id, Payload: payload, CreatedAt: now}
-		if err := insertLabelDeletionEvent(ctx, tx, event, workspace, current.Workspace.ID); err != nil {
+		if err := insertLabelDeletionEvent(ctx, tx, event, workspace, current.Workspace.ID, job); err != nil {
 			return err
 		}
 		// Construct replacement slices before commit without copying unrelated bodies.
@@ -123,23 +91,14 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		return err
 	}
 	s.dropMetadataCache(ctx, workspace)
-	if sink := s.webhook(); sink != nil {
-		sink(workspace, event)
-	}
-	if sink := s.realtime(); sink != nil {
-		actor, _ := actorFromContext(ctx)
-		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: id, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: event.Payload, CreatedAt: event.CreatedAt})
-	}
+	s.publishLabelDeletion(ctx, workspace, event)
 	return nil
 }
 
-// labelDeletionWrite applies the label cascade in tx: the deleted label or
-// group (and its labels) and every referencing metadata record, issue and
-// suggested-label row. The callback validates the deletion and handles the
-// metadata projections. Issue rows only lose references to the deleted IDs.
-// It returns the deleted label IDs and the metadata records it changed
-// (field, key, written value; nil when deleted).
-func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead, beforeMetadata func() error) ([]string, map[string]map[string]json.RawMessage, error) {
+// labelDeletionWrite returns the deletion event, metadata changes and optional
+// issue cascade. It never reads the issue indexes.
+func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead, beforeMetadata func() error) (_ domain.DomainEvent, _ map[string]map[string]json.RawMessage, _ *PostCommitJob, err error) {
+	var event domain.DomainEvent
 	reserve := func(cost uint64) error {
 		if work == nil {
 			return nil
@@ -158,14 +117,14 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if validationErr := mutate(&domain.Bootstrap{}); validationErr != nil {
-				return nil, nil, validationErr
+				return event, nil, nil, validationErr
 			}
 		}
-		return nil, nil, err
+		return event, nil, nil, err
 	}
 	base := domain.Bootstrap{}
 	if err := appendLabelProjection(&base, field, row.data); err != nil {
-		return nil, nil, err
+		return event, nil, nil, err
 	}
 	if group {
 		if err := visitLabelReferenceRecords(ctx, tx, workspace, []string{"labels"}, []string{id}, func(_ metadataRecordKey, row metadataRecord) error {
@@ -181,27 +140,20 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			}
 			return nil
 		}, work); err != nil {
-			return nil, nil, err
+			return event, nil, nil, err
 		}
 	}
 	validate := cloneBootstrap(base)
 	if err := mutate(&validate); err != nil {
-		return nil, nil, err
+		return event, nil, nil, err
 	}
 	ids := make([]string, 0, len(base.Labels))
-	issueLabels := false
 	for _, label := range base.Labels {
 		ids = append(ids, label.ID)
-		issueLabels = issueLabels || label.ResourceType != "project"
-	}
-	if issueLabels {
-		if err := s.dropIssueLabelReferences(ctx, tx, workspace, ids, work != nil); err != nil {
-			return nil, nil, err
-		}
 	}
 	if beforeMetadata != nil {
 		if err := beforeMetadata(); err != nil {
-			return nil, nil, err
+			return event, nil, nil, err
 		}
 	}
 	changes := map[string]map[string]json.RawMessage{}
@@ -257,21 +209,30 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		}
 		return err
 	}, work); err != nil {
-		return nil, nil, err
+		return event, nil, nil, err
 	}
 	for _, labelID := range ids {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`, workspace, labelID); err != nil {
-			return nil, nil, err
+			return event, nil, nil, err
 		}
 		remember("labels", labelID, nil)
 	}
 	if group {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labelGroups' AND record_key=?`, workspace, id); err != nil {
-			return nil, nil, err
+			return event, nil, nil, err
 		}
 		remember("labelGroups", id, nil)
 	}
-	return ids, changes, nil
+	var job *PostCommitJob
+	if len(ids) != 0 {
+		if err := tombstoneIssueLabels(ctx, tx, workspace, ids); err != nil {
+			return event, nil, nil, err
+		}
+		queueIssueCountRevision(ctx, tx, workspace)
+		job = &PostCommitJob{Kind: PostCommitCascadeIssueLabels, IDs: ids}
+	}
+	event, err = labelDeletionEvent(eventType, id, ids, base)
+	return event, changes, job, err
 }
 
 func labelReferenceText(dialect string) string {

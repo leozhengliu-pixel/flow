@@ -92,7 +92,7 @@ func (s *SQLiteStore) readVisibleLabelIssueCounts(ctx context.Context, query Iss
 		where = "l.workspace_key=? AND " + where
 		args = append([]any{query.Workspace}, args...)
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM `+from+` WHERE `+where+` GROUP BY `+label, append(prefixArgs, args...)...)
+	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM `+from+` WHERE `+where+` AND `+liveIssueLabelIndexRow+` GROUP BY `+label, append(prefixArgs, args...)...)
 	if err != nil {
 		return nil, err
 	}

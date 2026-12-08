@@ -59,6 +59,9 @@ func (r *InstalledMetadataRead) ReadIssueSuggestions(ctx context.Context, issueI
 			return err
 		})
 	})
+	if err == nil {
+		read.Suggestions, err = filterDeletedLabelSuggestions(ctx, r.store.db, r.workspace, read.Suggestions, owner)
+	}
 	if canceled := ctx.Err(); canceled != nil {
 		err = canceled
 	}

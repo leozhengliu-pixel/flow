@@ -417,7 +417,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	}
 	if len(labelIDs) > 0 {
 		clause, values := bindList("l.label_id", labelIDs)
-		labelMatch := "EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + clause + ")"
+		labelMatch := "EXISTS (SELECT 1 FROM " + liveIssueLabelRelation + " AND " + clause + ")"
 		if len(terms) == 0 {
 			textMatch = labelMatch
 		} else {
