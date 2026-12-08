@@ -76,6 +76,7 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 		t.Fatal(err)
 	}
 	const samples = 9
+	const staleSamples = 25
 	var mu sync.Mutex
 	var batches []*traces.ExportTraceServiceRequest
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,8 +103,11 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	mux.HandleFunc(pattern, service.getProjectRecord)
 	handler := telemetryHandler(rec, mux, service.authenticate(mux), false)
 	type observation struct {
-		name       string
-		statements []string
+		name           string
+		statements     []string
+		teamHeaders    int
+		scopedTeams    bool
+		indexedAliases bool
 	}
 	var measured []observation
 	request := func(bearer, fallback bool, next http.Handler) observation {
@@ -118,7 +122,21 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			ctx = context.WithValue(ctx, legacyPointRouteKey{}, true)
 		}
 		var got observation
-		r = r.WithContext(store.WithSQLStatementObserver(ctx, func(query string) { got.statements = append(got.statements, query) }))
+		got.scopedTeams = true
+		r = r.WithContext(store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+			got.statements = append(got.statements, query)
+			got.indexedAliases = got.indexedAliases || strings.Contains(query, "FROM metadata_catalog_relations")
+			if strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=") &&
+				len(args) >= 3 && (args[len(args)-2] == "teams" || args[len(args)-2] == "teamSettings") {
+				got.teamHeaders++
+				got.scopedTeams = got.scopedTeams && args[len(args)-1] == f.data.Teams[0].ID
+			}
+			if strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field='teams'") ||
+				strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings'") ||
+				strings.Contains(query, "LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id") {
+				got.scopedTeams = false
+			}
+		}))
 		w := httptest.NewRecorder()
 		next.ServeHTTP(w, r)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Measured project") {
@@ -143,7 +161,7 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	measure := func(name string, bearer, fallback bool, count int) {
 		t.Helper()
 		limit := map[string]int{"small/session": 11, "large/session": 11, "small/bearer": 14, "large/bearer": 14,
-			"large/fallback": 47, "stale/session": 100, "stale/bearer": 104}[name]
+			"large/fallback": 38, "stale/session": 36, "stale/bearer": 39}[name]
 		for range count {
 			got := request(bearer, fallback, handler)
 			if len(got.statements) > limit {
@@ -161,8 +179,19 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			if principals != 1 {
 				t.Fatalf("%s loaded resource access %d times, want 1", name, principals)
 			}
-			if !fallback && !strings.HasPrefix(name, "stale/") && stamps != 2 {
-				t.Fatalf("%s checked the access stamp %d times, want one at selection and one at delivery", name, stamps)
+			stale := strings.HasPrefix(name, "stale/")
+			wantStamps := 2
+			if stale {
+				wantStamps++ // Detect the stale installed stamp before taking the SQL snapshot.
+			}
+			if stamps != wantStamps {
+				t.Fatalf("%s checked the access stamp %d times, want %d", name, stamps, wantStamps)
+			}
+			if (fallback || stale) && (!got.scopedTeams || got.teamHeaders != 2) {
+				t.Fatalf("%s did not read only the project's team and settings", name)
+			}
+			if got.indexedAliases != (fallback || stale) {
+				t.Fatalf("%s used the SQL alias index = %t", name, got.indexedAliases)
 			}
 			got.name = name
 			measured = append(measured, got)
@@ -183,8 +212,8 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	measure("stale/session", false, false, samples)
-	measure("stale/bearer", true, false, samples)
+	measure("stale/session", false, false, staleSamples)
+	measure("stale/bearer", true, false, staleSamples)
 	rec.Close(t.Context())
 	mu.Lock()
 	defer mu.Unlock()
@@ -255,7 +284,8 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			"project.detail.point_policy", "project.detail.point_read", "project.detail.fallback_access", "resource.credential_check", "project.detail.access_check", "db.statement"} {
 			if times := durations[name][stage]; len(times) > 0 {
 				slices.Sort(times)
-				t.Logf("%s %s n=%d p50=%s max=%s", name, stage, len(times), times[len(times)/2], times[len(times)-1])
+				p95 := (95*len(times)+99)/100 - 1
+				t.Logf("%s %s n=%d p50=%s p95=%s", name, stage, len(times), times[len(times)/2], times[p95])
 			}
 		}
 	}

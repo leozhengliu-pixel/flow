@@ -164,8 +164,8 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 						t.Fatalf("authorization denied fixture: status=%d", writer.Code)
 					}
 					if held.handoff == nil || held.owner == nil || held.scope == nil ||
-						held.handoff.owner != held.owner || held.handoff.released || !held.handoff.allowed ||
-						!held.owner.SourceRetainedForTesting() || f.probe.MetadataWorkUsedForTesting() == 0 {
+						held.handoff.owner != held.owner || held.handoff.released || !held.handoff.allowed || !held.owner.Allowed ||
+						resource.kind == "initiatives" && !held.owner.SourceRetainedForTesting() || f.probe.MetadataWorkUsedForTesting() == 0 {
 						release()
 						<-done
 						t.Fatal("authorization/handler handoff released its detail before encoding")
@@ -178,7 +178,7 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 					}
 					if exit == "canceled" {
 						cancel()
-						if !held.owner.SourceRetainedForTesting() || f.probe.MetadataWorkUsedForTesting() == 0 {
+						if held.handoff.released || !held.owner.Allowed || f.probe.MetadataWorkUsedForTesting() == 0 {
 							release()
 							<-done
 							t.Fatal("cancellation uncharged a response still being encoded")

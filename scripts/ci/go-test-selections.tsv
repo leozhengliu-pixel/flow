@@ -684,6 +684,7 @@ dialect	./cmd/server	TestScalePointAuthorizationBudget
 dialect	./cmd/server	TestScalePresencePermissionGolden
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
 dialect	./cmd/server	TestScaleProjectDetailRequestWork
+dialect	./cmd/server	TestScaleProjectDetailStalePolicyChanges
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
@@ -2002,6 +2003,7 @@ dialect	./internal/store	TestScalePointProjectDetailRecovery
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
+dialect	./internal/store	TestScaleProjectDetailJournalOff
 dialect	./internal/store	TestScaleProjectLinkedDocumentCreateBudget
 dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
