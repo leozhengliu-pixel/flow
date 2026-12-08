@@ -298,3 +298,180 @@ The SQLite shards used `SHARD_SCOPE=plain` or `SHARD_SCOPE=race` with the
 selectors from `scripts/ci/go-test-shard.sh`. Race runs added `-race`.
 The remaining broad shard and race coverage belongs to CI. No
 `domain.Bootstrap` field changed, so the additional coverage gate did not apply.
+
+## Follow-up on stale project policy recovery
+
+`project.detail.point_policy` accounted for nearly all of stale-request
+authorization. When the installed source did not match the SQL stamp,
+`beginPointAuthorization` recovered workspace identity, viewer, workflow
+states, teams, team settings, team parents, and workspace settings. Project
+detail also supplied projects, initiatives, initiative relations, project
+statuses, users, and labels. Recovery rebuilt and normalized those
+collections and constructed lookup indexes before it selected the project.
+On forced compatibility fallback, `project.detail.fallback_access` measured
+`ResolveAccess` building the team policy for the workspace and loading
+all team memberships for the principal.
+
+Stale and compatibility project detail now share a repeatable SQL snapshot.
+The reader selects the project in collection order with the existing
+ID and slug precedence. It reads the viewer's workspace role, the named
+teams and their ancestors, and the memberships for those teams. The same
+policy filters selected-team credentials, references, and restricted document
+links. The HTTP handler checks the live credential and access epoch before
+delivery. When the journal is off, delivery rereads the scoped policy and
+compares its digest and workspace stamp.
+
+The existing catalog relation index resolves current and previous slugs,
+stable suffixes, and IDs. Journal coverage allows it to serve completed
+collections and journal-written rows in collections with no backfill
+checkpoint. Canonical records supply ordering and verify the match.
+Incomplete coverage uses canonical alias headers. Legacy inline collections
+can use the ordered logical reader for duplicate project keys. Team policy
+remains scoped on these paths, including legacy inline teams with duplicate
+keys and different access flags.
+
+### Capped MySQL timings
+
+MySQL 8.4.13 ran with a 1,500 MiB container memory and swap limit and a
+256 MiB InnoDB buffer pool. The fixture used 1,000 unrelated projects,
+400 teams, and 400 OAuth applications. The baseline was `945374731` with
+only the sample count and percentile reporting changed. Each run recorded
+25 serial stale requests per credential and nine samples per warm path
+and forced fallback. The bearer samples used a user OAuth grant.
+
+Cells show p50 / p95 in milliseconds, baseline → follow-up.
+
+| Span | Stale session | Stale bearer | Forced bearer fallback |
+| --- | ---: | ---: | ---: |
+| HTTP request | 393.309 / 402.202 → 29.939 / 32.964 | 395.367 / 401.828 → 31.885 / 32.728 | 139.280 / 142.777 → 31.446 / 37.717 |
+| Credential admission | 0.257 / 0.302 → 0.222 / 0.246 | 1.366 / 1.465 → 1.229 / 1.319 | 1.219 / 1.354 → 1.229 / 1.283 |
+| `authorization` | 391.669 / 400.781 → 29.122 / 32.095 | 391.448 / 398.064 → 28.928 / 29.548 | 136.432 / 139.710 → 28.469 / 34.786 |
+| `authorization.workspace_freshness` | 0.000 / 0.000 → 0.000 / 0.000 | 0.000 / 0.001 → 0.000 / 0.000 | 0.000 / 0.007 → 0.000 / 0.000 |
+| `project.detail.point_policy` | 390.640 / 399.759 → 28.302 / 31.033 | 391.048 / 397.683 → 28.692 / 29.324 |  |
+| `project.detail.point_read` | 390.781 / 399.909 → 28.304 / 31.035 | 391.211 / 397.825 → 28.694 / 29.326 |  |
+| `project.detail.fallback_access` |  |  | 135.769 / 139.052 → 28.220 / 34.546 |
+| `resource.credential_check` | 0.269 / 0.302 → 0.198 / 0.218 | 1.550 / 1.671 → 1.318 / 1.440 | 1.362 / 1.413 → 1.271 / 1.329 |
+| `project.detail.access_check` | 0.364 / 0.382 → 0.268 / 0.299 | 0.347 / 0.367 → 0.309 / 0.351 | 0.245 / 0.252 → 0.308 / 0.318 |
+| `db.statement` | 47.433 / 50.980 → 28.874 / 31.745 | 48.551 / 52.433 → 30.604 / 31.418 | 123.732 / 126.234 → 30.226 / 36.542 |
+
+Admission is `authentication.session` or `authentication.bearer`.
+The recovery and fallback access spans now include scoped detail selection
+and projection. The point-read span includes point policy. Statement
+time overlaps the other spans.
+
+Stale requests issued 32 session statements and 35 bearer statements,
+down from 99 and 102. Forced fallback went from 43 to 34 statements. The
+warm session and bearer p50s were 2.134 and 3.551 ms, with 9 and 12 SQL
+statements. The paired baseline recovered faster than the earlier capped
+run at the top of this file. The fixture and cap were the same.
+
+### Follow-up verification
+
+The code commits are `a9dae8a36` for the store and `6c24d513e` for the
+HTTP fallback. Commands ran from `api/`. Each heavy invocation had a
+25-minute deadline including the wait for the machine-wide slot. The
+database DSNs were for scratch schemas on loopback. MySQL ran first.
+PostgreSQL 17.12 used the same memory and swap limit and `jit=off`.
+
+```sh
+task_heavy="$HOME/.flow-local/heavy.sh"
+task_tmp=/tmp/codex-point-policy-tail-310
+task_guard='Guard|Inventory|Reviewed|Invariant|Boundar|Callers|ColdContext|ResidentImageReaders|BorrowedSourceOrigin|WriterCoverage|Sweep'
+task_timing='^TestScaleProjectDetailRequestWork$'
+task_server='^Test(Scale(ProjectDetailRequestWork|ProjectDetailStalePolicyChanges|ProjectPointReadBudget|ProjectPointReadsDifferential|ProjectLinkedDocumentHTTPBudget|PointAuthorizationBudget|PermissionMatrixPointAuthorization|AuthorizationEpochRevocations|ResourceAccessGolden|NarrowResourceRoutes|ResourceReadHandoffRevocation|ResourceAccessPeerRevocation|ResourceRequestLifetime|ResourceRequestOffContextAndHTTPParity)|PointReadDeliveryRechecksCredential|PointProjectUpdatesRecoverSQLSnapshot|ResourceReadDeliveryRechecksAdmittedAPIKey|DocumentDetailAndTeamSettingsSQLBudget|DocumentPointAuthorizationRechecksAPIKey)$'
+task_store='^Test(Scale(PointProjectDetailRecovery|ProjectDetailJournalOff|ResourceRead.*|AuthorizationWriters|ProjectReplacementKeepsCurrentStatusReference)|PointAuthorizationRecoversSQLSnapshot|ResourceReadInlineCollections|SchemaMigrationsAreVersionedAndIdempotent)$'
+task_mysql_store='^Test(Scale(PointProjectDetailRecovery|ProjectDetailJournalOff|ResourceReadMetadataAdapter|ResourceReadInheritedSnapshotPoolOne|ResourceReadNativeWireTarget|ResourceReadRevokedAuthority|ResourceReadNativeDuplicateReferences|AuthorizationWriters|ProjectReplacementKeepsCurrentStatusReference)|PointAuthorizationRecoversSQLSnapshot|ResourceReadInlineCollections|SchemaMigrationsAreVersionedAndIdempotent)$'
+task_store_size='^TestScaleResourceRead(Differential|LargeOwnershipAndErrors|UnrelatedCountBound)$'
+task_mysql_oauth='^TestScaleMySQLOAuthCredentialIndex$'
+
+database_test() {
+  timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    FLOW_TEST_DATABASE_DRIVER="$1" FLOW_TEST_DATABASE_URL="$2" \
+    go test -p 1 -vet=off "$3" -run "$4" -count=1 -v -timeout="$5"
+}
+timeout 25m "$task_heavy" docker run -d --memory 1500m --memory-swap 1500m \
+  --name flow-codex-point-policy-tail-310-mysql --publish 127.0.0.1::3306 \
+  --env-file "$mysql_env" mysql:8.4 --innodb-buffer-pool-size=256M
+database_test mysql "$baseline_dsn" ./cmd/server "$task_timing" 8m
+database_test mysql "$followup_dsn" ./cmd/server "$task_timing" 8m
+database_test mysql "$mysql_server_dsn" ./cmd/server "$task_server" 14m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_mysql_store" 10m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_store_size" 10m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_mysql_oauth" 8m
+timeout 25m "$task_heavy" docker rm -f -v flow-codex-point-policy-tail-310-mysql
+timeout 25m "$task_heavy" docker run -d --memory 1500m --memory-swap 1500m \
+  --name flow-codex-point-policy-tail-310-postgres --publish 127.0.0.1::5432 \
+  --env-file "$postgres_env" postgres:17 -c jit=off
+database_test postgres "$postgres_server_dsn" ./cmd/server "$task_server" 14m
+database_test postgres "$postgres_store_dsn" ./internal/store "$task_store" 14m
+timeout 25m "$task_heavy" docker rm -f -v flow-codex-point-policy-tail-310-postgres
+
+sqlite_test() {
+  timeout 25m "$task_heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+    GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    go test -p 1 -vet=off -run "$1" -count=1 -timeout=14m "${@:2}"
+}
+sqlite_test "$task_guard" ./cmd/server ./internal/store
+sqlite_test "$task_server" ./cmd/server
+sqlite_test "$task_store" ./internal/store
+timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" go vet ./...
+
+check_selection() {
+  timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    GO_TEST_SHARD_SELECTION=dialect GO_TEST_LIST_FLAGS='-p 1 -vet=off' \
+    ../scripts/ci/go-test-shard.sh check "$1" "$2"
+}
+check_selection ./cmd/server 12
+check_selection ./internal/store 4
+```
+
+| Check | Exit |
+| --- | ---: |
+| MySQL container start and scratch schema setup | 0 each |
+| MySQL isolated baseline and follow-up timings | 0 each |
+| MySQL server authorization and detail selection | 0 |
+| MySQL focused store selection | 0 |
+| MySQL store differential and size selection | 0 |
+| MySQL OAuth index and migration 50 | 0 |
+| MySQL container removal | 0 |
+| PostgreSQL container start and scratch schema setup | 0 each |
+| PostgreSQL server authorization and detail selection | 0 |
+| PostgreSQL store selection | 0 |
+| PostgreSQL container removal | 0 |
+| SQLite static guards in server and store | 0 |
+| SQLite focused server and store selections | 0 each |
+| `go vet ./...` | 0 |
+| CI dialect selection checks for server and store | 0 each |
+
+The tests cover changes after admission and on the next request during a
+stale window, then after the installed source reloads. They exercise session
+and bearer revocation, workspace demotion, a private ancestor, guest team
+membership and removal, archived detail, and restricted document links.
+They also compare alias precedence against the installed reader and check
+that a journal-off delivery rejects a removed membership.
+
+Earlier MySQL attempts exited 1 for an oversized retained work charge,
+a direct handoff that retried a denied request, and scratch database setup
+errors. The retained charge now excludes temporary body allocations, and
+direct handoffs return the denial. The database retries used a scratch
+account with schema creation privileges and a URL for the OAuth upgrade
+test. A store batch hit the MySQL memory cap and exited 1. The split store
+runs passed at the same cap. An earlier SQLite store run exited 1 because
+the fixture tried to install a bounded source with an inline team array.
+The duplicate inline team case runs through the compatibility reader.
+
+A diagnostic printed a disposable MySQL password. The password was rotated
+and the scratch instances were removed. A cold Go compiler briefly reduced
+available host memory below 25% during the MySQL store build.
+
+### Open items
+
+The alias lookup can still scan project keys when a catalog checkpoint is
+missing. Journal-off, catalog repair, and legacy inline paths can scan
+canonical aliases to preserve precedence. Team policy reads stay scoped to
+the referenced teams and ancestors.
+
+The PostgreSQL server run measured stale HTTP p50 / p95 of 155.838 / 194.700
+ms for sessions and 174.817 / 185.764 ms for bearer requests. The 150 ms p95
+target applies to the capped MySQL fixture. Production timing remains
+unmeasured.
