@@ -645,6 +645,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		}
 		ran = append(ran, fmt.Sprintf("%d (%s)", migration.version, migration.name))
 	}
+	s.dropLegacyIssueFirstLiveLabelView(ctx)
 	return nil
 }
 

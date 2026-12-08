@@ -31,7 +31,7 @@ func (s *SQLiteStore) AuthorizedIssueRecord(ctx context.Context, query IssueReco
 			}
 		}
 	}
-	statement, args, err := authorizedIssueByIDStatement(query, resolvedID, "i.data")
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, query, resolvedID, "i.data")
 	if err != nil {
 		return domain.Issue{}, err
 	}
@@ -56,7 +56,7 @@ func (s *SQLiteStore) AuthorizedIssueRecordID(ctx context.Context, query IssueRe
 	if err != nil {
 		return "", err
 	}
-	statement, args, err := authorizedIssueByIDStatement(query, resolvedID, "i.id")
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, query, resolvedID, "i.id")
 	if err != nil {
 		return "", err
 	}
@@ -66,7 +66,7 @@ func (s *SQLiteStore) AuthorizedIssueRecordID(ctx context.Context, query IssueRe
 }
 
 func (s *SQLiteStore) authorizedIssueRecordVersionByID(ctx context.Context, query IssueRecordQuery, id string) (string, int64, error) {
-	statement, args, err := authorizedIssueByIDStatement(query, id, "i.id,i.version")
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, query, id, "i.id,i.version")
 	if err != nil {
 		return "", 0, err
 	}
@@ -96,9 +96,9 @@ func (s *SQLiteStore) authorizedIssueLookupID(ctx context.Context, workspace, id
 	return resolved, err
 }
 
-func authorizedIssueByIDStatement(query IssueRecordQuery, id, column string) (string, []any, error) {
+func authorizedIssueByIDStatement(dialect string, query IssueRecordQuery, id, column string) (string, []any, error) {
 	query = IssueRecordQuery{Workspace: query.Workspace, Access: query.Access, AllowedTeamIDs: query.AllowedTeamIDs, Archived: "all"}
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(dialect, query)
 	if err != nil {
 		return "", nil, err
 	}
@@ -108,9 +108,9 @@ func authorizedIssueByIDStatement(query IssueRecordQuery, id, column string) (st
 	return prefix + "SELECT " + column + " FROM issue_records i WHERE " + where + " AND i.id=? LIMIT 1", args, nil
 }
 
-func authorizedIssueStatement(query IssueRecordQuery, id, column string) (string, []any, error) {
+func authorizedIssueStatement(dialect string, query IssueRecordQuery, id, column string) (string, []any, error) {
 	query = IssueRecordQuery{Workspace: query.Workspace, Access: query.Access, AllowedTeamIDs: query.AllowedTeamIDs, Archived: "all"}
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(dialect, query)
 	if err != nil {
 		return "", nil, err
 	}

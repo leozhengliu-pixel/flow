@@ -29,7 +29,7 @@ func (r *PointAuthorization) TriageIssue(ctx context.Context, ref string, edit b
 	for _, field := range []string{"triagedAt", "suggestionsGeneratedAt", "suggestionsSource", "suggestionsThinking"} {
 		columns = append(columns, s.jsonText("i.data", field))
 	}
-	statement, args, err := authorizedIssueByIDStatement(q, id, strings.Join(columns, ","))
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, q, id, strings.Join(columns, ","))
 	if err != nil {
 		return issue, domain.Bootstrap{}, err
 	}

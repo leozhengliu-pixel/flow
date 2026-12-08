@@ -18,7 +18,7 @@ func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 	q = relatedIssueVisibilityScope(q)
 	for start := 0; start < len(ids); start += 500 {
 		q.Filter = IssueFilter{Field: "id", Values: ids[start:min(start+500, len(ids))]}
-		where, args, err := issueRecordWhere(q)
+		where, args, err := issueRecordWhere(s.dialect, q)
 		if err != nil {
 			return nil, err
 		}

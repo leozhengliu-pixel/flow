@@ -12,49 +12,60 @@ import (
 const issueLabelTombstoneSchemaVersion = 51
 
 func (s *SQLiteStore) createIssueLabelTombstoneSchema(ctx context.Context) error {
-	// The numbered migrations run before the issue schema checks on a fresh
-	// database. The view needs both the issue indexes and the list column.
-	if err := s.ensureIssueRecords(ctx); err != nil {
-		return err
+	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS issue_label_tombstones (
+		workspace_key VARCHAR(191) NOT NULL, label_id VARCHAR(191) NOT NULL,
+		first_label_value VARCHAR(191) NOT NULL, suggested_field VARCHAR(191) NOT NULL,
+		PRIMARY KEY(workspace_key,label_id), UNIQUE(workspace_key,first_label_value), UNIQUE(workspace_key,suggested_field)
+	)`)
+	return err
+}
+
+func (s *SQLiteStore) dropLegacyIssueFirstLiveLabelView(ctx context.Context) {
+	lookup := `SELECT 'main.issue_first_live_label' FROM main.sqlite_schema WHERE type='view' AND name='issue_first_live_label'`
+	switch s.dialect {
+	case "mysql":
+		lookup = `SELECT 'issue_first_live_label' FROM information_schema.tables
+			WHERE table_schema=DATABASE() AND table_name='issue_first_live_label' AND table_type='VIEW'`
+	case "postgres":
+		lookup = `SELECT quote_ident(schemaname) || '.issue_first_live_label' FROM pg_catalog.pg_views
+			WHERE schemaname=current_schema() AND viewname='issue_first_live_label'`
 	}
-	if err := s.ensureIssueListProjection(ctx); err != nil {
-		return err
+	var view string
+	if err := s.db.QueryRowContext(ctx, lookup).Scan(&view); err == nil {
+		// Only unreleased builds used the view. Leave it in place if the
+		// database account cannot drop it.
+		_, _ = s.db.ExecContext(ctx, "DROP VIEW IF EXISTS "+view)
+	}
+}
+
+func issueAttributeTable(dialect, field string) string {
+	if field != "firstLabel" {
+		return "issue_attribute_records"
 	}
 	// The common case reads the indexed first label. Only issues whose first
 	// label is being removed need to consult the original order in the array.
 	payload := "COALESCE(i.list_data,i.data)"
 	from, id, order := "json_each("+payload+",'$.labels') j", "json_extract(j.value,'$.id')", "j.key"
-	view := "CREATE VIEW IF NOT EXISTS "
-	switch s.dialect {
-	case "mysql":
-		view = "CREATE OR REPLACE VIEW "
-		from, id, order = `JSON_TABLE(CONVERT(`+payload+` USING utf8mb4),'$.labels[*]' COLUMNS(pos FOR ORDINALITY,label_id VARCHAR(191) PATH '$.id')) j`, "j.label_id", "j.pos"
-	case "postgres":
-		view = "CREATE OR REPLACE VIEW "
-		from, id, order = `jsonb_array_elements(flow_utf8(`+payload+`)::jsonb->'labels') WITH ORDINALITY j(value,pos)`, "j.value->>'id'", "j.pos"
-	}
 	labelKey, collation := id, ""
-	if s.dialect == "mysql" {
+	switch dialect {
+	case "mysql":
+		from, id, order = `JSON_TABLE(CONVERT(`+payload+` USING utf8mb4),'$.labels[*]' COLUMNS(pos FOR ORDINALITY,label_id VARCHAR(191) PATH '$.id')) j`, "j.label_id", "j.pos"
 		// JSON_TABLE's extracted strings and the database's indexed keys
 		// need not have the same collation. Give the CASE result an explicit
 		// collation and compare extracted label IDs by bytes.
 		labelKey = "CAST(" + id + " AS BINARY)"
 		collation = " COLLATE utf8mb4_bin"
+	case "postgres":
+		from, id, order = `jsonb_array_elements(flow_utf8(`+payload+`)::jsonb->'labels') WITH ORDINALITY j(value,pos)`, "j.value->>'id'", "j.pos"
+		labelKey = id
 	}
-	return s.applyMigrationStatements(ctx, []string{
-		`CREATE TABLE IF NOT EXISTS issue_label_tombstones (
-			workspace_key VARCHAR(191) NOT NULL, label_id VARCHAR(191) NOT NULL,
-			first_label_value VARCHAR(191) NOT NULL, suggested_field VARCHAR(191) NOT NULL,
-			PRIMARY KEY(workspace_key,label_id), UNIQUE(workspace_key,first_label_value), UNIQUE(workspace_key,suggested_field)
-		)`,
-		view + `issue_first_live_label AS SELECT g.workspace_key,g.issue_id,g.field,
-			CASE WHEN t.label_id IS NULL THEN g.value ELSE (
-				SELECT ` + id + ` FROM issue_records i CROSS JOIN ` + from + `
-				WHERE i.workspace_key=g.workspace_key AND i.id=g.issue_id AND ` + liveIssueLabelSQL("i.workspace_key", labelKey) + `
-				ORDER BY ` + order + ` LIMIT 1) END` + collation + ` AS value
-			FROM issue_attribute_records g LEFT JOIN issue_label_tombstones t
-			ON t.workspace_key=g.workspace_key AND t.first_label_value=g.value WHERE g.field='firstLabel'`,
-	})
+	return `(SELECT g.workspace_key,g.issue_id,g.field,
+		CASE WHEN t.label_id IS NULL THEN g.value ELSE (
+			SELECT ` + id + ` FROM issue_records i CROSS JOIN ` + from + `
+			WHERE i.workspace_key=g.workspace_key AND i.id=g.issue_id AND ` + liveIssueLabelSQL("i.workspace_key", labelKey) + `
+			ORDER BY ` + order + ` LIMIT 1) END` + collation + ` AS value
+		FROM issue_attribute_records g LEFT JOIN issue_label_tombstones t
+		ON t.workspace_key=g.workspace_key AND t.first_label_value=g.value WHERE g.field='firstLabel')`
 }
 
 func tombstoneIssueLabels(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
@@ -81,13 +92,6 @@ const liveIssueLabelRelation = "issue_label_records l WHERE l.workspace_key=i.wo
 const liveIssueLabelIndexRow = "NOT EXISTS (SELECT 1 FROM issue_label_tombstones lt WHERE lt.workspace_key=l.workspace_key AND lt.label_id=l.label_id)"
 
 const liveSuggestedLabelIndexRow = "NOT EXISTS (SELECT 1 FROM issue_label_tombstones lt WHERE lt.workspace_key=a.workspace_key AND lt.suggested_field=a.field)"
-
-func issueAttributeTable(field string) string {
-	if field == "firstLabel" {
-		return "issue_first_live_label"
-	}
-	return "issue_attribute_records"
-}
 
 func liveIssueAttribute(field string) string {
 	switch {

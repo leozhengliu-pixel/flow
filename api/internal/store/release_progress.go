@@ -93,7 +93,7 @@ func (s *SQLiteStore) issueRecordStateTypes(ctx context.Context, workspace strin
 			Archived:  "false",
 			Filter:    IssueFilter{Field: "id", Values: ids[start:end]},
 		}
-		where, args, err := issueRecordWhere(query)
+		where, args, err := issueRecordWhere(s.dialect, query)
 		if err != nil {
 			return nil, err
 		}

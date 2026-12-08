@@ -93,7 +93,7 @@ func (s *SQLiteStore) liveLabelIssueCounts(ctx context.Context, workspace string
 }
 
 func (s *SQLiteStore) readLabelIssueCounts(ctx context.Context, query IssueRecordQuery) (map[string]int, error) {
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if err != nil {
 		return nil, err
 	}

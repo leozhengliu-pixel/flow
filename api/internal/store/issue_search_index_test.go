@@ -219,7 +219,7 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 	selection, selectionArgs := f.issueTextSelection(q.Workspace, issueSearchProjectionTerm)
 	_, textArgs := f.issueTextVisibleSelection(q, selection, selectionArgs)
 	q.Access = nil // The full-text subquery already applies visibility.
-	_, whereArgs, err := issueRecordWhere(q)
+	_, whereArgs, err := issueRecordWhere(f.dialect, q)
 	if err != nil {
 		t.Fatal(err)
 	}

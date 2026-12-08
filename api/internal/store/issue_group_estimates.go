@@ -118,7 +118,7 @@ func (s *SQLiteStore) QueryIssueGroupEstimatePoints(ctx context.Context, query I
 // customer grouping adds its "No label" / "No customer" rows in the same
 // statement.
 func (s *SQLiteStore) issueGroupEstimateStatement(query IssueRecordQuery) (string, []any, error) {
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if err != nil {
 		return "", nil, err
 	}
@@ -139,7 +139,7 @@ func (s *SQLiteStore) issueGroupEstimateStatement(query IssueRecordQuery) (strin
 	case "none":
 		inner, innerArgs = part("'all'", "", nil, "", nil)
 	case "cases":
-		expression, expressionArgs, err := issueGroupCaseExpression(query.GroupCases)
+		expression, expressionArgs, err := issueGroupCaseExpression(s.dialect, query.GroupCases)
 		if err != nil {
 			return "", nil, err
 		}
@@ -171,7 +171,7 @@ func (s *SQLiteStore) issueGroupEstimateStatement(query IssueRecordQuery) (strin
 		joins := ""
 		if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
 			// The field comes from the fixed allowlist, never from input SQL.
-			joins = " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
+			joins = " LEFT JOIN " + issueAttributeTable(s.dialect, attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 			column = "COALESCE(g.value,'')"
 		} else if err != nil {
 			return "", nil, err

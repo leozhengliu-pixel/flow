@@ -126,9 +126,8 @@ func testIssueAttributeFieldWidthMigration(t *testing.T, dialect string, open fu
 			"postgres": "ALTER TABLE issue_attribute_records ALTER COLUMN field TYPE VARCHAR(32)",
 		}[dialect]
 		for _, statement := range []string{
-			"DROP VIEW issue_first_live_label",
 			legacy,
-			fmt.Sprintf("DELETE FROM schema_migrations WHERE version IN (17,%d)", issueLabelTombstoneSchemaVersion),
+			"DELETE FROM schema_migrations WHERE version=17",
 		} {
 			if _, err := repository.db.ExecContext(ctx, statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)

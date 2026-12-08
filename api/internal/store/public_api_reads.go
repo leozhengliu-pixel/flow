@@ -136,7 +136,7 @@ func (s *SQLiteStore) readCommentPage(ctx context.Context, query string, args []
 func (s *SQLiteStore) AttachmentIssueIDs(ctx context.Context, q IssueRecordQuery, url string, limit int) ([]string, error) {
 	q.Filter = IssueFilter{}
 	q.Archived = "all"
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return nil, err
 	}

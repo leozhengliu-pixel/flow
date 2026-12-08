@@ -442,7 +442,7 @@ const MaxIssueGroupCases = 64
 
 // issueGroupCaseExpression is the case index (0-based, -1 for no case) of
 // alias i's row. Case values never reach the SQL: groups map the index back.
-func issueGroupCaseExpression(cases []IssueGroupCase) (string, []any, error) {
+func issueGroupCaseExpression(dialect string, cases []IssueGroupCase) (string, []any, error) {
 	if len(cases) == 0 || len(cases) > MaxIssueGroupCases {
 		return "", nil, ErrIssueQuery
 	}
@@ -456,7 +456,7 @@ func issueGroupCaseExpression(cases []IssueGroupCase) (string, []any, error) {
 			return "", nil, ErrIssueQuery
 		}
 		seen[item.Value] = true
-		clause, values, err := compileIssueFilter(item.Filter, 0, &budget)
+		clause, values, err := compileIssueFilter(dialect, item.Filter, 0, &budget)
 		if err != nil {
 			return "", nil, err
 		}
@@ -517,11 +517,11 @@ func bindList(column string, values []string) (string, []any) {
 // the name compileIssueFilter compiles.
 var issueFilterFieldAliases = map[string]string{"state": "status", "stateid": "status", "teamid": "team", "projectid": "project", "assigneeid": "assignee", "creatorid": "creator", "cycleid": "cycle", "label": "labels", "labelid": "labels", "subscriber": "subscribers", "subscriberid": "subscribers", "createdat": "createdAt", "updatedat": "updatedAt", "sortorder": "sortOrder", "myactivity": "myActivity", "statustype": "statusType"}
 
-func compileIssueFilter(node IssueFilter, depth int, remaining *int) (string, []any, error) {
-	return compileIssueFilterScoped(node, depth, remaining, nil)
+func compileIssueFilter(dialect string, node IssueFilter, depth int, remaining *int) (string, []any, error) {
+	return compileIssueFilterScoped(dialect, node, depth, remaining, nil)
 }
 
-func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query *IssueRecordQuery) (string, []any, error) {
+func compileIssueFilterScoped(dialect string, node IssueFilter, depth int, remaining *int, query *IssueRecordQuery) (string, []any, error) {
 	if field, ok := issueFilterFieldAliases[strings.ToLower(node.Field)]; ok {
 		node.Field = field
 	}
@@ -537,7 +537,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 	}{{node.And, " AND "}, {node.Or, " OR "}} {
 		var children []string
 		for _, child := range group.nodes {
-			sql, values, err := compileIssueFilterScoped(child, depth+1, remaining, query)
+			sql, values, err := compileIssueFilterScoped(dialect, child, depth+1, remaining, query)
 			if err != nil {
 				return "", nil, err
 			}
@@ -549,7 +549,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 		}
 	}
 	if node.Not != nil {
-		sql, values, err := compileIssueFilterScoped(*node.Not, depth+1, remaining, query)
+		sql, values, err := compileIssueFilterScoped(dialect, *node.Not, depth+1, remaining, query)
 		if err != nil {
 			return "", nil, err
 		}
@@ -628,7 +628,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 			return "(" + strings.Join(clauses, " AND ") + ")", args, nil
 		}
 		if isIssueAttributeField(node.Field) {
-			clause, values, err := compileIssueAttribute(node)
+			clause, values, err := compileIssueAttribute(dialect, node)
 			if err != nil {
 				return "", nil, err
 			}
@@ -755,7 +755,7 @@ func compileIssueFilterScoped(node IssueFilter, depth int, remaining *int, query
 
 func ValidateIssueFilter(filter IssueFilter) error {
 	budget := 256
-	_, _, err := compileIssueFilter(filter, 0, &budget)
+	_, _, err := compileIssueFilter("sqlite", filter, 0, &budget)
 	return err
 }
 
@@ -792,7 +792,7 @@ func issueRecordVisibilityClause(query IssueRecordQuery, alias string) (string, 
 	return strings.Join(clauses, " AND "), args
 }
 
-func issueRecordWhere(query IssueRecordQuery) (string, []any, error) {
+func issueRecordWhere(dialect string, query IssueRecordQuery) (string, []any, error) {
 	if query.Workspace == "" {
 		return "", nil, ErrIssueQuery
 	}
@@ -830,7 +830,7 @@ func issueRecordWhere(query IssueRecordQuery) (string, []any, error) {
 		args = append(args, value, value)
 	}
 	budget := 100
-	filter, values, err := compileIssueFilterScoped(query.Filter, 0, &budget, &query)
+	filter, values, err := compileIssueFilterScoped(dialect, query.Filter, 0, &budget, &query)
 	if err != nil {
 		return "", nil, err
 	}
@@ -838,7 +838,7 @@ func issueRecordWhere(query IssueRecordQuery) (string, []any, error) {
 	args = append(args, values...)
 	if query.GroupBy == "cases" {
 		// Validated even when no group is selected, so counts reject bad cases too.
-		expression, values, err := issueGroupCaseExpression(query.GroupCases)
+		expression, values, err := issueGroupCaseExpression(dialect, query.GroupCases)
 		if err != nil || len(query.GroupValues) > 0 {
 			return "", nil, ErrIssueQuery
 		}
@@ -879,7 +879,7 @@ func issueRecordWhere(query IssueRecordQuery) (string, []any, error) {
 	}
 	if query.GroupValue != nil && query.GroupBy != "none" {
 		if field := issueGroupAttribute(query.GroupBy); field != "" {
-			clause, values, err := compileIssueAttribute(IssueFilter{Field: field, Values: []string{*query.GroupValue}})
+			clause, values, err := compileIssueAttribute(dialect, IssueFilter{Field: field, Values: []string{*query.GroupValue}})
 			if err != nil {
 				return "", nil, err
 			}
@@ -1038,7 +1038,7 @@ func (s *SQLiteStore) issueRecordSelection(ctx context.Context, query IssueRecor
 	if driven {
 		query.Filter = rest
 	}
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if err != nil {
 		return "", nil, "", "", nil, err
 	}
@@ -1467,7 +1467,7 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	if err := s.applyIssueRecordScope(ctx, &query); err != nil {
 		return nil, err
 	}
-	if _, _, err := issueRecordWhere(query); err != nil {
+	if _, _, err := issueRecordWhere(s.dialect, query); err != nil {
 		return nil, err
 	}
 	if issueRecordSQLSnapshot(ctx) {
@@ -1550,7 +1550,7 @@ func (s *SQLiteStore) flatIssueGroupsBySQL(ctx context.Context, query IssueRecor
 	query.Cursor = ""
 	query = query.withoutGroupValue()
 	search := query.Nested && query.SearchText != ""
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if search {
 		where, args, err = s.issueNestedBase(query)
 	}
@@ -1581,7 +1581,7 @@ func (s *SQLiteStore) flatIssueGroupsBySQL(ctx context.Context, query IssueRecor
 	from := "issue_records i"
 	if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
 		// The field comes from the fixed allowlist above, never from input SQL.
-		from += " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
+		from += " LEFT JOIN " + issueAttributeTable(s.dialect, attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 		column = "COALESCE(g.value,'')"
 	} else if err != nil {
 		return nil, err
@@ -1620,7 +1620,7 @@ func (s *SQLiteStore) flatIssueGroupsBySQL(ctx context.Context, query IssueRecor
 // caseIssueGroups counts the rows of each case of a "cases" grouping, in the
 // cases' order (empty cases are left out).
 func (s *SQLiteStore) caseIssueGroups(ctx context.Context, query IssueRecordQuery, where string, args []any) ([]IssueRecordGroup, error) {
-	expression, expressionArgs, err := issueGroupCaseExpression(query.GroupCases)
+	expression, expressionArgs, err := issueGroupCaseExpression(s.dialect, query.GroupCases)
 	if err != nil {
 		return nil, err
 	}

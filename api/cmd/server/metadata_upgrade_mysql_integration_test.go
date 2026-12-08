@@ -83,8 +83,7 @@ func TestDefaultMetadataUpgradeWithRestrictedMySQL(t *testing.T) {
 			account := "'" + name + "'@'%'"
 			exec("create restricted account", "CREATE USER "+account+" IDENTIFIED BY '"+password+"'")
 			cleanup("drop restricted account", "DROP USER "+account)
-			// Include the view DDL used by the schema migrations.
-			grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES, CREATE VIEW"
+			grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES"
 			if test.trigger {
 				grants += ", TRIGGER"
 			}
@@ -324,6 +323,13 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 	openStore(restricted, false, false)
 	before := snapshot(reads)
 	closeStore()
+
+	// Replay migration 51 as the restricted account from a version 50 schema.
+	for _, statement := range []string{"DROP TABLE issue_label_tombstones", "DELETE FROM schema_migrations WHERE version=51"} {
+		if _, err := probe.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("reset migration 51 failed (database code %q)", store.DatabaseErrorCode(err))
+		}
+	}
 
 	// The previous-default database upgrades to real bounded mode on the
 	// restricted account: application capture, a complete catalog and

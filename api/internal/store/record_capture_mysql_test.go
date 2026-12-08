@@ -316,8 +316,7 @@ func newCaptureSchema(t *testing.T, trigger bool) captureSchema {
 		_, _ = admin.ExecContext(ctx, "DROP DATABASE "+name)
 		_, _ = admin.ExecContext(ctx, "DROP USER "+account)
 	})
-	// The migration role can create the first-live-label view in migration 51.
-	grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES, CREATE VIEW"
+	grants := "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES"
 	if trigger {
 		grants += ", TRIGGER"
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -27,7 +28,6 @@ func TestIssueLabelTombstoneMigrationUpgradeFrom50(t *testing.T) {
 	// Remove only migration 51. MySQL keeps its real version 50 index and
 	// marker. The other dialects model the same occupied migration number.
 	for _, statement := range []string{
-		"DROP VIEW issue_first_live_label",
 		"DROP TABLE issue_label_tombstones",
 		"DELETE FROM schema_migrations WHERE version=51",
 	} {
@@ -74,10 +74,22 @@ func TestIssueLabelTombstoneMigrationUpgradeFrom50(t *testing.T) {
 				}
 			}
 			got := readMigration(t, repo, 51)
+			viewLookup := `SELECT COUNT(*) FROM main.sqlite_schema WHERE type='view' AND name='issue_first_live_label'`
+			switch repo.dialect {
+			case "mysql":
+				viewLookup = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='issue_first_live_label' AND table_type='VIEW'`
+			case "postgres":
+				viewLookup = `SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname=current_schema() AND viewname='issue_first_live_label'`
+			}
+			var views int
+			if err := repo.db.QueryRowContext(ctx, viewLookup).Scan(&views); err != nil || views != 0 {
+				t.Fatalf("legacy views after %s = %d, want 0: %v", phase, views, err)
+			}
 			assertFirstLabel := func(want string) {
 				t.Helper()
 				var value string
-				if err := repo.db.QueryRowContext(ctx, `SELECT value FROM issue_first_live_label WHERE workspace_key=? AND issue_id=?`, workspace, issue.ID).Scan(&value); err != nil || value != want {
+				statement := `SELECT g.value FROM ` + issueAttributeTable(repo.dialect, "firstLabel") + ` g WHERE g.workspace_key=? AND g.issue_id=?`
+				if err := repo.db.QueryRowContext(ctx, statement, workspace, issue.ID).Scan(&value); err != nil || value != want {
 					t.Fatalf("first live label = %q, want %q: %v", value, want, err)
 				}
 			}
@@ -99,6 +111,95 @@ func TestIssueLabelTombstoneMigrationUpgradeFrom50(t *testing.T) {
 			if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_label_records WHERE workspace_key=? AND issue_id=? AND label_id IN (?,?)`, workspace, issue.ID, first, second).Scan(&refs); err != nil || refs != 2 {
 				t.Fatalf("preexisting issue label references = %d, want 2: %v", refs, err)
 			}
+			if phase == "upgrade" {
+				// An unreleased build may already have recorded migration 51.
+				if _, err := repo.db.ExecContext(ctx, `CREATE VIEW issue_first_live_label AS SELECT 'legacy' AS value`); err != nil {
+					t.Fatal(err)
+				}
+			}
 		})
 	}
+}
+
+func TestIssueLabelTombstoneLegacyViewDropDeniedMySQL(t *testing.T) {
+	ctx := t.Context()
+	schema := newCaptureSchema(t, false)
+	repo := openCaptureStore(t, schema.restricted, RecordJournalCaptureApplication)
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"CREATE VIEW " + schema.name + ".issue_first_live_label AS SELECT 'legacy' AS value",
+		"REVOKE DROP ON " + schema.name + ".* FROM '" + schema.user + "'@'%'",
+	} {
+		if _, err := schema.admin.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo = openCaptureStore(t, schema.restricted, RecordJournalCaptureApplication)
+	defer repo.Close()
+	var legacy string
+	if err := repo.db.QueryRowContext(ctx, `SELECT value FROM issue_first_live_label`).Scan(&legacy); err != nil || legacy != "legacy" {
+		t.Fatalf("view without DROP authority = %q: %v", legacy, err)
+	}
+	groups, err := repo.QueryIssueGroups(ctx, IssueRecordQuery{Workspace: "absent", GroupBy: "label"})
+	if err != nil || len(groups) != 0 {
+		t.Fatalf("first-label groups with legacy view still present: %v (%v)", groups, err)
+	}
+}
+
+func TestIssueFirstLiveLabelGrouping(t *testing.T) {
+	f, labels := labelBurstFixture(t, 3)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	deleted, low, high := labels[0], labels[1], labels[2]
+	issues := make([]domain.Issue, 4)
+	for i := range issues {
+		issues[i] = labelBurstIssue(f, i)
+	}
+	issues[0].Labels = []domain.IssueLabel{deleted, high, low}
+	issues[1].Labels = []domain.IssueLabel{deleted}
+	issues[2].Labels = []domain.IssueLabel{low}
+	issues[3].ParentID = &issues[0].ID
+	if err := f.ImportIssues(ctx, workspace, issues); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.MutateLabelDeletion(ctx, workspace, "label.deleted", deleted.ID, false, removeTestLabel(deleted.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	q := IssueRecordQuery{Workspace: workspace, GroupBy: "label"}
+	flat := []IssueRecordGroup{{Value: "", Count: 2}, {Value: low.ID, Count: 1}, {Value: high.ID, Count: 1}}
+	assertGroups := func(name string, got, want []IssueRecordGroup, err error) {
+		t.Helper()
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s groups (%s) = %v, want %v: %v", name, f.dialect, got, want, err)
+		}
+	}
+	groups, err := f.QueryIssueGroups(ctx, q)
+	assertGroups("SQL", groups, flat, err)
+	q.TeamIDs = []string{f.data.Teams[0].ID}
+	groups, handled, err := f.issueForestGroups(ctx, q, false)
+	if !handled {
+		t.Fatal("first-label grouping did not use the forest plan")
+	}
+	assertGroups("forest", groups, flat, err)
+	filter := q
+	filter.Filter = IssueFilter{Field: "firstLabel", Values: []string{high.ID}}
+	groups, handled, err = f.issueForestGroups(ctx, filter, false)
+	if !handled {
+		t.Fatal("first-label filter did not use the forest plan")
+	}
+	assertGroups("filtered forest", groups, flat[2:], err)
+	q.GroupValue = &high.ID
+	page, err := f.QueryIssueRecords(ctx, q)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != issues[0].ID {
+		t.Fatalf("first surviving label group = %v: %v", page.Items, err)
+	}
+	q.GroupValue, q.Nested = nil, true
+	nested := []IssueRecordGroup{{Value: "", Count: 1}, {Value: low.ID, Count: 1}, {Value: high.ID, Count: 2}}
+	groups, err = f.nestedIssueGroupsByWalk(ctx, q)
+	assertGroups("nested walk", groups, nested, err)
+	groups, err = f.nestedIssueGroupsByMoves(ctx, q)
+	assertGroups("nested moves", groups, nested, err)
+	t.Logf("first-label grouping verified on %s", f.dialect)
 }

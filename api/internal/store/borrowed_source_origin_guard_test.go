@@ -90,12 +90,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
 		"issue_records.go":      "f8df937626361dc8dcfdba0927a9542bf277361b9f8d530332e54238f9c25d00",
-		"issue_query.go":        "5ca52c283943cc2cf4ca254bd5b181cf70807889d0f5b30f96bf7da856dc3d83",
+		"issue_query.go":        "54adb34a72b5f0e9c7c66987175f88db61e5453df36e80af0fb2d2103a0c207c",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
 		// database and workspace; the IDs come from the authorized outline.
-		"issue_scan.go": "5cc1ff11e63979dd281011d4408de718b2c337a8833b0ad042a2fe6a140d0e4e",
+		"issue_scan.go": "a85513a3b40e6ee81f594607c09e3ae1034210be54ad7756dd5123c2ed4ed646",
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
@@ -153,7 +153,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_access.go":                               "dcc6600a27d0b2e4e7ec52a175efec86f465e3aabbd44a3647ff50f09a3036e8",
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
-		"bootstrap_issue_walk.go":                             "918b504eac8a104053c41d279d0330877c2d61ac517397ffc9f41aca8de96cb5",
+		"bootstrap_issue_walk.go":                             "ca2b7b4d9123c32e2d1248923853a833c56f3566368a37fdc49fa8dbd8bd555c",
 		"bootstrap_projection_read.go":                        "d2cdaa95bdd6cae5b8b4192db1d3fbb4939dc5e3c2caa0ca51bce2cbd805a600",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "6d120e2d4192f8cdd750321996b76d2df2ff851b1c8c1b53af54363cf920bf10",

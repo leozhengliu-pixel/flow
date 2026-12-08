@@ -205,7 +205,7 @@ func testNestedIndexMovesParity(t *testing.T, repository *SQLiteStore, workspace
 func countIssueRowsByGroup(t *testing.T, repository *SQLiteStore, q IssueRecordQuery) []IssueRecordGroup {
 	t.Helper()
 	q.Nested = false
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(repository.dialect, q)
 	if err != nil {
 		t.Fatal(err)
 	}

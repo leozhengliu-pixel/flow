@@ -21,7 +21,7 @@ func (s *SQLiteStore) QueryIssueRecordSummary(ctx context.Context, query IssueRe
 	if err := s.applyIssueRecordScope(ctx, &query); err != nil {
 		return result, err
 	}
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if err != nil {
 		return result, err
 	}

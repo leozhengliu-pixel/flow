@@ -26,7 +26,7 @@ const maxNestedDepth = 32
 // sub-issues to nest under it: the whole query, whatever group is paged.
 func (s *SQLiteStore) issueNestedBase(query IssueRecordQuery) (string, []any, error) {
 	query = query.withoutGroupValue()
-	where, args, err := issueRecordWhere(query)
+	where, args, err := issueRecordWhere(s.dialect, query)
 	if err != nil {
 		return "", nil, err
 	}
@@ -383,7 +383,7 @@ func (s *SQLiteStore) nestedIssueMovesSQL(query IssueRecordQuery) (string, []any
 	if query.GroupBy != "customer" && query.GroupBy != "labels" && attribute == "" {
 		var key string
 		if query.GroupBy == "cases" {
-			if key, keyArgs, err = issueGroupCaseExpression(query.GroupCases); err != nil {
+			if key, keyArgs, err = issueGroupCaseExpression(s.dialect, query.GroupCases); err != nil {
 				return "", nil, err
 			}
 		} else {
@@ -452,7 +452,7 @@ func (s *SQLiteStore) nestedIssueMovesSQL(query IssueRecordQuery) (string, []any
 	case attribute != "":
 		// The field comes from the fixed allowlist, never from input SQL.
 		value := func(alias, issue string) string {
-			return "LEFT JOIN " + issueAttributeTable(attribute) + " " + alias + " ON " + alias + ".workspace_key=? AND " + alias + ".issue_id=" + issue + " AND " + alias + ".field='" + attribute + "'"
+			return "LEFT JOIN " + issueAttributeTable(s.dialect, attribute) + " " + alias + " ON " + alias + ".workspace_key=? AND " + alias + ".issue_id=" + issue + " AND " + alias + ".field='" + attribute + "'"
 		}
 		statement = "SELECT COALESCE(gt.value,''),COALESCE(gs.value,''),COUNT(*) FROM nest_tree t " + value("gt", "t.root_key") + " " + value("gs", "t.id") + " WHERE t.depth>0 AND COALESCE(gt.value,'')<>COALESCE(gs.value,'') GROUP BY COALESCE(gt.value,''),COALESCE(gs.value,'')"
 		args = append(args, query.Workspace, query.Workspace)

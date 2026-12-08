@@ -225,12 +225,12 @@ func (s *SQLiteStore) migrateIssueAttributes(ctx context.Context) error {
 	return nil
 }
 
-func compileIssueAttribute(node IssueFilter) (string, []any, error) {
+func compileIssueAttribute(dialect string, node IssueFilter) (string, []any, error) {
 	clause, values, missing, negate, err := issueAttributeValueClause(node)
 	if err != nil {
 		return "", nil, err
 	}
-	prefix := `SELECT 1 FROM ` + issueAttributeTable(node.Field) + ` a WHERE a.workspace_key=i.workspace_key AND a.issue_id=i.id AND a.field=?` + liveIssueAttribute(node.Field)
+	prefix := `SELECT 1 FROM ` + issueAttributeTable(dialect, node.Field) + ` a WHERE a.workspace_key=i.workspace_key AND a.issue_id=i.id AND a.field=?` + liveIssueAttribute(node.Field)
 	args := append([]any{indexKey(node.Field)}, values...)
 	condition := "EXISTS (" + prefix + " AND " + clause + ")"
 	if missing {

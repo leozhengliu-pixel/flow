@@ -364,7 +364,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		access.Admin = true
 		outerQuery.Access = &access
 	}
-	where, args, err := issueRecordWhere(outerQuery)
+	where, args, err := issueRecordWhere(s.dialect, outerQuery)
 	if err != nil {
 		return err
 	}
@@ -576,7 +576,7 @@ func (s *SQLiteStore) SearchIssueIDs(ctx context.Context, q IssueRecordQuery, te
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, false, err
 	}
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return nil, false, err
 	}

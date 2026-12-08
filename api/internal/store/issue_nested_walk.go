@@ -21,7 +21,7 @@ func (s *SQLiteStore) nestedIssueGroupsByWalk(ctx context.Context, query IssueRe
 	carried := ""
 	var carriedArgs []any
 	if query.GroupBy == "cases" {
-		if carried, carriedArgs, err = issueGroupCaseExpression(query.GroupCases); err != nil {
+		if carried, carriedArgs, err = issueGroupCaseExpression(s.dialect, query.GroupCases); err != nil {
 			return nil, err
 		}
 	} else if query.GroupBy != "none" && query.GroupBy != "customer" && query.GroupBy != "labels" && issueGroupAttribute(query.GroupBy) == "" {
@@ -112,6 +112,6 @@ func (s *SQLiteStore) nestedIssueGroupsByWalk(ctx context.Context, query IssueRe
 		return append(groups, empty...), nil
 	}
 	attribute := issueGroupAttribute(query.GroupBy)
-	from += " LEFT JOIN " + issueAttributeTable(attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
+	from += " LEFT JOIN " + issueAttributeTable(s.dialect, attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 	return count("SELECT COALESCE(g.value,''),COUNT(*) FROM " + from + " GROUP BY COALESCE(g.value,'') ORDER BY COALESCE(g.value,'')")
 }

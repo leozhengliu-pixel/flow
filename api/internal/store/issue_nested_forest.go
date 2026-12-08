@@ -75,7 +75,7 @@ func (s *SQLiteStore) issueTreeFilter(ctx context.Context, query IssueRecordQuer
 		return "", nil, false, nil
 	}
 	remaining := 100
-	condition, args, err := compileIssueFilter(filter, 0, &remaining)
+	condition, args, err := compileIssueFilter(s.dialect, filter, 0, &remaining)
 	if err != nil {
 		return "", nil, false, err
 	}

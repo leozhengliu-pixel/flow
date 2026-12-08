@@ -133,7 +133,7 @@ func (p *issueForestPlan) attributeTerm(node IssueFilter) (func(*issueForestRow)
 	}
 	table := p.indexedTable("issue_attribute_records", "a", "issue_attributes_value_idx")
 	if node.Field == "firstLabel" {
-		table = issueAttributeTable(node.Field) + " a"
+		table = issueAttributeTable(p.dialect, node.Field) + " a"
 	}
 	prefix := "SELECT a.issue_id FROM " + table + " WHERE a.workspace_key=? AND a.field=?" + liveIssueAttribute(node.Field)
 	values := []any{p.query.Workspace, indexKey(node.Field)}
