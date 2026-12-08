@@ -348,7 +348,14 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await click('Open the Team picker', teamPicker, visible(option(asText(seed.teamNames[1]))))
     }
     const target = seed.teams[1]
-    const moved = await click('Move to the second team', option(asText(seed.teamNames[1])), route(page, new RegExp(`/issue/${target.key}-`)), { write: patch(issueAPI()) })
+    const teamName = asText(seed.teamNames[1]).source
+    const moved = await click('Move to the second team', option(asText(seed.teamNames[1])), route(page, new RegExp(`/issue/${target.key}-`)), {
+      write: patch(issueAPI()),
+      frameFeedback: {
+        selector: '[data-issue-team-move-pending], [data-flow-toast]:is([data-kind="loading"], [data-kind="success"]) .flow-toast__title',
+        text: new RegExp(`^(Moving to ${teamName}…|正在移至 ${teamName}…|Moved to ${teamName}|已移至 ${teamName})$`),
+      },
+    })
     assert.equal(moved.team.id, target.id)
     await twoTabs(`${root}/issue/${moved.identifier}`, tab => visible(tab.locator('.issue-breadcrumb-current').filter({ hasText: moved.identifier }))())
   })
@@ -467,7 +474,13 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     await composer.fill(body)
     const timeline = page.locator('.project-activity__update').filter({ hasText: body }).first()
     const path = `/api/projects/${p.id}/updates`
-    const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), { write: post(path), feedback: visible(promisedNotice) })
+    const update = await click('Post progress update', button(/^(Post update|发布更新)$/), visible(timeline), {
+      write: post(path),
+      frameFeedback: {
+        selector: '.project-activity__composer[data-mode="update"] .is-submit:disabled, .project-activity__update .project-activity__rich',
+        text: new RegExp(`^(Posting…|正在发布…|${asText(body).source})$`),
+      },
+    })
     await click('Open the update menu', button(/Open update menu|打开更新菜单/, timeline), visible(menu(/^(Edit|编辑)$/)), {
       frameFeedback: { selector: '.project-detail-page__menu [role="menuitem"]:first-child', input: 'pointerdown' },
     })

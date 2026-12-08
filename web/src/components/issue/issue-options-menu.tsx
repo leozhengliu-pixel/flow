@@ -134,6 +134,7 @@ export function IssueOptionsMenu({
   const [loopPrompt, setLoopPrompt] = useState(issue.description ?? '')
   const [selectedHistoryId, setSelectedHistoryId] = useState('current')
   const [busy, setBusy] = useState(false)
+  const [movingToTeam, setMovingToTeam] = useState<string | null>(null)
   const parentFilterRef = useRef<HTMLInputElement>(null)
   const parentMenuRef = useRef<HTMLDivElement>(null)
   const anchors = useMemo(() => Object.fromEntries(['team','due','release','create','mark','remove','copy','convert','remind','work'].map(key => [key, createRef<HTMLDivElement>()])) as Record<Submenu | 'due', RefObject<HTMLDivElement | null>>, [])
@@ -395,7 +396,13 @@ export function IssueOptionsMenu({
           </Command>
 
           {submenu === 'team' && <SubmenuSurface label="Team" anchor={anchors.team} autoFocus={focusNested} onReturn={returnToParent} onCloseAll={closeMenu}>
-            {data && <IssueTeamChoices data={data} teamId={issue.team.id} onSelect={teamId => { if (teamId === issue.team.id) closeMenu(); else void perform(() => onUpdate({ teamId }), t('Moved to {name}').replace('{name}', () => data.teams.find(team => team.id === teamId)!.name)) }}/>}
+            {data && <IssueTeamChoices data={data} teamId={issue.team.id} movingToTeam={movingToTeam} onSelect={teamId => {
+              if (busy) return
+              if (teamId === issue.team.id) { closeMenu(); return }
+              const name = data.teams.find(team => team.id === teamId)!.name
+              setMovingToTeam(teamId)
+              void perform(() => onUpdate({ teamId }), t('Moved to {name}').replace('{name}', () => name)).finally(() => setMovingToTeam(null))
+            }}/>}
           </SubmenuSurface>}
           {submenu === 'release' && (data ? <IssueReleasePicker data={data} issue={issue} externalAnchor={anchors.release} popoverOpen onPopoverOpenChange={next => !next && returnToParent()} onMenuEscape={closeMenu}/> : <SubmenuSurface label="Release" anchor={anchors.release} autoFocus={focusNested} onReturn={returnToParent} onCloseAll={closeMenu}><div className="issue-options-empty">{t('No releases')}</div></SubmenuSurface>)}
           {submenu === 'create' && <SubmenuSurface label="Create related" anchor={anchors.create} autoFocus={focusNested} onReturn={returnToParent} onCloseAll={closeMenu}>
@@ -508,7 +515,7 @@ export function IssueOptionsMenu({
   }
 }
 
-function IssueTeamChoices({ data, teamId, onSelect }: { data: BootstrapData; teamId: string; onSelect: (id: string) => void }) {
+function IssueTeamChoices({ data, teamId, movingToTeam, onSelect }: { data: BootstrapData; teamId: string; movingToTeam: string | null; onSelect: (id: string) => void }) {
   const { t } = useI18n()
   const hierarchy = teamHierarchy(data.teams, data.teamSettings, data.teamParents)
   const active = issueMoveTeams(data).map(item => item.team)
@@ -520,9 +527,13 @@ function IssueTeamChoices({ data, teamId, onSelect }: { data: BootstrapData; tea
     <Command.Group className="issue-options-team-group">
     {hierarchy.rows(teams).map(({ team }) => {
       const ancestors = hierarchy.ancestors.get(team.id) ?? []
-      return <Command.Item key={team.id} className="issue-options-item issue-options-team" aria-label={hierarchy.path(team.id)} title={hierarchy.path(team.id)} value={hierarchy.path(team.id)} keywords={[team.key]} data-current={team.id === teamId || undefined} onSelect={() => onSelect(team.id)}>
+      const moving = movingToTeam === team.id
+      return <Command.Item key={team.id} className="issue-options-item issue-options-team" aria-label={hierarchy.path(team.id)} title={hierarchy.path(team.id)} value={hierarchy.path(team.id)} keywords={[team.key]} data-current={team.id === teamId || undefined}
+        data-moving={moving || undefined} aria-busy={moving || undefined} disabled={movingToTeam !== null} onSelect={() => onSelect(team.id)}>
         <span className="issue-options-icon" aria-hidden="true"><TeamIcon team={team} size={14}/></span>
-        <span className="issue-options-team-path" data-i18n-ignore>{ancestors.map(parent => <span className="issue-options-team-parent" key={parent.id}><span>{parent.name}</span><ChevronRight viewBox="8 5 8 14"/></span>)}<span>{team.name}</span><span className="issue-options-team-key">{team.key}</span></span>
+        <span className="issue-options-team-path" data-i18n-ignore>{moving
+          ? <span role="status" data-issue-team-move-pending>{t('Moving to {name}…').replace('{name}', () => team.name)}</span>
+          : <>{ancestors.map(parent => <span className="issue-options-team-parent" key={parent.id}><span>{parent.name}</span><ChevronRight viewBox="8 5 8 14"/></span>)}<span>{team.name}</span><span className="issue-options-team-key">{team.key}</span></>}</span>
         {team.id === teamId && <span className="issue-options-detail"><Check size={14}/></span>}
       </Command.Item>
     })}

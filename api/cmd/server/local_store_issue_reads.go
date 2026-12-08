@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -12,7 +13,7 @@ import (
 
 const localStoreIssueKind = "issues"
 
-func (s *server) localStoreIssueAccess(w http.ResponseWriter, r *http.Request) (store.EventAccess, bool) {
+func (s *server) localStoreIssueAccess(w http.ResponseWriter, r *http.Request, resetOnStale bool) (store.EventAccess, bool) {
 	if viewer := localStoreBrowserViewer(r); viewer == "" || viewer != r.Header.Get(localStoreHeader) {
 		writeSyncError(w, store.ErrAuthForbidden)
 		return store.EventAccess{}, false
@@ -21,13 +22,25 @@ func (s *server) localStoreIssueAccess(w http.ResponseWriter, r *http.Request) (
 		http.NotFound(w, r)
 		return store.EventAccess{}, false
 	}
+	values := r.URL.Query()
 	access, err := s.resolveSyncAccess(r)
 	if err != nil {
+		if resetOnStale && (errors.Is(err, store.ErrEventAccessStale) || errors.Is(err, errLiveEventSourceStale)) {
+			// Resolution lost its source before we could compare the checkpoints.
+			// A live member can discard the old page without resolving record access.
+			id, _, _, stampErr := s.store.ReadMemberJournalStamp(r.Context(), workspaceKey(r), r.Header.Get(localStoreHeader))
+			if stampErr == nil && id == values.Get("workspaceId") {
+				s.writeLocalStoreIssuePageReset(w, r)
+				return store.EventAccess{}, false
+			}
+			if stampErr == nil || errors.Is(stampErr, store.ErrAuthForbidden) {
+				err = store.ErrAuthForbidden
+			}
+		}
 		writeSyncError(w, err)
 		return store.EventAccess{}, false
 	}
-	values := r.URL.Query()
-	if values.Get("workspaceId") != access.WorkspaceID || values.Has("authzEpoch") && values.Get("authzEpoch") != access.AuthzEpoch {
+	if values.Get("workspaceId") != access.WorkspaceID || !resetOnStale && values.Has("authzEpoch") && values.Get("authzEpoch") != access.AuthzEpoch {
 		writeSyncError(w, store.ErrAuthForbidden)
 		return store.EventAccess{}, false
 	}
@@ -98,12 +111,13 @@ func (s *server) localStoreIssueRecords(ctx context.Context, workspace string, i
 }
 
 func (s *server) localStoreIssuePage(w http.ResponseWriter, r *http.Request) {
-	access, ok := s.localStoreIssueAccess(w, r)
+	q := r.URL.Query()
+	resetOnStale := q.Get("onStale") == "reset" && q.Get("revision") != "" && q.Get("authzEpoch") != ""
+	access, ok := s.localStoreIssueAccess(w, r, resetOnStale)
 	if !ok {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	q := r.URL.Query()
 	if !q.Has("authzEpoch") {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
@@ -118,21 +132,33 @@ func (s *server) localStoreIssuePage(w http.ResponseWriter, r *http.Request) {
 		writeSyncError(w, err)
 		return
 	}
+	if q.Get("authzEpoch") != access.AuthzEpoch {
+		if resetOnStale {
+			s.writeLocalStoreIssuePageReset(w, r)
+		} else {
+			writeSyncError(w, store.ErrAuthForbidden)
+		}
+		return
+	}
 	revision := localStoreIssueRevision(access)
 	cursor := q.Get("cursor")
 	if (cursor != "" || q.Has("revision")) && q.Get("revision") != revision {
-		writeSyncError(w, store.ErrMetadataCursor)
+		if resetOnStale {
+			s.writeLocalStoreIssuePageReset(w, r)
+		} else {
+			writeSyncError(w, store.ErrMetadataCursor)
+		}
 		return
 	}
 	for {
 		page, err := s.readLocalStoreIssues(r, access, store.IssueRecordQuery{Limit: limit, Cursor: cursor, Sort: "createdAt", Direction: "asc"})
 		if err != nil {
-			writeSyncError(w, err)
+			s.writeLocalStoreIssuePageError(w, r, access, resetOnStale, err)
 			return
 		}
 		items, err := s.localStoreIssueRecords(r.Context(), workspaceKey(r), page.Items)
 		if err != nil {
-			writeSyncError(w, err)
+			s.writeLocalStoreIssuePageError(w, r, access, resetOnStale, err)
 			return
 		}
 		result := store.RecordPage{Items: items, Next: page.NextCursor, HasMore: page.HasMore, Revision: revision, AuthzEpoch: access.AuthzEpoch}
@@ -142,7 +168,11 @@ func (s *server) localStoreIssuePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = s.validateLocalStoreIssueRead(r, access); err != nil {
-			writeSyncError(w, err)
+			if resetOnStale && errors.Is(err, store.ErrMetadataCursor) {
+				s.writeLocalStoreIssuePageReset(w, r)
+				return
+			}
+			s.writeLocalStoreIssuePageError(w, r, access, resetOnStale, err)
 			return
 		}
 		if len(raw)+1 <= budget || limit == 1 {
@@ -153,8 +183,49 @@ func (s *server) localStoreIssuePage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) writeLocalStoreIssuePageReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	s.writeSyncJSON(w, r, struct {
+		ResyncRequired bool `json:"resyncRequired"`
+	}{true}, 4096)
+}
+
+func (s *server) writeLocalStoreIssuePageError(w http.ResponseWriter, r *http.Request, access store.EventAccess, resetOnStale bool, projectionErr error) {
+	if errors.Is(projectionErr, store.ErrIssueQuery) {
+		writeSyncError(w, store.ErrMetadataRecordQuery)
+		return
+	}
+	if resetOnStale {
+		if errors.Is(projectionErr, store.ErrMetadataCursor) {
+			// A tombstone can appear between querying issues and their versions.
+			if err := s.validateLocalStoreIssueRead(r, access); err != nil {
+				projectionErr = err
+				if errors.Is(err, store.ErrMetadataCursor) {
+					s.writeLocalStoreIssuePageReset(w, r)
+					return
+				}
+			}
+		}
+		if syncChangesPolicyRace(projectionErr) {
+			if s.syncChangesResetAllowed(r, access, s.syncChangesProjectionError(r, access, projectionErr)) {
+				s.writeLocalStoreIssuePageReset(w, r)
+				return
+			}
+			if ctx, err := s.store.LiveEventContext(r.Context()); err == nil {
+				// The previous page cannot prove access to any records after an
+				// epoch change. A reset contains neither records nor a cursor.
+				if _, err := s.store.RefreshEventResetAccess(ctx, access); err == nil {
+					s.writeLocalStoreIssuePageReset(w, r)
+					return
+				}
+			}
+		}
+	}
+	writeSyncError(w, projectionErr)
+}
+
 func (s *server) localStoreIssueBatch(w http.ResponseWriter, r *http.Request, keys []store.RecordKey, projection string) {
-	access, ok := s.localStoreIssueAccess(w, r)
+	access, ok := s.localStoreIssueAccess(w, r, false)
 	if !ok {
 		return
 	}

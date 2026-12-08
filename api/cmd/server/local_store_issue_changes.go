@@ -26,7 +26,7 @@ func (s *server) localStoreIssueCheckpoint(r *http.Request, access store.EventAc
 }
 
 func (s *server) localStoreIssueManifest(w http.ResponseWriter, r *http.Request) {
-	access, ok := s.localStoreIssueAccess(w, r)
+	access, ok := s.localStoreIssueAccess(w, r, false)
 	if !ok {
 		return
 	}
