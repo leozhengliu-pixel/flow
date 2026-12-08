@@ -219,7 +219,24 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 		return ErrMetadataRecordQuery
 	}
 	source := domain.Bootstrap{Projects: []domain.Project{project}}
-	if err := r.compatibility(ctx, policy, &source); err != nil {
+	// Freshly written projects can contain values that load-time normalization
+	// would change. Compare with the installed copy before applying defaults.
+	if r.store.BoundedMetadataEnabled() {
+		r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
+		if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
+			return err
+		}
+		err = r.compatibility(ctx, policy, &source)
+		if errors.Is(err, ErrBoundedMetadataCoverage) && r.source != nil {
+			// A partial installation may have no comparable project body.
+			r.source.Release()
+			r.source = nil
+			err = r.compatibility(ctx, policy, &source)
+		}
+	} else {
+		err = r.store.resourceReadCompatibility(ctx, policy, &source)
+	}
+	if err != nil {
 		return err
 	}
 	if err := r.references(ctx, policy, &source); err != nil {
