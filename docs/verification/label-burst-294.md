@@ -106,7 +106,7 @@ Regression tests check wide and legacy projections, surviving array order, exist
 
 ## Part 3: Commit the tombstone before the cascade
 
-Migration `51` adds workspace-scoped issue label tombstones and the `issue_first_live_label` view on SQLite, MySQL, and PostgreSQL. Migration `48` belongs to the journal trigger, `49` to comment subscriptions, and `50` to the MySQL OAuth client index. A delete commits the directory change, tombstone, domain event, and durable job together. The request also cleans up related metadata records. The SQL observer regression checks that the request never reads or writes the issue rows or their applied and suggested label indexes.
+Migration `51` adds the workspace-scoped `issue_label_tombstones` table on SQLite, MySQL, and PostgreSQL. First-label queries use a derived table. Migration `48` belongs to the journal trigger, `49` to comment subscriptions, and `50` to the MySQL OAuth client index. A delete commits the directory change, tombstone, domain event, and durable job together. The request also cleans up related metadata records. The SQL observer regression checks that the request never reads or writes the issue rows or their applied and suggested label indexes.
 
 Issue readers project live labels from the tombstones. Indexed label predicates exclude deleted IDs. Grouping by the first label uses the original array order when the first entry is deleted. Bootstrap, sync, write receipts, search, triage, shared issues, and webhook delivery apply the same visibility rule. REST checks cover both label directories and the legacy and point issue responses with the cascade still pending. The MCP contract checks that issue detail omits the deleted label and preserves a surviving label. The web client removes deleted IDs from issue details and paged lists and guards those views against stale responses. Journal invalidation signals the visibility change at deletion. The worker later publishes issue deltas with the updated versions and timestamps.
 
@@ -189,7 +189,7 @@ The Playwright spec creates its own workspace and opens the issue, team list, an
 
 The six Part 3 commits were rebased onto `8a8fbd018` with rerere enabled. The original Part 2 tip `57fca0cd9` matched `685558454` in `rb/label-294` by `git range-diff`. The latency and drain measurements above come from the original Part 3 replay.
 
-`TestIssueLabelTombstoneMigrationUpgradeFrom50` starts with a labeled issue and a database missing the migration 51 objects and marker. MySQL keeps its real version 50 OAuth index and marker. SQLite and PostgreSQL use a version 50 marker to model the occupied migration number. The test checks both migration records, both preexisting label references, and the first-live-label view before and after inserting a tombstone. Reopening retains the migration records and the working view.
+`TestIssueLabelTombstoneMigrationUpgradeFrom50` starts with a labeled issue and a database missing the migration 51 table and marker. MySQL keeps its real version 50 OAuth index and marker. SQLite and PostgreSQL use a version 50 marker to model the occupied migration number. The current test checks both migration records, both preexisting label references, and the first-live-label projection before and after inserting a tombstone. Reopening also verifies cleanup of a view left by an unreleased build.
 
 These commands ran from `api/` through `~/.flow-local/heavy.sh`.
 
@@ -220,7 +220,7 @@ The database runner executed `go test -p 1 -count=1 -timeout 5m -v ./internal/st
 
 Git replayed all eight commits cleanly from `7099066d2` onto `d198fb0dc` (`origin/train/1208-1044`, PR #322) with rerere enabled. In `label_issue_cascade.go`, both `UPDATE` literals include `SET data=` and the `DELETE` literals include their targets and `WHERE`. Cascades with issue patches use journal batching. Ordinary transactions scan dirty entries by token and read their versions by key. The changelog matches the previous restack, including the entries from both sides. Recomputing the 101 guard hashes from source matched every pin.
 
-The train's migration inventory lists `mysqlOAuthClientIndexVersion = 50`. Version 51 is free for the tombstones migration and its 50-to-51 upgrade test. The first MySQL run passed the writer-literal audit and burst test and failed restricted startup with MySQL error 1142 on `CREATE VIEW`. The first rebased commit grants schema-scoped `CREATE VIEW` to the two CI fixtures and documents the migration grant. The fixtures still cover users without trigger authority, with binary logging on and `log_bin_trust_function_creators=0`.
+The train's migration inventory lists `mysqlOAuthClientIndexVersion = 50`. Version 51 is free for the tombstones migration and its 50-to-51 upgrade test. The first MySQL run passed the writer-literal audit and burst test and failed restricted startup with MySQL error 1142 on `CREATE VIEW`. The restack used a fixture grant for that run. The privilege follow-up below restores the original CI grants and verifies the upgrade with those accounts.
 
 | Previous train | Rebuilt train | Change |
 |---|---|---|
@@ -231,7 +231,7 @@ The train's migration inventory lists `mysqlOAuthClientIndexVersion = 50`. Versi
 | `e979bfa85` | `3c5d65be3` | Cover pending deletion through REST and MCP |
 | `35e76bd5a` | `1e7acc14a` | Consolidate burst verification |
 | `37f8ac36b` | `ddc14b963` | Verify migration 50 to 51 |
-| `05f578fc8` | This report commit | Record merge train verification |
+| `05f578fc8` | `83233eb33` | Record merge train verification |
 
 | Command | Exit |
 |---|---:|
@@ -265,3 +265,43 @@ go test -p 1 -count=1 -timeout 20m -v ./internal/store \
 go test -p 1 -count=1 -timeout 20m -v -tags integration ./cmd/server \
   -run '^TestDefaultMetadataUpgradeWithRestrictedMySQL$'
 ```
+
+### Migration Privileges
+
+Commit `6aebc4775` follows reviewed tip `83233eb33`. Migration 51 creates only `issue_label_tombstones`. Startup checks the application schema for `issue_first_live_label`, including on databases that already recorded migration 51. The upgrade test verifies removal when the account can drop it. A separate MySQL test verifies that an account without `DROP` can start and query groups with the legacy view still present.
+
+SQLite, MySQL, and PostgreSQL use one derived SELECT for the first-live-label projection. It preserves the indexed first-label lookup, JSON array order when that label is tombstoned, and MySQL's binary ID comparison and `utf8mb4_bin` collation. Both MySQL CI fixtures use their original grants. The restricted server test reapplies migration 51 from a version 50 schema.
+
+#### MySQL EXPLAIN
+
+On MySQL 8.4.13, `EXPLAIN FORMAT=JSON` compared the view from `83233eb33` and the derived SELECT using identical bindings in the same database. The fixture had 40,000 issues, including 10,000 with a tombstoned first label. Both runs returned `keep-a` with 30,000 issues and `keep-b` with 10,000. MySQL materialized both projections. Index choices, row estimates, and sort operations matched. The forest-read plans matched exactly, and the other two plans differed only in schema qualification within an attached condition. [Plan comparison](/tmp/codex-label294p3-privilege/mysql-explain-compare.log) · [Reviewed view run](/tmp/codex-label294p3-privilege/mysql-explain-reviewed.log) · [Probe source](/tmp/codex-label294p3-privilege/label_plan_probe_local_test.go)
+
+| Statement | View cost | Derived cost | Indexes used by either plan |
+|---|---:|---:|---|
+| Forest attribute read | 451.49 | 451.49 | Attribute `PRIMARY`, tombstone `workspace_key` |
+| Forest group sort | 451.49 | 451.49 | Attribute `PRIMARY`, tombstone `workspace_key` |
+| SQL group and sort | 4748.79 | 4748.79 | Issue `PRIMARY`, `issue_attributes_value_idx`, tombstone `workspace_key`, and `<auto_key0>` on the materialized projection |
+
+The forest grouping and sort used three statements in each run. SQL grouping and sort used one statement in each run. `TestDocumentDetailAndTeamSettingsSQLBudget` passed in SQLite and in MySQL with CI's scale-test settings. The extra MySQL run with application capture exceeded the team-settings PATCH budgets, using 63 to 66 statements against 61 and 88 against 85. CI enables `log_bin_trust_function_creators=1` before the scale tests, and the rerun in that mode passed the existing thresholds. [Application capture budget log](/tmp/codex-label294p3-privilege/mysql-sql-budget.log.gz) · [CI-mode budget log](/tmp/codex-label294p3-privilege/mysql-sql-budget-trigger.log)
+
+#### Check Results
+
+The runner ran from `api/` with `GOMAXPROCS=2` and `TMPDIR=/tmp/codex-label294p3-privilege`. It invoked Go and Docker through `~/.flow-local/heavy.sh`. The MySQL capture and restricted-upgrade checks used `log_bin=1` and `log_bin_trust_function_creators=0`. The runner contains the full targeted selectors and disposable database setup. [Runner](/tmp/codex-label294p3-privilege/check.sh)
+
+| Command or runner step | Exit |
+|---|---:|
+| SQLite `go test -p 1 -count=1 -timeout 12m -v ./internal/store` with capture, metadata revision, cascade, burst, grouping, and 50-to-51 selectors | 0 |
+| SQLite `go test -p 1 -count=1 -timeout 12m -v ./cmd/server` with upgrade, grouping, labels, and SQL-budget selectors | 0 |
+| SQLite `go test -p 1 -count=1 -timeout 12m ./internal/store ./cmd/server -run "$guards"` using the full static-guard selector above | 0 |
+| `go vet -p 1 ./...` | 0 |
+| MySQL `go test -p 1 -count=1 -timeout 20m -v -tags integration ./cmd/server -run '^TestDefaultMetadataUpgradeWithRestrictedMySQL$'` | 0 |
+| MySQL `go test -p 1 -count=1 -timeout 20m -v ./internal/store` with `^TestRecordCapture`, burst, cascade, grouping, and migration selectors | 0 |
+| MySQL reviewed test binary and derived-query test overlay with `-run '^TestFirstLiveLabelExplainLocal$'` | 0 each |
+| MySQL `go test -p 1 -count=1 -timeout 6m -v ./cmd/server` with SQL-budget and grouping selectors in application capture mode | 1 |
+| `~/.flow-local/heavy.sh bash /tmp/codex-label294p3-privilege/check.sh mysql-budget` with the same budget and grouping selectors in CI scale-test mode | 0 |
+| PostgreSQL `go test -p 1 -count=1 -timeout 8m -v ./internal/store -run '^Test(IssueFirstLiveLabelGrouping\|IssueLabelTombstoneMigrationUpgradeFrom50)$'` | 0 |
+| `docker run` and readiness for each `mysql:8.4` and `postgres:17-alpine` container with `--memory 2g` | 0 each |
+| `docker rm -f -v flow-codex-label294p3-privilege-mysql` and `docker rm -f -v flow-codex-label294p3-privilege-postgres` | 0 each |
+| `gofmt -l` on changed Go files and `git diff --check` | 0, no output |
+
+The full static-guard suite checked the three source pins updated by this change. The 543.56 ms burst p95 comes from the Part 3 replay above. The privilege follow-up passed `TestLabelDeletionBurstAndCancelledCommit` on MySQL and SQLite. [MySQL restricted upgrade](/tmp/codex-label294p3-privilege/mysql-restricted-upgrade.log) · [MySQL capture and grouping](/tmp/codex-label294p3-privilege/mysql-capture-and-grouping.log) · [PostgreSQL log](/tmp/codex-label294p3-privilege/postgres-grouping-and-tombstones.log) · [SQLite store log](/tmp/codex-label294p3-privilege/sqlite-store.log) · [SQLite server log](/tmp/codex-label294p3-privilege/sqlite-server.log.gz)
