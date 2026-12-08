@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Preserve project detail responses when reading from SQL.
 - Preserve legacy team identities in project details.
 - Scope journal version batching to issue label cascades.
+- Measure the issue view editor from browser input and open desktop team Issues through the mounted app before timing the workspace menu in browser acceptance.
 - Declare a safe media type for untyped streamed responses and derive reply subscription lookup keys in MySQL with the existing index format.
 - Reduce project detail latency on PostgreSQL when the installed authorization snapshot is stale.
 - Scope issue creation's project progress work to affected projects and report target preparation, receipt, response, and publication timings separately.
