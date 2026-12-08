@@ -558,25 +558,110 @@ and 34.122 ms for bearer requests.
 
 ### PostgreSQL follow-up verification
 
-Commands ran from `api/` through `~/.flow-local/heavy.sh` using the selectors
-above. The store selectors also included `TestScaleProjectDetailCatalogGaps`.
-The benchmark used `-run '^TestScaleProjectDetailRequestWork$' -count=1 -v
--timeout=8m` in `./cmd/server` with scratch DSNs on loopback. SQLite used the
-same selector with both database environment variables unset. PostgreSQL ran
-with `pg_stat_statements` only during the separate diagnostic runs.
+Commands ran from `api/`. The test selectors come from the preceding
+verification block, with `TestScaleProjectDetailCatalogGaps` added to the
+store selectors. Each DSN refers to a scratch database on loopback.
+The timing runs used `eea979c95` for baseline and `d8eaa2e2d` for follow-up.
+Each database container was removed before the next one started.
+
+~~~sh
+task_heavy="$HOME/.flow-local/heavy.sh"
+task_tmp=/tmp/codex-pg-stale-310
+
+# PostgreSQL start
+timeout 25m "$task_heavy" docker run -d --memory 1500m --memory-swap 1500m \
+  --name flow-codex-pg-stale-310-postgres --publish 127.0.0.1::5432 \
+  --env-file "$task_tmp/postgres.env" postgres:17-alpine -c jit=off
+
+# MySQL start
+timeout 25m "$task_heavy" docker run -d --memory 1500m --memory-swap 1500m \
+  --name flow-codex-pg-stale-310-mysql --publish 127.0.0.1::3306 \
+  --env-file "$task_tmp/mysql.env" mysql:8.4 --innodb-buffer-pool-size=256M
+~~~
+
+~~~sh
+task_store="${task_store/ProjectDetailJournalOff/ProjectDetailCatalogGaps|ProjectDetailJournalOff}"
+task_mysql_store="${task_mysql_store/ProjectDetailJournalOff/ProjectDetailCatalogGaps|ProjectDetailJournalOff}"
+task_race='^Test(BorrowedSourceOriginGuard|ScalePointProjectDetailRecovery|ScaleProjectDetail(CatalogGaps|JournalOff)|ScaleResourceRead(Differential|LargeOwnershipAndErrors|InheritedSnapshotPoolOne|NativeWireTarget|RevokedAuthority|UnrelatedCountBound|NativeDuplicateReferences))$'
+
+database_test() {
+  local driver=$1 dsn=$2 package=$3 selector=$4 deadline=$5
+  shift 5
+  timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    FLOW_TEST_DATABASE_DRIVER="$driver" FLOW_TEST_DATABASE_URL="$dsn" \
+    go test -p 1 -vet=off "$package" -run "$selector" -count=1 -v -timeout="$deadline" "$@"
+}
+sqlite_test() {
+  local package=$1 selector=$2 deadline=$3
+  shift 3
+  timeout 25m "$task_heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+    GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    go test -p 1 -vet=off "$package" -run "$selector" -count=1 -v -timeout="$deadline" "$@"
+}
+
+database_test postgres "$pg_before_dsn" ./cmd/server "$task_timing" 8m
+database_test postgres "$pg_after_dsn" ./cmd/server "$task_timing" 8m
+database_test postgres "$pg_repeat_dsn" ./cmd/server "$task_timing" 8m
+database_test mysql "$mysql_before_dsn" ./cmd/server "$task_timing" 8m
+database_test mysql "$mysql_after_dsn" ./cmd/server "$task_timing" 8m
+sqlite_test ./cmd/server "$task_timing" 8m # At each revision.
+
+database_test postgres "$pg_server_dsn" ./cmd/server "$task_server" 14m
+database_test postgres "$pg_store_dsn" ./internal/store "$task_store" 14m
+database_test mysql "$mysql_server_dsn" ./cmd/server "$task_server" 14m
+database_test mysql "$mysql_store_dsn" ./internal/store '^TestScaleProjectDetailCatalogGaps$' 8m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_mysql_store" 10m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_store_size" 10m
+database_test mysql "$mysql_store_dsn" ./internal/store "$task_mysql_oauth" 8m
+database_test mysql "$mysql_differential_dsn" ./internal/store '^TestScaleResourceReadDifferential$' 10m
+database_test mysql "$mysql_oauth_dsn" ./internal/store "$task_mysql_oauth" 8m
+database_test mysql "$mysql_size_dsn" ./internal/store '^TestScaleResourceRead(LargeOwnershipAndErrors|UnrelatedCountBound)$' 10m
+sqlite_test ./cmd/server "$task_server" 14m
+sqlite_test ./internal/store "$task_store" 14m
+GOGC=35 GOMEMLIMIT=4200MiB sqlite_test ./internal/store "$task_race" 14m -race
+
+timeout 25m "$task_heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+  GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+  go test -p 1 -vet=off -run "$task_guard" -count=1 -timeout=14m ./cmd/server ./internal/store
+timeout 25m "$task_heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL \
+  GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+  go test -p 1 -vet=off -run "$task_guard" -count=1 -timeout=14m \
+  ./internal/boundedcrdt ./internal/codehost ./internal/coding ./internal/llmproxy
+timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" go vet ./...
+for task_target in './cmd/server 12' './internal/store 4'; do
+  read -r task_package task_shards <<< "$task_target"
+  timeout 25m "$task_heavy" env GOFLAGS=-p=2 GOMAXPROCS=2 TMPDIR="$task_tmp" \
+    GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json \
+    GO_TEST_LIST_FLAGS='-p 1 -vet=off' \
+    ../scripts/ci/go-test-shard.sh check "$task_package" "$task_shards"
+done
+~~~
+
+Plan diagnostics ran `database_test` with `task_timing`, an 8-minute timeout,
+and `-overlay="$task_tmp/detail-diag-overlay.json"` in separate scratch
+databases. The PostgreSQL diagnostic instance loaded `pg_stat_statements`
+and reset its counters before the stale session samples. The overlay ran
+`EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`, `PREPARE`, and `EXPLAIN EXECUTE`
+with forced custom and generic plans on PostgreSQL and `EXPLAIN ANALYZE`
+on MySQL. Cleanup ran `docker rm -f -v` through `heavy.sh` on each task
+container and removed the scratch files.
 
 | Check | Exit |
 | --- | ---: |
+| PostgreSQL and MySQL container starts, scratch setup, and removals | 0 each |
 | PostgreSQL, MySQL, and SQLite paired benchmarks | 0 each |
 | PostgreSQL repeat benchmark and PostgreSQL and MySQL plan diagnostics | 0 each |
+| Two exploratory overlays that failed to match the captured SQL text | 1 each |
 | Server authorization and detail tests on PostgreSQL, MySQL, and SQLite | 0 each |
 | Store recovery, authorization, and catalog gap tests on PostgreSQL, MySQL, and SQLite | 0 each |
+| Initial grouped MySQL store-size run and subsequent OAuth test | 1 each |
 | MySQL store differential, size, and OAuth index tests on separate retry databases | 0 each |
-| SQLite static guards | 0 |
+| SQLite static guards in server and store and the other API packages | 0 each |
 | SQLite race run for the store detail and source-origin tests | 0 |
 | `go vet ./...` | 0 |
 | CI dialect selection checks for server and store | 0 each |
 
-The first broader MySQL store batch hit the container memory cap. The
-differential, size checks, and OAuth index test passed in separate runs at
-the same cap. The measurements apply to the capped local benchmark fixture.
+The grouped MySQL store run hit the container memory cap and the subsequent
+OAuth test could not connect. The isolated retries passed at the same cap.
+A Go compile briefly took available host memory below 25%. The measurements
+apply to the capped local benchmark fixture.
