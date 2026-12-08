@@ -33,9 +33,3 @@ export function reloadForStaleChunk(error: unknown, now = Date.now()) {
   window.location.reload()
   return true
 }
-
-export function installStaleChunkReload() {
-  window.addEventListener('vite:preloadError', event => {
-    if (reloadForStaleChunk((event as Event & { payload?: unknown }).payload)) event.preventDefault()
-  })
-}

@@ -1,9 +1,8 @@
 import { startLocalStoreStartup } from './local-store-startup'
 import { registerServiceWorker } from './lib/service-worker'
-import { installStaleChunkReload, reloadForStaleChunk } from './lib/stale-chunk-reload'
+import { reloadForStaleChunk } from './lib/stale-chunk-reload'
 import { initializeTheme } from './lib/theme'
 
-installStaleChunkReload()
 registerServiceWorker()
 initializeTheme()
 

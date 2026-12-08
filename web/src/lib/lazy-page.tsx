@@ -17,18 +17,21 @@ export function lazyPage<Module, Name extends keyof Module>(
     return { default: component as ComponentType<any> }
   })().catch(error => {
     pending = undefined
-    reloadForStaleChunk(error)
     throw error
   })
+  // Recover only when a render needs the module. Background preloads can fail on an otherwise usable page.
+  const Lazy = lazy(() => load().catch(error => {
+    reloadForStaleChunk(error)
+    throw error
+  }))
   if (!options?.mountPreloaded) {
-    return Object.assign(lazy(load), { preload: () => load().then(() => undefined) }) as never
+    return Object.assign(Lazy, { preload: () => load().then(() => undefined) }) as never
   }
   let ready: ComponentType<any> | undefined
   const localLoad = () => load().then(module => {
     ready = module.default
     return module
   })
-  const Lazy = lazy(load)
   // A preloaded route mounts directly. An instance that suspended keeps the
   // same lazy component for its lifetime.
   const Page = (props: Record<string, unknown>) => {
