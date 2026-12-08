@@ -20,7 +20,7 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.createIssue "issue.created"`:                                              "The record route marks UsesIssueRecordMutations. It also receives the bounded legacy URL.",
 	`server/server.updateIssue "issue.updated"`:                                              "The bounded legacy URL uses updateIssueRecord and the point issue writer.",
 	`server/server.batchUpdate "issue.batch_updated"`:                                        "Record alias and ContextWithIssueBatchUpdate select the batch writer.",
-	`server/server.createComment "comment.created"`:                                          "Record alias selects the issue discussion writer; the legacy branch uses the legacy discussion point writer.",
+	`store/SQLiteStore.MutateIssueCommentCreation "comment.created"`:                         "The handler supplies the issue, reply parent and mention inputs to the issue discussion writer.",
 	`server/server.updateComment eventType`:                                                  "Issue discussion covers comment.updated, comment.resolved and comment.unresolved.",
 	`server/server.deleteComment "comment.deleted"`:                                          "The bounded record and legacy discussion writers cover deletion.",
 	`server/server.toggleCommentReaction "comment.reaction_toggled"`:                         "The bounded record and legacy discussion writers cover the reaction.",

@@ -15,6 +15,101 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func TestScaleIssueCommentSubscriptionLookup(t *testing.T) {
+	checkIssueCommentSubscriptionPlan(t, journalScaleDatabase(t))
+}
+
+func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
+	t.Helper()
+	ctx := t.Context()
+	workspace := f.data.Workspace.URLKey
+	const target = "target-comment"
+	const batchSize = 64
+	const row = "(?,'threadSubscriptions',?,?,?)"
+	insert := `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES ` +
+		strings.Repeat(row+",", batchSize-1) + row
+	for first := 0; first < 2048; first += batchSize {
+		args := make([]any, 0, 4*batchSize)
+		for i := first; i < first+batchSize; i++ {
+			id := fmt.Sprintf("subscription-%d", i)
+			comment := fmt.Sprintf("comment-%d", i)
+			if i == 0 {
+				comment = target
+			}
+			body := fmt.Sprintf(`{"id":%q,"issueId":"issue","commentId":%q,"userId":"subscriber"}`, id, comment)
+			args = append(args, workspace, id, i, []byte(body))
+		}
+		if _, err := f.db.ExecContext(ctx, insert, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyze := `ANALYZE workspace_metadata_records`
+	if f.dialect == "mysql" {
+		analyze = `ANALYZE TABLE workspace_metadata_records`
+	}
+	if _, err := f.db.ExecContext(ctx, analyze); err != nil {
+		t.Fatal(err)
+	}
+	predicate, key := f.commentSubscriptionKey(target)
+	query := commentSubscriptionLookupSQL + predicate + `=?`
+	var subscription []byte
+	if err := f.db.QueryRowContext(ctx, query, workspace, key).Scan(&subscription); err != nil {
+		t.Fatal(err)
+	}
+	var item domain.ThreadSubscription
+	if err := json.Unmarshal(subscription, &item); err != nil || item.CommentID != target {
+		t.Fatalf("lookup returned comment %q: %v", item.CommentID, err)
+	}
+	const index = "issue_comment_subscription_idx"
+	switch f.dialect {
+	case "mysql":
+		var raw []byte
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN FORMAT=JSON `+query, workspace, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			QueryBlock struct {
+				Table struct {
+					Key          string   `json:"key"`
+					UsedKeyParts []string `json:"used_key_parts"`
+				} `json:"table"`
+			} `json:"query_block"`
+		}
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			t.Fatal(err)
+		}
+		table := plan.QueryBlock.Table
+		if table.Key != index || len(table.UsedKeyParts) != 3 {
+			t.Fatalf("thread lookup does not seek by workspace, field and comment: %s", raw)
+		}
+	case "postgres":
+		if _, err := f.db.ExecContext(ctx, `REINDEX INDEX `+index); err != nil {
+			t.Fatal(err)
+		}
+		var plan string
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+query, workspace, key).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, `"Index Name": "`+index+`"`) {
+			for line := range strings.SplitSeq(plan, "\n") {
+				if strings.Contains(line, `"Index Cond":`) && strings.Contains(line, target) {
+					return
+				}
+			}
+		}
+		t.Fatalf("thread lookup does not seek by workspace and comment: %s", plan)
+	default:
+		var id, parent, unused int
+		var plan string
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, key).Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, index+" (workspace_key=? AND <expr>=?)") {
+			t.Fatalf("thread lookup does not seek by workspace and comment: %s", plan)
+		}
+	}
+}
+
 func TestDiscussionRows(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
@@ -229,9 +324,9 @@ func TestDiscussionRows(t *testing.T) {
 			return read.loadDiscussionComment(ctx, issue, target)
 		case "notifications":
 			if read == nil {
-				return f.activeDiscussionNotifications(ctx, tx, workspace, issue)
+				return f.activeDiscussionNotifications(ctx, tx, workspace, issue, nil)
 			}
-			return read.activeDiscussionNotifications(ctx, issue)
+			return read.activeDiscussionNotifications(ctx, issue, nil)
 		default:
 			if read == nil {
 				return issueNotificationDeliveries(ctx, tx, workspace, notifications)
@@ -350,7 +445,7 @@ func TestDiscussionRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		notifications, err := read.activeDiscussionNotifications(t.Context(), issue)
+		notifications, err := read.activeDiscussionNotifications(t.Context(), issue, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -428,6 +523,11 @@ func TestDiscussionRows(t *testing.T) {
 				}
 				usable(t, tx)
 			}
+		})
+	}
+	if f.dialect != "sqlite" {
+		t.Run("subscription-lookup", func(t *testing.T) {
+			checkIssueCommentSubscriptionPlan(t, f)
 		})
 	}
 }

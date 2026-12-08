@@ -49,6 +49,8 @@ type mutationTrace struct {
 	locked         time.Time
 	lockHeld       time.Duration
 	stages         []mutationStage
+	loadLast       time.Time
+	loadStages     []mutationStage
 }
 
 func startMutationTrace(ctx context.Context) (context.Context, *mutationTrace) {
@@ -90,6 +92,22 @@ func mutationTraceFrom(ctx context.Context) *mutationTrace {
 func traceMark(ctx context.Context, stage string) {
 	if trace := mutationTraceFrom(ctx); trace != nil {
 		trace.mark(stage)
+	}
+}
+
+// traceLoadMark breaks down load in slow logs without counting its duration
+// again in the request's mutation-load metric.
+func traceLoadMark(ctx context.Context, stage string) {
+	if trace := mutationTraceFrom(ctx); trace != nil {
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		now := time.Now()
+		from := trace.loadLast
+		if from.IsZero() {
+			from = trace.last
+		}
+		trace.loadStages = append(trace.loadStages, mutationStage{stage, now.Sub(from)})
+		trace.loadLast = now
 	}
 }
 
@@ -150,6 +168,7 @@ func (t *mutationTrace) mark(stage string) {
 	now := time.Now()
 	t.stages = append(t.stages, mutationStage{stage, now.Sub(t.last)})
 	t.last = now
+	t.loadLast = time.Time{}
 }
 
 func (t *mutationTrace) report(workspace, eventType string, err error) {
@@ -188,6 +207,13 @@ func (t *mutationTrace) report(workspace, eventType string, err error) {
 		stages = append(stages, "rest="+strconv.FormatInt(rest.Milliseconds(), 10)+"ms")
 	}
 	attrs := []any{"event", eventType, "workspace", workspace, "path", t.path, "total_ms", total.Milliseconds(), "lock_held_ms", t.lockHeld.Milliseconds(), "stages", strings.Join(stages, " ")}
+	if len(t.loadStages) != 0 {
+		load := make([]string, 0, len(t.loadStages))
+		for _, stage := range t.loadStages {
+			load = append(load, stage.name+"="+stage.duration.Round(time.Microsecond).String())
+		}
+		attrs = append(attrs, "load_detail", strings.Join(load, " "))
+	}
 	if t.fallbackReason != "" {
 		attrs = append(attrs, "point_fallback_reason", t.fallbackReason)
 	}

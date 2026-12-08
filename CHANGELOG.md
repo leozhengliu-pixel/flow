@@ -24,9 +24,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Save fresh issue edits through the server while the browser replaces an expired local authorization.
 - Keep Board layout responsive on populated views and start loading an issue's details as soon as its row is selected.
 - Keep Display and the workspace switcher open while team Issues reloads its authorized records.
+- Create issue comments using the target issue and thread, and log where slow comment writes spend their load time.
 - Keep the workspace Issues filter available while authorized issue records reload after a permission change.
 - Return a sync reset on MySQL when a concurrent document write advances the authorization epoch without changing workspace or team access.
 - Reuse written team settings records for catalog maintenance on PostgreSQL and MySQL.
+- Create issue comments using the target issue and thread, and log where slow comment writes spend their load time. The thread subscription index uses migration 49.
 - Cover the runtime-only document subscriber lookup in the Bootstrap field guard.
 - Show the restored document version while the background refresh is still loading.
 - Show a document template once in every open tab when it is applied, using the saved collaboration state.

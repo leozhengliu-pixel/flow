@@ -238,6 +238,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 		current.Release()
 		current = frozen
 	}
+	traceLoadMark(ctx, "workspace_records")
 	r.Before, current = current, nil
 	next := r.Before
 	if webhookEnabled {
@@ -280,6 +281,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 	if err := r.base.FingerprintLoaded(ctx, prepared.Source()); err != nil {
 		return nil, err
 	}
+	traceLoadMark(ctx, "workspace_materialization")
 	r.inputs, err = s.loadLegacyDiscussionInputs(ctx, prepared.Source(), issueID)
 	if err != nil {
 		return nil, err
@@ -303,6 +305,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 	}
 	r.Data.FormerMembers = r.lookups.formerMembers
 	r.Data.CollaborationUpdates = r.lookups.collaborationUpdates
+	traceLoadMark(ctx, "discussion_inputs")
 	return r, nil
 }
 
