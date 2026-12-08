@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"net/http"
@@ -58,7 +59,22 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				writeAuthorizationReadFailure(w, r, err)
 				return
 			}
-			if !issueBootstrap && (directory || bootstrapRoute) && retry.workspace != "" && attempt < 2 {
+			if retry.workspace == "" || attempt == 2 {
+				continue
+			}
+			switch {
+			case patch:
+				// Credential activity can advance SQL metadata without a Redis
+				// version bump. Refresh after the failed attempt releases its reads.
+				if err := s.store.RefreshInstalledMetadataSource(r.Context(), retry.workspace); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						writeError(w, http.StatusNotFound, "workspace not found")
+					} else if !writeAuthorizationReadFailure(w, r, err) {
+						writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+					}
+					return
+				}
+			case !issueBootstrap && (directory || bootstrapRoute):
 				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
 					publicDirectoryError(w, r, err)
 					return
