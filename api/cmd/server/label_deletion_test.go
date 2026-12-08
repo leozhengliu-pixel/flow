@@ -75,8 +75,25 @@ func TestLabelDeletionRacesUnarchive(t *testing.T) {
 		}
 	}
 	requestJSON[any](t, handler, http.MethodPatch, path, map[string]string{"archivedAt": ""}, http.StatusNotFound)
-	visible := requestJSON[domain.Issue](t, handler, http.MethodGet, "/api/issue-records/"+issue.ID, nil, http.StatusOK)
-	if len(visible.Labels) != 0 || visible.Version != issue.Version {
-		t.Fatalf("issue before drain: version %d labels %+v", visible.Version, visible.Labels)
+	requestJSON[any](t, handler, http.MethodGet, "/api/issue-labels/"+label.ID, nil, http.StatusNotFound)
+	legacy := requestJSON[[]domain.IssueLabel](t, handler, http.MethodGet, "/api/labels?resourceType=issue", nil, http.StatusOK)
+	paged := requestJSON[struct {
+		Nodes []domain.IssueLabel `json:"nodes"`
+	}](t, handler, http.MethodGet, "/api/issue-labels?first=100", nil, http.StatusOK)
+	for _, directory := range [][]domain.IssueLabel{legacy, paged.Nodes} {
+		if slices.ContainsFunc(directory, func(item domain.IssueLabel) bool { return item.ID == label.ID }) {
+			t.Fatal("label directory returned the deleted label before cleanup")
+		}
+	}
+	legacyIssues := requestJSON[issueQueryResponse](t, handler, http.MethodGet, "/api/issues?limit=100", nil, http.StatusOK)
+	index := slices.IndexFunc(legacyIssues.Items, func(item domain.Issue) bool { return item.ID == issue.ID })
+	if index < 0 {
+		t.Fatal("legacy issue list lost the issue")
+	}
+	detail := requestJSON[domain.Issue](t, handler, http.MethodGet, "/api/issue-records/"+issue.ID, nil, http.StatusOK)
+	for _, visible := range []domain.Issue{legacyIssues.Items[index], detail} {
+		if len(visible.Labels) != 0 || visible.Version != issue.Version {
+			t.Fatalf("issue before cleanup: version %d labels %+v", visible.Version, visible.Labels)
+		}
 	}
 }

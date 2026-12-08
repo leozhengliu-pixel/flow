@@ -154,8 +154,14 @@ func TestMCPSaveAndDeleteLabels(t *testing.T) {
 	if renamed := mcpObject(t, f, "save_label", map[string]any{"id": team["id"], "name": "Server"}); renamed["name"] != "Server" {
 		t.Fatalf("team rename: %v", renamed)
 	}
+	issue := mcpObject(t, f, "save_issue", map[string]any{"team": "TST", "title": "Keeps its other label",
+		"labels": []string{team["id"].(string), f.data.Labels[0].ID}})
 	if deleted := mcpObject(t, f, "delete_label", map[string]any{"id": team["id"]}); deleted["deleted"] != true {
 		t.Fatalf("delete team label: %v", deleted)
+	}
+	visible := mcpObject(t, f, "get_issue", map[string]any{"id": issue["id"]})
+	if labels := visible["labels"].([]any); len(labels) != 1 || labels[0] != f.data.Labels[0].Name {
+		t.Fatalf("MCP issue labels before cleanup: %v", labels)
 	}
 	mcpObject(t, f, "delete_label", map[string]any{"id": project["id"]})
 	for _, label := range f.repository.Bootstrap().Labels {
