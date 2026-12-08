@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -126,7 +127,7 @@ func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal 
 			s.mu.RUnlock()
 			return data, ErrScaleSnapshotLimit
 		}
-		data = scaleSnapshotInputs(source)
+		data = scaleSnapshotInputs(source, projectsManifest)
 	}
 	s.mu.RUnlock()
 	if !current {
@@ -141,7 +142,7 @@ func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal 
 			return data, ErrScaleSnapshotLimit
 		}
 		normalizeStoredMetadata(&recovered)
-		data = scaleSnapshotInputs(recovered)
+		data = scaleSnapshotInputs(recovered, projectsManifest)
 	}
 	normalizeStoredMetadata(&data)
 	if unfiltered {
@@ -164,7 +165,45 @@ func (s *SQLiteStore) legacyProjectMetadataAt(ctx context.Context, tx *sqlTx, wo
 	return s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
 }
 
-func scaleSnapshotInputs(source domain.Bootstrap) domain.Bootstrap {
+func scaleSnapshotInputs(source domain.Bootstrap, projectsManifest bool) domain.Bootstrap {
+	fields := []string{"teams", "teamSettings", "cycleSettings", "workspaceSettings", "userSettings", "settings", "labels", "labelGroups", "projectStatuses", "projectTemplates", "projectRelations", "initiativeRelations", "projects", "initiatives", "projectUpdates", "initiativeUpdates", "savedViews", "favorites", "favoriteFolders", "subscriptions", "agentSkills", "customers", "customerStatuses", "customerTiers", "customerRequests", "cycles", "documents", "releases", "releasePipelines", "reviews"}
+	if projectsManifest {
+		fields = slices.DeleteFunc(fields, omittedFromProjectsManifest)
+		source.Projects = selectSnapshotHeaders(source.Projects, projectsManifestProjectFields)
+		source.Initiatives = selectSnapshotHeaders(source.Initiatives, projectsManifestInitiativeFields)
+	} else {
+		source = scaleSnapshotQueryInputs(source)
+	}
+	source.Documents = slices.Clone(source.Documents)
+	for i := range source.Documents {
+		item := &source.Documents[i]
+		item.Content = ""
+		item.ContentState = ""
+		item.ContentData = nil
+		item.Revisions = nil
+	}
+	data := metadataFieldSnapshot(source, fields)
+	directory := cloneBootstrap(domain.Bootstrap{Users: source.Users, Members: source.Members, TeamMembers: source.TeamMembers, Invitations: source.Invitations})
+	data.Users, data.Members, data.TeamMembers, data.Invitations = directory.Users, directory.Members, directory.TeamMembers, directory.Invitations
+	return data
+}
+
+func selectSnapshotHeaders[T any](items []T, fields []string) []T {
+	if items == nil {
+		return nil
+	}
+	headers := make([]T, len(items))
+	for i := range items {
+		source := reflect.ValueOf(&items[i]).Elem()
+		target := reflect.ValueOf(&headers[i]).Elem()
+		for _, field := range fields {
+			target.FieldByName(field).Set(source.FieldByName(field))
+		}
+	}
+	return headers
+}
+
+func scaleSnapshotQueryInputs(source domain.Bootstrap) domain.Bootstrap {
 	projects := make([]domain.Project, 0, len(source.Projects))
 	for _, project := range source.Projects {
 		projects = append(projects, ProjectListProjection(project))
@@ -197,16 +236,5 @@ func scaleSnapshotInputs(source domain.Bootstrap) domain.Bootstrap {
 		}
 	}
 	source.InitiativeUpdates = initiativeUpdates
-	source.Documents = slices.Clone(source.Documents)
-	for i := range source.Documents {
-		item := &source.Documents[i]
-		item.Content = ""
-		item.ContentState = ""
-		item.ContentData = nil
-		item.Revisions = nil
-	}
-	data := metadataFieldSnapshot(source, []string{"teams", "teamSettings", "cycleSettings", "workspaceSettings", "userSettings", "settings", "labels", "labelGroups", "projectStatuses", "projectTemplates", "projectRelations", "initiativeRelations", "projects", "initiatives", "projectUpdates", "initiativeUpdates", "savedViews", "favorites", "favoriteFolders", "subscriptions", "agentSkills", "customers", "customerStatuses", "customerTiers", "customerRequests", "cycles", "documents", "releases", "releasePipelines", "reviews"})
-	directory := cloneBootstrap(domain.Bootstrap{Users: source.Users, Members: source.Members, TeamMembers: source.TeamMembers, Invitations: source.Invitations})
-	data.Users, data.Members, data.TeamMembers, data.Invitations = directory.Users, directory.Members, directory.TeamMembers, directory.Invitations
-	return data
+	return source
 }

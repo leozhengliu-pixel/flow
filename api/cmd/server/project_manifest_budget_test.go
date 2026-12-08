@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,34 +24,60 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 			workspace, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
 			private := idgen.New("private-")
 			const hidden = "Hidden project for manifest budget test"
+			const hiddenInitiative = "Hidden initiative for manifest budget test"
 			member, viewer := resourceAccessScaleJoin(t, f, "Directory member", idgen.New("manifest-member-")+"@example.test", "member", public)
-			err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p19.seeded", "", nil, func(data *domain.Bootstrap) error {
-				data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PRIVATE", Name: "Private", Private: true})
-				data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
-				data.Projects = []domain.Project{{ID: "manifest-hidden", Name: hidden, TeamIDs: []string{private}, Status: data.ProjectStatuses[0]}}
-				for i := range 3600 {
-					id := fmt.Sprintf("manifest-project-%04d", i)
-					project := domain.Project{ID: id, SlugID: id, Name: fmt.Sprintf("Directory project %04d", i), Summary: strings.Repeat("s", 1024), TeamIDs: []string{public}, Status: data.ProjectStatuses[0], Position: float64(i + 1)}
-					for j := range 3 {
-						project.Milestones = append(project.Milestones, domain.ProjectMilestone{ID: fmt.Sprintf("%s-m%d", id, j), Name: fmt.Sprintf("Milestone %d", j)})
+			seedDirectory := func(count, milestones int) {
+				t.Helper()
+				err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p19.seeded", "", nil, func(data *domain.Bootstrap) error {
+					if len(data.Projects) == 0 {
+						data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PRIVATE", Name: "Private", Private: true})
+						data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
+						data.Projects = []domain.Project{{ID: "manifest-hidden", Name: hidden, TeamIDs: []string{private}, Status: data.ProjectStatuses[0]}}
+						data.Initiatives = []domain.Initiative{{ID: "manifest-initiative-hidden", Name: hiddenInitiative, ProjectIDs: []string{"manifest-hidden"}}}
+						data.Favorites = append(data.Favorites,
+							domain.Favorite{ID: "manifest-favorite", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-project-0001"},
+							domain.Favorite{ID: "manifest-private-favorite", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-hidden"},
+						)
 					}
-					data.Projects = append(data.Projects, project)
+					for i := len(data.Projects) - 1; i < count; i++ {
+						id := fmt.Sprintf("manifest-project-%04d", i)
+						project := domain.Project{ID: id, SlugID: id, Name: fmt.Sprintf("Directory project %04d", i), Summary: strings.Repeat("s", 1024), TeamIDs: []string{public}, Status: data.ProjectStatuses[0], Position: float64(i + 1)}
+						for j := range milestones {
+							project.Milestones = append(project.Milestones, domain.ProjectMilestone{ID: fmt.Sprintf("%s-m%d", id, j), Name: fmt.Sprintf("Milestone %d", j)})
+						}
+						data.Projects = append(data.Projects, project)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
+				// A bulk seed can defer journal and catalog updates to the repair pass.
+				if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+					t.Fatalf("fixture metadata did not become ready: %v, incomplete collections=%d, uncovered workspaces=%d", err, report.IncompleteCollections, report.UncoveredWorkspaces)
+				}
+				if err := repo.RefreshInstalledMetadataSource(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
 			}
-			// A bulk seed can defer journal and catalog updates to the repair pass.
-			if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
-				t.Fatalf("fixture metadata did not become ready: %v, incomplete collections=%d, uncovered workspaces=%d", err, report.IncompleteCollections, report.UncoveredWorkspaces)
-			}
-			if err := repo.RefreshInstalledMetadataSource(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
+			seedDirectory(110, 12)
 			if !repo.BoundedMetadataEnabled() {
 				t.Fatal("fixture did not enable bounded metadata")
 			}
+			manifestPath := "/api/sync/manifest?surface=projects-page"
+			manifest := resourceAccessScaleRead(t, f, member, "", http.MethodGet, manifestPath, workspace)
+			var ordered struct {
+				Capabilities []string
+				Core         struct{ Projects []domain.Project }
+			}
+			if manifest.Code != http.StatusOK || json.Unmarshal(manifest.Body.Bytes(), &ordered) != nil || !slices.Contains(ordered.Capabilities, scaleCapability) {
+				t.Fatalf("directory with milestones lost query windows: status=%d body=%.300s", manifest.Code, manifest.Body.String())
+			}
+			if projects := ordered.Core.Projects; len(projects) != 1 || projects[0].SlugID != "manifest-project-0001" || len(projects[0].Milestones) != 0 || strings.Contains(manifest.Body.String(), "manifest-hidden") || strings.Contains(manifest.Body.String(), hiddenInitiative) {
+				t.Fatal("startup did not retain only the authorized favorite project navigation")
+			}
+
+			seedDirectory(3600, 3)
 
 			readPage := func(path string) store.ProjectRecordPage {
 				t.Helper()
@@ -77,7 +104,7 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 
 			for range 3 {
 				started := time.Now()
-				w := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/sync/manifest?surface=projects-page", workspace)
+				w := resourceAccessScaleRead(t, f, member, "", http.MethodGet, manifestPath, workspace)
 				t.Logf("manifest status=%d bytes=%d elapsed=%s", w.Code, w.Body.Len(), time.Since(started))
 				var result struct {
 					Schema       int
