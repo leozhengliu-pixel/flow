@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Batch the team and settings records in MySQL application journal capture and check the team settings PATCH SQL budget in CI for that mode.
 - Preserve project detail responses when reading from SQL.
 - Preserve legacy team identities in project details.
 - Scope journal version batching to issue label cascades.

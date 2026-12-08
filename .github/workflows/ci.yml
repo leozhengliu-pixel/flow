@@ -1295,6 +1295,20 @@ jobs:
           "GRANT ALL ON \`flow\\_sw602\\_%\`.* TO 'flow'@'%';
           GRANT ALL ON \`flow\\_prepare\\_%\`.* TO 'flow'@'%';"
 
+      - name: Check team settings SQL budget with MySQL application capture
+        if: matrix.dialect == 'mysql' && matrix.package == './cmd/server' && matrix.shard == 1
+        working-directory: api/cmd/server
+        env:
+          FLOW_TEST_DATABASE_URL: mysql://flow:flow@127.0.0.1:3306/flow_budget
+        run: |
+          docker exec -e MYSQL_PWD=root ${{ job.services.mysql.id }} mysql -uroot -e \
+            "CREATE DATABASE flow_budget;
+            GRANT ALL ON flow_budget.* TO 'flow'@'%';
+            REVOKE TRIGGER ON flow_budget.* FROM 'flow'@'%';"
+          timeout --foreground 10m "$RUNNER_TEMP/go-scale-test-bin/$BINARY_NAME" \
+            -test.run '^TestDocumentDetailAndTeamSettingsSQLBudget$' -test.count=1 -test.timeout=10m -test.v \
+            -team-settings-journal-capture=application
+
       - name: Run scale differentials
         working-directory: api
         env:
