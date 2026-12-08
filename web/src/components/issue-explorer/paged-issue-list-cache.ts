@@ -72,12 +72,12 @@ export function clearPagedIssueListCache(viewerId?: string, workspaceKey?: strin
 
 registerSessionCacheClearer(clearPagedIssueListCache)
 
-// A forced (permission) invalidation means rows the viewer may have lost. Mounted lists clear themselves;
-// the rest of the workspace's cached lists would otherwise show those rows the next time they open.
+// Mounted lists reconcile these events themselves. Drop unmounted lists so
+// their rows and group counts cannot be reused after a deletion or revocation.
 if (typeof window !== 'undefined') {
   window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
     const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-    if (!detail?.force) return
+    if (!detail?.force && !detail?.labelIds?.length) return
     for (const [signature, entry] of [...cachedIssueLists]) {
       if (entry.scope.workspaceKey === detail.workspaceKey && entry.mounts === 0) cachedIssueLists.delete(signature)
     }

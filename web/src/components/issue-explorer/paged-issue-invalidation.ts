@@ -5,7 +5,12 @@ export const ISSUE_QUERY_INVALIDATED = 'flow-issue-query-invalidated'
 export type IssueQueryInvalidation = { workspaceKey: string; issueId?: string; issue?: Issue; force?: boolean; labelIds?: string[] }
 
 export function queryUsesLabels(query: IssueQueryInput): boolean {
-  const visit = (node?: Record<string, unknown>): boolean => Boolean(node && (node.field === 'labels' || node.field === 'labelId' || ['and', 'or'].some(key => Array.isArray(node[key]) && node[key].some(visit))))
+  const visit = (node?: Record<string, unknown>): boolean => {
+    if (!node) return false
+    const field = String(node.field ?? '')
+    if (['labels', 'labelId', 'firstLabel', 'suggested:label'].includes(field) || field.startsWith('suggestedLabel:')) return true
+    return ['and', 'or'].some(key => Array.isArray(node[key]) && node[key].some(visit))
+  }
   return query.groupBy === 'label' || query.groupBy === 'labels' || query.groupBy === 'labelGroup' || visit(query.filter)
 }
 

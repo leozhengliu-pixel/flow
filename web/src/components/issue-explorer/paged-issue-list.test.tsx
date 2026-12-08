@@ -37,6 +37,17 @@ afterEach(() => clearPagedIssueListCache())
 
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
+  it('removes applied and proposed labels from a mounted list as soon as deletion is acknowledged', async () => {
+    const issue = makeIssue({ labels: [label], suggestedLabelIds: [label.id] })
+    const data = makeBootstrap({ issues: [] }), records = vi.fn()
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], hasMore: false, total: 1 })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onLoadedIssuesChange={records} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await waitFor(() => expect(records).toHaveBeenLastCalledWith([expect.objectContaining({ id: issue.id, labels: [label], suggestedLabelIds: [label.id] })]))
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, labelIds: [label.id] } })) })
+    expect(records).toHaveBeenLastCalledWith([expect.objectContaining({ id: issue.id, labels: [], suggestedLabelIds: [] })])
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+  })
   it('retains absent empty columns in the hidden panel on paged boards', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 1 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [makeIssue()], hasMore: false, total: 1 })

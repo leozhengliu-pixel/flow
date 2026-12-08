@@ -9,6 +9,7 @@ import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actio
 import { issueToExplorerRow } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
+import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
 import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
 import { pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
@@ -220,11 +221,25 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
-      if (detail.labelIds) {
+      if (detail.labelIds?.length) {
         const deleted = new Set(detail.labelIds)
-        for (const issue of cache.records()) if (issue.labels.some(label => deleted.has(label.id))) cache.update({ ...issue, labels: issue.labels.filter(label => !deleted.has(label.id)) })
-        recordsRef.current?.(cache.records()); setRevision(value => value + 1)
-        if (queryUsesLabels(queryRef.current)) requestRefresh()
+        for (const issue of cache.records()) {
+          const projected = stripDeletedIssueLabels(issue, deleted)
+          if (projected !== issue) cache.update(projected)
+        }
+        for (const [id, issue] of groupSelection.current.records) groupSelection.current.records.set(id, stripDeletedIssueLabels(issue, deleted))
+        recordsRef.current?.(cache.records())
+        setRevision(value => value + 1)
+        const groupBy = queryRef.current.groupBy
+        if (groupBy === 'label' || groupBy === 'labels' || groupBy === 'labelGroup') {
+          updateGroups(current => current.filter(group => !deleted.has(group.value)))
+          setLastContentEpoch(value => value + 1)
+        }
+        const request = active.current
+        if (queryUsesLabels(queryRef.current) || request && (!request.ready || request.pending.size)) {
+          request?.abort.abort()
+          requestRefresh()
+        }
         return
       }
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
@@ -448,6 +463,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const selectGroup = async (group: Group) => {
     const request = active.current
     if (!request || !rowProps.onSelectIssue) return
+    const selection = `select:${group.value}`
+    if (request.pending.has(selection)) return
+    request.pending.add(selection)
     const ids = new Set<string>()
     const pages: { page: Awaited<ReturnType<typeof fetchIssuePage>>; cursor?: string }[] = []
     let cursor: string | undefined
@@ -467,6 +485,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }
     } catch (error) {
       if (!request.abort.signal.aborted) setError(String(error instanceof Error ? error.message : error))
+    } finally {
+      request.pending.delete(selection)
     }
   }
   // The identifier column fits the widest identifier loaded for this query (like the full list), and only grows

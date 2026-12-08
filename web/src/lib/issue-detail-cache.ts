@@ -5,6 +5,30 @@ import { cacheStringBytes, ISSUE_DETAIL_CACHE_MAX_BYTES } from '@/lib/realtime-c
 const detailBytes = new WeakMap<Issue, number>()
 const openDetails = new Map<string, number>()
 
+export function stripDeletedIssueLabels(issue: Issue, deleted: ReadonlySet<string>): Issue {
+  const applied = issue.labels.some(label => deleted.has(label.id))
+  const suggested = issue.suggestedLabelIds?.some(id => deleted.has(id))
+  if (!applied && !suggested) return issue
+  return {
+    ...issue,
+    labels: applied ? issue.labels.filter(label => !deleted.has(label.id)) : issue.labels,
+    suggestedLabelIds: suggested ? issue.suggestedLabelIds?.filter(id => !deleted.has(id)) : issue.suggestedLabelIds,
+  }
+}
+
+export function stripDeletedWorkspaceLabels(data: BootstrapData, deleted: ReadonlySet<string>): BootstrapData {
+  const labels = data.labels.some(label => deleted.has(label.id)) ? data.labels.filter(label => !deleted.has(label.id)) : data.labels
+  const labelGroups = data.labelGroups.some(group => deleted.has(group.id)) ? data.labelGroups.filter(group => !deleted.has(group.id)) : data.labelGroups
+  let issues = data.issues
+  for (let i = 0; i < issues.length; i++) {
+    const issue = stripDeletedIssueLabels(issues[i], deleted)
+    if (issue === issues[i]) continue
+    if (issues === data.issues) issues = issues.slice()
+    issues[i] = issue
+  }
+  return labels === data.labels && labelGroups === data.labelGroups && issues === data.issues ? data : { ...data, labels, labelGroups, issues }
+}
+
 /** Foreground editors must not lose their body when an unrelated page arrives. */
 export function retainOpenIssueDetail(issueId?: string): () => void {
   if (!issueId) return () => undefined
@@ -98,6 +122,11 @@ export function mergeWorkspaceDirectory(current: BootstrapData | null, next: Boo
   const retained = visibleIds ? current.issues.filter(issue => visibleIds.has(issue.id)) : current.issues
   const incoming = visibleIds ? (next.issues ?? []).filter(issue => visibleIds.has(issue.id)) : next.issues ?? []
   let issues = mergeIssueRecords(retained, incoming)
+  if (!next.resourceDetailsOmitted) {
+    const live = new Set(next.labels.map(label => label.id))
+    const deleted = new Set(current.labels.filter(label => !live.has(label.id)).map(label => label.id))
+    if (deleted.size) issues = issues.map(issue => stripDeletedIssueLabels(issue, deleted))
+  }
   const issueIds = new Set([...current.issues, ...(next.issues ?? [])].map(issue => issue.id))
   if (visibleIds) {
     const projects = new Set(next.projects.map(project => project.id))
@@ -108,6 +137,7 @@ export function mergeWorkspaceDirectory(current: BootstrapData | null, next: Boo
       project: issue.project && projects.has(issue.project.id) ? issue.project : undefined,
       projectMilestoneId: issue.project && projects.has(issue.project.id) ? issue.projectMilestoneId : undefined,
       labels: issue.labels.filter(label => labels.has(label.id)),
+      suggestedLabelIds: issue.suggestedLabelIds?.filter(id => labels.has(id)),
       parentId: issue.parentId && revoked(issue.parentId) ? undefined : issue.parentId,
       subIssueIds: issue.subIssueIds?.filter(id => !revoked(id)),
       relations: issue.relations?.filter(relation => !revoked(relation.relatedIssueId)),

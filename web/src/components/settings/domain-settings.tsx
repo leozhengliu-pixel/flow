@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { toast } from '@/lib/toast'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 
 import {
   createLabelGroup, createTeamLabel, createWorkspaceLabel, deleteLabelGroup, deleteTeamLabel, deleteTeamLabelGroup,
@@ -169,6 +170,8 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const finishDeletion = (ids: string[], refresh: boolean) => {
     setDeletedIds(current => new Set([...current, ...ids]))
     setSelected(current => current.filter(id => !ids.includes(id)))
+    const detail: IssueQueryInvalidation = { workspaceKey: data.workspace.urlKey, labelIds: ids }
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
     // The acknowledged deletion is complete even if background reconciliation
     // is slow or unavailable. Keep the deleted rows hidden until it catches up.
     if (refresh) void onReload().catch(error => toast.error(message(error)))
@@ -192,7 +195,7 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const convertLabelToGroup = async (label: IssueLabel) => {
     const done = await run(async () => {
       await createLabelGroup({ name: label.name, color: label.color, description: label.description, resourceType, scope: isWorkspaceLabel(label) ? undefined : label.scope })
-      await removeLabel(label)
+      await deleteLabel(label, false)
       return true
     })
     if (done) toast.success(t('Converted "{name}" to group').replace('{name}', () => label.name))
@@ -201,7 +204,7 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     const scope = group.scope && teamIds.has(group.scope) ? group.scope : undefined
     const done = await run(async () => {
       await createLabel({ name: group.name, color: group.color, description: group.description ?? '' }, undefined, scope)
-      await removeGroup(group)
+      await deleteGroup(group, false)
       return true
     })
     if (done) toast.success(t('Converted "{name}" to label').replace('{name}', () => group.name))

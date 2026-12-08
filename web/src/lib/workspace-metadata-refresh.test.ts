@@ -8,13 +8,13 @@ import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, 
 
 describe('metadata-only realtime events', () => {
   it('covers project, release, document and other metadata edits', () => {
-    for (const type of ['project.milestone_deleted', 'project.update_created', 'project.commented', 'release.updated', 'release_pipeline.created', 'document.updated', 'cycle.updated', 'initiative.update_created', 'view.created', 'customer.updated', 'team.resource_pinned']) {
+    for (const type of ['project.milestone_deleted', 'project.update_created', 'project.commented', 'release.updated', 'release_pipeline.created', 'document.updated', 'cycle.updated', 'initiative.update_created', 'view.created', 'customer.updated', 'team.resource_pinned', 'label.deleted', 'issue_label.deleted', 'label_group.deleted']) {
       expect(metadataOnlyRealtimeEvent({ type }), type).toBe(true)
     }
   })
 
   it('leaves events that can change issues or visibility on the full refresh', () => {
-    for (const type of ['issue.updated', 'comment.created', 'document.comment_created', 'cycle.completed', 'cycle.started', 'project.deleted', 'label.updated', 'label.deleted', 'team.updated', 'workspace_member.updated', 'ask.decided', 'schedules.maintained', 'resync']) {
+    for (const type of ['issue.updated', 'comment.created', 'document.comment_created', 'cycle.completed', 'cycle.started', 'project.deleted', 'label.updated', 'team.updated', 'workspace_member.updated', 'ask.decided', 'schedules.maintained', 'resync']) {
       expect(metadataOnlyRealtimeEvent({ type }), type).toBe(false)
     }
   })
@@ -40,6 +40,13 @@ describe('mergeWorkspaceMetadata', () => {
     expect(merged.notifications).toBe(current.notifications)
     expect(merged.issueCollectionPaged).toBeFalsy()
     expect(merged.projects[0].name).toBe('Renamed')
+  })
+
+  it('removes applied and suggested labels when the last label is deleted', () => {
+    const labeled = makeIssue({ labels: [label], suggestedLabelIds: [label.id] })
+    const prior = makeBootstrap({ labels: [label], issues: [labeled] })
+    const next = makeBootstrap({ labels: [], issues: [] })
+    expect(mergeWorkspaceMetadata(prior, next).issues[0]).toMatchObject({ labels: [], suggestedLabelIds: [], description: labeled.description })
   })
 
   it('keeps update history for accessible projects when metadata omits it', () => {

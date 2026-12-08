@@ -9,9 +9,11 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { AgentCursorGlyph, AgentHistoryGlyph } from "@/components/ui/agent-glyph";
 import { AppConnectionError, AppStartup } from '@/components/layout/app-startup';
@@ -405,13 +407,13 @@ import { TeamPagesLayout } from '@/components/team/team-pages-layout'
 import { teamContentAccessible } from '@/lib/team-access'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
-import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail } from '@/lib/issue-detail-cache'
+import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
-import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
@@ -438,6 +440,24 @@ const recipientInbox = inboxUnread as typeof inboxUnread & {
 const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
+type WorkspaceDataState = { data: BootstrapData | null; deletedLabels: Map<string, Set<string>> };
+type WorkspaceDataUpdate = SetStateAction<BootstrapData | null> | { workspaceId: string; deletedLabelIds: string[] };
+
+function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceDataUpdate): WorkspaceDataState {
+  let { data, deletedLabels } = current;
+  if (update && typeof update === 'object' && 'deletedLabelIds' in update) {
+    const previous = deletedLabels.get(update.workspaceId);
+    if (update.deletedLabelIds.every(id => previous?.has(id))) return current;
+    deletedLabels = new Map(deletedLabels);
+    deletedLabels.set(update.workspaceId, new Set([...(previous ?? []), ...update.deletedLabelIds]));
+  } else {
+    data = typeof update === 'function' ? update(data) : update;
+  }
+  const deleted = data && deletedLabels.get(data.workspace.id);
+  if (data && deleted) data = stripDeletedWorkspaceLabels(data, deleted);
+  return data === current.data && deletedLabels === current.deletedLabels ? current : { data, deletedLabels };
+}
+
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
@@ -462,9 +482,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { cancelAnimationFrame(committed); cancelAnimationFrame(painted); clearTimeout(fallback); };
   }, []);
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
-    [baseData, setData] = useState<BootstrapData | null>(localStartup?.data ?? null),
     [bootstrapError, setError] = useState<boolean | { projectRequestKey: string }>(false);
   const error = bootstrapError === true;
+  const [{ data: baseData, deletedLabels }, setData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map() }));
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
   const [pendingEdits, setPendingEdits] = useState<LocalOutboxView>();
   const pendingScope = pendingEdits?.scope;
@@ -1737,7 +1757,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const detailKey = `${detailWorkspaceKey}:${recordIdentifier}`;
   const detailViewerId=session?.user.id;
   const detailLookupId=selectedIssue?.id ?? recordIdentifier;
-  const previewIssue = !data?.sync && initialIssue?.key === detailKey && initialIssue.viewerId===session?.user.id ? initialIssue.issue : undefined;
+  const initialRecord = !data?.sync && initialIssue?.key === detailKey && initialIssue.viewerId===session?.user.id ? initialIssue.issue : undefined;
+  const deletedPreviewLabels = data && deletedLabels.get(data.workspace.id);
+  const previewIssue = initialRecord && deletedPreviewLabels ? stripDeletedIssueLabels(initialRecord, deletedPreviewLabels) : initialRecord;
   const detailVersion = selectedIssue?.version;
   const detailSyncVersion = syncClient?.get({ kind: 'issue', id: detailLookupId })?.version;
   const missingIssueRecord = Boolean(recordIdentifier && (!selectedIssue || selectedIssue.isSummary || selectedIssue.needsDetailRefresh));
@@ -2072,6 +2094,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
   const journalRealtime = Boolean(syncClient) && resourceWindowCursor === undefined;
+  useEffect(() => {
+    const removeLabels = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      const current = dataRef.current;
+      if (!detail?.labelIds?.length || !current || current.workspace.urlKey !== detail.workspaceKey) return;
+      clearNavigationCache(current.viewer.id, detail.workspaceKey);
+      setData({ workspaceId: current.workspace.id, deletedLabelIds: detail.labelIds });
+    };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
+  }, []);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
