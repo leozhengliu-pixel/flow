@@ -116,7 +116,13 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 	// reader for those records with the same scoped team policy.
 	if slices.ContainsFunc(inline, func(field string) bool { return slices.Contains(resourceReadCanonicalFields, field) }) {
 		fields := append(slices.Clone(resourceReadCanonicalFields), "workspace", "viewer", "states")
-		if sourceErr := read.readDirectorySource(ctx, tx, workspace, fields, true, nil); sourceErr != nil {
+		parser, release, sourceErr := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+		if sourceErr != nil {
+			return nil, nil, sourceErr
+		}
+		sourceErr = read.readDirectorySource(parser, tx, workspace, fields, true, nil)
+		release()
+		if sourceErr != nil {
 			return nil, nil, sourceErr
 		}
 		source, sourceErr := read.installed(ctx, policy, "projects", ref)
