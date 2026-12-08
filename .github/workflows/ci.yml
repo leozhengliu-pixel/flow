@@ -394,9 +394,24 @@ jobs:
         working-directory: web
         env:
           FLOW_E2E_API_BIN: ${{ runner.temp }}/browser-build/bin/flow-e2e-api
+          FLOW_E2E_API_LOG: ${{ runner.temp }}/flow-local-store-api.log
           FLOW_LOCAL_STORE_ARTIFACTS: ${{ runner.temp }}/flow-local-store
           FLOW_LOCAL_STORE_WEB_DIST: ${{ runner.temp }}/browser-build/dist
-        run: npx playwright test -c playwright.local-store.config.ts --project=chromium --workers=1
+          # Keep this port outside the runner's ephemeral range. Earlier
+          # browser fixtures and outgoing connections can occupy those ports.
+          FLOW_LOCAL_STORE_API_PORT: '14380'
+        run: |
+          if [[ ! -x "$FLOW_E2E_API_BIN" || ! -r "$FLOW_LOCAL_STORE_WEB_DIST/index.html" ]]; then
+            echo "Local-store smoke test requires $FLOW_E2E_API_BIN and $FLOW_LOCAL_STORE_WEB_DIST/index.html"
+            exit 1
+          fi
+          : > "$FLOW_E2E_API_LOG"
+          status=0
+          npx playwright test -c playwright.local-store.config.ts --project=chromium --workers=1 || status=$?
+          if [[ "$status" != 0 ]]; then
+            cat "$FLOW_E2E_API_LOG"
+          fi
+          exit "$status"
 
       - name: Run telemetry browser tests
         if: matrix.shard == 1
@@ -437,6 +452,7 @@ jobs:
           path: |
             ${{ runner.temp }}/flow-e2e-api.log
             ${{ runner.temp }}/flow-auth-creates-api.log
+            ${{ runner.temp }}/flow-local-store-api.log
             web/playwright-report
             web/test-results
             web/test-results-auth-creates
