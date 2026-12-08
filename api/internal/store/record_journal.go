@@ -460,18 +460,30 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		return pending[workspace]
 	}
-	for {
-		rows, err := tx.QueryContext(ctx, `SELECT d.workspace_key,d.field,d.record_key,d.source,v.version,v.deleted
+	hook := tx.database.journalCommitHook.Load()
+	// Label cascades drain many issue dirty keys. Ordinary writes keep the
+	// token scan and fetch versions only when the flush needs them.
+	batchVersions := tx.batchIssueJournal && hook == nil
+	query := `SELECT workspace_key,field,record_key,source FROM record_journal_dirty WHERE tx_id=? ORDER BY workspace_key,field,record_key LIMIT 128`
+	if batchVersions {
+		query = `SELECT d.workspace_key,d.field,d.record_key,d.source,v.version,v.deleted
 			FROM record_journal_dirty d LEFT JOIN record_versions v
 			ON v.workspace_key=d.workspace_key AND v.field=d.field AND v.record_key=d.record_key
-			WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT 256`, tx.journalToken)
+			WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT 256`
+	}
+	for {
+		rows, err := tx.QueryContext(ctx, query, tx.journalToken)
 		if err != nil {
 			return err
 		}
 		batch := []recordJournalEntry{}
 		for rows.Next() {
 			var dirty recordJournalEntry
-			if err := rows.Scan(&dirty.workspace, &dirty.field, &dirty.id, &dirty.source, &dirty.version, &dirty.deleted); err != nil {
+			fields := []any{&dirty.workspace, &dirty.field, &dirty.id, &dirty.source}
+			if batchVersions {
+				fields = append(fields, &dirty.version, &dirty.deleted)
+			}
+			if err := rows.Scan(fields...); err != nil {
 				rows.Close()
 				return err
 			}
@@ -485,7 +497,6 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if len(batch) == 0 {
 			break
 		}
-		hook := tx.database.journalCommitHook.Load()
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
@@ -520,7 +531,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						continue
 					}
 				}
-				if hook == nil && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+				if batchVersions && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
 					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
 					if err != nil {
 						return err
@@ -528,8 +539,8 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					i = end - 1
 					continue
 				}
-				if hook != nil {
-					// A hook may write versions of keys later in this batch.
+				if !batchVersions {
+					// Read here so an earlier commit hook's changes are visible.
 					if err := tx.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&entry.version, &entry.deleted); err != nil {
 						return fmt.Errorf("journal version %s/%s/%s from %s: %w", dirty.workspace, dirty.field, dirty.id, dirty.source, err)
 					}
