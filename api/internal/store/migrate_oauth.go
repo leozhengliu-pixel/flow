@@ -35,7 +35,7 @@ func (s *SQLiteStore) readOAuthIdentityValue(ctx context.Context, workspace, ref
 		return "COALESCE(" + s.jsonText("data", field) + ",'')"
 	}
 	value := "workspace_key"
-	predicate := s.metadataRecordKeyEquals("("+stringColumn("clientId")+")", "?")
+	table, predicate, args := s.oauthClientLookup("("+stringColumn("clientId")+")", ref)
 	if mode != residentOAuthHome {
 		value = "(" + stringColumn("clientSecret") + ")"
 	}
@@ -43,9 +43,11 @@ func (s *SQLiteStore) readOAuthIdentityValue(ctx context.Context, workspace, ref
 		if workspace == "" {
 			return "", false, noop, nil
 		}
+		table = "workspace_metadata_records"
 		predicate = s.metadataRecordKeyEquals("record_key", "?")
+		args = []any{ref}
 	}
-	where, args := "field='oauthApplications' AND "+predicate, []any{ref}
+	where := "field='oauthApplications' AND " + predicate
 	if workspace != "" {
 		where += " AND workspace_key=?"
 		args = append(args, workspace)
@@ -69,7 +71,7 @@ func (s *SQLiteStore) readOAuthIdentityValue(ctx context.Context, workspace, ref
 		var foundWorkspace string
 		var size int
 		var result sql.NullString
-		err = s.db.QueryRowContext(ctx, "SELECT workspace_key,"+length+",CASE WHEN "+length+"<=? THEN "+value+" ELSE NULL END FROM workspace_metadata_records WHERE "+where+" ORDER BY workspace_key,collection_order,record_key LIMIT 1", append([]any{limit}, args...)...).Scan(&foundWorkspace, &size, &result)
+		err = s.db.QueryRowContext(ctx, "SELECT workspace_key,"+length+",CASE WHEN "+length+"<=? THEN "+value+" ELSE NULL END FROM "+table+" WHERE "+where+" ORDER BY workspace_key,collection_order,record_key LIMIT 1", append([]any{limit}, args...)...).Scan(&foundWorkspace, &size, &result)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !s.HasWorkspace(foundWorkspace) {
 			release()
 			return "", false, noop, nil

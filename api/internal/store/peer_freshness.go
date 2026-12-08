@@ -35,7 +35,8 @@ func (s *SQLiteStore) accountAccessChanged(userID string) {
 // still signed in as userID (not revoked or expired, the account active).
 func (s *SQLiteStore) SessionValid(ctx context.Context, token, userID string) (bool, error) {
 	var owner, expiresRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at FROM auth_sessions WHERE token_hash=?`, tokenHash(token)).Scan(&owner, &expiresRaw)
+	var active int
+	err := s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT s.user_id,s.expires_at,u.active FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash(token)).Scan(&owner, &expiresRaw, &active)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && owner != userID {
 		return false, nil
 	}
@@ -46,7 +47,8 @@ func (s *SQLiteStore) SessionValid(ctx context.Context, token, userID string) (b
 	if err != nil || time.Now().After(expires) {
 		return false, nil
 	}
-	user, err := s.authUserByID(ctx, userID)
+	user := domain.User{ID: owner, Active: active == 1}
+	err = s.decorateAppUser(ctx, &user)
 	return err == nil && user.Active, err
 }
 

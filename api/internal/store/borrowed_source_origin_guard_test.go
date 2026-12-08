@@ -41,6 +41,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// The startup OAuth client index migration retains no workspace reader.
 	// SQLite editor save admission owns only workspace keys and waiters.
 	// A test observer of a statement's written bytes reads only the count.
 	// WAL search routing runs after an inherited reader check. It selects a
@@ -101,8 +102,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "33ab840c39a8b81f26c0c911178bb986cd389db3db2d8a6e6cd83a2f6886e84a",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go":                 "4c266719da9a3c31d30223600aff9bf88c626cd182e52ad5e8644d731520844f",
-		"auth.go":                                "3e7aa0d92973bab9ea1a73ad030a0efe6ef9e6644f0d9656b04bca61df34ed78",
+		"point_authorization.go": "3dbb222787004971ba3069e18ec63b3276f55128ec5f06aeb7213fef044f65ba",
+		// Project detail borrows only a matching SQL reader and clears it for
+		// live compatibility validation. The handoff carries the owned detail
+		// and scalar proof. Snapshot policy callbacks are cleared before return.
+		"project_detail_read.go":                 "4e6ef11a51b056d2c97ac005e9224f5182698c20d625f06d954e36d742305120",
+		"auth.go":                                "f1ef0b57fcd4caef5664a220c7146787331deb4ed75598ffbeea566ba81b8a80",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "cd76dda786f01b19d06ce9399fd2ae9d9d0c9d9c4c1747298de21d2a9fbae3dc",
@@ -125,7 +130,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "b43387a0a7e3a8acc04dcc2b05cb1747e7f637bafec4bade0f582113abbe2e44",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "b63c43cd34ed61aec7b3a0084a07be49b6ac6bc345a9f9bb4f2e43bdf694b801",
+		"database.go":                                         "35ed11d96dcf907175b6369d0f869e78226e5e5a358d680d63d7806a01978e08",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -133,7 +138,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "b7589f199a137fbec8cf28d63b4558bc9712e148cd3c67eae2a9984174c21293",
 		"metadata_record_scope.go":                            "9a6341e4f0779c954a1bfb725c51ae9462dadb67336821c2a15adda5ca3f02b9",
 		"read_snapshot.go":                                    "5485d56062abc1d044da880b2ef6351828732ce1fc99b201fec20905a71fa12a",
-		"resource_access.go":                                  "ff60d66b791a14c75066cde3cf226ca9beba69e6d382828e691da70ea1533561",
+		"resource_access.go":                                  "65200546e21463f4d75542efdbfed7e2ed17e6435b2bc79720ab440053d3730b",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "65a6d1706d8d69d998e65eca1a6bbd053b1dc6c0edbeaa68d2e60e82108246d8",
@@ -267,6 +272,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"directory_reads.go:ProjectDirectoryMetadata:metadata":              1,
 		"point_authorization.go:beginPointAuthorization:sql":                1,
 		"point_authorization.go:validatePointRead:clear":                    1,
+		"project_detail_read.go:readProjectSnapshot:sql":                    1,
+		"project_detail_read.go:validateProjectRead:clear":                  1,
 		"snapshot_read.go:snapshotAt:metadata":                              1,
 		"read_leaf_rows.go:readLeafBegin:clear":                             1,
 		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,

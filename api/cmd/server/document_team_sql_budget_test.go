@@ -203,6 +203,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 			workspaceRoles++
 		case strings.Contains(compact, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(compact, "FROM auth_users WHERE id=?"),
 			strings.Contains(compact, "FROM auth_session_security WHERE token_hash=?"), strings.Contains(compact, "r.field='identityProviders'"):
+		case document && strings.Contains(compact, "FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"):
 		case document && (strings.Contains(compact, "FROM workspace_states CROSS JOIN record_journal_mode") || strings.Contains(compact, "FROM team_default_favorites d")):
 		case patch && teamSettingsPatchStatement(compact, dialect):
 		default:
@@ -224,7 +225,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	if document {
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
 		if status == http.StatusOK {
-			budget += 3 // Recheck the session, account and policy epoch before delivery.
+			budget += 2 // Recheck the session and account together, then the policy epoch.
 		}
 	}
 	wantColdSlots := int64(0)

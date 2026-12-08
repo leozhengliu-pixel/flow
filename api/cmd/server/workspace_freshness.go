@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // Read-after-write across servers.
@@ -241,7 +242,10 @@ func (s *server) reloadWorkspaceDeadlineResult(workspace string, target int64, e
 
 func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	started := time.Now()
-	if err := s.ensureCurrentWorkspace(r.Context(), workspace); err != nil {
+	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
+	err := s.ensureCurrentWorkspace(r.Context(), workspace)
+	timing.End()
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "workspace not found")
 		} else {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -21,19 +22,28 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 	repo, viewer := db.repo, db.users[0]
 	const id, description = "point-delivery-project", "point delivery detail"
 	const bearer, keyID = "point-delivery-credential", "point-delivery-key"
+	admin := db.register(t, "Project delivery admin")
+	if err := repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateMemberRole(t.Context(), db.workspaceID, admin.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.MutateWorkspace(t.Context(), db.key, "test.point_delivery", id, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Point delivery", Description: description, TeamIDs: []string{data.Teams[0].ID}})
 		data.ProjectUpdates[id] = []domain.ProjectUpdate{{ID: "update", ProjectID: id, Body: description, User: viewer, CreatedAt: time.Now().UTC()}}
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: id, Name: "Point delivery", Description: description, ProjectIDs: []string{id}})
 		data.InitiativeUpdates[id] = []domain.InitiativeUpdate{{ID: "update", InitiativeID: id, Body: description, User: viewer, CreatedAt: time.Now().UTC()}}
-		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: viewer.ID, SecretHash: secretHash(bearer), Scopes: []string{"read"}, TeamRestriction: "all"})
+		for _, change := range []string{"teams", "scopes", "revoke"} {
+			data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID + "-" + change, CreatorID: viewer.ID, SecretHash: secretHash(bearer + "-" + change), Scopes: []string{"read"}, TeamRestriction: "all"})
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"project", "initiative"} {
 		if err := repo.AppendAuditEntries(t.Context(), db.workspaceID, domain.AuditLogEntry{
-			ID: "point-audit-" + kind, Actor: viewer, Action: "updated", ResourceType: kind, ResourceID: id,
+			ID: idgen.New("point-audit-"), Actor: viewer, Action: "updated", ResourceType: kind, ResourceID: id,
 			Metadata: map[string]any{"title": description}, CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -44,11 +54,13 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name, kind, tail            string
-		fallback, legacy, scope     bool
+		name, kind, tail, keyChange string
+		fallback, legacy, demote    bool
+		stale                       bool
 		revokeWhileReadingAuditRows bool
 	}{
 		{name: "detail"},
+		{name: "stale-detail", stale: true},
 		{name: "canonical-detail", fallback: true},
 		{name: "updates", tail: "/updates"},
 		{name: "update-window", tail: "/updates?window=1"},
@@ -57,15 +69,30 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 		{name: "legacy-history", tail: "/history", legacy: true, revokeWhileReadingAuditRows: true},
 		{name: "initiative-updates", kind: "initiatives", tail: "/updates"},
 		{name: "legacy-updates", tail: "/updates", legacy: true},
-		{name: "key-scope", scope: true},
+		{name: "key-teams", keyChange: "teams"},
+		{name: "key-scope", keyChange: "scopes"},
+		{name: "key-revoked", keyChange: "revoke", stale: true},
+		{name: "demoted", demote: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, session, err := repo.Login(t.Context(), viewer.Email, scalePassword)
+			actor := viewer
+			if test.demote {
+				actor = admin
+			}
+			_, session, err := repo.Login(t.Context(), actor.Email, scalePassword)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := view.ReloadWorkspace(t.Context(), db.key); err != nil {
 				t.Fatal(err)
+			}
+			if test.stale {
+				if err := repo.MutateWorkspace(t.Context(), db.key, "test.point_detail_stale", id, nil, func(data *domain.Bootstrap) error {
+					data.Projects[len(data.Projects)-1].Summary = test.name
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			service := &server{store: view}
 			if test.legacy {
@@ -82,8 +109,8 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 				t.Helper()
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/"+kind+"/"+id+test.tail, nil)
 				r.Header.Set("X-Workspace-Key", db.key)
-				if test.scope {
-					r.Header.Set("Authorization", "Bearer "+bearer)
+				if test.keyChange != "" {
+					r.Header.Set("Authorization", "Bearer "+bearer+"-"+test.keyChange)
 				} else {
 					r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 				}
@@ -105,19 +132,32 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 						}))
 					} else if revoke {
 						revoked = true
-						if test.scope {
+						if test.keyChange != "" {
 							err := repo.MutateWorkspace(t.Context(), db.key, "test.point_scope", keyID, nil, func(data *domain.Bootstrap) error {
 								for i := range data.APIKeys {
-									if data.APIKeys[i].ID == keyID {
-										data.APIKeys[i].TeamRestriction = "selected"
-										data.APIKeys[i].TeamIDs = []string{}
-										return nil
+									key := &data.APIKeys[i]
+									if key.ID != keyID+"-"+test.keyChange {
+										continue
 									}
+									switch test.keyChange {
+									case "teams":
+										key.TeamRestriction, key.TeamIDs = "selected", []string{}
+									case "scopes":
+										key.Scopes = []string{"create_issues"}
+									case "revoke":
+										now := time.Now().UTC()
+										key.RevokedAt = &now
+									}
+									return nil
 								}
 								t.Fatal("fixture key missing")
 								return nil
 							})
 							if err != nil {
+								t.Fatal(err)
+							}
+						} else if test.demote {
+							if err := repo.UpdateMemberRole(t.Context(), db.workspaceID, actor.ID, "guest"); err != nil {
 								t.Fatal(err)
 							}
 						} else if err := repo.Logout(t.Context(), session); err != nil {
@@ -193,5 +233,123 @@ func TestPointProjectUpdatesRecoverSQLSnapshot(t *testing.T) {
 	service.authenticate(mux).ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "current update body") || strings.Contains(w.Body.String(), "old body") {
 		t.Fatalf("point updates did not use the recovered source: %d %.300s", w.Code, w.Body)
+	}
+}
+
+func TestScaleProjectDetailStalePolicyChanges(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	db := newScaleDatabase(t)
+	ctx, repo := t.Context(), db.repo
+	user := db.register(t, "Stale project viewer")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(repo.EnsureWorkspaceMembership(ctx, db.workspaceID, user.ID))
+	check(repo.UpdateMemberRole(ctx, db.workspaceID, user.ID, "admin"))
+	_, session, err := repo.Login(ctx, user.Email, scalePassword)
+	check(err)
+	defer func() { check(repo.DrainCredentialActivity(ctx)) }()
+
+	parent, team := idgen.New("detail-parent-"), idgen.New("detail-team-")
+	id, archivedID := idgen.New("detail-active-"), idgen.New("detail-archived-")
+	const description = "Protected detail body"
+	mutate := func(edit func(*domain.Bootstrap)) {
+		t.Helper()
+		check(repo.MutateWorkspace(ctx, db.key, "test.stale_project_policy", id, nil, func(data *domain.Bootstrap) error {
+			edit(data)
+			return nil
+		}))
+	}
+	mutate(func(data *domain.Bootstrap) {
+		data.Teams = append(data.Teams, domain.Team{ID: parent, Key: "PDSP"}, domain.Team{ID: team, Key: "PDSC"})
+		data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, Access: "public"}
+		data.TeamSettings[team] = domain.TeamSettings{TeamID: team, Access: "public", ParentTeamID: parent}
+		now := time.Now().UTC()
+		data.Projects = append(data.Projects,
+			domain.Project{ID: id, Name: "Project detail", TeamIDs: []string{team}, Description: description},
+			domain.Project{ID: archivedID, Name: "Archived detail", TeamIDs: []string{team}, Description: description, ArchivedAt: &now})
+	})
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
+	check(err)
+	service := &server{store: view}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects/{id}", service.getProjectRecord)
+	read := func(project string, fallback bool, change func(), want int) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/"+project, nil)
+		r.Header.Set("X-Workspace-Key", db.key)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
+		if fallback {
+			r = r.WithContext(context.WithValue(r.Context(), legacyPointRouteKey{}, true))
+		}
+		entered := false
+		w := httptest.NewRecorder()
+		service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered = true
+			if change != nil {
+				change()
+			}
+			mux.ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
+		if change != nil && !entered {
+			t.Fatalf("request failed before the policy changed (HTTP %d)", w.Code)
+		}
+		if w.Code != want || strings.Contains(w.Body.String(), description) != (want == http.StatusOK) {
+			t.Fatalf("project detail returned %d, want %d with matching visibility", w.Code, want)
+		}
+		if used := view.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("project detail retained %d work bytes", used)
+		}
+	}
+	for _, fallback := range []bool{false, true} {
+		name := "point"
+		if fallback {
+			name = "compatibility"
+		}
+		t.Run(name, func(t *testing.T) {
+			check(repo.UpdateMemberRole(ctx, db.workspaceID, user.ID, "admin"))
+			mutate(func(data *domain.Bootstrap) {
+				settings := data.TeamSettings[parent]
+				settings.Access = "public"
+				data.TeamSettings[parent] = settings
+			})
+			check(view.ReloadWorkspace(ctx, db.key))
+			mutate(func(data *domain.Bootstrap) {
+				data.Projects[len(data.Projects)-2].Summary += "edited"
+			})
+			read(id, fallback, nil, http.StatusOK)
+			read(id, fallback, func() {
+				check(repo.UpdateMemberRole(ctx, db.workspaceID, user.ID, "guest"))
+			}, http.StatusForbidden)
+			read(id, fallback, nil, http.StatusForbidden)
+			check(view.ReloadWorkspace(ctx, db.key))
+			read(id, fallback, nil, http.StatusForbidden)
+
+			check(repo.UpdateMemberRole(ctx, db.workspaceID, user.ID, "member"))
+			mutate(func(data *domain.Bootstrap) {
+				data.Projects[len(data.Projects)-2].Summary += "again"
+			})
+			read(id, fallback, func() {
+				mutate(func(data *domain.Bootstrap) {
+					settings := data.TeamSettings[parent]
+					settings.Access = "private"
+					data.TeamSettings[parent] = settings
+				})
+			}, http.StatusForbidden)
+			read(archivedID, fallback, nil, http.StatusForbidden)
+			check(repo.UpdateMemberRole(ctx, db.workspaceID, user.ID, "guest"))
+			check(repo.SetTeamMembership(ctx, db.workspaceID, team, user.ID, "member", true))
+			read(archivedID, fallback, nil, http.StatusOK)
+			check(view.ReloadWorkspace(ctx, db.key))
+			read(archivedID, fallback, nil, http.StatusOK)
+			read(archivedID, fallback, func() {
+				check(repo.SetTeamMembership(ctx, db.workspaceID, team, user.ID, "member", false))
+				check(repo.SetTeamMembership(ctx, db.workspaceID, parent, user.ID, "member", false))
+			}, http.StatusForbidden)
+			read(archivedID, fallback, nil, http.StatusForbidden)
+		})
 	}
 }

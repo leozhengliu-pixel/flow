@@ -17,7 +17,13 @@ var ErrOAuthGrantDisabled = errors.New("client credentials are disabled")
 var ErrOAuthTokenLimit = errors.New("application token limit reached")
 
 func (s *SQLiteStore) readWorkspaceOAuthApplication(ctx context.Context, reader metadataReader, workspace, clientID, lock string) (domain.OAuthApplication, error) {
-	rows, err := reader.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthApplications' AND `+s.jsonText("data", "clientId")+`=? LIMIT 1`+lock, workspace, clientID)
+	table, match, args := s.oauthClientLookup(s.jsonText("data", "clientId"), clientID)
+	order := ""
+	if s.dialect == "mysql" {
+		// The digest index can return legacy and indexed rows out of key order.
+		order = " ORDER BY record_key"
+	}
+	rows, err := reader.QueryContext(ctx, `SELECT data FROM `+table+` WHERE workspace_key=? AND field='oauthApplications' AND `+match+order+` LIMIT 1`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return domain.OAuthApplication{}, err
 	}

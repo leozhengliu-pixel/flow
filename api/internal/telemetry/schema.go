@@ -127,6 +127,14 @@ const (
 	ReviewListRows
 	ReviewListLinkedIssues
 	ReviewListFavorites
+	AuthenticationSession
+	AuthenticationBearer
+	WorkspaceFreshness
+	ProjectDetailPointPolicy
+	ProjectDetailPointRead
+	ProjectDetailFallbackAccess
+	ProjectDetailAccessCheck
+	ResourceCredentialCheck
 	stageCount
 )
 
@@ -156,6 +164,9 @@ var stageNames = [stageCount]string{
 	"db.commit.journal", "db.commit.sql", "db.commit.events",
 	"sync.snapshot.preflight",
 	"reviews.list.policy", "reviews.list.rows", "reviews.list.linked_issues", "reviews.list.favorites",
+	"authentication.session", "authentication.bearer", "authorization.workspace_freshness",
+	"project.detail.point_policy", "project.detail.point_read", "project.detail.fallback_access",
+	"project.detail.access_check", "resource.credential_check",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

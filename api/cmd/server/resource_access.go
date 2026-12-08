@@ -7,6 +7,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func recordAccessRoute(r *http.Request) (kind, ref string, ok bool) {
@@ -18,6 +19,11 @@ func recordAccessRoute(r *http.Request) (kind, ref string, ok bool) {
 		return "", "", false
 	}
 	return parts[1], parts[2], true
+}
+
+func projectDetailRequest(r *http.Request) bool {
+	kind, _, ok := recordAccessRoute(r)
+	return ok && kind == "projects"
 }
 
 func (s *server) requestResourceRead(r *http.Request, workspace, userID string) *resourceReadHandoff {
@@ -36,14 +42,18 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			return result
 		}
 	}
-	// The point reader can recover a fresh SQL snapshot on retry, even when
-	// a cookie request's installed source is behind.
 	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
 	for attempt := 0; ; attempt++ {
-		if point {
-			result.owner, result.access, result.err = s.store.BeginPointProjectRead(r.Context(), workspace, userID, key, ref)
-		}
-		if !point || errors.Is(result.err, store.ErrPointAuthorizationSource) {
+		switch {
+		case point:
+			timing := telemetry.Begin(r.Context(), telemetry.ProjectDetailPointRead)
+			result.owner, result.access, result.err = s.store.PreparePointProjectRead(r.Context(), workspace, userID, key, ref)
+			timing.End()
+		case kind == "projects":
+			timing := telemetry.Begin(r.Context(), telemetry.ProjectDetailFallbackAccess)
+			result.owner, result.access, result.err = s.store.PrepareProjectRead(r.Context(), workspace, userID, key, ref)
+			timing.End()
+		default:
 			ctx := r.Context()
 			if result.bounded {
 				// Policy resolution can retain application metadata as well as the detail reader.
@@ -60,6 +70,11 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			result.released = false
 			if result.owner != nil {
 				result.data, result.allowed = result.owner.Data, result.owner.Allowed
+				if !result.bounded {
+					// The legacy projection owns its Go values without an admission lease.
+					result.owner.Close()
+					result.owner = nil
+				}
 			}
 			break
 		}
@@ -96,7 +111,18 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			issueRecordsErrorFor(w, r, err)
 			return true
 		}
-		if err := s.store.ValidateAccess(r.Context(), result.access); err != nil {
+		var timing telemetry.Timing
+		if kind == "projects" {
+			timing = telemetry.Begin(r.Context(), telemetry.ProjectDetailAccessCheck)
+		}
+		err := s.store.ValidateAccess(r.Context(), result.access)
+		timing.End()
+		if err != nil {
+			// Direct handoff readers have no admitted credential to replay.
+			_, authenticated := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			if kind == "projects" && !authenticated && errors.Is(err, store.ErrAuthForbidden) {
+				err = store.ErrAuthForbidden
+			}
 			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
 				result.release()
 				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
@@ -133,7 +159,15 @@ func (s *server) validateResourceReadAccess(r *http.Request, access store.Access
 }
 
 func (s *server) validateResourceReadCredential(r *http.Request) error {
-	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	credential, authenticated := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if !authenticated {
+		return nil
+	}
+	kind := "session"
+	if credential.apiKey != nil {
+		kind = "bearer"
+	}
+	defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
 	if credential.apiKey != nil && s.store.BoundedMetadataEnabled() {
 		ctx, release := beginIndependentMetadataOutputReads(r.Context())
 		defer release()

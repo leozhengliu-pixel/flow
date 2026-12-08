@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // PointAuthorization owns the principal and source used to check named
@@ -31,10 +32,10 @@ var ErrPointAuthorizationSource = errors.New("point authorization source is unav
 // collections limits SQL recovery to the record collections the caller reads.
 // Workspace identity and team policy are always recovered on this path.
 func (s *SQLiteStore) BeginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, collections ...string) (*PointAuthorization, error) {
-	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10, collections)
+	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10, true, collections)
 }
 
-func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, collections []string) (_ *PointAuthorization, err error) {
+func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, recoverCollections bool, collections []string) (_ *PointAuthorization, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -79,6 +80,9 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	}
 	current := r.owner.source != nil && !r.owner.source.behind.Load() && policy.Workspace.ID == stamp.workspaceID &&
 		(installed == stamp || epoch == "" && installed.revision < 0)
+	if !recoverCollections && (!current || epoch == "") {
+		return nil, ErrPointAuthorizationSource
+	}
 	if current {
 		r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	} else if epoch == "" {
@@ -178,13 +182,19 @@ func (r *PointAuthorization) ProjectAllowed(ctx context.Context, ref string) (bo
 	return (&ResourceAuthorizationRead{owner: r.owner}).installed(ctx, &r.policy, "projects", ref)
 }
 
-// BeginPointProjectRead transfers the selected detail and its allowance to
-// the same response owner used by the canonical resource read.
-func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, userID string, key *domain.APIKey, ref string) (_ *ResourceRead, access AccessContext, err error) {
-	if workspace == "" || userID == "" {
+// PreparePointProjectRead returns the detail selected under its point policy.
+// The caller must validate the returned access immediately before delivery.
+func (s *SQLiteStore) PreparePointProjectRead(ctx context.Context, workspace, userID string, key *domain.APIKey, ref string) (_ *ResourceRead, access AccessContext, err error) {
+	if workspace == "" || userID == "" || ref == "" {
 		return nil, access, ErrAuthForbidden
 	}
-	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, resourceReadCanonicalFields)
+	timing := telemetry.Begin(ctx, telemetry.ProjectDetailPointPolicy)
+	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, false, nil)
+	if errors.Is(err, ErrPointAuthorizationSource) {
+		defer timing.End()
+		return s.prepareProjectRead(ctx, workspace, userID, key, ref, true)
+	}
+	timing.End()
 	if err != nil {
 		return nil, access, err
 	}
@@ -194,19 +204,17 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 		}
 	}()
 	owner := point.owner
-	// Detail reads without a journal use the canonical fallback if the
-	// installed revision cannot be verified.
-	if owner.source.Stamp() != point.policy.stamp {
-		return nil, access, ErrPointAuthorizationSource
-	}
 	data, err := owner.installed(ctx, &point.policy, "projects", ref)
 	if err == nil {
 		owner.Data, owner.Allowed, err = resourceReadMetadata(&point.policy, data, "projects", ref)
 	}
 	if err == nil {
-		err = owner.filterRestrictedDocumentLinks(ctx, &point.policy, &owner.Data, point)
+		err = owner.filterRestrictedDocumentLinks(ctx, &point.policy, &owner.Data, func(document domain.Document) (domain.Bootstrap, error) {
+			return point.DocumentPolicy(document), nil
+		})
 	}
-	if err == nil {
+	if err == nil && !owner.Allowed {
+		// Refusals end in middleware, before the delivery check can retry.
 		err = point.Validate(ctx)
 	}
 	if err != nil {

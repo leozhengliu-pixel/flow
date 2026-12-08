@@ -12,7 +12,7 @@ import (
 
 // Project and initiative detail carry denormalized document links. Check the
 // ACLs of the restricted documents among those references before returning them.
-func (r *ResourceRead) filterRestrictedDocumentLinks(ctx context.Context, p *resourceAccessPolicy, data *domain.Bootstrap, point *PointAuthorization) error {
+func (r *ResourceRead) filterRestrictedDocumentLinks(ctx context.Context, p *resourceAccessPolicy, data *domain.Bootstrap, policyForDocument func(domain.Document) (domain.Bootstrap, error)) error {
 	var ids []string
 	for _, project := range data.Projects {
 		for _, resource := range project.Resources {
@@ -35,16 +35,20 @@ func (r *ResourceRead) filterRestrictedDocumentLinks(ctx context.Context, p *res
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	visible := func(document domain.Document) bool {
+	visible := func(document domain.Document) (bool, error) {
 		policy, scope := p.metadata, p.teams
-		if point != nil {
-			policy = point.DocumentPolicy(document)
-			teams := visibleTeamSet(&policy, point.Viewer.ID, point.Role)
-			scope = viewerTeamScope(policy, teams, point.Viewer.ID, point.Role)
+		if policyForDocument != nil {
+			var err error
+			policy, err = policyForDocument(document)
+			if err != nil {
+				return false, err
+			}
+			teams := visibleTeamSet(&policy, policy.Viewer.ID, policy.ViewerRole)
+			scope = viewerTeamScope(policy, teams, policy.Viewer.ID, policy.ViewerRole)
 		}
 		links := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
 		return bootstrapDocumentVisible(&policy, document, scope, links) &&
-			(!p.selected() || documentWithinKeyTeams(document, p.key, links))
+			(!p.selected() || documentWithinKeyTeams(document, p.key, links)), nil
 	}
 	hidden := make(map[string]bool)
 	for chunk := range slices.Chunk(ids, 64) {
@@ -56,7 +60,7 @@ func (r *ResourceRead) filterRestrictedDocumentLinks(ctx context.Context, p *res
 	return nil
 }
 
-func (r *ResourceRead) readRestrictedDocumentLinks(ctx context.Context, workspace string, ids []string, visible func(domain.Document) bool, hidden map[string]bool) error {
+func (r *ResourceRead) readRestrictedDocumentLinks(ctx context.Context, workspace string, ids []string, visible func(domain.Document) (bool, error), hidden map[string]bool) error {
 	s := r.store
 	clause, args := bindList("record_key", ids)
 	restricted := s.jsonText("data", "restricted")
@@ -68,15 +72,14 @@ func (r *ResourceRead) readRestrictedDocumentLinks(ctx context.Context, workspac
 	where := "workspace_key=? AND field='documents' AND " + clause + " AND " + restricted
 	args = append([]any{workspace}, args...)
 	columns := []string{"record_key", s.jsonText("data", "creator.id"), s.jsonText("data", "teamIds"), s.jsonText("data", "inheritedTeamIds"), s.jsonText("data", "permissions")}
-	release, err := r.transientRows(ctx, columns, where, args...)
-	if err != nil {
+	if err := r.preflight(ctx, columns, where, args...); err != nil {
 		return err
 	}
-	defer release()
 	rows, err := s.db.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM workspace_metadata_records WHERE "+where, args...)
 	if err != nil {
 		return err
 	}
+	var documents []domain.Document
 	defer rows.Close()
 	for rows.Next() {
 		document := domain.Document{Restricted: true}
@@ -98,9 +101,21 @@ func (r *ResourceRead) readRestrictedDocumentLinks(ctx context.Context, workspac
 				}
 			}
 		}
-		if !visible(document) {
+		documents = append(documents, document)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Scoped policy may need to query a linked team's ACL in this transaction.
+	rows.Close()
+	for _, document := range documents {
+		allowed, err := visible(document)
+		if err != nil {
+			return err
+		}
+		if !allowed {
 			hidden[document.ID] = true
 		}
 	}
-	return rows.Err()
+	return nil
 }

@@ -5,11 +5,11 @@
     "beginPointAuthorization": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains a certified installed generation or recovers the caller's collections and principal policy from one repeatable SQL snapshot. Releases the transaction before returning the owned source. Delivery checks the live workspace identity and authorization epoch and uses the full revision for journal-free compatibility.",
+      "reason": "Retains a certified installed generation or recovers the caller's collections and principal policy from one repeatable SQL snapshot. Project detail uses this entry point for the installed generation and reads scoped SQL policy when stale. Delivery checks the live workspace identity and authorization epoch.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Project details and history, presence, recent visits, document authorization, and triage suggestions need only the records involved in the request.",
-      "callers": ["BeginPointAuthorization", "BeginPointProjectRead"]
+      "callers": ["BeginPointAuthorization", "PreparePointProjectRead"]
     }
   }
 }

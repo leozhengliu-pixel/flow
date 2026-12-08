@@ -683,6 +683,8 @@ dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePointAuthorizationBudget
 dialect	./cmd/server	TestScalePresencePermissionGolden
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
+dialect	./cmd/server	TestScaleProjectDetailRequestWork
+dialect	./cmd/server	TestScaleProjectDetailStalePolicyChanges
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
@@ -1975,6 +1977,7 @@ dialect	./internal/store	TestScaleMigrateOAuthIdentityDifferential
 dialect	./internal/store	TestScaleMigratePolicyPermissionDifferential
 dialect	./internal/store	TestScaleMigrateResidentPolicyReaders
 dialect	./internal/store	TestScaleMixedReplicaWrites
+dialect	./internal/store	TestScaleMySQLOAuthCredentialIndex
 dialect	./internal/store	TestScaleMySQLStaleSessionToken
 dialect	./internal/store	TestScaleNotificationCredentialBinding
 dialect	./internal/store	TestScaleOffHasNoRowTriggers
@@ -1996,9 +1999,11 @@ dialect	./internal/store	TestScaleOwnedChildReadGeneration
 dialect	./internal/store	TestScalePagesRespectEncodedBudgetAndCanonicalShapes
 dialect	./internal/store	TestScalePeerStateAcceptsExactLogicalSourceWithoutPolicyRebuild
 dialect	./internal/store	TestScalePointCallbacksRejectUnavailableRequirements
+dialect	./internal/store	TestScalePointProjectDetailRecovery
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
+dialect	./internal/store	TestScaleProjectDetailJournalOff
 dialect	./internal/store	TestScaleProjectLinkedDocumentCreateBudget
 dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
