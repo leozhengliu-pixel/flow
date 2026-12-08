@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Declare a safe media type for untyped streamed responses and derive reply subscription lookup keys in MySQL with the existing index format.
+- Reduce project detail latency on PostgreSQL when the installed authorization snapshot is stale.
 - Scope issue creation's project progress work to affected projects and report target preparation, receipt, response, and publication timings separately.
 - Recover stale project detail from the project's own policy records and check live access again at delivery.
 - Reduce project detail credential queries and duplicate access checks while checking live credentials and access before delivery. Report separate timings for browser sessions, bearer keys, and project authorization.

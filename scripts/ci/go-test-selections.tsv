@@ -2003,6 +2003,7 @@ dialect	./internal/store	TestScalePointProjectDetailRecovery
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
+dialect	./internal/store	TestScaleProjectDetailCatalogGaps
 dialect	./internal/store	TestScaleProjectDetailJournalOff
 dialect	./internal/store	TestScaleProjectLinkedDocumentCreateBudget
 dialect	./internal/store	TestScaleProjectLinkedIssueCreateBudget

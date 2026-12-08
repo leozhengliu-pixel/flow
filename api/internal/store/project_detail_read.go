@@ -276,10 +276,18 @@ func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspa
 						(relation='slugSuffix' AND value_hash=?))`
 				args = append(args, workspace, metadataFingerprint([]byte(ref)), metadataFingerprint([]byte(domain.SlugSuffix(ref))))
 				if missing || omissions != 0 {
-					where += ` UNION SELECT p.record_key FROM workspace_metadata_records p
-						WHERE p.workspace_key=? AND p.field='projects' AND NOT EXISTS (
-							SELECT 1 FROM metadata_catalog c WHERE c.workspace_key=? AND c.field='projects'
-							AND c.record_key=p.record_key AND c.omitted=0)`
+					if s.dialect == "postgres" {
+						// A set difference avoids PostgreSQL comparing the two key
+						// collections in a nested loop when its row estimates are low.
+						where += ` UNION (
+							SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects'
+							EXCEPT SELECT record_key FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND omitted=0)`
+					} else {
+						where += ` UNION SELECT p.record_key FROM workspace_metadata_records p
+							WHERE p.workspace_key=? AND p.field='projects' AND NOT EXISTS (
+								SELECT 1 FROM metadata_catalog c WHERE c.workspace_key=? AND c.field='projects'
+								AND c.record_key=p.record_key AND c.omitted=0)`
+					}
 					args = append(args, workspace, workspace)
 				}
 				where += ")"
