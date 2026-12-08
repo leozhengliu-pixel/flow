@@ -5,6 +5,29 @@ import { readLocalRow } from './local-store/fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
 import type { FlowDocument } from '../src/types/flow'
 
+test('keeps the Team Issues document when a background import fails', async ({ page, request, workspaceKey }) => {
+  const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
+  await setAcceptanceAppearance(page, { locale: 'en-US', colorScheme: 'light' }, workspaceKey)
+  const path = `/${workspaceKey}/team/${team.key}/all`
+  const documents: string[] = []
+  page.on('request', request => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(new URL(request.url()).pathname)
+  })
+
+  await page.goto(path, { waitUntil: 'commit' })
+  await page.locator('.workspace-menu-trigger:visible').click()
+  const switcher = page.locator('[data-workspace-switch-trigger]')
+  await expect(switcher).toBeVisible()
+
+  const dispatched = await page.evaluate(() => {
+    const payload = new TypeError('Failed to fetch dynamically imported module: /assets/detail-pane.js')
+    return window.dispatchEvent(Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload }))
+  })
+  expect(dispatched, 'the failed preload must reject to its caller').toBe(true)
+  await expect(switcher).toBeVisible()
+  expect(documents).toEqual([path])
+})
+
 test('keeps the workspace menu open during a verified team Issues rebuild', async ({ page, request, workspaceKey }) => {
   const { workspace, viewer, teams: [team], states } = await workspaceBootstrap(request, workspaceKey)
   const next = await createFixtureWorkspace(request, 'Field Office', `browser-${randomUUID()}`)
