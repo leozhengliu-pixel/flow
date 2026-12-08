@@ -13,6 +13,8 @@ const issueTitleSelector = '[contenteditable=true][aria-label="Issue title"], [c
 const issueTitle = page => page.locator(issueTitleSelector).filter({ visible: true }).first()
 const documentButton = /^(New document|新建文档)$/
 const docsMenu = /^(Documents|文档)$/
+// Radix opens on pointerdown. Measure the visible menu item from that input.
+const projectResourceMenuFeedback = { selector: '.project-overview__resource-menu [role="menuitem"]', input: 'pointerdown' }
 const post = (path, status = 201) => ({ method: 'POST', path, status, unique: status === 201 })
 const patch = path => ({ method: 'PATCH', path, status: 200 })
 const remove = path => ({ method: 'DELETE', path, status: 204 })
@@ -95,7 +97,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     if (parent === 'team') await open('Open team Documents', docs, trigger)
     else {
       await openProjectResources('Open project Overview', trigger)
-      await click('Open Add document or link menu', trigger, visible(menu(/Create new document|创建新文档|新建文档/)))
+      await click('Open Add document or link menu', trigger, visible(menu(/Create new document|创建新文档|新建文档/)), { frameFeedback: projectResourceMenuFeedback })
     }
     const create = parent === 'team' ? trigger : menu(/Create new document|创建新文档|新建文档/)
     const created = await click('Create document and open the editor', create, visible(editor(page)), {
@@ -202,7 +204,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
     const add = button(/Add document or link|添加文档或链接/)
     const addLink = menu(/Add a link|添加链接/)
     await openProjectResources('Open project Overview', add)
-    await click('Open project resources menu', add, visible(addLink))
+    await click('Open project resources menu', add, visible(addLink), { frameFeedback: projectResourceMenuFeedback })
     const dialog = page.getByRole('dialog', { name: /Add link to project|向项目添加链接|添加链接/ }).first()
     await click('Choose Add a link', addLink, visible(dialog))
     const url = `https://handbook.example.test/${prefix.toLowerCase()}/project`
@@ -363,15 +365,30 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
   await run('issue-layouts-and-filters', async () => {
     await open('Open issue list', issues, issueRows(page))
     const display = button(/^(Display|Display options|显示|显示选项)$/)
+    const board = '[data-board-add-issue], [role="list"][aria-label="Issue board"], [role="list"][aria-label="事项看板"]'
+    const layouts = page.locator('[data-issue-display-menu] [role="tablist"]')
     for (const [name, target, result] of [
-      ['Board', /^(Board|看板)$/, '[data-board-add-issue], [role="list"][aria-label="Issue board"], [role="list"][aria-label="事项看板"]'],
+      ['Board', /^(Board|看板)$/, board],
       ['List', /^(List|列表)$/, '[data-issue-row-id]'],
     ]) {
-      const choice = page.getByRole('tab', { name: target }).filter({ visible: true }).last()
+      const choice = layouts.getByRole('tab', { name: target })
       await click('Open Display options', display, visible(choice), {
         frameFeedback: { selector: '[data-issue-display-menu] [role="tablist"] [role="tab"]', text: target },
       })
-      await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()), { frameFeedback: { selector: result } })
+      await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()), {
+        frameFeedback: { selector: result },
+        // With the card limit, six desktop Board samples were 29-39 ms. The
+        // 306 ms sample coincided with a store rebuild. Repeat once from List.
+        ...(name === 'Board' && { restoreForFeedbackRetry: async () => {
+          const select = target => mobile ? target.tap({ timeout }) : target.click({ timeout })
+          const list = layouts.getByRole('tab', { name: /^(List|列表)$/ })
+          if (!await list.isVisible()) await select(display)
+          await select(list)
+          await gone(page.locator(board).filter({ visible: true }).first())()
+          await visible(issueRows(page))()
+          if (!await choice.isVisible()) await select(display)
+        } }),
+      })
       await page.keyboard.press('Escape')
     }
     await open('Open workspace Issues for the cross-team filters', `${root}/issues/all`, issueRows(page))
@@ -535,7 +552,11 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       frameFeedback: { selector: switchSelector, input: 'pointerdown' },
     })
     const alternate = page.getByText('Field Office', { exact: true }).filter({ visible: true }).first()
-    await act('Open workspace picker', () => mobile ? switcher.tap() : switcher.hover(), visible(alternate))
+    await step('Open workspace picker', {
+      ...(mobile ? { click: switcher } : { hover: switcher }),
+      done: visible(alternate),
+      frameFeedback: { selector: '.workspace-option-name', text: /^Field Office$/, input: mobile ? 'click' : 'pointerover' },
+    })
     await click('Switch to Field Office', alternate, route(page, new RegExp(`/${seed.alternate}(?:/|$)`)))
     await open('Open personal profile settings', `/${seed.alternate}/settings/account/profile`, page.getByText(/^(Profile|个人资料)$/).filter({ visible: true }).last())
     await open('Open workspace settings', `${root}/settings/workspace`, page.getByText('Harbor Works', { exact: true }).filter({ visible: true }).first())

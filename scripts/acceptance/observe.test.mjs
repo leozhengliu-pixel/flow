@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { armVisibleFeedback, requestFailures, watch } from './observe.mjs'
+import { armVisibleFeedback, requestFailures, steps, watch } from './observe.mjs'
 
 test('context closure bounds worker requests without a terminal event', t => {
   const origin = 'http://127.0.0.1:8080'
@@ -147,7 +150,7 @@ test('submit feedback measures from click until the dialog is hidden', async () 
   assert.equal(await observation.result, 90)
 })
 
-for (const input of ['contextmenu', 'pointerdown']) {
+for (const input of ['contextmenu', 'pointerdown', 'pointerover']) {
   test(`menu feedback starts at ${input} and measures a slow paint`, async () => {
     const browser = frameFixture()
     const observation = browser.arm({ selector: '#menu-item', input })
@@ -160,5 +163,46 @@ for (const input of ['contextmenu', 'pointerdown']) {
     browser.show('#menu-item')
     browser.paint(790)
     assert.equal(await observation.result, 340)
+  })
+}
+
+for (const { samples, failed, error } of [
+  { samples: [299], failed: false },
+  { samples: [300, 299], failed: false },
+  { samples: [306, 300], failed: true },
+  { samples: [null], failed: true },
+  { samples: [306], failed: true, error: 'required UI disappeared' },
+]) {
+  test(`feedback retry with samples ${JSON.stringify(samples)}${error ? ' and an action error' : ''}`, async t => {
+    const output = await mkdtemp(join(tmpdir(), 'flow-feedback-'))
+    t.after(() => rm(output, { recursive: true, force: true }))
+    let hovered = 0, restored = 0
+    const trigger = {
+      async waitFor() {},
+      async hover() { hovered++ },
+      async evaluateHandle(_arm, options) {
+        assert.equal(options.input, 'pointerover')
+        assert.ok(hovered < samples.length)
+        const state = { clickAt: Date.now(), result: samples[hovered], stop() {} }
+        return { async evaluate(read, argument) { return read(state, argument) }, async dispose() {} }
+      },
+    }
+    const page = { url: () => 'http://localhost', async screenshot() {} }
+    const meter = steps({}, page, { requests: [], errors: [] }, output, 'desktop-en')
+    const record = await meter.run('picker', () => meter.step('Open picker', {
+      hover: trigger,
+      frameFeedback: { selector: '#menu-item', input: 'pointerover' },
+      async done() { if (error) throw new Error(error) },
+      async restoreForFeedbackRetry() { assert.equal(hovered, 1); restored++ },
+    }), { trace: false })
+
+    assert.equal(hovered, samples.length)
+    assert.equal(restored, samples.length - 1)
+    assert.equal(record.actions.length, 1)
+    const [entry] = record.actions
+    assert.equal(entry.feedbackMs, samples[0])
+    assert.equal(entry.feedbackRetry?.feedbackMs, samples[1])
+    assert.equal(entry.problems.includes('feedback budget: <300 ms'), failed)
+    assert.equal(record.error, error)
   })
 }

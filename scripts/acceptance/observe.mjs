@@ -2,6 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const timeout = 16_000
+const feedbackBudgetMs = 300
+const feedbackBudgetProblem = `feedback budget: <${feedbackBudgetMs} ms`
 const livePath = '/api/realtime/events'
 const anonymousPaths = new Set(['/api/auth/session', '/api/account/bootstrap'])
 const expectedAnonymous = request => request.method === 'GET' && anonymousPaths.has(request.path) && request.status === 401 && request.anonymous
@@ -172,22 +174,23 @@ function responseFor(page, { method, path, status }) {
 
 export function steps(context, page, monitor, output, scenario, onJourney, touch) {
   const dir = join(output, scenario)
-  let journey, actions, lastFailure
+  let journey, actions
   const label = () => `.${actions.length}`
   const short = error => String(error.message ?? error).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' ').slice(0, 500)
-  async function step(name, { click, button, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
-    const entry = { name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }) }
-    actions.push(entry)
+  const newAction = (name, { write, firstUsable }) => ({
+    name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }),
+  })
+  async function measure(entry, { click, hover, button, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
     const match = write && (item => item.method === write.method && (typeof write.path === 'string' ? item.path === write.path : write.path.test(item.path)))
     const startIndex = monitor.requests.length
+    const trigger = click ?? hover
     let clickAt, visibleAt, completeAt
     let response, frameObserver
     try {
       let handle
-      if (click) await click.waitFor({ state: 'visible', timeout })
+      if (trigger) await trigger.waitFor({ state: 'visible', timeout })
       if (frameFeedback) {
-        const trigger = click ?? page.locator('html')
-        frameObserver = await trigger.evaluateHandle(armVisibleFeedback, { ...frameFeedback, limit: timeout })
+        frameObserver = await (trigger ?? page.locator('html')).evaluateHandle(armVisibleFeedback, { ...frameFeedback, limit: timeout })
       } else if (click) {
         handle = `${scenario}-${journey}${label()}`
         await click.evaluate((element, key) => element.addEventListener('click', () => {
@@ -197,7 +200,8 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       entry.at = Date.now()
       const sent = write ? responseFor(page, write) : Promise.resolve()
       sent.catch(() => {})
-      if (!click) await act()
+      if (hover) await hover.hover({ timeout })
+      else if (!click) await act()
       else if (touch && !button) await click.tap({ timeout })
       else await click.click({ button, timeout })
       if (handle) clickAt = await page.evaluate(key => window[key], handle).catch(() => undefined)
@@ -218,7 +222,6 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       entry.error = short(error)
       if (visibleAt) entry.feedbackMs = round(visibleAt - (clickAt ?? entry.at))
       entry.elapsedMs = Date.now() - entry.at
-      lastFailure = entry
     } finally {
       if (frameObserver) {
         // Keep the polling measurement for comparison with older replays.
@@ -226,7 +229,7 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
         const elapsed = await frameObserver.evaluate((state, failed) => {
           if (failed) state.stop()
           return state.result
-        }, lastFailure === entry).catch(() => null)
+        }, entry.error !== undefined).catch(() => null)
         entry.feedbackMs = elapsed === null ? null : round(Math.max(0, elapsed))
         await frameObserver.dispose()
       }
@@ -239,18 +242,32 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       }))
       if (write.unique && writes.filter(item => item.status === write.status).length > 1) entry.problems.push('more than one successful create')
     }
-    if (!navigation && (entry.feedbackMs === null || entry.feedbackMs >= 300)) entry.problems.push('feedback budget: <300 ms')
+    if (!navigation && (entry.feedbackMs === null || entry.feedbackMs >= feedbackBudgetMs)) entry.problems.push(feedbackBudgetProblem)
     if (entry.completionMs === null || firstUsable && entry.completionMs >= (firstUsable === 'warm' ? 3000 : 6000)) {
       entry.problems.push(firstUsable ? `${firstUsable} first usable page budget` : 'action did not complete')
     }
-    if (lastFailure === entry) throw new Error(entry.error)
+    if (entry.error !== undefined) throw new Error(entry.error)
+    return response
+  }
+
+  async function step(name, options) {
+    const entry = newAction(name, options)
+    actions.push(entry)
+    const response = await measure(entry, options)
+    if (options.restoreForFeedbackRetry && options.frameFeedback && !entry.write &&
+        entry.feedbackMs !== null && entry.feedbackMs >= feedbackBudgetMs &&
+        entry.problems.length === 1 && entry.problems[0] === feedbackBudgetProblem) {
+      await options.restoreForFeedbackRetry()
+      const retry = entry.feedbackRetry = newAction(name, options)
+      await measure(retry, options)
+      if (!retry.problems.length) entry.problems.pop()
+    }
     return response
   }
 
   async function run(name, body, { trace = true } = {}) {
     journey = name
     actions = []
-    lastFailure = undefined
     const record = { name, actions, at: Date.now(), url: new URL(page.url(), 'http://localhost').pathname }
     const errorFrom = monitor.errors.length
     if (trace) await context.tracing.startChunk({ title: `${scenario}: ${name}` })
