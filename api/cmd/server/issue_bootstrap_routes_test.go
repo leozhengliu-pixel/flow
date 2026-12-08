@@ -142,10 +142,10 @@ type issueBootstrapRoutesCase struct {
 }
 
 type issueBootstrapRoutesTrace struct {
-	producerDone                   bool
-	producerWrites, replay, direct int
-	held                           int
-	scope                          *requestResourceReads
+	producerDone                             bool
+	producerWrites, replayBytes, directBytes int
+	held                                     int
+	scope                                    *requestResourceReads
 }
 
 type issueBootstrapRoutesProducer struct {
@@ -187,9 +187,9 @@ type issueBootstrapRoutesNetwork struct {
 
 func (w *issueBootstrapRoutesNetwork) Write(body []byte) (int, error) {
 	if w.trace.producerDone {
-		w.trace.replay++
+		w.trace.replayBytes += len(body)
 	} else {
-		w.trace.direct++
+		w.trace.directBytes += len(body)
 	}
 	return w.ResponseRecorder.Write(body)
 }
@@ -318,10 +318,12 @@ func TestIssueBootstrapRegisteredRoutes(t *testing.T) {
 						t.Fatal("signed bootstrap left upload references or produced no signed URLs")
 					}
 					if test.spool >= 4<<20 {
-						if oldTrace.replay == 0 || boundedTrace.replay == 0 || oldTrace.direct != 0 || boundedTrace.direct != 0 {
-							t.Fatal("full bootstrap spool did not detach and replay both encoders", oldTrace, boundedTrace)
+						const firstPage = 64 << 10
+						if oldTrace.replayBytes != len(old.body) || oldTrace.directBytes != 0 ||
+							boundedTrace.directBytes != firstPage || boundedTrace.replayBytes != len(bounded.body)-firstPage {
+							t.Fatal("full bootstrap spool did not detach after the bounded first page", oldTrace, boundedTrace)
 						}
-					} else if oldTrace.direct == 0 || boundedTrace.direct == 0 {
+					} else if oldTrace.directBytes == 0 || boundedTrace.directBytes <= 64<<10 {
 						t.Fatal("small bootstrap spool did not exercise direct overflow", oldTrace, boundedTrace)
 					}
 				}

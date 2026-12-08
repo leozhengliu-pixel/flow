@@ -114,9 +114,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
-		"../../cmd/server/comment_action_writes.go":           "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
-		"../../cmd/server/general_bootstrap.go":               "fd409e5e3f598a173f14c29baed0f50da317b7be123325f6b15f7e87c38b979c",
-		"../../cmd/server/issue_bootstrap_stream.go":          "4f523ad370b318c0885696f406c0f93e7757af1bfc23dfcfb54092219e997171",
+		"../../cmd/server/comment_action_writes.go": "5765c0ab53a9346be3631aa48ab3d55c96204256e4ce63bdc5eb31db83983c39",
+		"../../cmd/server/general_bootstrap.go":     "fd409e5e3f598a173f14c29baed0f50da317b7be123325f6b15f7e87c38b979c",
+		// First-page delivery begins after the owned read validates its authority.
+		"../../cmd/server/issue_bootstrap_stream.go":          "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
 		"../../cmd/server/issue_create_targets.go":            "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		"../../cmd/server/issue_record_authorization_read.go": "7261b8e7d02dce399dd09cf24bd5447b5cc405acd638c742ed1ee8d5b862cb89",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
@@ -147,7 +148,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
 		"bootstrap_issue_walk.go":                             "d3e058f3228cbb9c62d9e3844c25c5b07b29435415c95902c8e44a885ced6c92",
-		"bootstrap_projection_read.go":                        "077b6112ff219edfaa4c65d18b0fc04521937ecf8403fa9fb572ede3947dfc3c",
+		"bootstrap_projection_read.go":                        "d2cdaa95bdd6cae5b8b4192db1d3fbb4939dc5e3c2caa0ca51bce2cbd805a600",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "4c56cbee0ff4e8e6cfb40b1b38044d05c907ee1604f71e877b775c46b1cac137",
 		"cycle_schedule_write.go":                             "29a89aa6c94f2c8fa147b40b1e33a207556d824d951cd2bca9570de40ec50f22",
