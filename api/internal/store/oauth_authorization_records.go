@@ -19,14 +19,54 @@ func oauthPolicyMetadata(ctx context.Context, tx metadataReader, workspace, lock
 	return readOAuthPolicy(ctx, tx, workspace, "field='oauthApplications'", nil, lock)
 }
 
-func (s *SQLiteStore) oauthPollingPolicy(ctx context.Context, workspace, clientID string) (domain.Bootstrap, error) {
-	clause := "(field='oauthApplications' AND " + s.jsonText("data", "clientId") + "=?)"
-	return readOAuthPolicy(ctx, s.db, workspace, clause, []any{clientID}, "")
+func (s *SQLiteStore) oauthCredentialPolicy(ctx context.Context, workspace, clientID string) (domain.Bootstrap, error) {
+	var policy domain.Bootstrap
+	var err error
+	switch {
+	case s.dialect == "mysql":
+		query, args := mysqlOAuthCredentialPolicyQuery(workspace, clientID)
+		policy, err = decodeOAuthPolicy(s.db.QueryContext(ctx, query, args...))
+	case ctx.Value(pollingCredentialKey{}) == true:
+		clause := "(field='oauthApplications' AND " + s.jsonText("data", "clientId") + "=?)"
+		policy, err = readOAuthPolicy(ctx, s.db, workspace, clause, []any{clientID}, "")
+	default:
+		policy, err = oauthPolicyMetadata(ctx, s.db, workspace, "")
+	}
+	policy.OAuthApplications = slices.DeleteFunc(policy.OAuthApplications, func(app domain.OAuthApplication) bool { return app.ClientID != clientID })
+	return policy, err
+}
+
+func mysqlOAuthCredentialPolicyQuery(workspace, clientID string) (string, []any) {
+	const selectRow = `SELECT field,record_key,data FROM `
+	const settings = selectRow + `workspace_metadata_records WHERE workspace_key=? AND `
+	const apps = selectRow + `workspace_metadata_records FORCE INDEX (` + mysqlOAuthClientIndexName + `) WHERE workspace_key=? AND field='oauthApplications' AND `
+	// Preserve application precedence by record key, including legacy rows
+	// whose client ID only the Go decoder can establish.
+	return settings + `field='workspaceSettings' AND record_key='reviewThirdPartyApplications' UNION ALL ` +
+			settings + `field='settings' AND record_key='applicationPolicies' UNION ALL ` +
+			apps + `oauth_client_digest=UNHEX(SHA2(?,256)) UNION ALL ` +
+			apps + `oauth_client_digest IS NULL ORDER BY field,record_key`,
+		[]any{workspace, workspace, workspace, clientID, workspace}
+}
+
+func (s *SQLiteStore) oauthClientLookup(client, clientID string) (table, predicate string, args []any) {
+	table = "workspace_metadata_records"
+	predicate = s.metadataRecordKeyEquals(client, "?")
+	args = []any{clientID}
+	if s.dialect == "mysql" && clientID != "" {
+		table += " FORCE INDEX (" + mysqlOAuthClientIndexName + ")"
+		predicate = "(oauth_client_digest=UNHEX(SHA2(?,256)) OR oauth_client_digest IS NULL) AND " + predicate
+		args = append(args, clientID)
+	}
+	return table, predicate, args
 }
 
 func readOAuthPolicy(ctx context.Context, tx metadataReader, workspace, appClause string, args []any, lock string) (domain.Bootstrap, error) {
+	return decodeOAuthPolicy(tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND record_key='reviewThirdPartyApplications') OR (field='settings' AND record_key='applicationPolicies') OR `+appClause+`)`+lock, append([]any{workspace}, args...)...))
+}
+
+func decodeOAuthPolicy(rows *sql.Rows, err error) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{Settings: map[string]any{}}
-	rows, err := tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND record_key='reviewThirdPartyApplications') OR (field='settings' AND record_key='applicationPolicies') OR `+appClause+`)`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return data, err
 	}

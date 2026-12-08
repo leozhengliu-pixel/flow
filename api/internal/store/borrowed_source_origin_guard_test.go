@@ -41,6 +41,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// The startup OAuth client index migration retains no workspace reader.
 	// SQLite editor save admission owns only workspace keys and waiters.
 	// A test observer of a statement's written bytes reads only the count.
 	// WAL search routing runs after an inherited reader check. It selects a
@@ -125,7 +126,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "b43387a0a7e3a8acc04dcc2b05cb1747e7f637bafec4bade0f582113abbe2e44",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "b63c43cd34ed61aec7b3a0084a07be49b6ac6bc345a9f9bb4f2e43bdf694b801",
+		"database.go":                                         "35ed11d96dcf907175b6369d0f869e78226e5e5a358d680d63d7806a01978e08",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",

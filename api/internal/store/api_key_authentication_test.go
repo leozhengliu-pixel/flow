@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func apiKeyRecordFixture(t testing.TB) (*SQLiteStore, domain.Bootstrap, domain.APIKey) {
@@ -71,9 +73,12 @@ func TestAPIKeyAuthenticationChecksCurrentOAuthPolicyAndAuthorization(t *testing
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "apiKeys", key.ID, key)
 	approved := func(policy *domain.Bootstrap, client string, scopes []string) bool {
 		for _, app := range policy.OAuthApplications {
-			if app.ClientID == client {
-				return !slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(app.Scopes, scope) })
+			if app.ClientID != client {
+				t.Fatal("credential check loaded an unrelated OAuth application")
 			}
+		}
+		if len(policy.OAuthApplications) > 0 {
+			return !slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(policy.OAuthApplications[0].Scopes, scope) })
 		}
 		if !policy.WorkspaceSettings.ReviewThirdPartyApplications {
 			return true
@@ -121,6 +126,88 @@ func TestAPIKeyAuthenticationChecksCurrentOAuthPolicyAndAuthorization(t *testing
 	grant.RevokedAt = &now
 	insertSearchMetadata(t, repo, data.Workspace.URLKey, "oauthAuthorizations", grant.ID, grant)
 	check(ErrAuthForbidden)
+}
+
+func TestScaleMySQLOAuthCredentialIndex(t *testing.T) {
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
+		t.Skip("requires MySQL")
+	}
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	client := idgen.New("credential-client-")
+	if err := f.MutateWorkspace(t.Context(), workspace, "test.seed_credential_lookup", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 400 {
+			id := fmt.Sprintf("%s-%d", client, i)
+			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: id, ClientID: id})
+		}
+		data.OAuthApplications = append(data.OAuthApplications,
+			domain.OAuthApplication{ID: client, ClientID: client, Scopes: []string{"read"}},
+			domain.OAuthApplication{ID: client + "-upper", ClientID: strings.ToUpper(client)},
+			domain.OAuthApplication{ID: client + "-null", ClientID: "null"},
+		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ensureMySQLOAuthClientIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{client, "null", client + "-missing"} {
+		policy, err := f.oauthCredentialPolicy(t.Context(), workspace, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == client+"-missing" {
+			if len(policy.OAuthApplications) != 0 {
+				t.Fatal("missing client matched a stored application")
+			}
+			continue
+		}
+		if len(policy.OAuthApplications) != 1 || policy.OAuthApplications[0].ClientID != id {
+			t.Fatal("client policy loaded the wrong application")
+		}
+	}
+	query, args := mysqlOAuthCredentialPolicyQuery(workspace, client)
+	var plan string
+	if err := f.db.QueryRowContext(t.Context(), "EXPLAIN ANALYZE "+query, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	seek := false
+	for _, line := range strings.Split(plan, "\n") {
+		if strings.Contains(line, "using "+mysqlOAuthClientIndexName) && strings.Contains(line, "oauth_client_digest=") && strings.HasSuffix(strings.TrimSpace(line), " rows=1 loops=1)") {
+			seek = true
+		}
+	}
+	if !seek {
+		t.Fatal("live OAuth policy did not seek to one application row")
+	}
+	// A missing application would let a third-party client through when
+	// review is disabled. Its legacy row must still enforce its own scopes.
+	legacy := client + "-legacy"
+	for _, raw := range []string{
+		fmt.Sprintf(`{"ClientID":%q,"scopes":[]}`, legacy),
+		fmt.Sprintf(`{"clientId":%q,"ClientID":%q,"scopes":[]}`, client, legacy),
+		fmt.Sprintf(`{"clientId":%q,"clientId":null,"scopes":[]}`, legacy),
+		fmt.Sprintf(`{"clientId":%q,"\u0063lientId":%q,"scopes":[]}`, client, legacy),
+	} {
+		insertSearchMetadata(t, f.SQLiteStore, workspace, "oauthApplications", legacy, json.RawMessage(raw))
+		policy, err := f.oauthCredentialPolicy(t.Context(), workspace, legacy)
+		if err != nil || len(policy.OAuthApplications) != 1 || len(policy.OAuthApplications[0].Scopes) != 0 {
+			t.Fatalf("legacy client scope policy was skipped: %v", err)
+		}
+	}
+	ordered := client + "-ordered"
+	insertSearchMetadata(t, f.SQLiteStore, workspace, "oauthApplications", ordered+"-1", domain.OAuthApplication{ClientID: ordered})
+	insertSearchMetadata(t, f.SQLiteStore, workspace, "oauthApplications", ordered+"-2", json.RawMessage(fmt.Sprintf(`{"clientId":%q,"scopes":["read"],"description":"\u0061"}`, ordered)))
+	app, err := f.workspaceOAuthApplication(t.Context(), workspace, ordered)
+	if err != nil || len(app.Scopes) != 0 {
+		t.Fatalf("live credential lookup changed application precedence: %v", err)
+	}
+	insertSearchMetadata(t, f.SQLiteStore, workspace, "oauthApplications", client+"-malformed", json.RawMessage(`{"clientId":1}`))
+	if _, err := f.oauthCredentialPolicy(t.Context(), workspace, client); err == nil {
+		t.Fatal("live credential policy ignored a malformed client identity")
+	}
 }
 
 func TestAPIKeyUsageCoalescesTwentyConcurrentRequestsWithoutWorkspaceWrites(t *testing.T) {

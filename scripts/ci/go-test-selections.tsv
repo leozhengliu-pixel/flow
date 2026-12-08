@@ -1975,6 +1975,7 @@ dialect	./internal/store	TestScaleMigrateOAuthIdentityDifferential
 dialect	./internal/store	TestScaleMigratePolicyPermissionDifferential
 dialect	./internal/store	TestScaleMigrateResidentPolicyReaders
 dialect	./internal/store	TestScaleMixedReplicaWrites
+dialect	./internal/store	TestScaleMySQLOAuthCredentialIndex
 dialect	./internal/store	TestScaleMySQLStaleSessionToken
 dialect	./internal/store	TestScaleNotificationCredentialBinding
 dialect	./internal/store	TestScaleOffHasNoRowTriggers

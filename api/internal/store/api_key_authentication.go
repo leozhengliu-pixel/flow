@@ -84,28 +84,8 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 	if subtle.ConstantTimeCompare([]byte(key.SecretHash), []byte(hash)) != 1 || key.RevokedAt != nil || key.ExpiresAt != nil && !key.ExpiresAt.After(time.Now().UTC()) {
 		return result, ErrAuthForbidden
 	}
-	// The workspace identity is a scalar row in workspace_states; project and
-	// issue collections live elsewhere and are never decoded here.
-	if err := s.db.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspace")+" FROM workspace_states WHERE workspace_key=?", workspace).Scan(&raw); err != nil {
+	if err := s.readLiveKeyPrincipal(ctx, workspace, key.SubjectID(), &result); err != nil {
 		return result, err
-	}
-	if err := json.Unmarshal(raw, &result.Workspace); err != nil {
-		return result, err
-	}
-	role, status, err := s.WorkspaceRole(ctx, result.Workspace.ID, key.SubjectID())
-	if err != nil {
-		return result, err
-	}
-	if status != "active" {
-		return result, ErrAuthForbidden
-	}
-	result.Role = role
-	result.User, err = s.UserByID(ctx, key.SubjectID())
-	if err != nil {
-		return result, err
-	}
-	if !result.User.Active {
-		return result, ErrAuthForbidden
 	}
 	if result.User.App {
 		app, err := s.ApplicationByUser(ctx, result.User.ID)
@@ -161,13 +141,7 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 	}
 	if key.OAuthClientID != "" {
-		var policy domain.Bootstrap
-		var err error
-		if ctx.Value(pollingCredentialKey{}) == true {
-			policy, err = s.oauthPollingPolicy(ctx, workspace, key.OAuthClientID)
-		} else {
-			policy, err = oauthPolicyMetadata(ctx, s.db, workspace, "")
-		}
+		policy, err := s.oauthCredentialPolicy(ctx, workspace, key.OAuthClientID)
 		if err != nil {
 			return result, err
 		}
@@ -177,6 +151,40 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 	}
 	return result, nil
+}
+
+// The workspace identity, membership and account come from one statement.
+func (s *SQLiteStore) readLiveKeyPrincipal(ctx context.Context, workspace, subject string, result *APIKeyAuthentication) error {
+	var raw []byte
+	var workspaceID, status string
+	var email, verified, deleted sql.NullString
+	var active int
+	user := &result.User
+	err := s.db.scanCredentialRow(ctx, `SELECT `+s.jsonText("w.data", "workspace")+`,w.workspace_id,m.role,m.status,
+		u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at
+		FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id
+		JOIN auth_users u ON u.id=m.user_id WHERE w.workspace_key=? AND m.user_id=?`, []any{workspace, subject},
+		&raw, &workspaceID, &result.Role, &status, &user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAuthForbidden
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &result.Workspace); err != nil {
+		return err
+	}
+	if result.Workspace.ID != workspaceID || status != "active" {
+		return ErrAuthForbidden
+	}
+	user.Email, user.EmailVerified, user.Active, user.Deleted = email.String, verified.Valid, active == 1, deleted.Valid
+	if err := s.decorateAppUser(ctx, user); err != nil {
+		return err
+	}
+	if !user.Active {
+		return ErrAuthForbidden
+	}
+	return nil
 }
 
 type apiKeyUse struct {

@@ -282,6 +282,9 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	if applied, err := reopened.migrationApplied(t.Context(), mysqlJournalInlinePolicyVersion); err != nil || applied {
 		t.Fatalf("MySQL inline policy migration on SQLite: applied=%t, err=%v", applied, err)
 	}
+	if applied, err := reopened.migrationApplied(t.Context(), mysqlOAuthClientIndexVersion); err != nil || applied {
+		t.Fatalf("MySQL OAuth client index migration on SQLite: applied=%t, err=%v", applied, err)
+	}
 	for _, legacy := range []struct {
 		name, migration string
 		hasPublicTeams  bool
