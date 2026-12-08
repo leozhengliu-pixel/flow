@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -149,7 +150,7 @@ func (r *InstalledMetadataRead) ViewerProjectionScope(ctx context.Context, userI
 // occurrence without teams, or one bound to a content team. A non-nil
 // credential further requires a content team it allows, as a selected-team
 // credential filter applied after the projection (which keeps only content
-// teams) does. It decodes only ID headers of other projects.
+// teams) does. It uses the indexed IDs when available.
 func (r *InstalledMetadataRead) ProjectVisibleInProjection(ctx context.Context, scope ViewerProjectionScope, id string, credential func(teamID string) bool) (bool, error) {
 	owner, ctx, err := r.commentActionOwner(ctx)
 	if err != nil {
@@ -157,30 +158,42 @@ func (r *InstalledMetadataRead) ProjectVisibleInProjection(ctx context.Context, 
 	}
 	defer owner.Close()
 	visible := false
-	err = owner.visitNative(ctx, "projects", func(_ int, node metadataLogicalNode) error {
-		return owner.withHeader(ctx, node, []string{"ID"}, func(header reflect.Value) error {
-			if header.Interface().(domain.Project).ID != id {
-				return nil
-			}
-			value, err := owner.projectNode(ctx, node, "ID", "TeamIDs")
-			if err != nil {
-				return err
-			}
-			teams := value.Interface().(domain.Project).TeamIDs
-			if len(teams) == 0 && credential == nil {
+	visit := func(_ int, node metadataLogicalNode) error {
+		value, err := owner.projectNode(ctx, node, "ID", "TeamIDs")
+		if err != nil {
+			return err
+		}
+		teams := value.Interface().(domain.Project).TeamIDs
+		if len(teams) == 0 && credential == nil {
+			visible = true
+		}
+		for _, team := range teams {
+			if scope.Content[team] && (credential == nil || credential(team)) {
 				visible = true
 			}
-			for _, team := range teams {
-				if scope.Content[team] && (credential == nil || credential(team)) {
-					visible = true
+		}
+		if visible {
+			return ErrMetadataIterationDone
+		}
+		return nil
+	}
+	field, _, _ := metadataLogicalField("projects")
+	frame := owner.source.fields[field]
+	if frame.documentProjectIndex() != nil {
+		err = frame.visitProjectIDs(ctx, map[string]bool{id: true}, visit)
+		if errors.Is(err, ErrMetadataIterationDone) {
+			err = nil
+		}
+	} else {
+		err = owner.visitNative(ctx, "projects", func(ordinal int, node metadataLogicalNode) error {
+			return owner.withHeader(ctx, node, []string{"ID"}, func(header reflect.Value) error {
+				if header.Interface().(domain.Project).ID == id {
+					return visit(ordinal, node)
 				}
-			}
-			if visible {
-				return ErrMetadataIterationDone
-			}
-			return nil
+				return nil
+			})
 		})
-	})
+	}
 	if canceled := ctx.Err(); canceled != nil {
 		err = canceled
 	}

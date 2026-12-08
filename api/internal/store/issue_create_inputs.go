@@ -262,9 +262,23 @@ func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadat
 		return nil, err
 	}
 	if effective.ProjectID != nil {
-		if err := read.selectSlice(ctx, "projects", func(record metadataLogicalNode) (bool, error) {
-			return issueHotMatches(ctx, record, "ID", map[string]bool{*effective.ProjectID: true})
-		}, issueProjectFields...); err != nil {
+		index, _, _ := metadataLogicalField("projects")
+		if err := source.fields[index].visitProjectIDs(ctx, map[string]bool{*effective.ProjectID: true}, func(_ int, record metadataLogicalNode) error {
+			cost, err := issueHotProjectionCost(ctx, record, issueProjectFields)
+			if err != nil {
+				return err
+			}
+			if err := read.reserve(ctx, cost); err != nil {
+				return err
+			}
+			value, err := issueHotProjection(ctx, record, issueProjectFields, cost)
+			if err == nil {
+				// Preserve the snapshot's clone semantics for selected projects.
+				project := cloneSnapshotValue(value).Interface().(domain.Project)
+				read.data.Projects = append(read.data.Projects, project)
+			}
+			return err
+		}); err != nil {
 			return nil, err
 		}
 	}

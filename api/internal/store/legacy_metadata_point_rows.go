@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync/atomic"
 )
 
@@ -161,12 +162,8 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	// record key. As many rows as image rows leave no inline row and no
 	// repeated ID; a count that differs (an inline or mixed collection, or
 	// rows the stored image does not show) takes the complete plan.
-	var stored int64
-	if err := p.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, p.workspace, f.field.name).Scan(&stored); err != nil {
+	if backed, err := p.pointRowsBacked(ctx, f, len(origins)); !backed || err != nil {
 		return false, err
-	}
-	if stored != int64(len(origins)) {
-		return false, nil
 	}
 	rows := make([]legacyMetadataWriteRow, 0, len(changed))
 	seen := map[string]bool{}
@@ -191,19 +188,64 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 		seen[ids[0]] = true
 		rows = append(rows, legacyMetadataWriteRow{id: ids[0], before: before[i], next: next[i], oldOrdinal: ordinal, ordinal: ordinal})
 	}
+	return true, p.retainPointRows(ctx, f, rows)
+}
+
+// projectProgressPointHeaders needs an exact, unchanged projects array with
+// distinct record keys. As in pointHeaders, a mixed or inline field falls
+// back when the record count differs. Rebase still locks each affected row.
+func (p *legacyMetadataWritePlan) projectProgressPointHeaders(ctx context.Context, f *legacyMetadataWriteField) (bool, error) {
+	if f.before != f.next {
+		return false, nil
+	}
+	index := f.before.documentProjectIndex()
+	if index == nil || !index.recordIDs {
+		return false, nil
+	}
+	var rows []legacyMetadataWriteRow
+	err := p.progress.ForEachProject(ctx, func(id string) error {
+		ordinals := index.projects[id]
+		if len(ordinals) != 1 || len(rows) == legacyMetadataPointRowsMax {
+			return errMetadataAggregateStop
+		}
+		ordinal := ordinals[0]
+		node := index.rows[ordinal].node
+		rows = append(rows, legacyMetadataWriteRow{id: id, before: node, next: node, oldOrdinal: ordinal, ordinal: ordinal, forced: true})
+		return nil
+	})
+	if errors.Is(err, errMetadataAggregateStop) || err == nil && len(rows) == 0 {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if backed, err := p.pointRowsBacked(ctx, f, len(index.rows)); !backed || err != nil {
+		return false, err
+	}
+	slices.SortFunc(rows, func(a, b legacyMetadataWriteRow) int { return a.ordinal - b.ordinal })
+	return true, p.retainPointRows(ctx, f, rows)
+}
+
+func (p *legacyMetadataWritePlan) pointRowsBacked(ctx context.Context, f *legacyMetadataWriteField, count int) (bool, error) {
+	var stored int64
+	err := p.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, p.workspace, f.field.name).Scan(&stored)
+	return stored == int64(count), err
+}
+
+func (p *legacyMetadataWritePlan) retainPointRows(ctx context.Context, f *legacyMetadataWriteField, rows []legacyMetadataWriteRow) error {
 	f.point = map[int]int{}
 	for i := range rows {
 		if err := p.retainHeaderRow(ctx, rows[i].id, rows[i].id, true); err != nil {
-			return false, err
+			return err
 		}
 		for range 2 {
 			if err := p.retainHeaderOrder(ctx); err != nil {
-				return false, err
+				return err
 			}
 		}
 		same, err := p.equal(ctx, rows[i].before, rows[i].next)
 		if err != nil {
-			return false, err
+			return err
 		}
 		rows[i].changed = !same
 		f.changed = f.changed || rows[i].changed
@@ -213,7 +255,7 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	}
 	f.rows = rows
 	legacyMetadataPointPlans.Add(1)
-	return true, nil
+	return nil
 }
 
 // pointFastReady reports whether the array fast path writes a point field.
@@ -232,10 +274,34 @@ func (p *legacyMetadataWritePlan) pointFastReady(ctx context.Context, f *legacyM
 	if fast {
 		return nil
 	}
+	return refuseLegacyMetadataPointRows(ctx, f.field.name)
+}
+
+// canKeepPointImage retains the exact projects frame across a rebase that
+// leaves its selected rows alone. A rebuilt point image already has the patch.
+func (f *legacyMetadataWriteField) canKeepPointImage(original metadataLogicalNode) bool {
+	if f.point == nil || f.next != original {
+		return false
+	}
+	if f.rebuiltPoints {
+		return true
+	}
+	if f.changed || f.before != original {
+		return false
+	}
+	for _, row := range f.rows {
+		if row.deleted || row.before != row.next || row.next.source != original.source {
+			return false
+		}
+	}
+	return true
+}
+
+func refuseLegacyMetadataPointRows(ctx context.Context, field string) error {
 	if request := legacyMetadataPointRequestFrom(ctx); request != nil {
 		request.refused.Store(true)
 	}
-	return fmt.Errorf("%w: the fast path cannot write the point rows of %s", ErrConcurrentWrite, f.field.name)
+	return fmt.Errorf("%w: the fast path cannot write the point rows of %s", ErrConcurrentWrite, field)
 }
 
 // pointChildren visits a point field's complete side: the stored side's rows

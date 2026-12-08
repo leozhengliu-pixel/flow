@@ -469,6 +469,12 @@ func MutationStage(ctx context.Context, stage, event string, start time.Time, el
 		which = MutationPersist
 	case "commit", "ordinal-commit":
 		which = MutationCommit
+	case "event-prepare":
+		which = MutationEventPrepare
+	case "publication-prepare":
+		which = MetadataPublicationPrepare
+	case "publication-install":
+		which = MetadataPublicationInstall
 	case "work-wait":
 		which = WorkAdmission
 	case "generation", "image", "ordinal-install":

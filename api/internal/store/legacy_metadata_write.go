@@ -43,6 +43,8 @@ type legacyMetadataWriteField struct {
 	// point maps the ordinal of each planned row to its row when only the
 	// changed rows are planned (pointHeaders); nil for a complete plan.
 	point map[int]int
+	// rebuiltPoints means Rebuild supplied the final image for a point field.
+	rebuiltPoints bool
 }
 
 type legacyMetadataWritePlan struct {
@@ -182,12 +184,17 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 			continue
 		}
-		// A declared point field the progress image does not rebuild plans
-		// only its changed rows (legacy_metadata_point_rows.go).
 		planned := false
-		if !progressBackfill && !(progressProjects && field.name == "projects") && slices.Contains(legacyMetadataPointFields(ctx), field.name) {
+		if !progressBackfill && slices.Contains(legacyMetadataPointFields(ctx), field.name) {
 			var err error
-			if planned, err = plan.pointHeaders(ctx, f); err != nil {
+			if progressProjects && field.name == "projects" {
+				if before.Stamp() == stamp {
+					planned, err = plan.projectProgressPointHeaders(ctx, f)
+				}
+			} else {
+				planned, err = plan.pointHeaders(ctx, f)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -202,9 +209,8 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	}
 	planProjects := false
 	for _, field := range plan.fields {
-		// Point project rows are those the callback wrote, and no project
-		// progress is rebuilt: the canonical rebuild would rewrite and
-		// compare every project of the workspace for nothing.
+		// With no affected progress, a point project plan only needs to
+		// persist the rows the callback changed.
 		planProjects = planProjects || field.field.name == "projects" && field.point == nil
 	}
 	// Rebase the union in the original field/key order before any metadata
@@ -239,7 +245,9 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 				continue
 			}
 			canonicalBefore := field.before
-			if !field.full {
+			if field.point != nil {
+				canonicalBefore = rebased.fields[field.field.index]
+			} else if !field.full {
 				canonicalBefore, err = frames.writeAggregateNode(legacyMetadataWriteCollection{field: field}, 0)
 				if err != nil {
 					return nil, err
@@ -248,7 +256,20 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			replacement := &legacyMetadataWriteField{
 				field: field.field, before: canonicalBefore, next: rebuilt.fields[field.field.index],
 			}
-			if err := plan.headers(ctx, replacement); err != nil {
+			if field.point != nil {
+				planned, err := plan.pointHeaders(ctx, replacement)
+				if err != nil {
+					return nil, err
+				}
+				if !planned {
+					return nil, refuseLegacyMetadataPointRows(ctx, field.field.name)
+				}
+				if !replacement.changed {
+					plan.fields = slices.Delete(plan.fields, index, index+1)
+					break
+				}
+				replacement.rebuiltPoints = true
+			} else if err := plan.headers(ctx, replacement); err != nil {
 				return nil, err
 			}
 			plan.fields[index] = replacement
@@ -1343,6 +1364,9 @@ func (p *legacyMetadataWritePlan) postimage(ctx context.Context, source *metadat
 	return source.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		for _, field := range p.fields {
 			if field.field.name == name {
+				if field.canKeepPointImage(original) {
+					break
+				}
 				if field.full {
 					return metadataAggregateStoredNode{value: field.next}, true, nil
 				}

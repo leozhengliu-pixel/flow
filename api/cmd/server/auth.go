@@ -98,7 +98,11 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		if s.store != nil && s.store.BoundedMetadataEnabled() {
 			var release func()
 			r, release = beginRequestResourceReads(r)
-			defer release()
+			if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records" {
+				defer finishIssueCreateRead(r.Context(), release)
+			} else {
+				defer release()
+			}
 		}
 		if s.authDisabled {
 			viewer := s.store.DefaultViewer()

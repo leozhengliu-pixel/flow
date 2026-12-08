@@ -135,6 +135,15 @@ const (
 	ProjectDetailFallbackAccess
 	ProjectDetailAccessCheck
 	ResourceCredentialCheck
+	IssueCreatePrepare
+	ResponseGenerate
+	RequestCleanup
+	CreateReceiptClaim
+	CreateReceiptFinish
+	MutationEventPrepare
+	MetadataPublicationPrepare
+	MetadataPublicationInstall
+	MetadataSnapshotClone
 	stageCount
 )
 
@@ -167,6 +176,9 @@ var stageNames = [stageCount]string{
 	"authentication.session", "authentication.bearer", "authorization.workspace_freshness",
 	"project.detail.point_policy", "project.detail.point_read", "project.detail.fallback_access",
 	"project.detail.access_check", "resource.credential_check",
+	"issue.create.prepare", "response.generate", "request.cleanup",
+	"create_receipt.claim", "create_receipt.finish", "mutation.event.prepare",
+	"metadata.publication.prepare", "metadata.publication.install", "metadata.snapshot.clone",
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

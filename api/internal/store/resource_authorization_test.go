@@ -201,8 +201,20 @@ func TestResourceAuthorizationNativeDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.installMetadataLogicalSource(workspace, source)
-	if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil, true); err != nil || index == nil {
+	if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil, true); err != nil || index == nil || index.recordIDs {
 		t.Fatal("native duplicate fixture requires the project index", err)
+	}
+	installed, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
+	if !found || err != nil {
+		t.Fatal(found, err)
+	}
+	defer installed.Close()
+	scope := ViewerProjectionScope{Content: map[string]bool{team: true}}
+	for id, want := range map[string]bool{"duplicate": true, "selected": true, "alias": false, "missing": false} {
+		got, err := installed.ProjectVisibleInProjection(t.Context(), scope, id, func(id string) bool { return id == team })
+		if got != want || err != nil {
+			t.Fatalf("project %q visibility = %v, %v, want %v", id, got, err, want)
+		}
 	}
 	for _, item := range []struct{ kind, ref string }{{"projects", "alias"}, {"projects", "duplicate"}, {"initiatives", "parent"}} {
 		_, want, err := resourceReadMetadata(access.policy, data, item.kind, item.ref)

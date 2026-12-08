@@ -11,6 +11,12 @@ import (
 // keys. Sharing unchanged frames is safe because every materialization owns
 // its mutable containers. Time and dynamic-type registries remain native.
 func cloneMetadataLogicalSnapshot(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {
+	return cloneMetadataLogicalSnapshotExcept(ctx, source, "")
+}
+
+// Callers that project an excluded field apply the clone to the selected
+// values at materialization time.
+func cloneMetadataLogicalSnapshotExcept(ctx context.Context, source *metadataLogicalSource, excluded string) (*metadataLogicalSource, error) {
 	if source == nil {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -18,7 +24,10 @@ func cloneMetadataLogicalSnapshot(ctx context.Context, source *metadataLogicalSo
 		return nil, err
 	}
 	ctx = metadataLogicalSourceScratchContext(ctx, source)
-	cloned, err := source.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+	cloned, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name == excluded {
+			return metadataAggregateStoredNode{node}, false, nil
+		}
 		return metadataLogicalSnapshotCloneNode(ctx, node)
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {

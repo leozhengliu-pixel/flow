@@ -786,11 +786,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 	var ordinals []int
 	var projectNodes []metadataLogicalNode
 	index, _, _ := metadataLogicalField("projects")
-	if err := source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
-		matched, err := issueHotMatches(ctx, node, "ID", keys)
-		if err != nil || !matched {
-			return err
-		}
+	if err := source.fields[index].visitProjectIDs(ctx, keys, func(ordinal int, node metadataLogicalNode) error {
 		cost, err := issueHotProjectionCost(ctx, node, legacyProgressProjectFields)
 		if err != nil {
 			return err
@@ -803,7 +799,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 			return err
 		}
 		inputs.data.Projects = append(inputs.data.Projects, value.Interface().(domain.Project))
-		ordinals = append(ordinals, int(ordinal.Int()))
+		ordinals = append(ordinals, ordinal)
 		projectNodes = append(projectNodes, node)
 		return nil
 	}); err != nil {
@@ -890,6 +886,7 @@ type scopedIssueReactionProjectCollection struct {
 
 func (n scopedIssueReactionProjectCollection) nodeType() reflect.Type           { return n.base.typ }
 func (n scopedIssueReactionProjectCollection) logicalBase() metadataLogicalNode { return n.base }
+func (n scopedIssueReactionProjectCollection) borrowSmallRuns() bool            { return true }
 func (n scopedIssueReactionProjectCollection) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
 	return metadataAggregateMaterializeChildren(ctx, n, limit)
 }

@@ -2005,6 +2005,7 @@ dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
 dialect	./internal/store	TestScaleProjectDetailJournalOff
 dialect	./internal/store	TestScaleProjectLinkedDocumentCreateBudget
+dialect	./internal/store	TestScaleProjectLinkedIssueCreateBudget
 dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
 dialect	./internal/store	TestScalePulseLegacyFeedBoundary

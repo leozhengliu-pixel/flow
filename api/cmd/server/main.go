@@ -3500,6 +3500,8 @@ func parseCycleDate(value string) (time.Time, error) {
 func stringPointer(value string) *string { return &value }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
+	prepare := telemetry.Begin(r.Context(), telemetry.IssueCreatePrepare)
+	defer func() { prepare.End() }()
 	var input domain.IssueCreateInput
 	if !decodeJSON(w, r, &input) {
 		return
@@ -3522,7 +3524,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 				var release func()
 				projected, release, err = s.boundedIssueCreateDefaultTeam(r)
 				if release != nil {
-					defer release()
+					defer finishIssueCreateRead(r.Context(), release)
 				}
 			} else {
 				projected, err = s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
@@ -3556,6 +3558,8 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		templateViewer = viewer
 	}
+	prepare.End()
+	prepare = telemetry.Timing{}
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "issue.created")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
 		postCommit.Reset()
@@ -3568,6 +3572,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		return id, err
 	})
+	defer telemetry.Begin(ctx, telemetry.ResponseGenerate).End()
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
