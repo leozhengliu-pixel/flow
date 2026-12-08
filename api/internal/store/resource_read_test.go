@@ -245,6 +245,65 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 	}
 }
 
+func TestScaleProjectDetailCatalogGaps(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
+	project, ref := idgen.New("catalog-gap-project-"), idgen.New("catalog-gap-ref-")
+	if err := f.MutateWorkspace(ctx, workspace, "test.project_catalog_gap", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects,
+			domain.Project{ID: project, SlugID: ref, TeamIDs: []string{team}},
+			domain.Project{ID: ref, TeamIDs: []string{team}},
+		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(t *testing.T) {
+		t.Helper()
+		var indexed bool
+		observed := WithSQLStatementObserver(ctx, func(query string) {
+			indexed = indexed || strings.Contains(query, "FROM metadata_catalog_relations")
+		})
+		result, access, err := f.PrepareProjectRead(observed, workspace, user, nil, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Close()
+		if err := f.ValidateAccess(ctx, access); err != nil {
+			t.Fatal(err)
+		}
+		if !indexed || !result.Allowed || len(result.Data.Projects) != 1 || result.Data.Projects[0].ID != project {
+			t.Fatal("catalog fallback lost the earlier canonical slug match")
+		}
+	}
+	exec(`DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
+	exec(`DELETE FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
+	t.Run("missing", read)
+	for {
+		progress, err := f.BackfillMetadataCatalog(ctx, workspace, "projects")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress.Complete {
+			break
+		}
+	}
+	exec(`DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
+	exec(`UPDATE metadata_catalog SET omitted=1 WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
+	exec(`UPDATE metadata_catalog_collections SET omissions=1 WHERE workspace_key=? AND field='projects'`, workspace)
+	t.Run("omitted", read)
+}
+
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
