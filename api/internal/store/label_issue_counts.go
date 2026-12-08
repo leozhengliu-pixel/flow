@@ -20,14 +20,20 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 	}
 	query := IssueRecordQuery{Workspace: workspace, Access: access, TeamIDs: teamIDs}
 	if access == nil || issueRecordSQLSnapshot(ctx) {
-		return s.readVisibleLabelIssueCounts(ctx, query)
+		counts, err := s.readLabelIssueCounts(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		return s.liveLabelIssueCounts(ctx, workspace, counts)
 	}
-	revision, err := s.issueCountRevision(ctx, workspace)
+	// Deleting a label only changes the visibility of its own count. Reuse
+	// the physical counts across deletes and check their keys at delivery.
+	revision, err := s.cacheRevision(ctx, s.db, workspace, cacheKindIssues)
 	if err != nil {
 		return nil, err
 	}
 	cacheQuery := query
-	cacheQuery.GroupBy = "visibleLabelIssueCounts"
+	cacheQuery.GroupBy = "physicalLabelIssueCounts"
 	if access.Admin {
 		cacheQuery.Access = &IssueRecordAccess{WorkspaceID: access.WorkspaceID, Admin: true, ArchivedTeamIDs: access.ArchivedTeamIDs}
 	}
@@ -39,7 +45,7 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 			if groups, ok := cache.get(key, now); ok {
 				return groups, nil
 			}
-			counts, err := s.readVisibleLabelIssueCounts(ctx, query)
+			counts, err := s.readLabelIssueCounts(ctx, query)
 			if err != nil {
 				return nil, err
 			}
@@ -66,12 +72,27 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 			for _, group := range loaded.Val.([]IssueRecordGroup) {
 				counts[group.Value] = int(group.Count)
 			}
-			return counts, ctx.Err()
+			return s.liveLabelIssueCounts(ctx, workspace, counts)
 		}
 	}
 }
 
-func (s *SQLiteStore) readVisibleLabelIssueCounts(ctx context.Context, query IssueRecordQuery) (map[string]int, error) {
+func (s *SQLiteStore) liveLabelIssueCounts(ctx context.Context, workspace string, counts map[string]int) (map[string]int, error) {
+	ids := make([]string, 0, len(counts))
+	for id := range counts {
+		ids = append(ids, id)
+	}
+	deleted, err := readIssueLabelTombstones(ctx, s.db, workspace, ids, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	for id := range deleted {
+		delete(counts, id)
+	}
+	return counts, ctx.Err()
+}
+
+func (s *SQLiteStore) readLabelIssueCounts(ctx context.Context, query IssueRecordQuery) (map[string]int, error) {
 	where, args, err := issueRecordWhere(query)
 	if err != nil {
 		return nil, err
@@ -92,7 +113,7 @@ func (s *SQLiteStore) readVisibleLabelIssueCounts(ctx context.Context, query Iss
 		where = "l.workspace_key=? AND " + where
 		args = append([]any{query.Workspace}, args...)
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM `+from+` WHERE `+where+` AND `+liveIssueLabelIndexRow+` GROUP BY `+label, append(prefixArgs, args...)...)
+	rows, err := s.db.QueryContext(ctx, prefix+`SELECT `+label+`,COUNT(*) FROM `+from+` WHERE `+where+` GROUP BY `+label, append(prefixArgs, args...)...)
 	if err != nil {
 		return nil, err
 	}

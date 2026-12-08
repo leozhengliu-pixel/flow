@@ -191,6 +191,7 @@ type sqlTx struct {
 	journalFinal           bool
 	journalCounts          map[string]bool
 	labelDeletionWorkspace string
+	labelCascadeWorkspace  string
 	journalOrder           recordJournalOrder
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps   map[string]*metadataCommitStamp

@@ -151,17 +151,39 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	for _, label := range base.Labels {
 		ids = append(ids, label.ID)
 	}
-	if beforeMetadata != nil {
-		if err := beforeMetadata(); err != nil {
-			return event, nil, nil, err
-		}
-	}
 	changes := map[string]map[string]json.RawMessage{}
 	remember := func(field, key string, value json.RawMessage) {
 		if changes[field] == nil {
 			changes[field] = map[string]json.RawMessage{}
 		}
 		changes[field][key] = value
+	}
+	// The target rows are already locked. Stage their removal before taking
+	// the shared metadata admission for the reference scan and publication.
+	for _, labelID := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`, workspace, labelID); err != nil {
+			return event, nil, nil, err
+		}
+		remember("labels", labelID, nil)
+	}
+	if group {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labelGroups' AND record_key=?`, workspace, id); err != nil {
+			return event, nil, nil, err
+		}
+		remember("labelGroups", id, nil)
+	}
+	var job *PostCommitJob
+	if len(ids) != 0 {
+		if err := tombstoneIssueLabels(ctx, tx, workspace, ids); err != nil {
+			return event, nil, nil, err
+		}
+		tx.queueCacheRevision(workspace, cacheKindIssueLabelVisibility)
+		job = &PostCommitJob{Kind: PostCommitCascadeIssueLabels, IDs: ids}
+	}
+	if beforeMetadata != nil {
+		if err := beforeMetadata(); err != nil {
+			return event, nil, nil, err
+		}
 	}
 	// Metadata remains row-backed. SQL rejects unrelated rows before decoding;
 	// the existing cascade validates any literal match in free-form content.
@@ -210,26 +232,6 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		return err
 	}, work); err != nil {
 		return event, nil, nil, err
-	}
-	for _, labelID := range ids {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`, workspace, labelID); err != nil {
-			return event, nil, nil, err
-		}
-		remember("labels", labelID, nil)
-	}
-	if group {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labelGroups' AND record_key=?`, workspace, id); err != nil {
-			return event, nil, nil, err
-		}
-		remember("labelGroups", id, nil)
-	}
-	var job *PostCommitJob
-	if len(ids) != 0 {
-		if err := tombstoneIssueLabels(ctx, tx, workspace, ids); err != nil {
-			return event, nil, nil, err
-		}
-		queueIssueCountRevision(ctx, tx, workspace)
-		job = &PostCommitJob{Kind: PostCommitCascadeIssueLabels, IDs: ids}
 	}
 	event, err = labelDeletionEvent(eventType, id, ids, base)
 	return event, changes, job, err

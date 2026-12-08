@@ -97,10 +97,11 @@ func issueGroupCountKey(query IssueRecordQuery, revision int64) [32]byte {
 	return sha256.Sum256(raw)
 }
 
-// issueCountRevision reads the workspace's issue revision (0 before its first
-// issue write; cache_revisions.go).
+// issueCountRevision covers both physical issue writes and label tombstones.
 func (s *SQLiteStore) issueCountRevision(ctx context.Context, workspace string) (int64, error) {
-	return s.cacheRevision(ctx, s.db, workspace, cacheKindIssues)
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `SELECT `+issueProjectionRevisionSQL, workspace, workspace).Scan(&revision)
+	return revision, err
 }
 
 // queueIssueCountRevision advances the workspace's issue revision when the

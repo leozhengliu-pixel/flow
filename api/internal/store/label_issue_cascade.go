@@ -55,6 +55,7 @@ func (s *SQLiteStore) RunIssueLabelCascadeBatch(ctx context.Context, job PostCom
 			return err
 		}
 		if len(batch) != 0 {
+			tx.labelCascadeWorkspace = job.Workspace
 			changed, err := s.dropIssueLabelBatch(ctx, tx, job.Workspace, batch, deleted, job.IDs, fields, s.BoundedMetadataEnabled())
 			if err != nil {
 				return err
@@ -456,7 +457,7 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 	} else if affected != int64(len(patches)) {
 		return fmt.Errorf("label cascade updated %d of %d issues: %w", affected, len(patches), ErrConcurrentWrite)
 	}
-	queueIssueCountRevision(ctx, tx, workspace)
+	tx.queueCacheRevision(workspace, cacheKindIssueLabelVisibility)
 	if tx.dialect == "mysql" {
 		return writeMySQLIssueLabelHistory(ctx, tx, workspace, patches, now)
 	}

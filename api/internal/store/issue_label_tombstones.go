@@ -33,11 +33,13 @@ func (s *SQLiteStore) createIssueLabelTombstoneSchema(ctx context.Context) error
 		view = "CREATE OR REPLACE VIEW "
 		from, id, order = `jsonb_array_elements(flow_utf8(`+payload+`)::jsonb->'labels') WITH ORDINALITY j(value,pos)`, "j.value->>'id'", "j.pos"
 	}
-	labelKey := id
+	labelKey, collation := id, ""
 	if s.dialect == "mysql" {
 		// JSON_TABLE's extracted strings and the database's indexed keys
-		// need not have the same collation. Compare IDs by bytes here.
+		// need not have the same collation. Give the CASE result an explicit
+		// collation and compare extracted label IDs by bytes.
 		labelKey = "CAST(" + id + " AS BINARY)"
+		collation = " COLLATE utf8mb4_bin"
 	}
 	return s.applyMigrationStatements(ctx, []string{
 		`CREATE TABLE IF NOT EXISTS issue_label_tombstones (
@@ -49,7 +51,7 @@ func (s *SQLiteStore) createIssueLabelTombstoneSchema(ctx context.Context) error
 			CASE WHEN t.label_id IS NULL THEN g.value ELSE (
 				SELECT ` + id + ` FROM issue_records i CROSS JOIN ` + from + `
 				WHERE i.workspace_key=g.workspace_key AND i.id=g.issue_id AND ` + liveIssueLabelSQL("i.workspace_key", labelKey) + `
-				ORDER BY ` + order + ` LIMIT 1) END AS value
+				ORDER BY ` + order + ` LIMIT 1) END` + collation + ` AS value
 			FROM issue_attribute_records g LEFT JOIN issue_label_tombstones t
 			ON t.workspace_key=g.workspace_key AND t.first_label_value=g.value WHERE g.field='firstLabel'`,
 	})

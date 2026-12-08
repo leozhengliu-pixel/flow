@@ -504,8 +504,12 @@ func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
 	if err := peer.MutateLabelDeletion(ctx, workspace, "label.deleted", label, false, removeTestLabel(label)); err != nil {
 		t.Fatal(err)
 	}
+	beforeDeleteCounts := countQueries
 	check(admin, nil, 0)
 	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 0)
+	if countQueries != beforeDeleteCounts {
+		t.Fatalf("tombstone discarded physical counts: queries=%d, want %d", countQueries, beforeDeleteCounts)
+	}
 	drainLabelCascades(t, peer)
 	for _, check := range []struct {
 		before domain.Issue
@@ -543,6 +547,9 @@ func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
 	}
 	check(admin, nil, 0)
 	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 0)
+	if countQueries != beforeDeleteCounts {
+		t.Fatalf("label cleanup discarded the live counts: queries=%d, want %d", countQueries, beforeDeleteCounts)
+	}
 }
 
 func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {

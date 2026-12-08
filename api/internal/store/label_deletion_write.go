@@ -16,12 +16,17 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
 		var beforeMetadata func() error
 		var holdsMetadata bool
+		releaseMetadata := func() {
+			if holdsMetadata {
+				s.db.labelDeleteMetadata.Release(1)
+				holdsMetadata = false
+			}
+		}
 		defer func() {
 			if holdsMetadata {
-				// Release the SQL locks before admitting the next metadata tail,
-				// including when this attempt must roll back.
+				// On failure, release the SQL locks before the next delete.
 				_ = a.tx.Rollback()
-				s.db.labelDeleteMetadata.Release(1)
+				releaseMetadata()
 			}
 		}()
 		if !group && a.tx.dialect != "sqlite" {
@@ -69,7 +74,9 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		if err != nil {
 			return err
 		}
-		if err := a.commit(ctx, candidate); err != nil {
+		// Once the directory is installed, event numbering and delivery can
+		// overlap the next delete's transaction.
+		if err := a.commitChecked(ctx, candidate, nil, releaseMetadata); err != nil {
 			return err
 		}
 		s.publishLabelDeletion(ctx, a.workspace, event)
