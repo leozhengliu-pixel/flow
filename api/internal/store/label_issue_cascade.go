@@ -96,13 +96,16 @@ func (s *SQLiteStore) dropIssueLabelBatch(ctx context.Context, tx *sqlTx, worksp
 	if err := writeIssueLabelPatches(ctx, tx, workspace, patches, now); err != nil {
 		return err
 	}
+	where, args := bindList("issue_id", batch)
 	for _, index := range []struct {
-		table, key string
+		query, key string
 		ids        []string
-	}{{"issue_label_records", "label_id", labels}, {"issue_attribute_records", "field", suggested}} {
-		where, args := bindList("issue_id", batch)
+	}{
+		{`DELETE FROM issue_label_records WHERE workspace_key=? AND `, "label_id", labels},
+		{`DELETE FROM issue_attribute_records WHERE workspace_key=? AND `, "field", suggested},
+	} {
 		refs, refArgs := bindList(index.key, index.ids)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+index.table+` WHERE workspace_key=? AND `+where+` AND `+refs,
+		if _, err := tx.ExecContext(ctx, index.query+where+` AND `+refs,
 			append(append([]any{workspace}, args...), refArgs...)...); err != nil {
 			return err
 		}
@@ -349,13 +352,13 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		updateArgs = slices.Concat(updateArgs, args, args)
 	}
 	updateArgs = append(append(updateArgs, now.Format(issueRecordTimestamp), workspace), idArgs...)
-	table := "issue_records"
+	query := `UPDATE issue_records`
 	if tx.dialect == "mysql" {
 		// The chosen rows are already locked by primary key. A workspace
 		// index scan here can touch and wait on unrelated issues.
-		table += " AS issue_records FORCE INDEX (PRIMARY)"
+		query += ` AS issue_records FORCE INDEX (PRIMARY)`
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE `+table+` SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
+	result, err := tx.ExecContext(ctx, query+` SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
 		version=CASE WHEN version=0 THEN 2 ELSE version+1 END,updated_at=? WHERE workspace_key=? AND `+where, updateArgs...)
 	if err != nil {
 		return err
