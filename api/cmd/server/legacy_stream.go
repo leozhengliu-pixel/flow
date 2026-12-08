@@ -72,11 +72,7 @@ func streamIssueBootstrapFirstPage(w http.ResponseWriter) {
 
 // sendHeader sends the response status once.
 func (w *legacyResponseSpool) sendHeader() {
-	if w.headerSent {
-		return
-	}
-	w.headerSent = true
-	w.ResponseWriter.WriteHeader(w.status)
+	_, _ = w.writeDirect(nil)
 }
 
 // send writes the spooled body after the status, unless the status already went out.
@@ -148,16 +144,12 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		}
 	}
 	if w.firstPageBytes > 0 && w.status == http.StatusOK && len(p) != 0 && (w.signing == nil || w.signing.encoded) {
-		dst := w.ResponseWriter
 		if !w.headerSent {
-			dst.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.sendHeader()
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		}
 		size := min(len(p), w.firstPageBytes)
-		written, err := io.Copy(dst, bytes.NewReader(p[:size]))
-		n := int(written)
+		n, err := w.writeDirect(p[:size])
 		if err != nil {
-			w.err = err
 			return n, err
 		}
 		w.firstPageBytes -= n
@@ -177,9 +169,26 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 }
 
 func (w *legacyResponseSpool) writeDirect(p []byte) (int, error) {
-	n, err := io.Copy(w.ResponseWriter, bytes.NewReader(p))
+	dst := w.ResponseWriter
+	if !w.headerSent {
+		// Keep the producer's media type. An untyped stream must not be
+		// sniffed as HTML when its first bytes reach the transport.
+		if _, declared := dst.Header()["Content-Type"]; !declared && w.status != http.StatusNoContent && w.status != http.StatusNotModified {
+			dst.Header().Set("Content-Type", "application/octet-stream")
+			dst.Header().Set("X-Content-Type-Options", "nosniff")
+		}
+		w.headerSent = true
+		dst.WriteHeader(w.status)
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := dst.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
 	w.err = err
-	return int(n), err
+	return n, err
 }
 
 func (w *legacyResponseSpool) writeBody(p []byte) (int, error) {
@@ -204,7 +213,6 @@ func (w *legacyResponseSpool) writeBody(p []byte) (int, error) {
 		return n + written, err
 	}
 	w.passthrough = true
-	w.sendHeader()
 	return w.writeDirect(p)
 }
 func (w *legacyResponseSpool) Flush() {

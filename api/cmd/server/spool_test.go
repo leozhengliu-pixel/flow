@@ -194,18 +194,30 @@ func TestScaleBSigningKeepsNonJSONHeaders(t *testing.T) {
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
-		body := `"/uploads/plain.png"`
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodGet, "/api/plain", nil)
-		r.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
-		(&server{fileSigningAllowAll: true}).signedFileURLs(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
-			out.Header().Set("Content-Type", "text/plain")
-			out.Header().Set("Content-Length", strconv.Itoa(len(body)))
-			out.WriteHeader(status)
-			_, _ = io.WriteString(out, body)
-		})).ServeHTTP(w, r)
-		if w.Code != status || w.Body.String() != body || w.Header().Get("Content-Length") != strconv.Itoa(len(body)) {
-			t.Fatal("non-JSON body or headers changed")
+		for _, contentType := range []string{"text/plain", "text/html; charset=utf-8", ""} {
+			body := `<p>/uploads/plain.png</p>`
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/plain", nil)
+			r.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
+			(&server{fileSigningAllowAll: true}).signedFileURLs(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+				if contentType != "" {
+					out.Header().Set("Content-Type", contentType)
+				}
+				out.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				out.WriteHeader(status)
+				_, _ = io.WriteString(out, body)
+			})).ServeHTTP(w, r)
+			header := w.Result().Header
+			wantType := contentType
+			if wantType == "" {
+				wantType = "application/octet-stream"
+				if header.Get("X-Content-Type-Options") != "nosniff" {
+					t.Fatal("untyped response permits content sniffing")
+				}
+			}
+			if w.Code != status || w.Body.String() != body || header.Get("Content-Length") != strconv.Itoa(len(body)) || header.Get("Content-Type") != wantType {
+				t.Fatalf("wrong direct response for status=%d type=%q: got status=%d headers=%v body=%q", status, contentType, w.Code, header, w.Body.String())
+			}
 		}
 	}
 }
