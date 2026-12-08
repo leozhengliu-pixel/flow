@@ -225,6 +225,7 @@ func (s *server) issueRecordsBootstrap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Add("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	// Streamed: a large workspace's bootstrap is tens of MiB of JSON, which
 	// writeJSON would hold in one buffer until the client has read it all.

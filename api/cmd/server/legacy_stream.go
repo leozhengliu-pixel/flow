@@ -56,7 +56,6 @@ func streamIssueBootstrapFirstPage(w http.ResponseWriter) {
 	if w == nil {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	for w != nil {
 		if spool, ok := w.(*legacyResponseSpool); ok {
@@ -152,7 +151,6 @@ func (w *legacyResponseSpool) Write(p []byte) (int, error) {
 		dst := w.ResponseWriter
 		if !w.headerSent {
 			dst.Header().Set("Content-Type", "application/json; charset=utf-8")
-			dst.Header().Set("X-Content-Type-Options", "nosniff")
 			w.sendHeader()
 		}
 		size := min(len(p), w.firstPageBytes)
