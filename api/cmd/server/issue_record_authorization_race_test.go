@@ -135,4 +135,35 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 			}
 		})
 	}
+	t.Run("metadata burst", func(t *testing.T) {
+		attempts := 0
+		checkedRevision := false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions ") {
+				checkedRevision = true
+			}
+		})
+		handler := service.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts > 1 && !checkedRevision {
+				t.Fatalf("issue patch attempt %d skipped the metadata revision check", attempts)
+			}
+			checkedRevision = false
+			var input domain.IssueUpdateInput
+			if !peekStrictRequestJSON(r, &input) || input.Title == nil || *input.Title != "after burst" {
+				t.Fatal("authorization retry lost the issue patch body")
+			}
+			if attempts <= 3 && deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/issue-records/"+issue.ID, strings.NewReader(`{"title":"after burst"}`))
+		r.Header.Set("X-Workspace-Key", workspace)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if attempts != 4 || w.Code != http.StatusOK {
+			t.Fatalf("issue patch returned %d after %d attempts, want 200 after 4", w.Code, attempts)
+		}
+	})
 }

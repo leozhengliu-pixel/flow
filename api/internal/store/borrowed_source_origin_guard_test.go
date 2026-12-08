@@ -125,7 +125,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_bootstrap_stream.go": "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
 		"../../cmd/server/issue_create_targets.go":   "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		// A point PATCH refreshes from the outer context after the failed read closes.
-		"../../cmd/server/issue_record_authorization_read.go": "37ff1db6674cfd1a7fd31b519bab1094a97dc361d0b839b37ee90154037e1998",
+		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "975f6c7d4b30af2aaa148378e15d3a9bd1e3c3c8739944952b858b696481804a",
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
