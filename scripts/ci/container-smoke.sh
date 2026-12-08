@@ -41,12 +41,14 @@ for _ in $(seq 1 90); do
 	if [ "$running" != true ]; then
 		exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$container" 2>/dev/null || echo unknown)
 		echo "$driver container exited before health check, exit code $exit_code" >&2
+		docker logs "$container" >&2 || true
 		exit 1
 	fi
 	sleep 1
 done
 if [ "$health" != 200 ]; then
 	echo "$driver health check returned HTTP $health" >&2
+	docker logs "$container" >&2 || true
 	exit 1
 fi
 

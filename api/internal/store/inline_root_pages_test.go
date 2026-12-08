@@ -32,10 +32,19 @@ func TestInlineRootScopedPages(t *testing.T) {
 	f, view, raw := inlineRootSpoolFixture(t, raw)
 	workspace := f.data.Workspace.URLKey
 	var fields map[string]metadataCollectionRange
-	for _, event := range []string{"", "integration_delivery.claimed", "integration_delivery.retry", "integration_delivery.other"} {
-		t.Run("event="+event, func(t *testing.T) {
+	for _, test := range []struct {
+		event string
+		owned bool
+	}{
+		{event: ""},
+		{event: "integration_delivery.claimed"},
+		{event: "integration_delivery.retry"},
+		{event: "integration_delivery.retry", owned: true},
+		{event: "integration_delivery.other"},
+	} {
+		t.Run(fmt.Sprintf("event=%s/owned=%t", test.event, test.owned), func(t *testing.T) {
 			queries := 0
-			ctx := WithSQLStatementObserver(withIntegrationDeliveryStream(t.Context(), event), func(query string) {
+			ctx := WithSQLStatementObserver(withIntegrationDeliveryStream(t.Context(), test.event), func(query string) {
 				if inlineRootSpoolRootQuery(query) {
 					queries++
 				}
@@ -45,6 +54,14 @@ func TestInlineRootScopedPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
+			if test.owned {
+				var closePages func()
+				ctx, closePages, err = view.integrationDeliveryPageContext(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closePages()
+			}
 			disk, spools, work := metadataLogicalDiskUsed.Load(), recordSpoolBytes.Load(), view.MetadataWorkUsedForTesting()
 			root, err := view.scanMetadataInlineRoot(ctx, tx, workspace, int64(len(raw)))
 			if err != nil {
@@ -52,8 +69,11 @@ func TestInlineRootScopedPages(t *testing.T) {
 			}
 			defer root.Close()
 			width := metadataRecordChunkBytes
-			if event == "integration_delivery.claimed" || event == "integration_delivery.retry" {
+			if test.event == "integration_delivery.claimed" || test.event == "integration_delivery.retry" {
 				width = MetadataRecordPageMaxBytes
+			}
+			if test.owned && view.dialect == "sqlite" {
+				width = min(len(raw), integrationInlineRootSQLPageBytes)
 			}
 			expectedQueries := (len(raw) + width - 1) / width
 			allowance := 128<<10 + (width-metadataRecordChunkBytes)*4

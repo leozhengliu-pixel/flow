@@ -199,10 +199,23 @@ func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 }
 
 func TestDocumentBodySocketRetriesStaleDenial(t *testing.T) {
-	repo, handler := newDocumentLifecycleServer(t)
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) { testDocumentBodySocketRetriesStaleDenial(t, repo) })
+	}
+}
+
+func testDocumentBodySocketRetriesStaleDenial(t *testing.T, repo *store.SQLiteStore) {
+	t.Helper()
+	f := resourceAccessScaleFixture(t, repo)
 	service := &server{store: repo, realtime: newRealtimeHub()}
-	const workspace = "test-workspace"
-	doc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Open document"}, http.StatusCreated)
+	workspace := f.data.Workspace.URLKey
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Open document"}, workspace, http.StatusCreated)
+	other := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Unrelated document"}, workspace, http.StatusCreated)
+	before, err := repo.DocumentBodySocketEpoch(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := service.realtime.addSocket(workspace, "stale-policy-client", func() {})
 	t.Cleanup(func() { service.realtime.removeSocket(client) })
 	client.documents[doc.ID] = struct{}{}
@@ -212,9 +225,14 @@ func TestDocumentBodySocketRetriesStaleDenial(t *testing.T) {
 	client.checkDocument = func(string) (string, bool, error) {
 		checks++
 		if checks == 1 {
-			// A concurrent change invalidates the role read, without changing
-			// this editor's access to the open document.
-			requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Unrelated document"}, http.StatusCreated)
+			// A concurrent ACL change invalidates the role read without
+			// changing this editor's access to the open document.
+			authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+other.ID+"/permissions", map[string]any{
+				"permissions": []map[string]string{{"subjectType": "workspace", "role": "viewer"}},
+			}, workspace, http.StatusOK)
+			if current, err := repo.DocumentBodySocketEpoch(t.Context(), workspace); err != nil || current == before {
+				t.Fatalf("ACL change did not invalidate the role read: %q -> %q, %v", before, current, err)
+			}
 			return "", false, store.ErrAuthForbidden
 		}
 		return "editor", false, nil

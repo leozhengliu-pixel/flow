@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -190,6 +191,62 @@ func TestSyncChangesResetAfterDocumentScopeRace(t *testing.T) {
 			testSyncChangesResetAfterDocumentScopeRace(t, surface)
 		})
 	}
+}
+
+func TestScaleSyncFirstDocumentInsertKeepsEpoch(t *testing.T) {
+	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
+		f := resourceAccessScaleFixture(t, repo)
+		workspace := f.data.Workspace.URLKey
+		team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams",
+			map[string]any{"name": "Private document team", "key": "PDT", "private": true}, "", http.StatusCreated)
+		inside, _ := resourceAccessScaleJoin(t, f, "Team member", idgen.New("sync-doc-")+"@example.test", "member", team.ID)
+		outside, _ := resourceAccessScaleJoin(t, f, "Outside member", idgen.New("sync-doc-")+"@example.test", "member", f.data.Teams[0].ID)
+		cursor := syncAccessRaceCursor(t, f)
+		read := func(t *testing.T, client *http.Client, epoch string) syncV2ChangesResponse {
+			t.Helper()
+			return authRequest[syncV2ChangesResponse](t, client, http.MethodGet,
+				f.host.URL+"/api/sync/changes?after="+cursor+"&authzEpoch="+epoch, nil, workspace, http.StatusOK)
+		}
+		baseline := read(t, inside, "")
+		if other := read(t, outside, baseline.AuthzEpoch); baseline.AuthzEpoch == "" || baseline.ResyncRequired || other.ResyncRequired || other.AuthzEpoch != baseline.AuthzEpoch {
+			t.Fatalf("readers did not start at the same epoch: inside=%+v outside=%+v", baseline, other)
+		}
+		created := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]any{"title": "New private document", "teamIds": []string{team.ID}}, workspace, http.StatusCreated)
+		head := syncAccessRaceCursor(t, f)
+		for _, reader := range []struct {
+			name    string
+			client  *http.Client
+			visible bool
+		}{
+			{"team-member", inside, true},
+			{"outside-member", outside, false},
+		} {
+			t.Run(reader.name, func(t *testing.T) {
+				page := read(t, reader.client, baseline.AuthzEpoch)
+				if head == cursor || page.ResyncRequired || page.AuthzEpoch != baseline.AuthzEpoch || page.Next != head {
+					t.Fatalf("expected delivery through %q at epoch %q, got %+v", head, baseline.AuthzEpoch, page)
+				}
+				found := false
+				for _, tx := range page.Transactions {
+					for _, upsert := range tx.Upserts {
+						if upsert.Key.ID == created.ID {
+							found = true
+							if upsert.Key.Kind != "documents" || upsert.Version != "1" || upsert.Projection != "summary" {
+								t.Fatalf("unexpected first document upsert: %+v", upsert)
+							}
+						}
+					}
+					if slices.ContainsFunc(tx.Removals, func(removal syncV2Removal) bool { return removal.Key.ID == created.ID }) {
+						t.Fatal("page exposed a new document as a removal")
+					}
+				}
+				if found != reader.visible {
+					t.Fatalf("new document upsert present=%t, want %t", found, reader.visible)
+				}
+			})
+		}
+	})
 }
 
 func testSyncChangesResetAfterDocumentScopeRace(t *testing.T, surface string) {
