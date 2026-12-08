@@ -96,6 +96,24 @@ func decodeOAuthPolicy(rows *sql.Rows, err error) (domain.Bootstrap, error) {
 	return data, rows.Err()
 }
 
+func (tx *sqlTx) lockSQLiteOAuthWriter(ctx context.Context) error {
+	if tx.dialect != "sqlite" {
+		return nil
+	}
+	// Credential activity uses its own connection. Take the SQLite write lock
+	// before reading policy so activity cannot invalidate the write snapshot.
+	err := tx.beginRecordJournal(ctx)
+	if err == nil && tx.journalToken == "" {
+		// The journal context table exists even when journaling is disabled.
+		// An empty UPDATE takes the same lock without changing its row.
+		_, err = tx.ExecContext(ctx, `UPDATE record_journal_context SET tx_id=tx_id WHERE 0`)
+	}
+	if sqliteBusy(err) {
+		return errors.Join(ErrDatabaseWriteBusy, err)
+	}
+	return PreWriteDatabaseError(err)
+}
+
 // The legacy metadata writer replaces absent rows, so these targeted writes must
 // share its lock until both SQL and the immutable cache replacement are visible.
 func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
@@ -112,6 +130,9 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		current, ok := s.workspaces[workspace]
 		if !ok {
 			return ErrAuthForbidden
+		}
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
 		}
 		lock := ""
 		if s.dialect != "sqlite" {

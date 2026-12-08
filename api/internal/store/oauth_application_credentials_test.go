@@ -143,3 +143,60 @@ func TestApplicationCredentialIssuanceIsAtomic(t *testing.T) {
 		t.Fatal("failed transaction published a credential", err)
 	}
 }
+
+func TestApplicationCredentialIssuanceWithConcurrentSessionTouch(t *testing.T) {
+	for _, mode := range []string{"legacy", "bounded", "no journal"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_BOUNDED_METADATA", "off")
+			t.Setenv("FLOW_RECORD_HYDRATION", "on")
+			journal := "on"
+			if mode == "no journal" {
+				journal = "off"
+			}
+			t.Setenv("FLOW_RECORD_JOURNAL", journal)
+			repo, data, app := applicationCredentialFixture(t)
+			view := repo
+			if mode == "bounded" {
+				var err error
+				view, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), data.Workspace.URLKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := t.Context()
+			_, token, err := repo.Login(ctx, data.Viewer.Email, "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.db.SetMaxOpenConns(4)
+			other, err := repo.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			if _, err := other.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
+				t.Fatal(err)
+			}
+			const update = `UPDATE auth_sessions SET last_seen_at=? WHERE token_hash=?`
+			at := formatStoredTime(time.Now().UTC().Add(time.Minute))
+			var touchErr error
+			key := domain.APIKey{ID: "developer-key", SecretHash: "developer-hash", GrantType: "developer_token", CreatedAt: time.Now().UTC()}
+			key, err = view.IssueApplicationCredential(ctx, data.Workspace.URLKey, app.ClientID, "", data.Viewer.ID, "app", []string{"read"}, key, func(*domain.Bootstrap, string, []string) bool {
+				// Policy has been read. A concurrent heartbeat at this point
+				// used to commit and leave the OAuth snapshot unable to write.
+				_, touchErr = other.ExecContext(ctx, update, at, tokenHash(token))
+				return true
+			})
+			if err != nil || !sqliteBusy(touchErr) {
+				t.Fatalf("issuance=%v, competing heartbeat=%v; want issuance to own the write lock", err, touchErr)
+			}
+			if _, err := other.ExecContext(ctx, update, at, tokenHash(token)); err != nil {
+				t.Fatalf("heartbeat after issuance: %v", err)
+			}
+			access, err := view.AuthenticateAPIKeyRecord(scaleResourceOutputContext(t), data.Workspace.URLKey, key.SecretHash, nil)
+			if err != nil || !access.User.App || access.User.ID != key.SubjectID() {
+				t.Fatalf("the committed app credential must authenticate: %v", err)
+			}
+		})
+	}
+}

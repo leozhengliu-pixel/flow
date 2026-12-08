@@ -15,6 +15,10 @@ import (
 
 func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 	documentReadAuthorityEnv(t)
+	// CI's fixture growth and reload can take a minute, making only the
+	// large cold request touch the session (14 SQL statements vs 13). Make
+	// every request pay for the touch so both measurements use the same path.
+	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "0")
 
 	database := newScaleDatabase(t)
 	repo, workspace := database.repo, database.key

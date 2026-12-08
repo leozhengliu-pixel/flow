@@ -159,6 +159,12 @@ func TestResultAdmissionFailureBeforeRetryCommit(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	// On loaded CI the SQLite seed and claim took 12s and 19s. Reloading
+	// that claim and preparing the retry then exhausted the production 5s
+	// deadline before result admission could run. Use the near-limit test's
+	// allowance so this checks admission and rollback independently of latency.
+	integrationDeliveryPersistOverride.Store(int64(10 * time.Minute))
+	t.Cleanup(func() { integrationDeliveryPersistOverride.Store(0) })
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw228-denial-")

@@ -25,8 +25,15 @@ if (pairedTiming && !(dist && baselineDist && baselineBinary)) {
 }
 
 const apiServer = {
-  command: 'cd ../api && exec ${FLOW_E2E_API_BIN:-go run -p 1 ./cmd/server}',
+  // Playwright can drop reporter output when the server exits before tests begin.
+  command: [
+    'if [ -n "${FLOW_E2E_API_LOG:-}" ]; then exec >>"$FLOW_E2E_API_LOG" 2>&1; fi',
+    'if [ -n "${FLOW_E2E_API_BIN:-}" ]; then exec "$FLOW_E2E_API_BIN"; fi',
+    'exec go run -p 1 ./cmd/server',
+  ].join('; '),
+  cwd: '../api',
   url: `${apiURL}/api/health`, timeout: 180_000, reuseExistingServer: false,
+  stdout: 'pipe' as const, stderr: 'pipe' as const,
   env: {
     FLOW_AUTH_DISABLED: realAuth ? 'false' : 'true', FLOW_DEV_AUTH_TOKENS: 'true', FLOW_APP_URL: webURL,
     FLOW_DATABASE_DRIVER: 'sqlite', FLOW_DATABASE_PATH: join(scratch, 'flow.db'),
@@ -44,7 +51,7 @@ const servers = [
     env: { FLOW_AGENT_PROVIDER_PORT: String(providerPort) } }] : []),
   apiServer,
   ...(pairedTiming ? [{
-    ...apiServer, command: 'cd ../api && exec "$FLOW_LOCAL_STORE_BASELINE_API_BIN"', url: `${baselineURL}/api/health`,
+    ...apiServer, command: 'exec "$FLOW_LOCAL_STORE_BASELINE_API_BIN"', url: `${baselineURL}/api/health`,
     env: {
       ...apiServer.env, FLOW_APP_URL: baselineURL, FLOW_HTTP_ADDR: new URL(baselineURL).host,
       FLOW_DATABASE_PATH: join(scratch, 'baseline.db'), FLOW_STORAGE_LOCAL_PATH: join(scratch, 'baseline-uploads'),
