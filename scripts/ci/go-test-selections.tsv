@@ -725,6 +725,7 @@ dialect	./cmd/server	TestScaleReplayAndDequeuedBatchStayBudgeted
 dialect	./cmd/server	TestScaleRequestAllocations
 dialect	./cmd/server	TestScaleRequestAttribution
 dialect	./cmd/server	TestScaleResourceReadHandoffRevocation
+dialect	./cmd/server	TestScaleReviewListPages
 dialect	./cmd/server	TestScaleRequestHandoffOwnership
 dialect	./cmd/server	TestScaleRequestReadCloserRace
 dialect	./cmd/server	TestScaleRequestReadClosers
@@ -2044,6 +2045,7 @@ dialect	./internal/store	TestScaleResourceReadNativeDuplicateReferences
 dialect	./internal/store	TestScaleResourceReadNativeWireTarget
 dialect	./internal/store	TestScaleResourceReadRevokedAuthority
 dialect	./internal/store	TestScaleResourceReadUnrelatedCountBound
+dialect	./internal/store	TestScaleReviewListCollectionOrder
 dialect	./internal/store	TestScaleResourceRelationBorrowedSQLPoolOne
 dialect	./internal/store	TestScaleResourceRelationCaptureQuotaAndConcurrent
 dialect	./internal/store	TestScaleResourceRelationNativeAndShape

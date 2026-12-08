@@ -802,7 +802,7 @@ func workspaceDataCold() map[string]int {
 		"workspaceOAuthApplication", "getApplicationWebhookSecret", "listOAuthApplicationInstalls",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",
 		"finishPasskeyRegistration", "listReleases", "getRelease", "listReleasePipelines", "getReleasePipeline",
-		"listReviews", "getReview", "listWorkspaceIssueTemplates",
+		"getReview", "listWorkspaceIssueTemplates",
 		"coldWorkspaceData", "listIntegrations",
 		"disconnectIntegrationConnection", "disconnectIntegration",
 	)

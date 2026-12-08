@@ -1432,8 +1432,19 @@ export function disconnectIntegrationConnection(
 ): Promise<void> {
   return request(`/api/integrations/${provider}/${id}`, { method: "DELETE" });
 }
-export function listReviews(): Promise<CodeReview[]> {
-  return request("/api/reviews");
+export async function listReviews(workspaceKey = currentWorkspaceKey()): Promise<CodeReview[]> {
+  const reviews: CodeReview[] = [];
+  const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
+  let cursor: string | null = null;
+  do {
+    const path: string = cursor ? `/api/reviews?cursor=${encodeURIComponent(cursor)}` : "/api/reviews";
+    const page = await request<CodeReview[]>(path, {
+      headers,
+      onResponse: (response) => { cursor = response.headers.get("X-Next-Cursor"); },
+    });
+    reviews.push(...page);
+  } while (cursor);
+  return reviews;
 }
 export function getReview(id: string): Promise<CodeReview> {
   return request(`/api/reviews/${id}`);

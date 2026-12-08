@@ -357,7 +357,7 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/resource-preferences":                                              "cold: server/server.preferenceMetadata",
 	"GET /api/resource-windows/members":                                          "hot",
 	"GET /api/resource-windows/trash":                                            "hot",
-	"GET /api/reviews":                                                           "cold: server/server.listReviews",
+	"GET /api/reviews":                                                           "hot",
 	"GET /api/reviews/import":                                                    "hot",
 	"GET /api/reviews/{id}":                                                      "cold: server/server.getReview",
 	"GET /api/scim/tokens":                                                       "hot",

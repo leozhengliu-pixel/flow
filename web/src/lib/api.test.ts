@@ -10,6 +10,7 @@ import {
   listIssueRecords,
   listIssues,
   listProjectRecords,
+  listReviews,
   realtimeClientId,
   replaceTeamDefaultFavorites,
   searchWorkspace,
@@ -76,6 +77,23 @@ describe('API client contract', () => {
     expect(headers.get('X-Workspace-Key')).toBe('other-workspace')
     expect(headers.get('X-Flow-Projection')).toBe('issue-detail')
     expect(init.signal).toBe(signal)
+  })
+
+  it('continues through an empty review page in the workspace that started the refresh', async () => {
+    fetchMock
+      .mockImplementationOnce(async () => {
+        window.history.replaceState({}, '', '/other/reviews')
+        return Response.json([], { headers: { 'X-Next-Cursor': 'next+page' } })
+      })
+      .mockResolvedValueOnce(Response.json([{ id: 'review-1' }], { headers: { 'X-Next-Cursor': 'last' } }))
+      .mockResolvedValueOnce(Response.json([{ id: 'review-2' }]))
+
+    await expect(listReviews()).resolves.toEqual([{ id: 'review-1' }, { id: 'review-2' }])
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, new Headers(init.headers).get('X-Workspace-Key')])).toEqual([
+      ['/api/reviews', 'workspace'],
+      ['/api/reviews?cursor=next%2Bpage', 'workspace'],
+      ['/api/reviews?cursor=last', 'workspace'],
+    ])
   })
 
   it('covers common issue, project, inbox, presence, and search endpoints', async () => {

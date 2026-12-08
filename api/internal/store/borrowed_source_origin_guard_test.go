@@ -89,7 +89,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
 		"issue_records.go":      "be9f8c98917855684875a475b99d906e5607243072adecd59ee6c91f598f0546",
-		"issue_query.go":        "7f24ccc4a3f19b2942619ae72640fda5dcdb247f0b04ef1bf91bb4265ae8d60d",
+		"issue_query.go":        "af5bc3776074285b8a4e0e86179a159bc381a71d5630878bbf3ad110dbbe11dd",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -211,6 +211,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
+		// The review list binds its own SQL reader for one page and its
+		// linked issues. Only decoded reviews outlive the snapshot.
+		"review_list.go": "364bd5bbd65c94bc24dbc5031b39387429d0db5b5012caec21a7f5c7ac14a4fd",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",
@@ -270,6 +273,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
+		"review_list.go:ReviewListPage:sql":                                 1,
 		"sync_requests.go:visitRequest:sql":                                 1,
 		"team_mutation.go:mutateTeamMetadata:sql":                           1,
 		"triage_suggestion_read.go:ViewerProjectionScope:metadata":          1,

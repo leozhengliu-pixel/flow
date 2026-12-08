@@ -97,6 +97,9 @@ type IssueRecordAccess struct {
 	// ArchivedTeamIDs are deleted teams in their restoration window. Their
 	// issues stay hidden from everyone, including admins.
 	ArchivedTeamIDs []string
+	// The review projection gives workspace admins access outside closed
+	// teams, including issue records whose team is absent from the directory.
+	closedTeamIDs []string
 }
 
 // ArchivedTeamIDs lists deleted teams that are still restorable.
@@ -768,6 +771,10 @@ func issueRecordVisibilityClause(query IssueRecordQuery, alias string) (string, 
 	args := []any{}
 	if query.Access != nil && !query.Access.Admin {
 		teams, values := bindList(alias+".team_id", query.Access.VisibleTeamIDs)
+		if len(query.Access.closedTeamIDs) != 0 {
+			teams, values = bindList(alias+".team_id", query.Access.closedTeamIDs)
+			teams = "NOT " + teams
+		}
 		clauses = append(clauses, "("+teams+" OR "+alias+".id IN (SELECT id FROM shared_issues))")
 		args = append(args, values...)
 	}
