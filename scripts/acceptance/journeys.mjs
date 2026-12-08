@@ -499,8 +499,9 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
   await run('saved-view', async () => {
     const create = page.getByTestId('views-directory').locator('header button[aria-label]:not([data-sidebar-trigger])').filter({ visible: true }).last()
     await open('Open views', `${root}/views/issues`, create)
-    const name = page.locator('input[aria-label="View name"], input[aria-label="视图名称"], input[placeholder="All issues"]').filter({ visible: true }).first()
-    await click('Create an issue view', create, visible(name))
+    const nameSelector = 'input[aria-label="View name"], input[aria-label="视图名称"]'
+    const name = page.locator(nameSelector).filter({ visible: true }).first()
+    await click('Create an issue view', create, visible(name), { frameFeedback: { selector: nameSelector } })
     const viewName = `${prefix} queue`
     await name.fill(viewName)
     const viewHeading = '[data-new-content-view-header-title]'
@@ -520,7 +521,12 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
   })
 
   await run('workspace-switch-and-settings', async () => {
-    await goto(page, mobile ? overview : issues)
+    await open('Open team Overview', overview, page.getByRole('heading', { name: /Team resources|团队资源/ }))
+    // Enter Issues through the mounted desktop app before arming the menu observer.
+    if (!mobile) {
+      const teamIssues = link(issues, page.locator('.sidebar'))
+      await click('Open team Issues from the sidebar', teamIssues, visible(issueRows(page)), { navigation: true })
+    }
     const menuButton = page.locator('.workspace-menu-trigger:visible').first()
     if (mobile) await click('Open workspace sidebar', button(/Open (workspace )?sidebar|打开(工作区)?侧边栏/), visible(menuButton))
     const switchSelector = '[data-workspace-switch-trigger]'
