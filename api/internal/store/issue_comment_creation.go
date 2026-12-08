@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -284,8 +283,7 @@ func (s *SQLiteStore) commentCreationSubscriptions(ctx context.Context, tx *sqlT
 	if inline || err != nil {
 		return nil, inline, err
 	}
-	predicate, key := s.commentSubscriptionKey(root)
-	rows, err := tx.QueryContext(ctx, commentSubscriptionLookupSQL+predicate+`=?`, workspace, key)
+	rows, err := tx.QueryContext(ctx, s.commentSubscriptionQuery(), workspace, root)
 	if err != nil {
 		return nil, false, err
 	}
@@ -405,15 +403,16 @@ const sqliteCommentSubscriptionKey = `json_extract(data,'$.commentId')`
 const mysqlCommentSubscriptionKey = `issue_comment_subscription_key`
 const postgresCommentSubscriptionKey = `flow_comment_subscription_key(data)`
 
-func (s *SQLiteStore) commentSubscriptionKey(root string) (string, any) {
+func (s *SQLiteStore) commentSubscriptionQuery() string {
 	switch s.dialect {
 	case "mysql":
-		hash := sha256.Sum256([]byte(root))
-		return mysqlCommentSubscriptionKey, hash[:]
+		// Derive the lookup key from the bound comment ID using the same digest
+		// as the generated column. Keeping the column bare allows an index seek.
+		return commentSubscriptionLookupSQL + mysqlCommentSubscriptionKey + `=UNHEX(SHA2(CAST(? AS BINARY),256))`
 	case "postgres":
-		return postgresCommentSubscriptionKey, root
+		return commentSubscriptionLookupSQL + postgresCommentSubscriptionKey + `=?`
 	default:
-		return sqliteCommentSubscriptionKey, root
+		return commentSubscriptionLookupSQL + sqliteCommentSubscriptionKey + `=?`
 	}
 }
 

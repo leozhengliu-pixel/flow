@@ -23,7 +23,7 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 	t.Helper()
 	ctx := t.Context()
 	workspace := f.data.Workspace.URLKey
-	const target = "target-comment"
+	const target = "target-\u8bc4\u8bba-comment"
 	const batchSize = 64
 	const row = "(?,'threadSubscriptions',?,?,?)"
 	insert := `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES ` +
@@ -50,10 +50,9 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 	if _, err := f.db.ExecContext(ctx, analyze); err != nil {
 		t.Fatal(err)
 	}
-	predicate, key := f.commentSubscriptionKey(target)
-	query := commentSubscriptionLookupSQL + predicate + `=?`
+	query := f.commentSubscriptionQuery()
 	var subscription []byte
-	if err := f.db.QueryRowContext(ctx, query, workspace, key).Scan(&subscription); err != nil {
+	if err := f.db.QueryRowContext(ctx, query, workspace, target).Scan(&subscription); err != nil {
 		t.Fatal(err)
 	}
 	var item domain.ThreadSubscription
@@ -64,7 +63,7 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 	switch f.dialect {
 	case "mysql":
 		var raw []byte
-		if err := f.db.QueryRowContext(ctx, `EXPLAIN FORMAT=JSON `+query, workspace, key).Scan(&raw); err != nil {
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN FORMAT=JSON `+query, workspace, target).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		var plan struct {
@@ -87,7 +86,7 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 			t.Fatal(err)
 		}
 		var plan string
-		if err := f.db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+query, workspace, key).Scan(&plan); err != nil {
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+query, workspace, target).Scan(&plan); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(plan, `"Index Name": "`+index+`"`) {
@@ -101,7 +100,7 @@ func checkIssueCommentSubscriptionPlan(t *testing.T, f scaleFixture) {
 	default:
 		var id, parent, unused int
 		var plan string
-		if err := f.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, key).Scan(&id, &parent, &unused, &plan); err != nil {
+		if err := f.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN `+query, workspace, target).Scan(&id, &parent, &unused, &plan); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(plan, index+" (workspace_key=? AND <expr>=?)") {
