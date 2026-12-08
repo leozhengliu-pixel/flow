@@ -48,8 +48,11 @@ project_progress_maintenance.go:rewriteProjectProgress
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks
+issue_list_projection.go:migrateIssueListProjectionPass
 issue_records.go:replaceIssueRecords
+issue_scope_mutation.go:mutateIssueScope
 label_deletion.go:labelDeletionWrite
+label_issue_cascade.go:writeIssueLabelPatches
 metadata_catalog_pass.go:normalizeMetadataRecordStorage
 oauth_application_credentials.go:IssueApplicationCredential
 oauth_authorization_records.go:CreateOAuthAuthorizationGrant
@@ -68,6 +71,7 @@ legacy_array_reorder.go:deleteArrayDropped
 legacy_array_reorder.go:flushUpserts
 legacy_array_reorder.go:move
 legacy_array_reorder.go:flushMoves
+legacy_issue_frame_persist.go:persistIssueFrameTargets
 legacy_record_base.go:persistIssues
 metadata_sql_stage_accounting.go:statementQuery
 project_update_parent_map.go:writeProjectUpdateScheduleParent
@@ -79,8 +83,10 @@ scim.go:SyncSCIMGroupTeamChanges
 scim.go:UpdateSCIMUser
 scim.go:recomputeSCIMUserRole
 scim.go:writeSCIMUser
+scoped_mutation.go:persistScopedRecords
 sqlite.go:createWorkspaceLocked
 sqlite.go:updateWorkspace
+team_deletion.go:deleteTeamOwnedIssueRecords
 team_hierarchy.go:syncTeamAncestorMembers
 team_membership_origin.go:RemoveMemberWithChanges
 team_membership_origin.go:addTeamAncestorMemberships
@@ -105,8 +111,6 @@ chat_workspace_lifecycle.go:renameChatWorkspace
 database.go:rewriteSQL
 issue_index_delta.go:syncIssueIndexRows
 issue_records.go:replaceIssueRecords
-label_issue_cascade.go:dropIssueLabelBatch
-label_issue_cascade.go:writeIssueLabelPatches
 issue_scope_mutation.go:mutateIssueScope
 metadata_catalog_backfill.go:BackfillMetadataCatalog
 oauth_token_exchange.go:ExchangeOAuthGrant
@@ -133,7 +137,7 @@ func TestCanonicalRecordWriterCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonicalMutation := regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:OR\s+\w+\s+|IGNORE\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(workspace_metadata_records|workspace_memberships|team_memberships|auth_users|issue_permission_records)\b`)
+	canonicalMutation := regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:OR\s+\w+\s+|IGNORE\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(workspace_metadata_records|workspace_memberships|team_memberships|auth_users|issue_records|issue_permission_records)\b`)
 	actual := map[string]bool{}
 	dynamic := map[string]bool{}
 	for _, path := range files {
@@ -226,14 +230,14 @@ func TestCanonicalRecordWriterCoverage(t *testing.T) {
 			}
 		}
 	}
-	// These dynamic writers must continue through the transaction wrapper.
-	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go"} {
+	// Changes to these record and index rows must use the transaction wrapper.
+	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go", "label_issue_cascade.go"} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(raw), ".Tx.Exec") || strings.Contains(string(raw), ".DB.Exec") {
-			t.Errorf("dynamic writer bypasses journal capture: %s", path)
+			t.Errorf("writer bypasses journal capture: %s", path)
 		}
 	}
 	t.Logf("reviewed canonical/ACL/key/membership writers=%d dynamic SQL families=%d", len(got), len(dynamic))

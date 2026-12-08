@@ -106,7 +106,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Project detail borrows only a matching SQL reader and clears it for
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
-		"project_detail_read.go":                 "f4dc31fb69d74a31b96ced2dbbe7836f3f3507e70d0a74c6ec7bc97076d2972c",
+		"project_detail_read.go":                 "04d7f678c1ee77167461bb1b22feffbff28b3b769330a342cf208e02ae753248",
 		"auth.go":                                "f1ef0b57fcd4caef5664a220c7146787331deb4ed75598ffbeea566ba81b8a80",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
@@ -130,7 +130,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "b43387a0a7e3a8acc04dcc2b05cb1747e7f637bafec4bade0f582113abbe2e44",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "35ed11d96dcf907175b6369d0f869e78226e5e5a358d680d63d7806a01978e08",
+		"database.go":                                         "2ed00995ae0d93eab03fa24d2f0b0821f29465f9e4737e5317162d982f96c497",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -192,7 +192,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		"resource_directory_read.go": "0740de63b6b93de9d781962a4225524c9223f501147303bfbada1dcef4f4e06b",
 		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
-		"resource_read.go":           "9ec0c4b99f9551ef84734b8180739816a949ec4e02d93cb1db49e1db75c8fadb",
+		"resource_read.go":           "460261611b28745e7a5b2151ffc772230156af5c1c8f33a9c7c30603821d3828",
 		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":           "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":      "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
@@ -218,7 +218,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
 		// The review list binds its own SQL reader for one page and its
 		// linked issues. Only decoded reviews outlive the snapshot.
-		"review_list.go": "364bd5bbd65c94bc24dbc5031b39387429d0db5b5012caec21a7f5c7ac14a4fd",
+		"review_list.go": "95c099f531a199c7508980d4f644d835cce95a885fb87bb1c5a482a29e261b4f",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",

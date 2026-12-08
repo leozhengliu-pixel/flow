@@ -23,10 +23,21 @@ func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, princip
 		return nil, AccessContext{}, ErrAuthForbidden
 	}
 	read, policy, err := s.readProjectSnapshot(ctx, workspace, principal, key, ref, point)
+	var access AccessContext
+	if errors.Is(err, errProjectDetailTeamIdentity) {
+		// Use the resource policy's collection order and JSON identities
+		// when a team reference cannot be resolved by its physical key.
+		access, err = s.ResolveAccess(ctx, workspace, principal, key)
+		if err != nil {
+			return nil, AccessContext{}, err
+		}
+		read, err = s.BeginResourceRead(ctx, access, "projects", ref)
+	} else if err == nil {
+		access = AccessContext{WorkspaceID: policy.stamp.workspaceID, PrincipalID: principal, AuthzEpoch: policy.epoch, policy: policy}
+	}
 	if err != nil {
 		return nil, AccessContext{}, err
 	}
-	access := AccessContext{WorkspaceID: policy.stamp.workspaceID, PrincipalID: principal, AuthzEpoch: policy.epoch, policy: policy}
 	if !read.Allowed {
 		if err := s.ValidateAccess(ctx, access); err != nil {
 			read.Close()
@@ -177,6 +188,9 @@ func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceA
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
 	read, current, err := s.readProjectSnapshot(ctx, policy.workspace, policy.principal, policy.key, policy.projectRef, false)
+	if errors.Is(err, errProjectDetailTeamIdentity) {
+		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+	}
 	if err != nil {
 		return err
 	}
@@ -205,7 +219,24 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 		return ErrMetadataRecordQuery
 	}
 	source := domain.Bootstrap{Projects: []domain.Project{project}}
-	if err := r.compatibility(ctx, policy, &source); err != nil {
+	// Freshly written projects can contain values that load-time normalization
+	// would change. Compare with the installed copy before applying defaults.
+	if r.store.BoundedMetadataEnabled() {
+		r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
+		if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
+			return err
+		}
+		err = r.compatibility(ctx, policy, &source)
+		if errors.Is(err, ErrBoundedMetadataCoverage) && r.source != nil {
+			// A partial installation may have no comparable project body.
+			r.source.Release()
+			r.source = nil
+			err = r.compatibility(ctx, policy, &source)
+		}
+	} else {
+		err = r.store.resourceReadCompatibility(ctx, policy, &source)
+	}
+	if err != nil {
 		return err
 	}
 	if err := r.references(ctx, policy, &source); err != nil {

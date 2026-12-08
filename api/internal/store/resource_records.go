@@ -172,7 +172,11 @@ func (s *SQLiteStore) resourceReadCompatibility(ctx context.Context, p *resource
 	source := s.workspaces[p.workspace]
 	for _, item := range data.Projects {
 		for _, cached := range source.Projects {
-			if item.ID == cached.ID && resourceWireEqual(item, cached) {
+			if item.ID != cached.ID {
+				continue
+			}
+			OmitProjectProgress(&cached)
+			if resourceWireEqual(item, cached) {
 				s.mu.RUnlock()
 				return nil
 			}

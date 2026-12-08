@@ -12,7 +12,8 @@
       "temperature": "hot",
       "temperatureReason": "Shared GET/HEAD project and initiative detail authorization and output.",
       "callers": [
-        "server/server.requestResourceRead"
+        "server/server.requestResourceRead",
+        "store/SQLiteStore.prepareProjectRead"
       ]
     }
   }
