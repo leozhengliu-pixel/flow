@@ -106,7 +106,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Project detail borrows only a matching SQL reader and clears it for
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
-		"project_detail_read.go":                 "f4dc31fb69d74a31b96ced2dbbe7836f3f3507e70d0a74c6ec7bc97076d2972c",
+		"project_detail_read.go":                 "836c072ac57eba8458e4dc8e681604dc89c1f2c4dac521e70fa5fc54eaa12d00",
 		"auth.go":                                "f1ef0b57fcd4caef5664a220c7146787331deb4ed75598ffbeea566ba81b8a80",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",

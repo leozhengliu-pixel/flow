@@ -12,6 +12,8 @@ import (
 	"flow/api/internal/domain"
 )
 
+var errProjectDetailTeamIdentity = errors.New("project detail team identity cannot be recovered by key")
+
 type projectDetailTeamPolicy struct {
 	owner     *ResourceRead
 	principal domain.Bootstrap
@@ -66,12 +68,17 @@ func (p *projectDetailTeamPolicy) read(ctx context.Context, id string) (projectD
 			return err
 		}
 		if team.ID != id {
-			return ErrMetadataRecordQuery
+			return errProjectDetailTeamIdentity
 		}
 		row.Teams = append(row.Teams, team)
 		return nil
 	}); err != nil {
 		return row, err
+	}
+	if len(row.Teams) == 0 {
+		// Legacy metadata can keep a physical key that differs from the JSON
+		// identity (for example, when JSON stripped a NUL from the key).
+		return row, errProjectDetailTeamIdentity
 	}
 	settings := s.projectDetailHeader("teamId", "parentTeamId", "access", "membershipRestriction")
 	if err := p.readHeaders(ctx, "teamSettings", id, settings, func(raw []byte) error {
@@ -79,19 +86,17 @@ func (p *projectDetailTeamPolicy) read(ctx context.Context, id string) (projectD
 	}); err != nil {
 		return row, err
 	}
-	if len(row.Teams) != 0 {
-		if p.point {
-			// The installed point directory and its normalizer use the last inline row.
-			row.Teams = row.Teams[len(row.Teams)-1:]
-		}
-		if row.Settings.TeamID == "" {
-			row.Settings = domain.TeamSettings{TeamID: id}
-		}
-		if row.Settings.Access == "" {
-			row.Settings.Access = "public"
-			if row.Teams[0].Private {
-				row.Settings.Access = "private"
-			}
+	if p.point {
+		// The installed point directory and its normalizer use the last inline row.
+		row.Teams = row.Teams[len(row.Teams)-1:]
+	}
+	if row.Settings.TeamID == "" {
+		row.Settings = domain.TeamSettings{TeamID: id}
+	}
+	if row.Settings.Access == "" {
+		row.Settings.Access = "public"
+		if row.Teams[0].Private {
+			row.Settings.Access = "private"
 		}
 	}
 	member := &row.Member
