@@ -15,7 +15,7 @@ policy path, and waits on requests with comparable latency.
   delivery query checks the live session, expiry, and account together.
 - Bearer admission and delivery each checked the live key, workspace, member,
   and account. Each OAuth check also decoded unrelated applications. The
-  principal now comes from a joined read. MySQL migration 48 adds a client
+  principal now comes from a joined read. MySQL migration 50 adds a client
   digest index for the live policy and application lookups. Ambiguous or
   malformed client identities stay in a NULL index range that the Go decoder
   checks for policy. PostgreSQL and SQLite keep their client filter for
@@ -91,8 +91,7 @@ comparison above used paired runs.
 | Stale source, session | 1,422.896 | 1.899 | 1,413.876 | 2.908 | 372.716 | 99 |
 | Stale source, bearer | 1,623.394 | 13.197 | 1,590.219 | 14.869 | 522.665 | 102 |
 
-Point policy took 1,404.200 ms for the stale session and 1,584.066 ms for
-the stale bearer. Full access resolution took 303.111 ms on forced fallback.
+Full access resolution took 303.111 ms on forced fallback.
 
 The MySQL test verifies that the digest lookup seeks to one application row
 with 400 unrelated applications present, preserves application precedence,
@@ -100,16 +99,55 @@ and applies scope policy to legacy client identities. The request tests
 verify reuse of the authorized read, one access stamp check at selection and
 one at delivery, and release of the charged read before retry.
 
-Migration 48 builds an index on metadata records at startup. Rows in the
+Migration 50 builds an index on metadata records at startup. Rows in the
 NULL digest range continue to require decoding, including older encodings and
 rows with Unicode escapes. MySQL rollout should measure index build time on
-the production image. Stale-source recovery and compatibility resolution
-still do work proportional to the collections they load.
+the production image.
+
+### Open item
+
+Stale point-policy recovery still took 1.40 to 1.58 s p50 in the capped MySQL
+run (1,404.200 ms for sessions and 1,584.066 ms for bearer requests). This is
+the likely remaining tail for #310. Stale-source recovery and compatibility
+resolution still do work proportional to the collections they load.
 
 ## Verification
 
 `gh issue view 310` exited 0. The code commits are `933c40ccc` (live bearer
-admission) and `e38a850ea` (project detail and tracing).
+admission), `e38a850ea` (project detail and tracing), and `cfc456f03`
+(migration 50).
+
+### Migration 50 checks
+
+Startup checks for the exact OAuth index migration version after creating
+the metadata records table. The MySQL regression seeds migration records for
+the journal trigger (48) and comment subscription index (49) in a scratch
+database. It checks both records and the new record for 50 on upgrade and
+reopen, and exercises the index against an existing application's scopes.
+
+Both commands below exited 0. They ran from `api/` with a 25-minute outer
+deadline per `heavy.sh` invocation. The SQLite run covered the API server
+and store. Telemetry had no matching tests.
+
+```sh
+heavy="$HOME/.flow-local/heavy.sh"
+guard='Guard|Inventory|Reviewed|Invariant|Boundar|Callers|ColdContext|ResidentImageReaders|BorrowedSourceOrigin|WriterCoverage|Sweep'
+schema='^Test(SchemaMigrationsAreVersionedAndIdempotent|SQLitePerformancePragmasAndIndexes|CodingSchemaIsIdempotentAndEnforcesOneActiveEnvironmentPerRepo|WorkspacePurgeCoversEverySchemaTable|WorkspaceRenameCoversEverySchemaTable)$'
+
+"$heavy" env -u FLOW_TEST_DATABASE_DRIVER -u FLOW_TEST_DATABASE_URL GOMAXPROCS=2 TMPDIR=/tmp/codex-310 \
+  go test -p 1 -vet=off ./cmd/server ./internal/store ./internal/telemetry -run "$guard|$schema" -count=1 -timeout=8m
+"$heavy" env GOMAXPROCS=2 TMPDIR=/tmp/codex-310 go vet -p 1 ./...
+```
+
+The MySQL rerun is pending. An active MySQL test occupied the Docker database
+slot during the verification window. The focused run uses `$mysql_dsn` from a
+scratch MySQL container capped at 1,500 MiB.
+
+```sh
+"$heavy" env GOMAXPROCS=2 TMPDIR=/tmp/codex-310 \
+  FLOW_TEST_DATABASE_DRIVER=mysql FLOW_TEST_DATABASE_URL="$mysql_dsn" \
+  go test -p 1 -vet=off ./internal/store -run '^TestScaleMySQLOAuthCredentialIndex$' -count=1 -timeout=8m -v
+```
 
 ### Delivery checks
 
