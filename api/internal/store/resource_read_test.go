@@ -222,8 +222,12 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// MySQL can use application capture alone. In that mode external SQL
+	// writes do not leave trigger coverage markers, so recovery scans the
+	// canonical project headers even after a successful catalog backfill.
+	wantIndex := f.dialect != "mysql" || !f.db.appCapture.Load() || f.db.captureTriggers.Load()
 	for index, ref := range refs {
-		if after := read(ref, want[index], true); after != before[ref] {
+		if after := read(ref, want[index], wantIndex); after != before[ref] {
 			t.Fatalf("snapshot recovery changed the project returned for %s", ref)
 		}
 	}
@@ -252,6 +256,9 @@ func TestScaleProjectDetailCatalogGaps(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
+	// Without MySQL triggers, the canonical scan must resolve gaps because
+	// a complete catalog checkpoint cannot account for external writers.
+	wantIndex := f.dialect != "mysql" || !f.db.appCapture.Load() || f.db.captureTriggers.Load()
 	project, ref := idgen.New("catalog-gap-project-"), idgen.New("catalog-gap-ref-")
 	if err := f.MutateWorkspace(ctx, workspace, "test.project_catalog_gap", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects,
@@ -282,7 +289,10 @@ func TestScaleProjectDetailCatalogGaps(t *testing.T) {
 		if err := f.ValidateAccess(ctx, access); err != nil {
 			t.Fatal(err)
 		}
-		if !indexed || !result.Allowed || len(result.Data.Projects) != 1 || result.Data.Projects[0].ID != project {
+		if indexed != wantIndex {
+			t.Fatalf("indexed project lookup=%t, want %t", indexed, wantIndex)
+		}
+		if !result.Allowed || len(result.Data.Projects) != 1 || result.Data.Projects[0].ID != project {
 			t.Fatal("catalog fallback lost the earlier canonical slug match")
 		}
 	}
