@@ -87,7 +87,7 @@ func reviewListPosition(cursor string) (order int64, skip int, err error) {
 
 func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit int, continued bool, order int64, skip int) (ReviewPage, error) {
 	defer telemetry.Begin(ctx, telemetry.ReviewListRows).End()
-	page := ReviewPage{Items: make([]domain.CodeReview, 0, limit)}
+	page := ReviewPage{Items: []domain.CodeReview{}}
 	query := `SELECT collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field='reviews'`
 	args := []any{workspace}
 	if continued {
