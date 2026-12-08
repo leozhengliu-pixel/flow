@@ -353,13 +353,14 @@ func writeIssueLabelPatches(ctx context.Context, tx *sqlTx, workspace string, pa
 		updateArgs = slices.Concat(updateArgs, args, args)
 	}
 	updateArgs = append(append(updateArgs, now.Format(issueRecordTimestamp), workspace), idArgs...)
-	query := `UPDATE issue_records`
+	// Capture analysis reads the target and first assignment from each literal.
+	query := `UPDATE issue_records SET data=`
 	if tx.dialect == "mysql" {
 		// The chosen rows are already locked by primary key. A workspace
 		// index scan here can touch and wait on unrelated issues.
-		query += ` AS issue_records FORCE INDEX (PRIMARY)`
+		query = `UPDATE issue_records AS issue_records FORCE INDEX (PRIMARY) SET data=`
 	}
-	result, err := tx.ExecContext(ctx, query+` SET data=`+apply("data")+`,list_data=`+apply("list_data")+`,
+	result, err := tx.ExecContext(ctx, query+apply("data")+`,list_data=`+apply("list_data")+`,
 		version=CASE WHEN version=0 THEN 2 ELSE version+1 END,updated_at=? WHERE workspace_key=? AND `+where, updateArgs...)
 	if err != nil {
 		return err
