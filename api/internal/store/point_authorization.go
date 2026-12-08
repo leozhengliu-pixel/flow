@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // PointAuthorization owns the principal and source used to check named
@@ -178,13 +179,15 @@ func (r *PointAuthorization) ProjectAllowed(ctx context.Context, ref string) (bo
 	return (&ResourceAuthorizationRead{owner: r.owner}).installed(ctx, &r.policy, "projects", ref)
 }
 
-// BeginPointProjectRead transfers the selected detail and its allowance to
-// the same response owner used by the canonical resource read.
-func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, userID string, key *domain.APIKey, ref string) (_ *ResourceRead, access AccessContext, err error) {
-	if workspace == "" || userID == "" {
+// PreparePointProjectRead returns the detail selected under its point policy.
+// The caller must validate the returned access immediately before delivery.
+func (s *SQLiteStore) PreparePointProjectRead(ctx context.Context, workspace, userID string, key *domain.APIKey, ref string) (_ *ResourceRead, access AccessContext, err error) {
+	if workspace == "" || userID == "" || ref == "" {
 		return nil, access, ErrAuthForbidden
 	}
+	timing := telemetry.Begin(ctx, telemetry.ProjectDetailPointPolicy)
 	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, resourceReadCanonicalFields)
+	timing.End()
 	if err != nil {
 		return nil, access, err
 	}
@@ -194,8 +197,6 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 		}
 	}()
 	owner := point.owner
-	// Detail reads without a journal use the canonical fallback if the
-	// installed revision cannot be verified.
 	if owner.source.Stamp() != point.policy.stamp {
 		return nil, access, ErrPointAuthorizationSource
 	}
@@ -206,7 +207,8 @@ func (s *SQLiteStore) BeginPointProjectRead(ctx context.Context, workspace, user
 	if err == nil {
 		err = owner.filterRestrictedDocumentLinks(ctx, &point.policy, &owner.Data, point)
 	}
-	if err == nil {
+	if err == nil && !owner.Allowed {
+		// Refusals end in middleware, before the delivery check can retry.
 		err = point.Validate(ctx)
 	}
 	if err != nil {

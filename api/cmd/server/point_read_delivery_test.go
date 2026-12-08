@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -21,19 +22,28 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 	repo, viewer := db.repo, db.users[0]
 	const id, description = "point-delivery-project", "point delivery detail"
 	const bearer, keyID = "point-delivery-credential", "point-delivery-key"
+	admin := db.register(t, "Project delivery admin")
+	if err := repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateMemberRole(t.Context(), db.workspaceID, admin.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.MutateWorkspace(t.Context(), db.key, "test.point_delivery", id, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Point delivery", Description: description, TeamIDs: []string{data.Teams[0].ID}})
 		data.ProjectUpdates[id] = []domain.ProjectUpdate{{ID: "update", ProjectID: id, Body: description, User: viewer, CreatedAt: time.Now().UTC()}}
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: id, Name: "Point delivery", Description: description, ProjectIDs: []string{id}})
 		data.InitiativeUpdates[id] = []domain.InitiativeUpdate{{ID: "update", InitiativeID: id, Body: description, User: viewer, CreatedAt: time.Now().UTC()}}
-		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: viewer.ID, SecretHash: secretHash(bearer), Scopes: []string{"read"}, TeamRestriction: "all"})
+		for _, change := range []string{"teams", "scopes", "revoke"} {
+			data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID + "-" + change, CreatorID: viewer.ID, SecretHash: secretHash(bearer + "-" + change), Scopes: []string{"read"}, TeamRestriction: "all"})
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"project", "initiative"} {
 		if err := repo.AppendAuditEntries(t.Context(), db.workspaceID, domain.AuditLogEntry{
-			ID: "point-audit-" + kind, Actor: viewer, Action: "updated", ResourceType: kind, ResourceID: id,
+			ID: idgen.New("point-audit-"), Actor: viewer, Action: "updated", ResourceType: kind, ResourceID: id,
 			Metadata: map[string]any{"title": description}, CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -44,8 +54,8 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name, kind, tail            string
-		fallback, legacy, scope     bool
+		name, kind, tail, keyChange string
+		fallback, legacy, demote    bool
 		revokeWhileReadingAuditRows bool
 	}{
 		{name: "detail"},
@@ -57,10 +67,17 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 		{name: "legacy-history", tail: "/history", legacy: true, revokeWhileReadingAuditRows: true},
 		{name: "initiative-updates", kind: "initiatives", tail: "/updates"},
 		{name: "legacy-updates", tail: "/updates", legacy: true},
-		{name: "key-scope", scope: true},
+		{name: "key-teams", keyChange: "teams"},
+		{name: "key-scope", keyChange: "scopes"},
+		{name: "key-revoked", keyChange: "revoke"},
+		{name: "demoted", demote: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, session, err := repo.Login(t.Context(), viewer.Email, scalePassword)
+			actor := viewer
+			if test.demote {
+				actor = admin
+			}
+			_, session, err := repo.Login(t.Context(), actor.Email, scalePassword)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,8 +99,8 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 				t.Helper()
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/"+kind+"/"+id+test.tail, nil)
 				r.Header.Set("X-Workspace-Key", db.key)
-				if test.scope {
-					r.Header.Set("Authorization", "Bearer "+bearer)
+				if test.keyChange != "" {
+					r.Header.Set("Authorization", "Bearer "+bearer+"-"+test.keyChange)
 				} else {
 					r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 				}
@@ -105,19 +122,32 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 						}))
 					} else if revoke {
 						revoked = true
-						if test.scope {
+						if test.keyChange != "" {
 							err := repo.MutateWorkspace(t.Context(), db.key, "test.point_scope", keyID, nil, func(data *domain.Bootstrap) error {
 								for i := range data.APIKeys {
-									if data.APIKeys[i].ID == keyID {
-										data.APIKeys[i].TeamRestriction = "selected"
-										data.APIKeys[i].TeamIDs = []string{}
-										return nil
+									key := &data.APIKeys[i]
+									if key.ID != keyID+"-"+test.keyChange {
+										continue
 									}
+									switch test.keyChange {
+									case "teams":
+										key.TeamRestriction, key.TeamIDs = "selected", []string{}
+									case "scopes":
+										key.Scopes = []string{"create_issues"}
+									case "revoke":
+										now := time.Now().UTC()
+										key.RevokedAt = &now
+									}
+									return nil
 								}
 								t.Fatal("fixture key missing")
 								return nil
 							})
 							if err != nil {
+								t.Fatal(err)
+							}
+						} else if test.demote {
+							if err := repo.UpdateMemberRole(t.Context(), db.workspaceID, actor.ID, "guest"); err != nil {
 								t.Fatal(err)
 							}
 						} else if err := repo.Logout(t.Context(), session); err != nil {

@@ -55,7 +55,7 @@ func TestPointAuthorizationRecoversSQLSnapshot(t *testing.T) {
 	if allowed, err := point.ProjectAllowed(ctx, id+"-current"); err != nil || !allowed {
 		t.Fatal("point authorization did not find the current alias", allowed, err)
 	}
-	detail, access, err := view.BeginPointProjectRead(ctx, workspace, viewer, nil, id+"-current")
+	detail, access, err := view.PreparePointProjectRead(ctx, workspace, viewer, nil, id+"-current")
 	if err != nil {
 		t.Fatal(err)
 	}

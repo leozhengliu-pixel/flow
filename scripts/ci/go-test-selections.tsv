@@ -683,6 +683,7 @@ dialect	./cmd/server	TestScalePolicyDifferential
 dialect	./cmd/server	TestScalePointAuthorizationBudget
 dialect	./cmd/server	TestScalePresencePermissionGolden
 dialect	./cmd/server	TestScaleProjectConnectionDuringAPIKeyUse
+dialect	./cmd/server	TestScaleProjectDetailRequestWork
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
@@ -1997,6 +1998,7 @@ dialect	./internal/store	TestScaleOwnedChildReadGeneration
 dialect	./internal/store	TestScalePagesRespectEncodedBudgetAndCanonicalShapes
 dialect	./internal/store	TestScalePeerStateAcceptsExactLogicalSourceWithoutPolicyRebuild
 dialect	./internal/store	TestScalePointCallbacksRejectUnavailableRequirements
+dialect	./internal/store	TestScalePointProjectDetailRecovery
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata

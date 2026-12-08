@@ -219,7 +219,7 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 		}
 		revoked := false
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-			if !revoked && strings.Contains(query, "SELECT user_id,expires_at FROM auth_sessions") {
+			if !revoked && strings.Contains(query, "SELECT s.user_id,s.expires_at,u.active FROM auth_sessions") {
 				revoked = true
 				if err := repo.Logout(t.Context(), session); err != nil {
 					t.Fatal(err)

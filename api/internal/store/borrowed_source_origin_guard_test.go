@@ -102,8 +102,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "33ab840c39a8b81f26c0c911178bb986cd389db3db2d8a6e6cd83a2f6886e84a",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go":                 "4c266719da9a3c31d30223600aff9bf88c626cd182e52ad5e8644d731520844f",
-		"auth.go":                                "3e7aa0d92973bab9ea1a73ad030a0efe6ef9e6644f0d9656b04bca61df34ed78",
+		"point_authorization.go":                 "d11410cc3984a062d917b1f13a15cebf995375d50aa96ff3c8fa17e3eebbe233",
+		"auth.go":                                "f1ef0b57fcd4caef5664a220c7146787331deb4ed75598ffbeea566ba81b8a80",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "023c93b51f6e9eaa6c0ba0b29a9f9e49d92ce006406801fb07d45cc8609e6bb2",
 		"snapshot_clone.go":                      "cd76dda786f01b19d06ce9399fd2ae9d9d0c9d9c4c1747298de21d2a9fbae3dc",

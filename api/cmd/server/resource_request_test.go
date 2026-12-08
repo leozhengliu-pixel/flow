@@ -232,12 +232,12 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 		t.Run("retry-release", func(t *testing.T) {
 			const principalQuery = "FROM workspace_memberships m JOIN auth_users"
 			const pointStampQuery = "FROM workspace_states CROSS JOIN record_journal_mode"
-			const credentialQuery = "SELECT user_id,expires_at FROM auth_sessions"
 			const maxPeak = 16 << 20
 			mutated, retried := false, false
+			var first *resourceReadHandoff
 			var mutationErr error
 			var resolveBytes, heldBefore, heldAtRetry int
-			beforeRetry := -1
+			var releasedBeforeRetry bool
 			f.probe.MetadataWorkPeakForTesting()
 			request := scaleResourceRequest(t, f, f.admin, "projects", projectID)
 			request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
@@ -247,12 +247,11 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 				}
 				// The final point stamp check runs with the detail charged. Advance
 				// the policy epoch without changing the caller's grant.
-				if !mutated && resolveBytes > 0 && used >= resolveBytes && strings.Contains(query, pointStampQuery) {
+				if !mutated && first != nil && strings.Contains(query, pointStampQuery) {
 					mutated, heldBefore = true, used
 					mutationErr = repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.principals[4].user.ID, "admin")
-				}
-				if mutated && !retried && strings.Contains(query, credentialQuery) {
-					beforeRetry = used
+				} else if mutated && !retried && strings.Contains(query, pointStampQuery) {
+					releasedBeforeRetry = first.released && first.owner == nil && len(first.data.Projects) == 0 && used <= resolveBytes
 				}
 				if mutated && !retried && strings.Contains(query, principalQuery) {
 					retried, heldAtRetry = true, used
@@ -266,17 +265,16 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 				if handoff == nil || handoff.owner == nil || scope == nil || handoff.scope != scope || len(scope.reads) != 1 {
 					t.Fatal("retry did not hand one owned resource read to the handler")
 				}
+				first = handoff
 				owner = handoff.owner
 				service.getProjectRecord(w, r)
 			}))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, request)
 			peak := f.probe.MetadataWorkPeakForTesting()
-			t.Logf("metadata work bytes: peak=%d before-credential-recheck=%d after-request=%d failed-validation=%d retry-principal=%d", peak, beforeRetry, f.probe.MetadataWorkUsedForTesting(), heldBefore, heldAtRetry)
-			// Snapshot recovery can charge different amounts for each principal lookup.
-			// Between attempts, even the base allowance must have been released.
-			if mutationErr != nil || !mutated || !retried || heldBefore <= resolveBytes || beforeRetry != 0 || heldAtRetry == 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "owned detail ") {
-				t.Fatalf("retry ownership changed: mutation=%v triggered=%t retried=%t resolve=%d status=%d body-bytes=%d", mutationErr, mutated, retried, resolveBytes, w.Code, w.Body.Len())
+			t.Logf("metadata work bytes: peak=%d after-request=%d failed-validation=%d retry-principal=%d", peak, f.probe.MetadataWorkUsedForTesting(), heldBefore, heldAtRetry)
+			if mutationErr != nil || !mutated || !retried || heldBefore <= resolveBytes || !releasedBeforeRetry || heldAtRetry == 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "owned detail ") {
+				t.Fatalf("retry ownership changed: mutation=%v triggered=%t retried=%t released=%t resolve=%d status=%d body-bytes=%d", mutationErr, mutated, retried, releasedBeforeRetry, resolveBytes, w.Code, w.Body.Len())
 			}
 			if peak > maxPeak {
 				t.Fatalf("retried project detail admitted %d bytes, want at most %d", peak, maxPeak)

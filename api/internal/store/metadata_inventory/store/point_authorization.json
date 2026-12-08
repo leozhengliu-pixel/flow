@@ -9,7 +9,7 @@
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Project details and history, presence, recent visits, document authorization, and triage suggestions need only the records involved in the request.",
-      "callers": ["BeginPointAuthorization", "BeginPointProjectRead"]
+      "callers": ["BeginPointAuthorization", "PreparePointProjectRead"]
     }
   }
 }

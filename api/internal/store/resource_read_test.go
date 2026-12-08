@@ -140,6 +140,83 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 	}
 }
 
+func TestScalePointProjectDetailRecovery(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
+	prefix := idgen.New("point-recovery-")
+	id, slug, alias := prefix+"project", prefix+"current", prefix+"previous"
+	dependency, collision, docID := prefix+"dependency", prefix+"collision", prefix+"restricted-document"
+	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects,
+			domain.Project{ID: id, SlugID: slug, PreviousSlugIDs: []string{alias}, Name: "Selected detail",
+				TeamIDs: []string{team}, Status: data.ProjectStatuses[0], Lead: &data.Viewer, DependencyIDs: []string{dependency},
+				Resources: []domain.ProjectResource{{ID: docID, ProjectID: id, Type: "document", Title: "Restricted"}}},
+			domain.Project{ID: dependency, SlugID: collision, Name: "Earlier slug", TeamIDs: []string{team}},
+			domain.Project{ID: collision, Name: "Later ID", TeamIDs: []string{team}},
+		)
+		data.Documents = append(data.Documents, domain.Document{ID: docID, Restricted: true, Creator: domain.User{ID: prefix + "different-user"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	key := &domain.APIKey{ID: prefix + "key", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team}}
+	read := func(ref, wantID string) string {
+		t.Helper()
+		ctx := t.Context()
+		result, access, err := view.PreparePointProjectRead(ctx, workspace, user, key, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Close()
+		if err := view.ValidateAccess(ctx, access); err != nil {
+			t.Fatal(err)
+		}
+		if !result.Allowed || len(result.Data.Projects) != 1 || result.Data.Projects[0].ID != wantID {
+			t.Fatalf("%s did not select project %s", ref, wantID)
+		}
+		project := result.Data.Projects[0]
+		if wantID == id && (len(project.Resources) != 0 || len(project.DependencyIDs) != 1 || project.DependencyIDs[0] != dependency) {
+			t.Fatal("project read changed reference visibility")
+		}
+		raw, err := json.Marshal(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	refs := []string{id, slug, alias, collision}
+	want := []string{id, id, id, dependency}
+	before := map[string]string{}
+	for index, ref := range refs {
+		before[ref] = read(ref, want[index])
+	}
+	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery_drift", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for index, ref := range refs {
+		if after := read(ref, want[index]); after != before[ref] {
+			t.Fatalf("snapshot recovery changed the project returned for %s", ref)
+		}
+	}
+	if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("project recovery retained work or decoded the workspace")
+	}
+}
+
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")

@@ -565,35 +565,58 @@ func (s *SQLiteStore) AuthenticateSessionDeferredActivity(ctx context.Context, t
 // point query. Activity bookkeeping runs outside the authentication path.
 func (s *SQLiteStore) AuthenticatePollingSession(ctx context.Context, token string) (domain.User, error) {
 	ctx = s.PollingCredentialContext(ctx)
+	hash := tokenHash(token)
+	user, seen, err := s.readSessionIdentity(ctx, hash)
+	if err != nil {
+		return domain.User{}, err
+	}
+	defer telemetry.Begin(ctx, telemetry.CredentialActivity).End()
+	s.queueSessionTouch(hash, seen, time.Now().UTC())
+	return user, nil
+}
+
+// AuthenticatePointReadSession joins the session and account reads. The
+// caller queues activity after delivering the authorized record.
+func (s *SQLiteStore) AuthenticatePointReadSession(ctx context.Context, token string) (domain.User, func(), error) {
+	ctx = s.db.withCriticalReads(ctx)
+	hash := tokenHash(token)
+	user, seen, err := s.readSessionIdentity(ctx, hash)
+	if err != nil {
+		if errors.Is(err, ErrAuthExpired) {
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, hash)
+		}
+		return domain.User{}, nil, err
+	}
+	now := time.Now().UTC()
+	return user, func() { s.queueSessionTouch(hash, seen, now) }, nil
+}
+
+func (s *SQLiteStore) readSessionIdentity(ctx context.Context, hash string) (domain.User, string, error) {
 	var user domain.User
 	var email, verified, deleted sql.NullString
 	var expires, seen string
 	var active int
-	hash := tokenHash(token)
 	err := s.db.scanCredentialRow(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
 		FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`, []any{hash},
 		&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &expires, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
-		return domain.User{}, ErrAuthInvalid
+		return domain.User{}, "", ErrAuthInvalid
 	}
 	if err != nil {
-		return domain.User{}, err
+		return domain.User{}, "", err
 	}
-	now := time.Now().UTC()
 	until, err := time.Parse(time.RFC3339Nano, expires)
-	if err != nil || now.After(until) {
-		return domain.User{}, ErrAuthExpired
+	if err != nil || time.Now().After(until) {
+		return domain.User{}, "", ErrAuthExpired
 	}
 	user.Email, user.EmailVerified, user.Active, user.Deleted = email.String, verified.Valid, active == 1, deleted.Valid
 	if err := s.decorateAppUser(ctx, &user); err != nil {
-		return domain.User{}, err
+		return domain.User{}, "", err
 	}
 	if !user.Active {
-		return domain.User{}, ErrAuthInvalid
+		return domain.User{}, "", ErrAuthInvalid
 	}
-	defer telemetry.Begin(ctx, telemetry.CredentialActivity).End()
-	s.queueSessionTouch(hash, seen, now)
-	return user, nil
+	return user, seen, nil
 }
 
 func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, activity *sessionTouch) (domain.User, time.Time, error) {

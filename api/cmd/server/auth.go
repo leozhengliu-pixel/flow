@@ -126,7 +126,13 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// header was supplied. Otherwise a bearer token that lacks a required
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		user, apiKey, apiWorkspace, keyErr := s.authenticateAPIKey(r)
+		var user domain.User
+		var apiKey *domain.APIKey
+		var apiWorkspace string
+		var keyErr error
+		if authorizationHeader != "" {
+			user, apiKey, apiWorkspace, keyErr = s.authenticateAPIKey(r)
+		}
 		var sessionToken string
 		if writeAuthorizationBodyError(w, r) {
 			return
@@ -201,10 +207,13 @@ func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (do
 		return domain.User{}, "", nil, false
 	}
 	timing := telemetry.Begin(r.Context(), telemetry.Authentication)
+	sessionTiming := telemetry.Begin(r.Context(), telemetry.AuthenticationSession)
 	ctx := telemetry.WithWork(r.Context(), telemetry.WorkAuth)
 	var user domain.User
 	var activity func()
 	switch {
+	case projectDetailRequest(r):
+		user, activity, err = s.store.AuthenticatePointReadSession(ctx, cookie.Value)
 	case r.Method == http.MethodPatch && documentBodyRoute(r):
 		// A due session touch should not delay the save or race its SQL snapshot.
 		user, activity, err = s.store.AuthenticateSessionDeferredActivity(ctx, cookie.Value)
@@ -213,6 +222,7 @@ func (s *server) authenticateSession(w http.ResponseWriter, r *http.Request) (do
 	default:
 		user, err = s.store.AuthenticateSession(ctx, cookie.Value)
 	}
+	sessionTiming.End()
 	timing.End()
 	if err != nil {
 		if !writeAuthCheckFailure(w, err) {
@@ -251,6 +261,7 @@ func writeAuthCheckFailure(w http.ResponseWriter, err error) bool {
 
 func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKey, string, error) {
 	defer telemetry.Begin(r.Context(), telemetry.Authentication).End()
+	defer telemetry.Begin(r.Context(), telemetry.AuthenticationBearer).End()
 	user, key, workspace, err := s.apiKeyForRequest(r)
 	if err == nil {
 		recordUse := func() {

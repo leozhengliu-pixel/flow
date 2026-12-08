@@ -7,6 +7,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func recordAccessRoute(r *http.Request) (kind, ref string, ok bool) {
@@ -18,6 +19,11 @@ func recordAccessRoute(r *http.Request) (kind, ref string, ok bool) {
 		return "", "", false
 	}
 	return parts[1], parts[2], true
+}
+
+func projectDetailRequest(r *http.Request) bool {
+	kind, _, ok := recordAccessRoute(r)
+	return ok && kind == "projects"
 }
 
 func (s *server) requestResourceRead(r *http.Request, workspace, userID string) *resourceReadHandoff {
@@ -41,7 +47,9 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
 	for attempt := 0; ; attempt++ {
 		if point {
-			result.owner, result.access, result.err = s.store.BeginPointProjectRead(r.Context(), workspace, userID, key, ref)
+			timing := telemetry.Begin(r.Context(), telemetry.ProjectDetailPointRead)
+			result.owner, result.access, result.err = s.store.PreparePointProjectRead(r.Context(), workspace, userID, key, ref)
+			timing.End()
 		}
 		if !point || errors.Is(result.err, store.ErrPointAuthorizationSource) {
 			ctx := r.Context()
@@ -49,7 +57,12 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 				// Policy resolution can retain application metadata as well as the detail reader.
 				ctx, result.closeOutputs = beginIndependentMetadataOutputReads(ctx)
 			}
+			var timing telemetry.Timing
+			if kind == "projects" {
+				timing = telemetry.Begin(ctx, telemetry.ProjectDetailFallbackAccess)
+			}
 			result.access, result.err = s.store.ResolveAccess(ctx, workspace, userID, key)
+			timing.End()
 			if result.err == nil && result.bounded {
 				result.owner, result.err = s.store.BeginResourceRead(ctx, result.access, kind, ref)
 			} else if result.err == nil {
@@ -96,7 +109,13 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			issueRecordsErrorFor(w, r, err)
 			return true
 		}
-		if err := s.store.ValidateAccess(r.Context(), result.access); err != nil {
+		var timing telemetry.Timing
+		if kind == "projects" {
+			timing = telemetry.Begin(r.Context(), telemetry.ProjectDetailAccessCheck)
+		}
+		err := s.store.ValidateAccess(r.Context(), result.access)
+		timing.End()
+		if err != nil {
 			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
 				result.release()
 				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
@@ -133,7 +152,15 @@ func (s *server) validateResourceReadAccess(r *http.Request, access store.Access
 }
 
 func (s *server) validateResourceReadCredential(r *http.Request) error {
-	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	credential, authenticated := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if !authenticated {
+		return nil
+	}
+	kind := "session"
+	if credential.apiKey != nil {
+		kind = "bearer"
+	}
+	defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
 	if credential.apiKey != nil && s.store.BoundedMetadataEnabled() {
 		ctx, release := beginIndependentMetadataOutputReads(r.Context())
 		defer release()
